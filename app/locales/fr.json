@@ -106,6 +106,8 @@
     "workflowGoOn": "Continuer",
     "workflowRemind": "Relancer @{{handle}}",
     "workflowStop": "Arrêter l'exécution",
+    "workflowShow": "Afficher le workflow",
+    "workflowHide": "Masquer le workflow",
     "workflowStopConfirm": "Arrêter {{name}} ? Une exécution arrêtée ne peut pas reprendre.",
     "workflowWaits": "En attente du résultat de @{{handle}}"
   },

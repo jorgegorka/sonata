@@ -106,6 +106,8 @@
     "workflowGoOn": "Seguir",
     "workflowRemind": "Recordar a @{{handle}}",
     "workflowStop": "Detener la ejecución",
+    "workflowShow": "Mostrar flujo de trabajo",
+    "workflowHide": "Ocultar flujo de trabajo",
     "workflowStopConfirm": "¿Detener {{name}}? Una ejecución detenida no se puede reanudar.",
     "workflowWaits": "Esperando el resultado de @{{handle}}"
   },

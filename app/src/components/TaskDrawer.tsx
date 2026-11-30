@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   api,
@@ -83,7 +83,7 @@ export default function TaskDrawer(props: Props) {
       </header>
       {task?.workflow && (
         <RunPanel
-          key={task.workflow.run_id}
+          key={`${task.id}:${task.workflow.run_id}`}
           glance={task.workflow}
           bots={bots}
           onShow={props.onShow}
@@ -184,6 +184,9 @@ function RunPanel({
   onError: (e: unknown) => void;
   archivedMembers?: string[];
 }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const mapId = useId();
   const [view, setView] = useState<RunView | null>(null);
   const errorRef = useRef(onError);
   errorRef.current = onError;
@@ -229,13 +232,20 @@ function RunPanel({
   if (!going && state === null) return null;
   return (
     <section className="drawer-run">
+      <div className="drawer-run-controls">
+        <button aria-expanded={expanded} aria-controls={mapId} onClick={() => setExpanded((shown) => !shown)}>
+          {t(expanded ? "board.workflowHide" : "board.workflowShow")}
+        </button>
+        {archivedMembers === undefined && glance.status === "running" && <StopRun glance={glance} onError={onError} />}
+      </div>
       {archivedMembers === undefined && glance.status === "paused" && <WorkflowPause glance={glance} onError={onError} />}
-      {archivedMembers === undefined && glance.status === "running" && <StopRun glance={glance} onError={onError} />}
-      {view && state && (
-        <div className="drawer-run-map">
-          <WorkflowMap def={view.run.def} bots={bots} state={state} onOpenStep={openStep} />
-        </div>
-      )}
+      <div id={mapId} hidden={!expanded}>
+        {expanded && view && state && (
+          <div className="drawer-run-map">
+            <WorkflowMap def={view.run.def} bots={bots} state={state} onOpenStep={openStep} />
+          </div>
+        )}
+      </div>
     </section>
   );
 }

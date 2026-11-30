@@ -106,6 +106,8 @@
     "workflowGoOn": "Go on",
     "workflowRemind": "Remind @{{handle}}",
     "workflowStop": "Stop the run",
+    "workflowShow": "Show workflow",
+    "workflowHide": "Hide workflow",
     "workflowStopConfirm": "Stop {{name}}? A stopped run cannot be resumed.",
     "workflowWaits": "Waiting for @{{handle}}'s result"
   },

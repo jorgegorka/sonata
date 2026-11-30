@@ -13,7 +13,7 @@ import type {
   UiEvent,
   WorkflowStep,
 } from "../api";
-import { buildDoneTasks, buildTasks } from "../board";
+import { buildDoneTasks, buildTasks, type BoardTask } from "../board";
 import { type DrawerView } from "../drawer";
 import i18n from "../i18n";
 import TaskDrawer, { HandoffList } from "./TaskDrawer";
@@ -321,6 +321,68 @@ describe("a workflow run in the drawer", () => {
     session_ids: ["t"],
   });
 
+  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>(".drawer-run button[aria-expanded]")!;
+
+  it("keeps visibility within a task, preserves the chat, and resets for a reopened task or another task or run", async () => {
+    tauri.run = run;
+    const withRun = { ...task, workflow: glance() };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = async (current: BoardTask | null = withRun, show: DrawerView["show"] = { kind: "session", id: "m" }) => {
+      await act(async () => root.render(
+        <TaskDrawer
+          task={current} drawer={{ root: current?.id ?? "m", show }}
+          bots={bots} sessions={sessions} activity={{}} now={NOW}
+          onShow={nothing} onOpenFull={nothing} onMarkDone={nothing} onClose={nothing} onError={nothing}
+        >
+          <p>the chat</p>
+          <textarea aria-label="Message" defaultValue="Unsent draft" />
+        </TaskDrawer>,
+      ));
+    };
+    const expectCollapsed = () => {
+      expect(toggle(host).textContent).toBe("Show workflow");
+      expect(toggle(host).getAttribute("aria-expanded")).toBe("false");
+      expect(host.querySelector(".drawer-run-map")).toBeNull();
+    };
+
+    await render();
+    expectCollapsed();
+    const draft = host.querySelector("textarea")!;
+    const chat = host.querySelector(".drawer-body")!;
+    draft.value = "Edited draft";
+    chat.scrollTop = 42;
+    await act(async () => toggle(host).click());
+    expect(toggle(host).textContent).toBe("Hide workflow");
+    const mapId = toggle(host).getAttribute("aria-controls");
+    expect(host.querySelector(".drawer-run-map")?.parentElement?.id).toBe(mapId);
+
+    for (const show of [{ kind: "session", id: "t" }, { kind: "handoffs" }, { kind: "thread", id: "thread1" }] as const) {
+      await render(withRun, show);
+      expect(toggle(host).getAttribute("aria-expanded")).toBe("true");
+    }
+    await act(async () => toggle(host).click());
+    expectCollapsed();
+    expect(host.querySelector("textarea")).toBe(draft);
+    expect(draft.value).toBe("Edited draft");
+    expect(host.querySelector(".drawer-body")).toBe(chat);
+    expect(chat.scrollTop).toBe(42);
+
+    await act(async () => toggle(host).click());
+    await render({ ...withRun, id: "another-task" });
+    expectCollapsed();
+    await act(async () => toggle(host).click());
+    await render({ ...withRun, id: "another-task", workflow: glance({ run_id: "r2" }) });
+    expectCollapsed();
+    await act(async () => toggle(host).click());
+    await render(null);
+    await render({ ...withRun, id: "another-task", workflow: glance({ run_id: "r2" }) });
+    expectCollapsed();
+    await render(task);
+    expect(toggle(host)).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("shows archived workflow history without execution controls or links to live sessions", async () => {
     tauri.run = run;
     const archived = sessions.map((s) => ({ ...s, archived_at: NOW.toISOString() }));
@@ -340,6 +402,8 @@ describe("a workflow run in the drawer", () => {
         <p>archived chat</p>
       </TaskDrawer>,
     ));
+    expect(host.querySelectorAll(".map button")).toHaveLength(0);
+    await act(async () => toggle(host).click());
     expect(host.querySelectorAll(".map button")).toHaveLength(2);
     expect(host.querySelector(".workflow-pause")).toBeNull();
     expect(host.textContent).toContain("Restore");
@@ -352,7 +416,7 @@ describe("a workflow run in the drawer", () => {
     await act(async () => root.unmount());
   });
 
-  it("maps the run, reads it again when it changes, and a step opens its latest visit's session", async () => {
+  it("maps the run on demand, keeps it updated while hidden, and opens a step's latest session", async () => {
     tauri.invoked = [];
     tauri.listeners = [];
     tauri.run = run;
@@ -390,14 +454,21 @@ describe("a workflow run in the drawer", () => {
     );
     const reads = () => tauri.invoked.filter(([command]) => command === "get_workflow_run");
     expect(reads()).toEqual([["get_workflow_run", { runId: "r1" }]]);
+    expect(host.querySelector(".map")).toBeNull();
+    await act(async () => toggle(host).click());
     const boxes = [...host.querySelectorAll(".map button")].map((b) => b.textContent);
     expect(boxes).toEqual(["Implement ×2", "Review ×1"]);
+    await act(async () => toggle(host).click());
     await act(async () => tauri.listeners.forEach((listener) => listener({ payload: changed("r2") })));
     expect(reads()).toHaveLength(1);
+    tauri.run = { ...run, visits: [...run.visits, visit("v4", 4, "s1", "t")] };
     await act(async () => tauri.listeners.forEach((listener) => listener({ payload: changed("r1") })));
     expect(reads()).toHaveLength(2);
+    expect(host.querySelector(".map")).toBeNull();
+    await act(async () => toggle(host).click());
+    expect(host.querySelector('[data-step="s1"]')?.textContent).toBe("Implement ×3");
     await act(async () => host.querySelector<HTMLElement>('[data-step="s1"]')!.click());
-    expect(shown).toEqual([{ kind: "session", id: "f" }]);
+    expect(shown).toEqual([{ kind: "session", id: "t" }]);
     expect(host.querySelector(".workflow-pause")).toBeNull();
     await act(async () => root.unmount());
     host.remove();
@@ -442,6 +513,7 @@ describe("a workflow run in the drawer", () => {
       ),
     );
     expect(host.textContent).toContain("Waiting for @testing's result");
+    expect(host.querySelector(".drawer-run-map")).toBeNull();
     const stop = [...host.querySelectorAll<HTMLButtonElement>(".drawer-run button")].find(
       (b) => b.textContent === "Stop the run",
     );
@@ -459,6 +531,30 @@ describe("a workflow run in the drawer", () => {
     expect(stops()).toEqual([["stop_run", { runId: "r1" }]]);
     await act(async () => root.unmount());
     host.remove();
+  });
+
+  it("lets a paused run choose an outcome while the graph is hidden", async () => {
+    tauri.run = run;
+    tauri.invoked = [];
+    const paused = glance({ status: "paused", pause: { kind: "no_result", step_id: "s2" }, outcomes: ["Approved", "Revise"] });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <TaskDrawer
+        task={{ ...task, workflow: paused }} drawer={{ root: task.id, show: { kind: "session", id: "m" } }}
+        bots={bots} sessions={sessions} activity={{}} now={NOW}
+        onShow={nothing} onOpenFull={nothing} onMarkDone={nothing} onClose={nothing} onError={nothing}
+      >
+        <p>the chat</p>
+      </TaskDrawer>,
+    ));
+    expect(host.querySelector(".drawer-run-map")).toBeNull();
+    expect(host.textContent).toContain("Review ended without choosing an outcome");
+    expect(host.textContent).toContain("Stop the run");
+    const approved = [...host.querySelectorAll("button")].find((button) => button.textContent === "Approved")!;
+    await act(async () => approved.click());
+    expect(tauri.invoked).toContainEqual(["pick_outcome", { runId: "r1", outcome: "Approved" }]);
+    await act(async () => root.unmount());
   });
 
   it("a paused run shows why at the top of the drawer", () => {
