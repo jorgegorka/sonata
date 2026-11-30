@@ -1,0 +1,60 @@
+# Development delivery implementation status
+
+Branch: `codex/flow-delivery`. Worktree: `/Users/jorge/Sites/native/sonata/.worktrees/flow-delivery`.
+Base: `04c6d57cb708c690cc80e41d8bdd2e4645313fa3`.
+
+The parent and all 11 child cards exist in the Sonata project, with the approved
+DAG and manual start enabled. Their IDs and dependency readback are recorded in
+`implementation-tasks.json`. They have not been accepted or marked complete.
+
+## Implementation progress
+
+- D02: committed locally as `e78c91e` after three independent Claude review rounds.
+  The standalone fix passes 44 orchestration tests. Two nonblocking legacy-data
+  concerns from the final review are closed by D03's one-time migration cleanup.
+- D01: approved spec and receipt contract (`docs/development/receipt-contract.md`).
+- D03: optional CLI receipts, strict typed reports, engine provenance, copied evidence
+  and SHA-256, pending-result storage, task-input snapshots and backup-before-migration.
+  The minimal single-stage Review-change receipt reaches existing parent review.
+- D06: config v2 provider-selectable templates, source-handle overrides, preview
+  fingerprints, collision protection, Master-preservation tests, import selectors
+  and four-language strings. Concrete exports remain v1.
+
+D01, D03 and D06 remain uncommitted. No task may be recorded as independently reviewed
+before the required review actually runs. Some receipt transport needed for the
+E01 trial is present; D04's full propagation audit is still outstanding.
+
+## Independent review and next gate
+
+The user explicitly authorized sending the implementation changes and relevant
+Sonata source to Anthropic Claude for independent review. D02 passed round 3
+with no blocking or medium findings. D03 replaces its permanent timestamp-based
+legacy cleanup with a one-time migration that also handles completed runs and
+follow-up conversations, preserving future holds despite a backwards clock.
+D01, D03 and D06 passed independent review round 2. Two minor D03 follow-ups
+(unstarted-child migration preservation and scoped snapshot reference checks)
+are fixed and pass focused tests. The final D03 check is pending. Review artifacts are under
+`/private/tmp/sonata-flow-implementation/`.
+
+E01 must run with a real independent reviewer before D04/D05 build on the receipt
+schema. D07–D10 remain outstanding, including coordinator worktree routing,
+persisted review budget, the full import bundle, Delivery Notes fixture and
+isolated browser acceptance. The fixture and live E01 harness are prepared and built. Live GitHub/GitLab publication is excluded by user
+choice; no remote, push, test PR/MR, merge or release is authorized for this trial.
+
+## Validation artifacts
+
+Local logs and the original checkout's content baseline are in
+`/private/tmp/sonata-flow-implementation/`. The main checkout's 14 preexisting
+modified/untracked files match that baseline. The temporary node_modules symlink used for UI tests has been removed; the
+original dependency directory and source files are unchanged.
+
+The dedicated project and cards were created through the native app. The database
+was read only to verify the task graph. No direct database changes were used.
+
+Validation at this checkpoint: 1,000 Rust core/CLI/protocol tests passed before the final minor fixes; 10
+focused import UI tests passed; the UI production build and desktop app test compilation
+passed. The desktop compiler reported existing platform/dead-code warnings.
+The full suite and the focused snapshot tests use FakeRuntime, not live agents.
+No integrated live review or browser acceptance is claimed. After the final minor fixes,
+46 orchestration tests, 6 receipt tests, and the asking suite also pass.
