@@ -10,6 +10,7 @@ import i18n from "../i18n";
 import { formatReset } from "../limits";
 import { handleOf, sessionLabel, type Translate } from "../state";
 import { glanceLine } from "../workflows";
+import { taskTitleTooltip } from "../workItems";
 import { useAct } from "./useAct";
 import WorkflowPause from "./WorkflowPause";
 import RestoreTaskButton from "./RestoreTaskButton";
@@ -89,11 +90,12 @@ export default function TaskCard(props: Props) {
   const { task, bots, sessions, now, onOpen } = props;
   const { t } = useTranslation();
   const tone = task.kind === "orchestration" && task.column === "needs_you" ? "waits" : toneOf(task.kind);
+  const title = sessionLabel(task.root, sessions, bots, t);
   return (
     <article className={`task-card ${task.column}`}>
       <div className="task-card-head">
-        <button className="task-title" onClick={onOpen}>
-          {sessionLabel(task.root, sessions, bots, t)}
+        <button className="task-title" title={taskTitleTooltip(title, task.workItem?.instructions)} onClick={onOpen}>
+          {title}
         </button>
         {task.recurring !== null && (
           <span className="task-chip" title={task.recurring}>

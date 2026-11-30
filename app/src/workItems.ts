@@ -1,6 +1,13 @@
 import type { WorkItem } from "./api";
 import { buildDoneTasks, buildTasks, type BoardInput, type BoardTask } from "./board";
 
+export function taskTitleTooltip(title: string, instructions = ""): string {
+  const firstLine = instructions.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+  // Generated titles are excerpts; recover their full line without replacing custom titles.
+  return title.endsWith("…") && firstLine?.startsWith(title.slice(0, -1)) && firstLine.length > title.length
+    ? firstLine : title;
+}
+
 export function taskProgress(parent: string, items: WorkItem[]) {
   const children = items.filter((w) => w.parent_id === parent);
   const finished = children.filter((w) => w.state === "finished" || w.state === "done");

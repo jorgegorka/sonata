@@ -7,6 +7,7 @@ import { useAct } from "./useAct";
 import { MessageLink } from "./MessageItem";
 import remarkGfm from "remark-gfm";
 import { opensPrograms } from "../files";
+import { taskTitleTooltip } from "../workItems";
 
 export function OrchestrationSummary({ run, onTask, onError }: { run: Orchestration; onTask?: (key: string) => void; onError: (e: unknown) => void }) {
   const { t } = useTranslation();
@@ -35,7 +36,7 @@ export default function OrchestrationTaskCard({ card, onOpen, onParent, onError 
   const stateLabel = runtimeKind && ["starting", "queued", "paused", "limited", "background"].includes(runtimeKind)
     ? t(`board.${runtimeKind}`) : t(`orchestration.state.${task.state}`);
   return <article className={`task-card ${card.column}`} data-orchestration-task={task.spec.key}>
-    <div className="task-card-head"><button className="task-title" onClick={onOpen}>{task.spec.title}</button></div>
+    <div className="task-card-head"><button className="task-title" title={taskTitleTooltip(task.spec.title, task.spec.instructions)} onClick={onOpen}>{task.spec.title}</button></div>
     <div className="task-meta"><span className="task-chip">{executor.kind === "workflow" ? executor.name : `@${executor.handle}`}</span>
       <span className={`task-state ${task.state === "failed" || task.state === "blocked" ? "blocked" : ""}`}>
         {card.column === "needs_you" ? t("orchestration.needsYou") : stateLabel}

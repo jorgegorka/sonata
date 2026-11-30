@@ -4,7 +4,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import type { WorkItem } from "../api";
 import { FOLD_DAYS, type BoardTask } from "../board";
-import { pendingReason, taskExecution, taskProgress } from "../workItems";
+import { pendingReason, taskExecution, taskProgress, taskTitleTooltip } from "../workItems";
 import { useProjectApi } from "../projectContext";
 import { useAct } from "./useAct";
 import TaskCard from "./TaskCard";
@@ -75,7 +75,7 @@ export default function WorkBoard(props: Props) {
     const execution = executions.get(item.id);
     if (execution) return <TaskCard key={item.id} task={execution} bots={bots} sessions={sessions} activity={boardData.activity} glances={boardData.glances} now={now} onOpen={() => open(item)} onMarkDone={() => act(() => api.archiveWorkItem(item.id, true))} onError={onError}>{context(item)}</TaskCard>;
     return <article className={`task-card ${status(item)}`} key={item.id}>
-      <div className="task-card-head"><button className="task-title" onClick={() => open(item)}>{item.title}</button></div>
+      <div className="task-card-head"><button className="task-title" title={taskTitleTooltip(item.title, item.instructions)} onClick={() => open(item)}>{item.title}</button></div>
       <span className="task-state">{item.state === "pending" ? t(`work.${pendingReason(item, items)}`) : t(columnLabels[status(item)])}</span>
       {context(item)}
       {item.state === "finished" && <button disabled={busy} onClick={() => act(() => api.archiveWorkItem(item.id, true))}>{t("board.markDone")}</button>}
