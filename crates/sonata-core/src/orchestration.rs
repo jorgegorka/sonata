@@ -95,6 +95,10 @@ pub enum Assignment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     #[serde(default)]
+    pub inputs: Vec<Attachment>,
+    #[serde(default)]
+    pub receipts: Vec<crate::receipts::RecordedReceipt>,
+    #[serde(default)]
     pub work_item_id: Option<String>,
     pub spec: TaskSpec,
     pub assignment: Assignment,
@@ -113,6 +117,8 @@ impl Task {
     pub fn new(spec: TaskSpec, assignment: Assignment) -> Self {
         Self {
             work_item_id: None,
+            inputs: vec![],
+            receipts: vec![],
             spec,
             assignment,
             state: TaskState::Waiting,

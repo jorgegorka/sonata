@@ -111,6 +111,7 @@ mod tests {
     fn message(sender: &str, recipient: &str, kind: MessageKind, body: &str, files: usize) -> Message {
         let from_session = (sender != USER).then(|| format!("s-{sender}"));
         Message {
+            receipts: vec![],
             id: "m1".into(),
             thread_id: "t1".into(),
             sender: sender.into(),
@@ -120,7 +121,7 @@ mod tests {
             kind,
             body: body.into(),
             attachments: (0..files)
-                .map(|i| Attachment { name: format!("f{i}.md"), path: format!("/f{i}.md") })
+                .map(|i| Attachment { sha256: None, name: format!("f{i}.md"), path: format!("/f{i}.md") })
                 .collect(),
             system_code: None,
             system_params: None,

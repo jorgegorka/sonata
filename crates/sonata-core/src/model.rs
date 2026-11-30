@@ -223,12 +223,16 @@ impl MessageStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub name: String,
     pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
+    #[serde(default)]
+    pub receipts: Vec<crate::receipts::RecordedReceipt>,
     pub id: String,
     pub thread_id: String,
     pub sender: String,
@@ -256,6 +260,7 @@ pub struct Message {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewMessage {
+    pub receipts: Vec<crate::receipts::RecordedReceipt>,
     pub sender: String,
     pub recipient: String,
     pub sender_session: Option<String>,
@@ -281,6 +286,7 @@ impl NewMessage {
             kind: MessageKind::System,
             body: String::new(),
             attachments: Vec::new(),
+            receipts: Vec::new(),
             system_code: Some(code.to_string()),
             system_params: Some(params),
             status: MessageStatus::Delivered,

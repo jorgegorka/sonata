@@ -1,6 +1,20 @@
 use serde::{Deserialize, Serialize};
 
+pub mod receipt;
+
 pub const PROTOCOL_VERSION: u32 = 1;
+pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
+
+impl BridgeCommand {
+    pub fn protocol_version(&self) -> u32 {
+        match self {
+            Self::Result { receipt: Some(_), .. } | Self::OrchestrationFinish { receipt: Some(_), .. } => {
+                RECEIPT_PROTOCOL_VERSION
+            }
+            _ => PROTOCOL_VERSION,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BridgeRequest {
@@ -29,6 +43,8 @@ pub enum BridgeCommand {
         body: String,
     },
     OrchestrationFinish {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<receipt::Receipt>,
         id: String,
         revision: i64,
         body: String,
@@ -64,6 +80,8 @@ pub enum BridgeCommand {
         options: Vec<String>,
     },
     Result {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<receipt::Receipt>,
         body: String,
         #[serde(default)]
         files: Vec<String>,

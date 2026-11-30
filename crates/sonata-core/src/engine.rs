@@ -35,6 +35,7 @@ mod defaults;
 mod deleting;
 mod drafts;
 mod editing;
+mod evidence;
 mod follow_up;
 mod limits;
 mod master;
@@ -553,6 +554,7 @@ impl Engine {
             attachments::copy_to_inbox(&checked, &dir, &id).map_err(Refusal::Attachment)?
         };
         let new = NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: bot_id.into(),
             sender_session: None,
@@ -1506,6 +1508,7 @@ impl Engine {
         let hop = flight.hop + 1;
         if to_user && text.trim().is_empty() {
             let notice = NewMessage {
+                receipts: vec![],
                 chain_id: flight.chain_id.clone(),
                 hop,
                 in_reply_to: Some(flight.message_id.clone()),
@@ -1541,6 +1544,7 @@ impl Engine {
             }
         }
         let new = NewMessage {
+            receipts: vec![],
             sender: session.bot_id.clone(),
             recipient: flight.sender.clone(),
             sender_session: Some(session.id.clone()),

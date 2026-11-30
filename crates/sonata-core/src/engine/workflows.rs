@@ -258,6 +258,7 @@ impl Engine {
             opened_by: run.opener_session.clone().or_else(|| run.root_session.clone()),
             message_id,
             message: NewMessage {
+                receipts: vec![],
                 sender: USER.into(),
                 recipient: bot.id.clone(),
                 sender_session: None,
@@ -311,8 +312,9 @@ impl Engine {
         run: WorkflowRun,
         visit: Visit,
         body: String,
-        files: Vec<String>,
+        files: Vec<Attachment>,
         outcome: Option<String>,
+        receipts: Vec<crate::receipts::RecordedReceipt>,
     ) -> BridgeResponse {
         let body = body.trim_end().to_string();
         if body.trim().is_empty() {
@@ -332,15 +334,7 @@ impl Engine {
             Ok(None) => return not_a_bot(),
             Err(e) => return internal(e),
         };
-        let sender_dir = match self.bot_directory(&sender) {
-            Ok(dir) => dir,
-            Err(e) => return internal(e),
-        };
-        let checked = match attachments::check(&files, &sender_dir) {
-            Ok(checked) => checked,
-            Err(e) => return refuse(file_error_code(&e), format!("{e}.")),
-        };
-        let stored = attachments::in_place(&checked);
+        let stored = files;
 
         let mut answers = flight;
         let previous = match &answers {
@@ -353,7 +347,7 @@ impl Engine {
             },
             None => None,
         };
-        match self.move_on(&run, &visit, &sender, &from.session_id, body, stored, outcome, answers.as_ref()) {
+        match self.move_on(&run, &visit, &sender, &from.session_id, body, stored, outcome, answers.as_ref(), receipts) {
             Ok(moved) => {
                 let mut response = BridgeResponse::output(format!("{} End your turn.", moved.said));
                 response.message_id = moved.result_id;
@@ -387,6 +381,7 @@ impl Engine {
         files: Vec<Attachment>,
         outcome: Option<String>,
         answers: Option<&InFlight>,
+        receipts: Vec<crate::receipts::RecordedReceipt>,
     ) -> Result<Moved> {
         let step = workflow::step(&run.def, &visit.step_id)
             .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, visit.step_id)))?;
@@ -416,6 +411,7 @@ impl Engine {
             visit_id: visit.id.clone(),
             result_id: new_id(),
             result: NewMessage {
+                receipts,
                 sender: sender.id.clone(),
                 recipient: USER.into(),
                 sender_session: Some(session_id.to_string()),
@@ -599,6 +595,7 @@ impl Engine {
         let id = new_id();
         let attachments = self.inbox_copies(&bot.handle, &id, &paths)?;
         let message = NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: bot.id.clone(),
             sender_session: None,
@@ -758,10 +755,12 @@ impl Engine {
             .filter(|body| !body.trim().is_empty())
             .unwrap_or_else(|| NO_REPLY.to_string());
         tracing::info!(bot = %sender.handle, session = session.number, workflow = %run.name, step = %step_name(&run, &visit.step_id), outcome = ?outcome, "the user picks a workflow step's outcome");
-        self.move_on(&run, &visit, &sender, &session.id, body, Vec::new(), outcome, None).map_err(|e| match e {
-            CoreError::Refused(Refusal::WorkflowRunNotFound(_)) => Refusal::WorkflowRunNotPaused.into(),
-            e => e,
-        })?;
+        self.move_on(&run, &visit, &sender, &session.id, body, Vec::new(), outcome, None, vec![]).map_err(
+            |e| match e {
+                CoreError::Refused(Refusal::WorkflowRunNotFound(_)) => Refusal::WorkflowRunNotPaused.into(),
+                e => e,
+            },
+        )?;
         Ok(())
     }
 
@@ -1229,6 +1228,7 @@ fn reminder(run: &WorkflowRun, visit: &Visit, session: &Session) -> Result<(Stri
         .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, visit.step_id)))?;
     let name = step.name.trim().to_string();
     let message = NewMessage {
+        receipts: vec![],
         sender: USER.into(),
         recipient: session.bot_id.clone(),
         sender_session: None,

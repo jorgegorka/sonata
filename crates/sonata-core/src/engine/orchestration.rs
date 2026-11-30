@@ -20,17 +20,11 @@ impl Engine {
         &self,
         session: &Session,
         specs: Vec<orch::TaskSpec>,
-    ) -> Result<Vec<orch::Task>> {
-        let master = self.store.get_bot(&session.bot_id)?.ok_or_else(|| invalid("Master is missing."))?;
-        let directory = self.bot_directory(&master)?;
-        specs
+    ) -> Result<(Vec<orch::Task>, Vec<super::evidence::PreparedEvidence>)> {
+        let mut snapshots = Vec::new();
+        let tasks = specs
             .into_iter()
             .map(|mut spec| {
-                spec.files = attachments::check(&spec.files, &directory)
-                    .map_err(Refusal::Attachment)?
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
                 let assignment = match &spec.executor {
                     Executor::Bot { handle } => {
                         let bot = self
@@ -53,9 +47,15 @@ impl Engine {
                         Assignment::Workflow { workflow_id: workflow.id, name: workflow.name, definition: workflow.def }
                     }
                 };
-                Ok(orch::Task::new(spec, assignment))
+                let evidence = self.prepare_evidence(&session.id, &spec.files, None)?;
+                spec.files = evidence.files.iter().map(|a| a.path.clone()).collect();
+                let mut task = orch::Task::new(spec, assignment);
+                task.inputs = evidence.files.clone();
+                snapshots.push(evidence);
+                Ok(task)
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((tasks, snapshots))
     }
 
     pub fn start_orchestration(&self, session_id: &str, request: &str, key: &str, plan: Plan) -> Result<Orchestration> {
@@ -74,7 +74,7 @@ impl Engine {
         if key.trim().is_empty() || plan.title.trim().is_empty() || plan.goal.trim().is_empty() {
             return Err(invalid("An operation key, title and goal are required."));
         }
-        let tasks = self.prepare_orchestration_tasks(&session, plan.tasks)?;
+        let (tasks, mut snapshots) = self.prepare_orchestration_tasks(&session, plan.tasks)?;
         orch::validate_graph(&tasks)?;
         let run = Orchestration {
             id: new_id(),
@@ -93,6 +93,9 @@ impl Engine {
             ended_at: None,
         };
         let run = self.store.create_orchestration(&run, &operation, &fp)?;
+        for snapshot in &mut snapshots {
+            snapshot.retained = true;
+        }
         self.emit_orchestration(&run);
         self.dispatch_orchestration(&run.id)?;
         self.store.get_orchestration(&run.id)
@@ -122,10 +125,13 @@ impl Engine {
         }
         let session =
             self.store.get_session(&run.session_id)?.ok_or_else(|| invalid("Master conversation not found."))?;
-        let add = self.prepare_orchestration_tasks(&session, input.add)?;
-        let replace = self.prepare_orchestration_tasks(&session, input.replace)?;
+        let (add, mut add_snapshots) = self.prepare_orchestration_tasks(&session, input.add)?;
+        let (replace, mut replace_snapshots) = self.prepare_orchestration_tasks(&session, input.replace)?;
         let run =
             self.store.update_orchestration(id, revision, &operation, &fp, add, replace, &input.reviews, answered)?;
+        for snapshot in add_snapshots.iter_mut().chain(replace_snapshots.iter_mut()) {
+            snapshot.retained = true;
+        }
         self.emit_orchestration(&run);
         self.dispatch_orchestration(id)?;
         self.wake_orchestration(&run)?;
@@ -206,6 +212,7 @@ impl Engine {
                         .map_err(Refusal::Attachment)?
                 };
                 let message = NewMessage {
+                    receipts: vec![],
                     sender: master.bot_id,
                     recipient: bot.id.clone(),
                     sender_session: Some(run.session_id.clone()),
@@ -301,14 +308,22 @@ impl Engine {
     ) -> Result<Message> {
         self.store.require_active()?;
         let run = self.store.get_orchestration(id)?;
-        let master = self
-            .store
-            .get_session(&run.session_id)?
-            .and_then(|s| self.store.get_bot(&s.bot_id).ok().flatten())
-            .ok_or_else(|| invalid("Master conversation not found."))?;
-        let checked = attachments::check(files, &self.bot_directory(&master)?).map_err(Refusal::Attachment)?;
-        let message =
-            self.store.finish_orchestration(id, revision, report, &attachments::in_place(&checked), answered)?;
+        let mut evidence = self.prepare_evidence(&run.session_id, files, None)?;
+        let message = self.finish_orchestration_evidence(id, revision, report, &evidence.files, answered, &[])?;
+        evidence.retain_referenced(&self.store, Some(&message.id), &run.session_id);
+        Ok(message)
+    }
+
+    pub(super) fn finish_orchestration_evidence(
+        &self,
+        id: &str,
+        revision: i64,
+        report: &str,
+        files: &[Attachment],
+        answered: Option<&str>,
+        receipts: &[crate::receipts::RecordedReceipt],
+    ) -> Result<Message> {
+        let message = self.store.finish_orchestration(id, revision, report, files, answered, receipts)?;
         self.emit_message(message.clone());
         if let Some(recipient) = &message.recipient_session {
             tokio::spawn(self.pump_session(recipient));
@@ -492,9 +507,39 @@ impl Engine {
                 .map_err(CoreError::from)
                 .and_then(|input| self.update_orchestration(&id, revision, &key, input, answer))
                 .and_then(|run| Ok(serde_json::to_string_pretty(&run)?)),
-            BridgeCommand::OrchestrationFinish { id, revision, body, files } => {
+            BridgeCommand::OrchestrationFinish { id, revision, body, files, receipt } => {
                 match self.store.get_orchestration(&id) {
-                    Ok(run) if run.revision == revision => return self.bridge_result(pane, body, files, None).await,
+                    Ok(run) if run.status == Status::Completed => {
+                        // Retry the named completed batch, never the session's next
+                        // workflow visit or a newer batch in the same conversation.
+                        let mut evidence = match self.prepare_evidence(&caller.session_id, &files, receipt) {
+                            Ok(evidence) => evidence,
+                            Err(CoreError::Refused(Refusal::Attachment(e))) => {
+                                return refuse(super::messaging::file_error_code(&e), e.to_string())
+                            }
+                            Err(e) => return refuse(ErrorCode::BadRequest, e.to_string()),
+                        };
+                        return match self.store.finish_orchestration(
+                            &id,
+                            revision,
+                            &body,
+                            &evidence.files,
+                            None,
+                            &evidence.receipts,
+                        ) {
+                            Ok(message) => {
+                                evidence.retain_referenced(&self.store, Some(&message.id), &caller.session_id);
+                                let mut response =
+                                    BridgeResponse::output("Task result already recorded. End your turn.");
+                                response.message_id = Some(message.id);
+                                response
+                            }
+                            Err(e) => refuse(ErrorCode::BadRequest, e.to_string()),
+                        };
+                    }
+                    Ok(run) if run.revision == revision => {
+                        return self.bridge_result(pane, body, files, None, receipt).await
+                    }
                     Ok(_) => {
                         return refuse(ErrorCode::BadRequest, "The task changed. Read its current revision and retry.")
                     }

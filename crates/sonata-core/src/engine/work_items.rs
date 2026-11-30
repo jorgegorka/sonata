@@ -68,15 +68,15 @@ impl Engine {
         &self,
         session: &str,
         body: &str,
-        files: &[String],
+        files: &[Attachment],
         outcome: Option<String>,
+        receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<Message> {
         let s = self.store.get_session(session)?.ok_or_else(|| invalid("Task conversation not found."))?;
         let bot = self.store.get_bot(&s.bot_id)?.ok_or_else(|| invalid("Bot not found."))?;
-        let checked = attachments::check(files, &self.bot_directory(&bot)?).map_err(Refusal::Attachment)?;
-        let stored = attachments::in_place(&checked);
+        let stored = files.to_vec();
         if let Some((run, visit)) = self.store.open_visit_of_session(session)? {
-            self.move_on(&run, &visit, &bot, session, body.into(), stored, outcome, None)?;
+            self.move_on(&run, &visit, &bot, session, body.into(), stored, outcome, None, receipts.to_vec())?;
             return self
                 .store
                 .get_message(
@@ -91,10 +91,12 @@ impl Engine {
                 .ok_or_else(|| invalid("Missing workflow result."));
         }
         let own = self.store.own_orchestration(session)?;
-        let coordinated = own.map(|r| self.finish_orchestration(&r.id, r.revision, body, files, None)).transpose()?;
+        let coordinated = own
+            .map(|r| self.finish_orchestration_evidence(&r.id, r.revision, body, files, None, receipts))
+            .transpose()?;
         match coordinated {
             Some(message) => Ok(message),
-            None => self.store.finish_standalone_task(session, body, &stored),
+            None => self.store.finish_standalone_task(session, body, &stored, receipts),
         }
     }
 
@@ -136,8 +138,8 @@ impl Engine {
             if ready.is_empty() {
                 break;
             }
-            for (session, body, files, outcome) in ready {
-                let message = self.finish_waiting_task(&session, &body, &files, outcome)?;
+            for (session, body, files, outcome, receipts) in ready {
+                let message = self.finish_waiting_task(&session, &body, &files, outcome, &receipts)?;
                 self.emit_message(message);
             }
         }
@@ -248,12 +250,9 @@ impl Engine {
         let id = new_id();
         let input_dir = self.inner.cfg.paths.data_dir.join("task-inputs").join(self.store.project_key()).join(&id);
         spec.files = attachments::snapshot_task_inputs(&files, &input_dir).map_err(Refusal::Attachment)?;
-        let inserted = self.store.insert_pending_work_item(
-            &id,
-            &orch::Task::new(spec, assignment),
-            input.parent_id.as_deref(),
-            &input.depends_on,
-        );
+        let mut task = orch::Task::new(spec, assignment);
+        task.inputs = attachments::snapshot_metadata(&task.spec.files).map_err(Refusal::Attachment)?;
+        let inserted = self.store.insert_pending_work_item(&id, &task, input.parent_id.as_deref(), &input.depends_on);
         if inserted.is_err() && !files.is_empty() {
             let _ = std::fs::remove_dir_all(&input_dir);
         }

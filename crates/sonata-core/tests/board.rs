@@ -151,7 +151,7 @@ async fn a_reply_with_only_files_keeps_their_names() {
     m.kind = MessageKind::Text;
     m.system_code = None;
     m.system_params = None;
-    m.attachments = vec![Attachment { name: "report.md".into(), path: "/tmp/report.md".into() }];
+    m.attachments = vec![Attachment { sha256: None, name: "report.md".into(), path: "/tmp/report.md".into() }];
     let stored = Store::open(&h.paths.db_path()).unwrap().insert_message(&m).unwrap();
     let last = activity(&h, &session.id).await.last_reply.expect("reply");
     assert_eq!((last.text.as_str(), last.files), ("", vec!["report.md".to_string()]));

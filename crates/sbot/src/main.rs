@@ -4,9 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bridge_proto::{
-    BotDetail, BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, SkillSummary, PROTOCOL_VERSION,
-};
+use bridge_proto::{BotDetail, BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, SkillSummary};
 use clap::{Args, Parser, Subcommand};
 
 const STDIN_HINT: &str = "pass the message on stdin, e.g. sbot reply <<'EOF' ... EOF";
@@ -60,6 +58,8 @@ enum Command {
     },
     #[command(about = "Hand in the result of a request you were given. The text comes from stdin")]
     Result {
+        #[arg(long, value_name = "PATH", help = "Attach a versioned JSON evidence receipt")]
+        receipt: Option<PathBuf>,
         #[arg(help = "Attach a file; repeat for several")]
         #[arg(long = "file", value_name = "PATH")]
         files: Vec<PathBuf>,
@@ -343,6 +343,8 @@ enum OrchestrationCommand {
     },
     #[command(about = "Deliver the final combined report from stdin after all tasks are resolved")]
     Finish {
+        #[arg(long, value_name = "PATH")]
+        receipt: Option<PathBuf>,
         id: String,
         #[arg(long)]
         revision: i64,
@@ -375,9 +377,13 @@ fn run(cli: Cli) -> Result<String, String> {
             OrchestrationCommand::Update { id, revision, key } => {
                 BridgeCommand::OrchestrationUpdate { id, revision, key, body: read_body()? }
             }
-            OrchestrationCommand::Finish { id, revision, files } => {
-                BridgeCommand::OrchestrationFinish { id, revision, files: absolute(files)?, body: read_body()? }
-            }
+            OrchestrationCommand::Finish { id, revision, files, receipt } => BridgeCommand::OrchestrationFinish {
+                receipt: read_receipt(receipt)?,
+                id,
+                revision,
+                files: absolute(files)?,
+                body: read_body()?,
+            },
             OrchestrationCommand::Cancel { id, task } => BridgeCommand::OrchestrationCancel { id, task },
         },
         Command::Onboarding { command: OnboardingCommand::Propose { generation } } => {
@@ -387,9 +393,12 @@ fn run(cli: Cli) -> Result<String, String> {
         Command::Send { to, files } => BridgeCommand::Send { to, files: absolute(files)?, body: read_body()? },
         Command::Bots => BridgeCommand::Bots,
         Command::Ask { files, options } => BridgeCommand::Ask { files: absolute(files)?, body: read_body()?, options },
-        Command::Result { files, outcome } => {
-            BridgeCommand::Result { files: absolute(files)?, body: read_body()?, outcome }
-        }
+        Command::Result { files, outcome, receipt } => BridgeCommand::Result {
+            receipt: read_receipt(receipt)?,
+            files: absolute(files)?,
+            body: read_body()?,
+            outcome,
+        },
         Command::Bot { command } => bot_command(command, read_body)?,
         Command::Tasks => BridgeCommand::Tasks,
         Command::Task { command: TaskCommand::Create { name, bot, every, at, from, recreate } } => {
@@ -454,8 +463,10 @@ fn run(cli: Cli) -> Result<String, String> {
         BridgeCommand::SkillAdd { .. } => (false, false, true),
         _ => (false, false, false),
     };
-    let response =
-        call(&socket, &BridgeRequest { v: PROTOCOL_VERSION, pane_id, cli_session_id: cli_session_id(), command })?;
+    let response = call(
+        &socket,
+        &BridgeRequest { v: command.protocol_version(), pane_id, cli_session_id: cli_session_id(), command },
+    )?;
     if let Some(error) = response.error {
         return Err(error.message);
     }
@@ -757,4 +768,32 @@ mod tests {
         assert_eq!(cli_session_id_from(Some("  ".into())), None);
         assert_eq!(cli_session_id_from(Some(" id ".into())), Some("id".into()));
     }
+}
+
+fn read_receipt(path: Option<PathBuf>) -> Result<Option<bridge_proto::receipt::Receipt>, String> {
+    path.map(|path| {
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut receipt: bridge_proto::receipt::Receipt =
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid receipt: {e}"))?;
+        receipt.validate()?;
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let resolve = |reference: &mut String| {
+            if !reference.starts_with("https://") && !reference.starts_with("http://") {
+                *reference = cwd.join(&*reference).to_string_lossy().into_owned();
+            }
+        };
+        for spec in &mut receipt.specs {
+            resolve(&mut spec.file);
+        }
+        for reference in receipt
+            .checks
+            .iter_mut()
+            .flat_map(|c| &mut c.evidence)
+            .chain(receipt.coverage.iter_mut().flat_map(|c| &mut c.evidence))
+        {
+            resolve(reference);
+        }
+        Ok(receipt)
+    })
+    .transpose()
 }

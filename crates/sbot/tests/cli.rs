@@ -330,3 +330,89 @@ async fn recreate_says_it_makes_again_what_the_user_deleted() {
     assert!(ok, "stderr: {stderr}");
     assert!(stdout.contains("Add again the skill this conversation added, after the user deleted it"), "{stdout}");
 }
+
+#[tokio::test]
+async fn result_receipt_resolves_relative_evidence_and_records_engine_hashes() {
+    let s = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.md"), "R1: Notes").unwrap();
+    std::fs::write(dir.path().join("check.log"), "Tests pass").unwrap();
+    let receipt = serde_json::json!({
+        "version": 1, "stage": "review_change", "verdict": "passed",
+        "scope_key": "batch:task", "review_round": 1,
+        "candidate": { "repository": "/repo", "worktree": "/repo/worktree", "branch": "feature", "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+        "specs": [{"id": "notes", "file": "spec.md"}],
+        "checks": [{"name": "Tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": ["check.log"]}],
+        "coverage": [{"spec_id": "notes", "requirement_id": "R1", "status": "passed", "evidence": ["check.log"]}]
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let (ok, _, stderr) = sbot_in(
+        Some(dir.path()),
+        &[],
+        &["result", "--receipt", "receipt.json", "--file", "spec.md", "--file", "check.log"],
+        Some("w1:p1"),
+        &s.socket,
+        Some("Review complete"),
+    )
+    .await;
+    assert!(ok, "{stderr}");
+    let session = s.engine.sessions_of(&s.bot_id).unwrap().remove(0);
+    let message =
+        s.engine.session_messages(&session.id).unwrap().into_iter().find(|m| m.body == "Review complete").unwrap();
+    assert_eq!(message.receipts.len(), 1);
+    assert!(message.receipts[0].artifacts.iter().all(|a| a.attachment.sha256.as_ref().is_some_and(|h| h.len() == 64)));
+}
+
+#[tokio::test]
+async fn orchestration_finish_receipt_survives_cli_retry() {
+    let s = setup().await;
+    let parent = s.engine.sessions_of(&s.bot_id).unwrap().remove(0);
+    let request = s
+        .engine
+        .session_messages(&parent.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.sender == sonata_core::model::USER)
+        .unwrap();
+    let plan = serde_json::from_value(serde_json::json!({"title":"Batch","goal":"Verify","tasks":[{"key":"child","title":"Child","instructions":"Check","acceptance_criteria":["Checked"],"manual_start":true,"executor":{"kind":"bot","handle":"writer"}}]})).unwrap();
+    let run = s.engine.start_orchestration(&parent.id, &request.id, "receipt-finish", plan).unwrap();
+    s.engine.cancel_orchestration(&run.id, Some("child")).await.unwrap();
+    let revision = s.engine.orchestration_view(&run.id).unwrap().run.revision.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.md"), "R1: Verification").unwrap();
+    let receipt = serde_json::json!({
+        "version":1,"stage":"deliver_batch","verdict":"blocked",
+        "candidate":{"repository":"/repo","worktree":"/repo/worktree","branch":"feature","base_sha":"a".repeat(40),"head_sha":"b".repeat(40),"dirty":false},
+        "specs":[{"id":"notes","file":"spec.md"}],
+        "checks":[{"name":"Child execution","status":"blocked","reason":"Child cancelled"}],
+        "coverage":[{"spec_id":"notes","requirement_id":"R1","status":"blocked","reason":"Child cancelled"}]
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    for _ in 0..2 {
+        let (ok, _, error) = sbot_in(
+            Some(dir.path()),
+            &[],
+            &[
+                "orchestration",
+                "finish",
+                &run.id,
+                "--revision",
+                &revision,
+                "--receipt",
+                "receipt.json",
+                "--file",
+                "spec.md",
+            ],
+            Some("w1:p1"),
+            &s.socket,
+            Some("Blocked batch report"),
+        )
+        .await;
+        assert!(ok, "{error}");
+    }
+    let messages = s.engine.session_messages(&parent.id).unwrap();
+    let reports: Vec<_> = messages.iter().filter(|m| m.body == "Blocked batch report").collect();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].receipts.len(), 1);
+    assert!(reports[0].receipts[0].artifacts[0].attachment.sha256.is_some());
+}

@@ -106,7 +106,7 @@ pub(super) fn notice(conn: &Connection, run: &Orchestration, event: &str, body: 
     let suffix = if discarded { DISCARDED_RESULT } else { "" };
     let session = open_session_conn(conn, &run.session_id)?;
     let id = new_id();
-    let message = NewMessage {
+    let message = NewMessage { receipts: vec![],
         sender: USER.into(), recipient: session.bot_id, sender_session: None,
         recipient_session: Some(session.id), kind: MessageKind::Text,
         body: format!("Orchestration {} ({}) — {body}{suffix}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id),
@@ -205,6 +205,7 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message) -> Result<(
     task.result_message_id = Some(result.id.clone());
     task.result = Some(result.body.clone());
     task.attachments = result.attachments.clone();
+    task.receipts = result.receipts.clone();
     acknowledge(conn, task.request_message_id.as_deref(), &result.id)?;
     conn.execute(
         "UPDATE messages SET system_code = 'orchestration_event', system_params = ?2 WHERE id = ?1",
@@ -498,14 +499,18 @@ impl Store {
         report: &str,
         files: &[Attachment],
         answered: Option<&str>,
+        receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<Message> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let mut run = read(&tx, id)?;
-        if run.status == Status::Completed && run.final_report.as_deref() == Some(report) && run.final_files == files {
-            return get_message_conn(&tx, run.final_message_id.as_deref().unwrap())?
-                .ok_or_else(|| invalid("The final report was removed."));
+        if run.status == Status::Completed {
+            let message = get_message_conn(&tx, run.final_message_id.as_deref().unwrap())?
+                .ok_or_else(|| invalid("The final report was removed."))?;
+            if crate::receipts::same_submission(&message, report, files, receipts) {
+                return Ok(message);
+            }
         }
         require_active(&run, revision)?;
         if report.trim().is_empty() || run.tasks.iter().any(|t| !t.state.terminal()) {
@@ -517,6 +522,7 @@ impl Store {
         let recipient_session = request.sender_session.clone();
         let recipient = request.sender.clone();
         let message = NewMessage {
+            receipts: receipts.to_vec(),
             sender: session.bot_id,
             recipient: recipient.clone(),
             sender_session: Some(session.id.clone()),
@@ -549,7 +555,7 @@ impl Store {
         )?;
         if !workflow_step {
             tx.execute("UPDATE sessions SET open_request_id=NULL WHERE id=?1", [&session.id])?;
-            tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [&session.id])?;
+            discard_owner_results(&tx, &run)?;
             if !result_conn(&tx, &session.id, &message)? {
                 work_items::complete(&tx, &session.id, &message)?;
             }

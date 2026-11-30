@@ -1,0 +1,388 @@
+mod support;
+use bridge_proto::{receipt::Receipt, BridgeCommand};
+use serde_json::json;
+use sonata_core::{model::*, orchestration::*, store::Store, work_items::NewWorkItem};
+use support::*;
+
+fn receipt(spec: &str, evidence: &str) -> Receipt {
+    serde_json::from_value(json!({
+        "version": 1, "stage": "review_change", "verdict": "passed",
+        "scope_key": "batch:task:original", "review_round": 1,
+        "candidate": { "repository": "/repo", "worktree": "/repo/worktree", "branch": "feature",
+            "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+        "specs": [{"id": "notes", "file": spec}],
+        "checks": [{"name": "Tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": [evidence]}],
+        "coverage": [{"spec_id": "notes", "requirement_id": "R1", "status": "passed", "evidence": [evidence]}],
+        "limitations": []
+    })).unwrap()
+}
+fn task(bot: &Bot) -> TaskSpec {
+    TaskSpec {
+        key: "child".into(),
+        title: "Child".into(),
+        instructions: "Verify".into(),
+        acceptance_criteria: vec!["Verified".into()],
+        executor: Executor::Bot { handle: bot.handle.clone() },
+        depends_on: vec![],
+        files: vec![],
+        manual_start: false,
+    }
+}
+async fn root(h: &Harness, bot: &Bot) -> Session {
+    let item = h
+        .engine
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: "Review".into(),
+            instructions: "Review change".into(),
+            executor: Executor::Bot { handle: bot.handle.clone() },
+            manual_start: false,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    let session = h.engine.find_session_view(item.primary_session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&session.id).await;
+    session
+}
+
+#[tokio::test]
+async fn receipt_results_retry_by_content_and_refuse_changed_evidence_or_reports() {
+    for orchestration in [false, true] {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Coordinator")).unwrap();
+        let parent = root(&h, &bot).await;
+        let run = if orchestration {
+            let message =
+                h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+            let mut child = task(&bot);
+            child.manual_start = true;
+            let run = h
+                .engine
+                .start_orchestration(
+                    &parent.id,
+                    &message.id,
+                    "retry",
+                    Plan { title: "Retry batch".into(), goal: message.body, tasks: vec![child] },
+                )
+                .unwrap();
+            h.engine.cancel_orchestration(&run.id, Some("child")).await.unwrap();
+            Some(h.engine.orchestration_view(&run.id).unwrap().run)
+        } else {
+            None
+        };
+        let spec = h.paths.data_dir.join("spec.md");
+        let log = h.paths.data_dir.join("check.log");
+        std::fs::write(&spec, "R1: Verified").unwrap();
+        std::fs::write(&log, "Passed").unwrap();
+        let files = vec![spec.display().to_string(), log.display().to_string()];
+        let report = receipt(&files[0], &files[1]);
+        let command = |report| match &run {
+            Some(run) => BridgeCommand::OrchestrationFinish {
+                id: run.id.clone(),
+                revision: run.revision,
+                body: "Complete".into(),
+                files: files.clone(),
+                receipt: Some(report),
+            },
+            None => BridgeCommand::Result {
+                body: "Complete".into(),
+                files: files.clone(),
+                outcome: None,
+                receipt: Some(report),
+            },
+        };
+        let first = h.engine.handle_bridge(request(&pane(&h, &parent), command(report.clone()))).await;
+        assert!(first.ok, "{first:?}");
+        let repeated = h.engine.handle_bridge(request(&pane(&h, &parent), command(report.clone()))).await;
+        assert!(repeated.ok, "{repeated:?}");
+        assert_eq!(repeated.message_id, first.message_id);
+        assert_eq!(
+            std::fs::read_dir(h.paths.data_dir.join("result-evidence")).unwrap().count(),
+            1,
+            "retry must remove its unused snapshot"
+        );
+        let mut changed = report.clone();
+        changed.verdict = bridge_proto::receipt::Verdict::ChangesNeeded;
+        assert!(!h.engine.handle_bridge(request(&pane(&h, &parent), command(changed))).await.ok);
+        std::fs::write(&log, "Different evidence").unwrap();
+        assert!(!h.engine.handle_bridge(request(&pane(&h, &parent), command(report))).await.ok);
+        let stored = h
+            .engine
+            .session_messages(&parent.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| Some(&m.id) == first.message_id.as_ref())
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&stored.receipts[0].artifacts[1].attachment.path).unwrap(), "Passed");
+    }
+}
+
+#[tokio::test]
+async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_codes() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let parent = root(&h, &bot).await;
+    let command = BridgeCommand::Result {
+        body: "Done".into(),
+        files: vec![],
+        outcome: None,
+        receipt: Some(receipt("/missing", "/missing")),
+    };
+    let mut old = request(&pane(&h, &parent), command);
+    old.v = 1;
+    assert_eq!(h.engine.handle_bridge(old).await.error.unwrap().code, bridge_proto::ErrorCode::UnsupportedVersion);
+    for (path, code) in [
+        (h.paths.data_dir.join("missing"), bridge_proto::ErrorCode::FileNotFound),
+        (h.paths.data_dir.join("large"), bridge_proto::ErrorCode::FileTooLarge),
+    ] {
+        if path.ends_with("large") {
+            std::fs::File::create(&path).unwrap().set_len(101 * 1024 * 1024).unwrap();
+        }
+        let result = h
+            .engine
+            .handle_bridge(request(
+                &pane(&h, &parent),
+                BridgeCommand::Result {
+                    body: "Done".into(),
+                    files: vec![path.display().to_string()],
+                    outcome: None,
+                    receipt: None,
+                },
+            ))
+            .await;
+        assert_eq!(result.error.unwrap().code, code);
+    }
+}
+
+#[tokio::test]
+async fn held_receipt_preserves_copied_bytes_and_submitter_across_restart_and_archive() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let parent = root(&h, &bot).await;
+    let request_id = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap().id;
+    let run = h
+        .engine
+        .start_orchestration(
+            &parent.id,
+            &request_id,
+            "children",
+            Plan { title: "Verification".into(), goal: "Check evidence".into(), tasks: vec![task(&bot)] },
+        )
+        .unwrap();
+    let spec = h.paths.data_dir.join("spec.md");
+    let evidence = h.paths.data_dir.join("test.log");
+    std::fs::write(&spec, "R1: Create a note").unwrap();
+    std::fs::write(&evidence, "All tests passed").unwrap();
+    let files = vec![spec.to_string_lossy().into_owned(), evidence.to_string_lossy().into_owned()];
+    let response = h
+        .engine
+        .handle_bridge(request(
+            &pane(&h, &parent),
+            BridgeCommand::Result {
+                body: "Reviewed candidate".into(),
+                files: files.clone(),
+                outcome: None,
+                receipt: Some(receipt(&files[0], &files[1])),
+            },
+        ))
+        .await;
+    assert!(response.ok, "{response:?}");
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    assert!(store.has_pending_task_result(&parent.id).unwrap());
+    std::fs::write(&spec, "CHANGED REQUIREMENTS").unwrap();
+    std::fs::remove_file(&evidence).unwrap();
+    let next = relaunch(&h);
+    let child = next.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+    next.engine.pump_session(&child.id).await;
+    assert!(next.engine.handle_bridge(result(&pane(&next, &child), "Child verified")).await.ok);
+    let loaded = next.engine.orchestration_view(&run.id).unwrap().run;
+    next.engine
+        .update_orchestration(
+            &run.id,
+            loaded.revision,
+            "accept",
+            Update {
+                reviews: vec![Review { task: "child".into(), succeeded: true, explanation: "Checked".into() }],
+                ..Update::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert!(!store.has_pending_task_result(&parent.id).unwrap());
+    let saved =
+        next.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.body == "Reviewed candidate").unwrap();
+    assert_eq!(saved.receipts.len(), 1);
+    let recorded = &saved.receipts[0];
+    assert_eq!(recorded.bot_id, bot.id);
+    assert_eq!(recorded.session_id, parent.id);
+    assert_eq!(recorded.report.review_round, Some(1));
+    assert_eq!(std::fs::read_to_string(&recorded.artifacts[0].attachment.path).unwrap(), "R1: Create a note");
+    assert_eq!(std::fs::read_to_string(&recorded.artifacts[1].attachment.path).unwrap(), "All tests passed");
+    for a in &saved.attachments {
+        assert_eq!(
+            a.sha256.as_ref().unwrap(),
+            &sonata_core::attachments::hash_file(std::path::Path::new(&a.path)).unwrap()
+        );
+    }
+    let item = next
+        .engine
+        .list_work_items()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|w| w.primary_session_id.as_deref() == Some(&parent.id))
+        .unwrap();
+    next.engine.archive_work_item(&item.id, true).unwrap();
+    next.engine.archive_work_item(&item.id, false).unwrap();
+    let restored = relaunch(&next);
+    assert_eq!(
+        restored.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.id == saved.id).unwrap().receipts,
+        saved.receipts
+    );
+}
+
+#[tokio::test]
+async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let session = root(&h, &bot).await;
+    let spec = h.paths.data_dir.join("spec.md");
+    let evidence = h.paths.data_dir.join("test.log");
+    std::fs::write(&spec, "R1: Test").unwrap();
+    std::fs::write(&evidence, "pass").unwrap();
+    let spec = spec.to_string_lossy().into_owned();
+    let evidence = evidence.to_string_lossy().into_owned();
+    for variant in ["unattached", "version", "round", "contradictory", "missing_reason"] {
+        let mut report = receipt(&spec, &evidence);
+        match variant {
+            "version" => report.version = 99,
+            "round" => report.review_round = None,
+            "contradictory" => report.checks[0].exit_code = Some(1),
+            "missing_reason" => report.checks[0].status = bridge_proto::receipt::CheckStatus::Blocked,
+            _ => {}
+        }
+        let files = if variant == "unattached" { vec![spec.clone()] } else { vec![spec.clone(), evidence.clone()] };
+        let response = h
+            .engine
+            .handle_bridge(request(
+                &pane(&h, &session),
+                BridgeCommand::Result { body: "Invalid".into(), files, outcome: None, receipt: Some(report) },
+            ))
+            .await;
+        assert!(!response.ok, "{variant}");
+        assert!(!h.engine.session_messages(&session.id).unwrap().iter().any(|m| m.body == "Invalid"));
+    }
+    let directory = h.paths.data_dir.join("result-evidence");
+    assert!(!directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none());
+    let response = h
+        .engine
+        .handle_bridge(request(
+            &pane(&h, &session),
+            BridgeCommand::Result {
+                body: "Valid".into(),
+                files: vec![spec.clone(), evidence.clone()],
+                outcome: None,
+                receipt: Some(receipt(&spec, &evidence)),
+            },
+        ))
+        .await;
+    assert!(response.ok, "{response:?}");
+    let saved = h.engine.session_messages(&session.id).unwrap().into_iter().find(|m| m.body == "Valid").unwrap();
+    assert_eq!(saved.receipts.len(), 1);
+}
+
+#[test]
+fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
+    for blocked in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sonata.db");
+        drop(Store::open(&path).unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+        drop(db);
+        let backup = tmp.path().join("sonata.db.receipts.bak");
+        if blocked {
+            std::fs::create_dir(&backup).unwrap();
+        }
+        assert_eq!(Store::open(&path).is_err(), blocked);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
+            if blocked { 16 } else { 17 }
+        );
+        if !blocked {
+            let old = rusqlite::Connection::open(&backup).unwrap();
+            assert_eq!(old.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(), 16);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_single_review_stage_exposes_its_receipt_to_the_parent_review() {
+    let h = harness();
+    let coordinator = h.engine.create_bot(claude_bot("Coordinator")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let workflow = h
+        .engine
+        .create_workflow(NewWorkflow {
+            name: "Dev: Review change".into(),
+            when_to_use: "Review a candidate".into(),
+            def: WorkflowDef {
+                version: 1,
+                start: Some("review".into()),
+                start_pos: None,
+                done_pos: None,
+                steps: vec![Step {
+                    id: "review".into(),
+                    name: "Review".into(),
+                    bot_id: reviewer.id.clone(),
+                    instructions: "Report findings in the receipt".into(),
+                    pos: None,
+                    automatic_child_review: false,
+                    arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+                }],
+            },
+        })
+        .unwrap();
+    let parent = root(&h, &coordinator).await;
+    let message = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+    let mut child = task(&reviewer);
+    child.executor = Executor::Workflow { name: workflow.name };
+    let run = h
+        .engine
+        .start_orchestration(
+            &parent.id,
+            &message.id,
+            "review",
+            Plan { title: "Review".into(), goal: "Review candidate".into(), tasks: vec![child] },
+        )
+        .unwrap();
+    let session = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&session.id).await;
+    let spec = h.paths.data_dir.join("spec.md");
+    let evidence = h.paths.data_dir.join("findings.txt");
+    std::fs::write(&spec, "R1: Notes").unwrap();
+    std::fs::write(&evidence, "Missing case").unwrap();
+    let files = vec![spec.to_string_lossy().into_owned(), evidence.to_string_lossy().into_owned()];
+    let mut report = receipt(&files[0], &files[1]);
+    report.verdict = bridge_proto::receipt::Verdict::ChangesNeeded;
+    report.coverage[0].status = bridge_proto::receipt::CheckStatus::Failed;
+    let response = h
+        .engine
+        .handle_bridge(request(
+            &pane(&h, &session),
+            BridgeCommand::Result { body: "Changes needed".into(), files, outcome: None, receipt: Some(report) },
+        ))
+        .await;
+    assert!(response.ok, "{response:?}");
+    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
+    assert_eq!(loaded.tasks[0].state, TaskState::AwaitingReview);
+    assert_eq!(loaded.tasks[0].receipts.len(), 1);
+    assert_eq!(loaded.tasks[0].receipts[0].session_id, session.id);
+    assert_eq!(loaded.tasks[0].receipts[0].report.verdict, bridge_proto::receipt::Verdict::ChangesNeeded);
+    assert_eq!(
+        h.engine.get_workflow_run(loaded.tasks[0].workflow_run_id.as_deref().unwrap()).unwrap().run.status,
+        RunStatus::Finished
+    );
+}

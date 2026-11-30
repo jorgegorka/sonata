@@ -87,6 +87,7 @@ async fn asked_outside_the_tree(h: &Harness) -> (Session, Session, String, Messa
     let r1 = store.create_session(&reviewer.id, None, None).unwrap();
     let request = store
         .insert_message(&NewMessage {
+            receipts: vec![],
             sender: planner.id.clone(),
             recipient: reviewer.id.clone(),
             sender_session: Some(p1.id.clone()),
@@ -280,6 +281,53 @@ async fn an_update_keeps_the_request_open_and_the_result_closes_it_without_fallb
     finish_turn(&h, r_pane).await;
     let all = all_messages(&h);
     assert!(all.iter().all(|m| m.kind != MessageKind::RawFallback), "{all:?}");
+}
+
+#[tokio::test]
+async fn an_open_bot_request_keeps_receipt_provenance_and_cleans_unused_intermediate_copies() {
+    for with_receipt in [false, true] {
+        let h = harness_after(|_| {});
+        let a = asked(&h).await;
+        answered(&h, &a).await;
+        let log = h.paths.data_dir.join("checks.log");
+        std::fs::write(&log, "Evidence before editing").unwrap();
+        let receipt = with_receipt.then(|| serde_json::from_value(serde_json::json!({
+            "version":1,"stage":"implement_change","verdict":"passed",
+            "candidate":{"repository":"/repo","worktree":"/repo/worktree","branch":"feature","base_sha":"a".repeat(40),"head_sha":"b".repeat(40),"dirty":false},
+            "specs":[],"checks":[{"name":"Checks","status":"passed","evidence":[log]}],"coverage":[]
+        })).unwrap());
+        let response = h
+            .engine
+            .handle_bridge(request(
+                &a.panes[1],
+                bridge_proto::BridgeCommand::Result {
+                    body: "Evidence ready".into(),
+                    files: vec![log.display().to_string()],
+                    outcome: None,
+                    receipt,
+                },
+            ))
+            .await;
+        assert!(response.ok, "{response:?}");
+        std::fs::write(&log, "Changed source").unwrap();
+        let saved = message(&h, response.message_id.as_deref().unwrap());
+        assert_eq!(saved.recipient_session.as_deref(), Some(a.sessions[0].id.as_str()));
+        assert_eq!(std::fs::read_to_string(&saved.attachments[0].path).unwrap(), "Evidence before editing");
+        assert!(saved.attachments[0].sha256.is_some());
+        assert_eq!(saved.receipts.len(), usize::from(with_receipt));
+        if with_receipt {
+            assert_eq!(saved.receipts[0].session_id, a.sessions[1].id);
+            assert_eq!(
+                std::fs::read_to_string(&saved.receipts[0].artifacts[0].attachment.path).unwrap(),
+                "Evidence before editing"
+            );
+            assert_eq!(saved.receipts[0].artifacts[0].attachment.sha256, saved.attachments[0].sha256);
+        }
+        assert_eq!(
+            std::fs::read_dir(h.paths.data_dir.join("result-evidence")).unwrap().count(),
+            usize::from(with_receipt)
+        );
+    }
 }
 
 #[tokio::test]

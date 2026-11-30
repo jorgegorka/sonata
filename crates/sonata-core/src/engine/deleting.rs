@@ -201,6 +201,7 @@ mod tests {
         let question = engine
             .store
             .insert_message(&NewMessage {
+                receipts: vec![],
                 sender: reviewer.id.clone(),
                 recipient: planner.id.clone(),
                 sender_session: Some(r.id.clone()),

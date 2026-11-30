@@ -193,8 +193,8 @@ async fn bridge_rejects_bad_requests_with_specific_codes() {
 
     let (bot, _) = bot_with_delivered(&h, "hello").await;
     assert_eq!(code(h.engine.handle_bridge(reply("w1:p1", "  ")).await), Some(ErrorCode::EmptyBody));
-    let v2 = BridgeRequest { v: 2, ..reply("w1:p1", "x") };
-    assert_eq!(code(h.engine.handle_bridge(v2).await), Some(ErrorCode::UnsupportedVersion));
+    let future = BridgeRequest { v: bridge_proto::RECEIPT_PROTOCOL_VERSION + 1, ..reply("w1:p1", "x") };
+    assert_eq!(code(h.engine.handle_bridge(future).await), Some(ErrorCode::UnsupportedVersion));
     let send = BridgeRequest {
         v: 1,
         pane_id: "w1:p1".into(),

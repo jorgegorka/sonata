@@ -1,4 +1,4 @@
-use bridge_proto::{BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode, PROTOCOL_VERSION};
+use bridge_proto::{BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode, RECEIPT_PROTOCOL_VERSION};
 
 use super::*;
 use crate::attachments::{self, AttachmentError};
@@ -45,7 +45,7 @@ pub(super) enum PostKind {
     Send,
     Reply,
     Ask { options: Vec<String> },
-    Result { request: String },
+    Result { request: String, receipts: Vec<crate::receipts::RecordedReceipt> },
 }
 
 pub(super) fn refuse(code: ErrorCode, message: impl Into<String>) -> BridgeResponse {
@@ -117,10 +117,10 @@ impl Engine {
     }
 
     async fn handle_project_bridge(&self, req: BridgeRequest) -> BridgeResponse {
-        if req.v != PROTOCOL_VERSION {
+        if req.v < req.command.protocol_version() || req.v > RECEIPT_PROTOCOL_VERSION {
             return refuse(
                 ErrorCode::UnsupportedVersion,
-                format!("sbot speaks bridge protocol {}, the app speaks {PROTOCOL_VERSION}.", req.v),
+                format!("sbot speaks bridge protocol {}; this command requires {} and the app supports through {RECEIPT_PROTOCOL_VERSION}.", req.v, req.command.protocol_version()),
             );
         }
         if let Some(cli_id) = &req.cli_session_id {
@@ -155,8 +155,8 @@ impl Engine {
             BridgeCommand::Send { to, body, files } => self.bridge_send(&req.pane_id, &to, body, files).await,
             BridgeCommand::Bots => self.bridge_bots(&req.pane_id).await,
             BridgeCommand::Ask { body, files, options } => self.bridge_ask(&req.pane_id, body, files, options).await,
-            BridgeCommand::Result { body, files, outcome } => {
-                self.bridge_result(&req.pane_id, body, files, outcome).await
+            BridgeCommand::Result { body, files, outcome, receipt } => {
+                self.bridge_result(&req.pane_id, body, files, outcome, receipt).await
             }
             BridgeCommand::BotShow { handle } => self.bridge_bot_show(&req.pane_id, &handle).await,
             BridgeCommand::Skills => self.bridge_skills(&req.pane_id).await,
@@ -409,9 +409,13 @@ impl Engine {
         let (in_reply_to, answered) = match &kind {
             PostKind::Send | PostKind::Reply => (answers.as_ref().map(|f| f.message_id.clone()), None),
             PostKind::Ask { .. } => (answers.as_ref().filter(|f| f.sender == USER).map(|f| f.message_id.clone()), None),
-            PostKind::Result { request } => asking::result_answers(request, answers.as_ref(), to.session()),
+            PostKind::Result { request, .. } => asking::result_answers(request, answers.as_ref(), to.session()),
         };
         let new = NewMessage {
+            receipts: match &kind {
+                PostKind::Result { receipts, .. } => receipts.clone(),
+                _ => vec![],
+            },
             sender: from.bot_id.clone(),
             recipient: to.id().to_string(),
             sender_session: Some(from.session_id.clone()),

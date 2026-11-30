@@ -284,6 +284,26 @@ pub(super) fn complete(conn: &Connection, session: &str, result: &Message) -> Re
 }
 
 impl Store {
+    pub(crate) fn result_evidence_referenced(
+        &self,
+        directory: &std::path::Path,
+        message: Option<&str>,
+        session: &str,
+    ) -> Result<bool> {
+        let prefix = format!("{}/", directory.display());
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM (
+                SELECT attachments AS data FROM messages WHERE id=?2 OR (?2 IS NULL AND sender_session=?3)
+                UNION ALL SELECT receipts FROM messages WHERE id=?2 OR (?2 IS NULL AND sender_session=?3)
+                UNION ALL SELECT files FROM work_item_pending_results WHERE session_id=?3
+                UNION ALL SELECT receipts FROM work_item_pending_results WHERE session_id=?3
+            ) AS documents, json_tree(documents.data) AS j WHERE j.type='text' AND substr(j.value,1,length(?1))=?1)",
+            params![prefix, message, session],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn work_item_dependency_context(&self, run: &Orchestration) -> Result<Orchestration> {
         self.check_owner("sessions", &run.session_id)?;
         dependency_context(&self.conn.lock().unwrap(), run)
@@ -455,8 +475,9 @@ impl Store {
         &self,
         session: &str,
         body: &str,
-        files: &[String],
+        files: &[Attachment],
         outcome: Option<&str>,
+        receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<bool> {
         self.check_owner("sessions", session)?;
         let mut conn = self.conn.lock().unwrap();
@@ -475,19 +496,17 @@ impl Store {
             if unsuccessful {
                 return Err(invalid("A child finished unsuccessfully. Wait for the remaining children, assess their outcomes, and submit a fresh result."));
             }
-            tx.execute("INSERT INTO work_item_pending_results VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at",params![session,body,serde_json::to_string(files)?,outcome,now()])?;
+            tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?])?;
         }
         tx.commit()?;
         Ok(waiting)
     }
 
-    pub fn ready_work_item_results(&self) -> Result<Vec<(String, String, Vec<String>, Option<String>)>> {
+    pub fn ready_work_item_results(
+        &self,
+    ) -> Result<Vec<(String, String, Vec<Attachment>, Option<String>, Vec<crate::receipts::RecordedReceipt>)>> {
         let conn = self.conn.lock().unwrap();
-        // Older versions retained held results when cancelling a whole run. Drop
-        // only pre-cancellation rows, including those on another owner conversation,
-        // before a reopened task or still-running workflow can release them.
-        conn.execute("DELETE FROM work_item_pending_results AS p WHERE EXISTS (SELECT 1 FROM work_item_sessions ws JOIN work_items w ON w.id=ws.work_item_id JOIN orchestrations o ON o.session_id IN (SELECT session_id FROM work_item_sessions WHERE work_item_id=w.id) WHERE ws.session_id=p.session_id AND (?1 IS NULL OR w.project_id=?1) AND o.status='cancelled' AND p.created_at<=json_extract(o.data,'$.ended_at'))", [&self.project_id])?;
-        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
+        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
         let rows = stmt
             .query_map([&self.project_id], |r| {
                 Ok((
@@ -495,11 +514,22 @@ impl Store {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|(id, body, files, outcome)| Ok((id, body, serde_json::from_str(&files)?, outcome)))
+            .map(|(id, body, files, outcome, receipts)| {
+                // Pre-receipt held results retain their legacy, unverified paths.
+                let attachments = serde_json::from_str::<Vec<Attachment>>(&files).or_else(|_| {
+                    serde_json::from_str::<Vec<String>>(&files).map(|paths| {
+                        crate::attachments::in_place(
+                            &paths.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>(),
+                        )
+                    })
+                })?;
+                Ok((id, body, attachments, outcome, serde_json::from_str(&receipts)?))
+            })
             .collect()
     }
 
@@ -600,6 +630,7 @@ impl Store {
                 &tx,
                 &new_id(),
                 &NewMessage {
+                    receipts: vec![],
                     sender: USER.into(),
                     recipient: bot.into(),
                     sender_session: None,
@@ -683,7 +714,13 @@ impl Store {
         Ok(items)
     }
 
-    pub fn finish_standalone_task(&self, session: &str, body: &str, files: &[Attachment]) -> Result<Message> {
+    pub fn finish_standalone_task(
+        &self,
+        session: &str,
+        body: &str,
+        files: &[Attachment],
+        receipts: &[crate::receipts::RecordedReceipt],
+    ) -> Result<Message> {
         self.check_owner("sessions", session)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -703,7 +740,7 @@ impl Store {
             .flatten();
         if let Some(previous) = previous {
             if let Some(m) = get_message_conn(&tx, &previous)? {
-                if m.body == body && m.attachments == files {
+                if crate::receipts::same_submission(&m, body, files, receipts) {
                     return Ok(m);
                 }
             }
@@ -712,6 +749,7 @@ impl Store {
         let parent: Option<String> = tx.query_row("SELECT o.session_id FROM work_items w JOIN orchestrations o ON o.id=w.orchestration_id WHERE w.id=?1 AND w.followup_session_id=?2", params![id,session], |r| r.get(0)).optional()?;
         let parent = parent.map(|id| open_session_conn(&tx, &id)).transpose()?;
         let m = NewMessage {
+            receipts: receipts.to_vec(),
             sender: s.bot_id,
             recipient: parent.as_ref().map_or_else(|| USER.into(), |s| s.bot_id.clone()),
             sender_session: Some(s.id),

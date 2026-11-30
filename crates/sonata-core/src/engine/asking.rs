@@ -1,6 +1,6 @@
 use bridge_proto::{BridgeResponse, ErrorCode};
 
-use super::messaging::{conversation_removed, internal, not_a_bot, refuse, Caller, PostKind, Target};
+use super::messaging::{conversation_removed, file_error_code, internal, not_a_bot, refuse, Caller, PostKind, Target};
 use super::*;
 use crate::store::Question;
 
@@ -63,9 +63,20 @@ impl Engine {
         body: String,
         files: Vec<String>,
         outcome: Option<String>,
+        receipt: Option<bridge_proto::receipt::Receipt>,
     ) -> BridgeResponse {
-        let response = self.bridge_result_inner(pane_id, body, files, outcome).await;
+        let Some((from, _)) = self.caller(pane_id).await else { return not_a_bot() };
+        let mut evidence = match self.prepare_evidence(&from.session_id, &files, receipt) {
+            Ok(evidence) => evidence,
+            Err(CoreError::Refused(Refusal::Attachment(e))) => return refuse(file_error_code(&e), e.to_string()),
+            Err(e @ (CoreError::Orchestration(_) | CoreError::Refused(_))) => {
+                return refuse(ErrorCode::BadRequest, e.to_string())
+            }
+            Err(e) => return internal(e),
+        };
+        let response = self.bridge_result_inner(pane_id, body, &evidence.files, outcome, &evidence.receipts).await;
         if response.ok {
+            evidence.retain_referenced(&self.store, response.message_id.as_deref(), &from.session_id);
             if let Err(error) = self.reconcile_work_items() {
                 tracing::error!(%error, "could not continue tasks after result");
             }
@@ -77,8 +88,9 @@ impl Engine {
         &self,
         pane_id: &str,
         body: String,
-        files: Vec<String>,
+        files: &[Attachment],
         outcome: Option<String>,
+        receipts: &[crate::receipts::RecordedReceipt],
     ) -> BridgeResponse {
         let Some((from, flight)) = self.caller(pane_id).await else { return not_a_bot() };
         if body.trim().is_empty() {
@@ -96,13 +108,7 @@ impl Engine {
                 "--outcome is only for a workflow step, and this conversation has no open step.",
             );
         }
-        let staged = (|| {
-            let bot =
-                self.store.get_bot(&from.bot_id)?.ok_or_else(|| crate::orchestration::invalid("Bot not found."))?;
-            let checked = attachments::check(&files, &self.bot_directory(&bot)?).map_err(Refusal::Attachment)?;
-            let paths = checked.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
-            self.store.stage_work_item_result(&from.session_id, &body, &paths, outcome.as_deref())
-        })();
+        let staged = self.store.stage_work_item_result(&from.session_id, &body, files, outcome.as_deref(), receipts);
         match staged {
             Ok(true) => {
                 if let Some(f) = flight {
@@ -117,7 +123,7 @@ impl Engine {
         }
         match self.store.own_orchestration(&from.session_id) {
             Ok(own) if own.is_some() || self.store.session_is_task_followup(&from.session_id).unwrap_or(false) => {
-                return match self.finish_waiting_task(&from.session_id, &body, &files, outcome) {
+                return match self.finish_waiting_task(&from.session_id, &body, files, outcome, receipts) {
                     Ok(message) => {
                         if let Some(f) = flight {
                             self.set_replied(&from.session_id, &f.message_id, true).await;
@@ -135,7 +141,9 @@ impl Engine {
         }
         match self.store.open_visit_of_session(&from.session_id) {
             Ok(Some((run, visit))) => {
-                return self.step_result(&from, flight, run, visit, body, files, outcome).await;
+                return self
+                    .step_result(&from, flight, run, visit, body, files.to_vec(), outcome, receipts.to_vec())
+                    .await;
             }
             Ok(None) => {}
             Err(e) => return internal(e),
@@ -178,12 +186,7 @@ impl Engine {
             if body.trim().is_empty() {
                 return refuse(ErrorCode::EmptyBody, "A final result is required.");
             }
-            let result = (|| {
-                let bot =
-                    self.store.get_bot(&from.bot_id)?.ok_or_else(|| crate::orchestration::invalid("Bot not found."))?;
-                let checked = attachments::check(&files, &self.bot_directory(&bot)?).map_err(Refusal::Attachment)?;
-                self.store.finish_standalone_task(&session.id, &body, &attachments::in_place(&checked))
-            })();
+            let result = self.store.finish_standalone_task(&session.id, &body, files, receipts);
             return match result {
                 Ok(message) => {
                     if let Some(flight) = flight {
@@ -215,8 +218,16 @@ impl Engine {
         };
         let handle = bot.handle.clone();
         let to = Target::Bot { bot: Box::new(bot), session: request.sender_session };
-        let response =
-            self.post_from_bot(&from, to, body, files, flight, PostKind::Result { request: request.id }).await;
+        let response = self
+            .post_from_bot(
+                &from,
+                to,
+                body,
+                files.iter().map(|a| a.path.clone()).collect(),
+                flight,
+                PostKind::Result { request: request.id, receipts: receipts.to_vec() },
+            )
+            .await;
         if let (true, Some(id)) = (response.ok, &response.message_id) {
             let who = self.who(&from.session_id);
             tracing::info!(bot = %who.bot, session = who.session, message_id = %id, to = %handle, "sent the result of the open request, which closes it");

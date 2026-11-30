@@ -153,7 +153,7 @@ pub fn bots_request(pane: &str) -> BridgeRequest {
 }
 
 pub fn request(pane: &str, command: BridgeCommand) -> BridgeRequest {
-    BridgeRequest { v: 1, pane_id: pane.into(), cli_session_id: None, command }
+    BridgeRequest { v: command.protocol_version(), pane_id: pane.into(), cli_session_id: None, command }
 }
 
 pub fn ask(pane: &str, body: &str) -> BridgeRequest {
@@ -172,11 +172,14 @@ pub fn ask_with(pane: &str, body: &str, options: &[&str]) -> BridgeRequest {
 }
 
 pub fn result(pane: &str, body: &str) -> BridgeRequest {
-    request(pane, BridgeCommand::Result { body: body.into(), files: vec![], outcome: None })
+    request(pane, BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: None })
 }
 
 pub fn result_with(pane: &str, body: &str, outcome: &str) -> BridgeRequest {
-    request(pane, BridgeCommand::Result { body: body.into(), files: vec![], outcome: Some(outcome.into()) })
+    request(
+        pane,
+        BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: Some(outcome.into()) },
+    )
 }
 
 pub async fn finish_turn(h: &Harness, pane: &str) {
