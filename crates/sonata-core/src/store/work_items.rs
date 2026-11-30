@@ -316,6 +316,7 @@ impl Store {
                     "A task is blocked because a prerequisite did not succeed. Independent work can continue.",
                 )?;
             }
+            orchestration::reconcile_held_result(&tx, &run)?;
         }
         tx.commit()?;
         Ok(run)
@@ -465,8 +466,15 @@ impl Store {
         if !owns_completion {
             return Ok(false);
         }
-        let waiting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))",[item],|r|r.get(0))?;
+        let waiting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))",[item],|r|r.get(0))?;
         if waiting {
+            let unsuccessful: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1) AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND outcome IN ('failed','cancelled','blocked'))",
+                [session], |r| r.get(0),
+            )?;
+            if unsuccessful {
+                return Err(invalid("A child finished unsuccessfully. Wait for the remaining children, assess their outcomes, and submit a fresh result."));
+            }
             tx.execute("INSERT INTO work_item_pending_results VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at",params![session,body,serde_json::to_string(files)?,outcome,now()])?;
         }
         tx.commit()?;
@@ -475,7 +483,11 @@ impl Store {
 
     pub fn ready_work_item_results(&self) -> Result<Vec<(String, String, Vec<String>, Option<String>)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
+        // Older versions retained held results when cancelling a whole run. Drop
+        // only pre-cancellation rows, including those on another owner conversation,
+        // before a reopened task or still-running workflow can release them.
+        conn.execute("DELETE FROM work_item_pending_results AS p WHERE EXISTS (SELECT 1 FROM work_item_sessions ws JOIN work_items w ON w.id=ws.work_item_id JOIN orchestrations o ON o.session_id IN (SELECT session_id FROM work_item_sessions WHERE work_item_id=w.id) WHERE ws.session_id=p.session_id AND (?1 IS NULL OR w.project_id=?1) AND o.status='cancelled' AND p.created_at<=json_extract(o.data,'$.ended_at'))", [&self.project_id])?;
+        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
         let rows = stmt
             .query_map([&self.project_id], |r| {
                 Ok((

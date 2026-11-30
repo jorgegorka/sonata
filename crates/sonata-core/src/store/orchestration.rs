@@ -102,12 +102,14 @@ pub(super) fn notice(conn: &Connection, run: &Orchestration, event: &str, body: 
     if exists {
         return Ok(None);
     }
+    let discarded = discard_unsuccessful_result(conn, run)?;
+    let suffix = if discarded { DISCARDED_RESULT } else { "" };
     let session = open_session_conn(conn, &run.session_id)?;
     let id = new_id();
     let message = NewMessage {
         sender: USER.into(), recipient: session.bot_id, sender_session: None,
         recipient_session: Some(session.id), kind: MessageKind::Text,
-        body: format!("Orchestration {} ({}) — {body}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id),
+        body: format!("Orchestration {} ({}) — {body}{suffix}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id),
         system_code: Some("orchestration_event".into()), system_params: Some(json!({"run_id": run.id})),
         attachments: vec![], status: MessageStatus::Queued, chain_id: new_id(), hop: 0, in_reply_to: None,
     };
@@ -116,9 +118,64 @@ pub(super) fn notice(conn: &Connection, run: &Orchestration, event: &str, body: 
     Ok(Some(message))
 }
 
+fn unsuccessful(run: &Orchestration) -> bool {
+    run.tasks.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Cancelled | TaskState::Blocked))
+}
+
+const DISCARDED_RESULT: &str = " The held parent result was discarded because a child finished unsuccessfully. Assess the child outcomes and submit a fresh result when ready.";
+
+fn discard_owner_results(conn: &Connection, run: &Orchestration) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM work_item_pending_results WHERE session_id IN (SELECT session_id FROM work_item_sessions WHERE work_item_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1))",
+        [&run.session_id],
+    )? > 0)
+}
+
+fn has_owner_result(conn: &Connection, run: &Orchestration) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_item_pending_results WHERE session_id IN (SELECT session_id FROM work_item_sessions WHERE work_item_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1)))",
+        [&run.session_id], |r| r.get(0),
+    )?)
+}
+
+fn discard_unsuccessful_result(conn: &Connection, run: &Orchestration) -> Result<bool> {
+    if !unsuccessful(run) {
+        return Ok(false);
+    }
+    discard_owner_results(conn, run)
+}
+
+// Recovery can encounter a result held by an older engine after its child event was
+// delivered. Reuse that event, including its identity, instead of adding a separate
+// discard notification. The delete and event update share the caller's transaction.
+pub(super) fn reconcile_held_result(conn: &Connection, run: &Orchestration) -> Result<()> {
+    if run.status != Status::Active || !unsuccessful(run) || !has_owner_result(conn, run)? {
+        return Ok(());
+    }
+    let event: Option<String> = conn.query_row(
+        "SELECT e.message_id FROM orchestration_events e JOIN messages m ON m.id=e.message_id WHERE e.run_id=?1 AND (e.event_key LIKE 'ready:%' OR e.event_key LIKE 'resolved:%' OR e.event_key LIKE 'blocked:%' OR e.event_key LIKE 'failed:%' OR e.event_key LIKE 'stopped:%') ORDER BY m.created_at DESC, m.id DESC LIMIT 1",
+        [&run.id], |r| r.get(0),
+    ).optional()?;
+    if let Some(event) = event {
+        discard_owner_results(conn, run)?;
+        let body = format!("Orchestration {} ({}) — A child finished unsuccessfully.{DISCARDED_RESULT}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id);
+        conn.execute("UPDATE messages SET body=?2,status='queued',answered_by=NULL,turn_ended_at=NULL,delivered_at=NULL WHERE id=?1", params![event,body])?;
+    } else {
+        ready_notice(conn, run)?;
+    }
+    Ok(())
+}
+
 fn ready_notice(conn: &Connection, run: &Orchestration) -> Result<Option<Message>> {
     if run.status == Status::Active && run.tasks.iter().all(|t| t.state.terminal()) {
         notice(conn, run, &format!("ready:{}", run.revision), "All tasks are resolved. Review the whole outcome, add any necessary in-scope follow-up tasks, or save the combined report with `sbot orchestration finish`.")
+    } else if run.status == Status::Active && unsuccessful(run) && has_owner_result(conn, run)? {
+        notice(
+            conn,
+            run,
+            &format!("resolved:{}", run.revision),
+            "A child finished unsuccessfully. Independent tasks continue.",
+        )
     } else {
         Ok(None)
     }
@@ -526,6 +583,8 @@ impl Store {
         run.revision += 1;
         save(&tx, &run)?;
         if key.is_none() {
+            // A cancelled owner must never be resumed by its old held result.
+            discard_owner_results(&tx, &run)?;
             cancel_events(&tx, id)?;
         } else {
             ready_notice(&tx, &run)?;
