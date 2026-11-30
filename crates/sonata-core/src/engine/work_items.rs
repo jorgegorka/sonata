@@ -323,6 +323,7 @@ impl Engine {
                 final_message_id: None,
                 final_report: None,
                 final_files: vec![],
+                final_receipts: vec![],
                 created_at: crate::ids::now(),
                 ended_at: None,
             };

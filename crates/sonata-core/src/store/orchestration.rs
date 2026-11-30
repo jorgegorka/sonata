@@ -231,6 +231,43 @@ pub(super) fn workflow_finished_conn(conn: &Connection, workflow: &str, result: 
     Ok(())
 }
 
+pub(super) fn combined_receipts(
+    conn: &Connection,
+    run: &Orchestration,
+    submitted: &[crate::receipts::RecordedReceipt],
+) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let mut receipts = work_items::task_request_receipts(conn, &run.session_id)?;
+    if let Some(request) = get_message_conn(conn, &run.request_message_id)? {
+        crate::receipts::extend_unique(&mut receipts, &request.receipts);
+    }
+    for task in &run.tasks {
+        // These request records preserve the exact prerequisite handoff, even if
+        // a prerequisite is later reopened or its current result changes.
+        if let Some(id) = &task.request_message_id {
+            if let Some(request) = get_message_conn(conn, id)? {
+                crate::receipts::extend_unique(&mut receipts, &request.receipts);
+            }
+        }
+        crate::receipts::extend_unique(&mut receipts, &task.receipts);
+    }
+    crate::receipts::extend_unique(&mut receipts, submitted);
+    Ok(receipts)
+}
+
+pub(super) fn step_completion_receipts(
+    conn: &Connection,
+    session: &str,
+    submitted: &[crate::receipts::RecordedReceipt],
+) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let id: Option<String> = conn
+        .query_row("SELECT id FROM orchestrations WHERE session_id=?1 AND status='active'", [session], |r| r.get(0))
+        .optional()?;
+    match id {
+        Some(id) => combined_receipts(conn, &read(conn, &id)?, submitted),
+        None => Ok(submitted.to_vec()),
+    }
+}
+
 /// A coordinating workflow step closes its graph in the same transaction as its visit.
 pub(super) fn finish_step_graph(conn: &Connection, session: &str, result: &Message) -> Result<()> {
     let id: Option<String> = conn
@@ -245,6 +282,7 @@ pub(super) fn finish_step_graph(conn: &Connection, session: &str, result: &Messa
     run.final_message_id = Some(result.id.clone());
     run.final_report = Some(result.body.clone());
     run.final_files = result.attachments.clone();
+    run.final_receipts = result.receipts.clone();
     run.ended_at = Some(now());
     run.revision += 1;
     save(conn, &run)?;
@@ -505,10 +543,14 @@ impl Store {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let mut run = read(&tx, id)?;
+        let submitted = receipts;
+        let receipts = combined_receipts(&tx, &run, submitted)?;
         if run.status == Status::Completed {
             let message = get_message_conn(&tx, run.final_message_id.as_deref().unwrap())?
                 .ok_or_else(|| invalid("The final report was removed."))?;
-            if crate::receipts::same_submission(&message, report, files, receipts) {
+            if crate::receipts::same_submission(&message, report, files, &receipts)
+                || crate::receipts::same_submission(&message, report, files, submitted)
+            {
                 return Ok(message);
             }
         }
@@ -522,7 +564,7 @@ impl Store {
         let recipient_session = request.sender_session.clone();
         let recipient = request.sender.clone();
         let message = NewMessage {
-            receipts: receipts.to_vec(),
+            receipts,
             sender: session.bot_id,
             recipient: recipient.clone(),
             sender_session: Some(session.id.clone()),
@@ -544,6 +586,7 @@ impl Store {
         run.final_message_id = Some(message.id.clone());
         run.final_report = Some(report.into());
         run.final_files = files.to_vec();
+        run.final_receipts = message.receipts.clone();
         run.ended_at = Some(now());
         run.revision += 1;
         save(&tx, &run)?;

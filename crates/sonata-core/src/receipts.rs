@@ -19,6 +19,14 @@ pub struct RecordedReceipt {
     pub artifacts: Vec<EvidenceBinding>,
 }
 
+pub(crate) fn extend_unique(target: &mut Vec<RecordedReceipt>, receipts: &[RecordedReceipt]) {
+    for receipt in receipts {
+        if !target.iter().any(|existing| existing.id == receipt.id) {
+            target.push(receipt.clone());
+        }
+    }
+}
+
 /// A transport retry gets fresh snapshot paths and receipt IDs. Compare submitted
 /// content, while refusing changed reports or changed attachment bytes.
 pub(crate) fn same_submission(

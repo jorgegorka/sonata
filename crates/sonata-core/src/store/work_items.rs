@@ -129,6 +129,8 @@ pub(super) fn reopen(conn: &Connection, session: &str, message: &str) -> Result<
                 task.state = TaskState::Running;
                 task.result = None;
                 task.result_message_id = None;
+                task.receipts.clear();
+                task.attachments.clear();
                 task.review = None;
                 task.archived_at = None;
                 Ok(serde_json::to_string(&task)?)
@@ -142,7 +144,9 @@ pub(super) fn reopen(conn: &Connection, session: &str, message: &str) -> Result<
             run.status = orch::Status::Active;
             run.ended_at = None;
             run.final_report = None;
+            run.final_files.clear();
             run.final_message_id = None;
+            run.final_receipts.clear();
             run.revision += 1;
             orchestration::save(conn, &run)?;
             orchestration::notice(conn,&run,&format!("reopened:{message}"),"A child task received follow-up work and reopened. Previously released dependents are not restarted. Review the new result when it arrives.")?;
@@ -267,6 +271,11 @@ pub(super) fn graph_tasks(conn: &Connection, run: &str) -> Result<Vec<orch::Task
         .query_map([run], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter().map(|s| Ok(serde_json::from_str(&s)?)).collect()
+}
+
+pub(super) fn task_request_receipts(conn: &Connection, session: &str) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let json: Option<String> = conn.query_row("SELECT m.receipts FROM work_items w JOIN work_item_sessions ws ON ws.work_item_id=w.id JOIN messages m ON m.id=json_extract(w.execution,'$.request_message_id') WHERE ws.session_id=?1 AND (w.primary_session_id=?1 OR w.followup_session_id=?1 OR json_extract(w.execution,'$.session_id')=?1)", [session], |r|r.get(0)).optional()?;
+    Ok(json.map(|json| serde_json::from_str(&json)).transpose()?.unwrap_or_default())
 }
 
 pub(super) fn complete(conn: &Connection, session: &str, result: &Message) -> Result<()> {
@@ -740,7 +749,22 @@ impl Store {
             .flatten();
         if let Some(previous) = previous {
             if let Some(m) = get_message_conn(&tx, &previous)? {
-                if crate::receipts::same_submission(&m, body, files, receipts) {
+                // A completed coordinator result includes its immutable source
+                // receipts as well as the report submitted by this caller.
+                let run: Option<String> = tx.query_row(
+                    "SELECT id FROM orchestrations WHERE session_id=?1 AND status='completed' AND json_extract(data,'$.final_message_id')=?2",
+                    params![session, previous], |r|r.get(0)).optional()?;
+                let combined = match run {
+                    Some(id) => orchestration::combined_receipts(&tx, &orchestration::read(&tx, &id)?, receipts)?,
+                    None => {
+                        let mut sources = task_request_receipts(&tx, session)?;
+                        crate::receipts::extend_unique(&mut sources, receipts);
+                        sources
+                    }
+                };
+                if crate::receipts::same_submission(&m, body, files, &combined)
+                    || crate::receipts::same_submission(&m, body, files, receipts)
+                {
                     return Ok(m);
                 }
             }
@@ -748,8 +772,10 @@ impl Store {
         }
         let parent: Option<String> = tx.query_row("SELECT o.session_id FROM work_items w JOIN orchestrations o ON o.id=w.orchestration_id WHERE w.id=?1 AND w.followup_session_id=?2", params![id,session], |r| r.get(0)).optional()?;
         let parent = parent.map(|id| open_session_conn(&tx, &id)).transpose()?;
+        let mut combined = task_request_receipts(&tx, session)?;
+        crate::receipts::extend_unique(&mut combined, receipts);
         let m = NewMessage {
-            receipts: receipts.to_vec(),
+            receipts: combined,
             sender: s.bot_id,
             recipient: parent.as_ref().map_or_else(|| USER.into(), |s| s.bot_id.clone()),
             sender_session: Some(s.id),

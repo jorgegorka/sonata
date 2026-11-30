@@ -22,7 +22,11 @@ DAG and manual start enabled. Their IDs and dependency readback are recorded in
 
 E01 passed through the real engine bridge with Claude and Codex; see
 `docs/development/early-trial.md`. E01 passed independent Claude review after harness safeguards and fixture checks.
-D04's full propagation audit is underway.
+D04 passed independent Claude review round 3. Receipts now survive prerequisites,
+follow-up messages, nested coordination, workflow steps, aggregates, retries,
+restart and archive/restore. Current receipts clear on reopen; history remains.
+Discarded/replaced held snapshots are retained on disk; automatic cleanup was
+deferred after review exposed a deletion race.
 
 ## Independent review and next gate
 
@@ -36,7 +40,7 @@ D01, D03 and D06 passed independent review round 2. Two minor D03 follow-ups
 are fixed and pass focused tests. The final D03 review found no remaining defects. Review artifacts are under
 `/private/tmp/sonata-flow-implementation/`.
 
-E01 has passed, releasing D04/D05 work on the receipt schema. D07–D10 remain outstanding, including coordinator worktree routing,
+E01 is committed as `e67a754`. D05 evidence UI and D07 stage pack are in progress. D08–D10 remain outstanding, including coordinator worktree routing,
 persisted review budget, the full import bundle, Delivery Notes fixture and
 isolated browser acceptance. The fixture and live E01 harness are prepared and built. Live GitHub/GitLab publication is excluded by user
 choice; no remote, push, test PR/MR, merge or release is authorized for this trial.
@@ -57,3 +61,8 @@ passed. The desktop compiler reported existing platform/dead-code warnings.
 The full suite and the focused snapshot tests use FakeRuntime, not live agents.
 The early integrated live review passed; browser acceptance remains untested. After the final minor fixes,
 46 orchestration tests, 6 receipt tests, and the asking suite also pass.
+
+D04 validation: 1,006 core/protocol/CLI tests passed before final review fixes;
+9 receipt tests (including direct and nested clarification handoffs), 46
+orchestration tests and 25 asking tests pass after those fixes. D07 stage import
+and execution use FakeRuntime; they do not establish live agent behavior.

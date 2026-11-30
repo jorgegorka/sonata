@@ -89,6 +89,7 @@ impl Engine {
             final_message_id: None,
             final_report: None,
             final_files: vec![],
+            final_receipts: vec![],
             created_at: now(),
             ended_at: None,
         };
@@ -139,7 +140,11 @@ impl Engine {
         self.store.get_orchestration(id)
     }
 
-    fn task_brief(&self, run: &Orchestration, task: &orch::Task) -> (String, Vec<String>) {
+    fn task_brief(
+        &self,
+        run: &Orchestration,
+        task: &orch::Task,
+    ) -> (String, Vec<String>, Vec<crate::receipts::RecordedReceipt>) {
         let mut body = format!(
             "Overall goal: {}\n\nTask: {}\n{}\n\nAcceptance criteria:\n{}",
             run.goal,
@@ -154,6 +159,7 @@ impl Engine {
                 .join("\n")
         );
         let mut files = task.spec.files.clone();
+        let mut receipts = vec![];
         for key in &task.spec.depends_on {
             if let Some(prerequisite) = run.tasks.iter().find(|t| t.spec.key == *key) {
                 body.push_str(&format!(
@@ -162,10 +168,11 @@ impl Engine {
                     prerequisite.review.as_deref().unwrap_or("")
                 ));
                 files.extend(prerequisite.attachments.iter().map(|a| a.path.clone()));
+                crate::receipts::extend_unique(&mut receipts, &prerequisite.receipts);
             }
         }
         body.push_str("\n\nUse sbot result only when this execution is complete. Progress replies and questions do not finish this task. The parent task will review your result. You may create subtasks with sbot orchestration; wait for their results before finishing.");
-        (body, files)
+        (body, files, receipts)
     }
 
     pub(super) fn dispatch_orchestration(&self, id: &str) -> Result<()> {
@@ -194,7 +201,7 @@ impl Engine {
     }
 
     fn dispatch_orchestration_task(&self, run: &Orchestration, task: &orch::Task) -> Result<Option<Routed>> {
-        let (body, files) = self.task_brief(run, task);
+        let (body, files, receipts) = self.task_brief(run, task);
         // Required inputs are checked before the workflow helper's best-effort attachment copying.
         let checked = attachments::check(&files, Path::new("/")).map_err(Refusal::Attachment)?;
         match &task.assignment {
@@ -212,7 +219,7 @@ impl Engine {
                         .map_err(Refusal::Attachment)?
                 };
                 let message = NewMessage {
-                    receipts: vec![],
+                    receipts,
                     sender: master.bot_id,
                     recipient: bot.id.clone(),
                     sender_session: Some(run.session_id.clone()),
@@ -255,13 +262,14 @@ impl Engine {
                     created_at: now(),
                     ended_at: None,
                 };
-                let first = self.visit_open(
+                let mut first = self.visit_open(
                     &workflow,
                     definition.start.as_deref().ok_or_else(|| invalid("Workflow has no first step."))?,
                     1,
                     None,
                     &[],
                 )?;
+                first.message.receipts = receipts;
                 let result = self.store.dispatch_orchestration_workflow(&run.id, task, &workflow, &first);
                 if !matches!(result, Ok(Some(_))) {
                     remove_copies(&first.message);

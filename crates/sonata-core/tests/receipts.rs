@@ -386,3 +386,348 @@ async fn a_single_review_stage_exposes_its_receipt_to_the_parent_review() {
         RunStatus::Finished
     );
 }
+
+fn evidence(h: &Harness, label: &str) -> (Vec<String>, Receipt) {
+    let spec = h.paths.data_dir.join(format!("{label}.md"));
+    let log = h.paths.data_dir.join(format!("{label}.log"));
+    std::fs::write(&spec, "R1: Notes").unwrap();
+    std::fs::write(&log, format!("Evidence {label}")).unwrap();
+    let files = vec![spec.display().to_string(), log.display().to_string()];
+    let report = receipt(&files[0], &files[1]);
+    (files, report)
+}
+async fn submit(
+    h: &Harness,
+    session: &Session,
+    label: &str,
+    files: &[String],
+    report: &Receipt,
+) -> bridge_proto::BridgeResponse {
+    h.engine
+        .handle_bridge(request(
+            &pane(h, session),
+            BridgeCommand::Result {
+                body: label.into(),
+                files: files.to_vec(),
+                outcome: None,
+                receipt: Some(report.clone()),
+            },
+        ))
+        .await
+}
+fn accept(h: &Harness, run: &str, key: &str) {
+    let loaded = h.engine.orchestration_view(run).unwrap().run;
+    h.engine
+        .update_orchestration(
+            run,
+            loaded.revision,
+            &format!("accept-{key}"),
+            Update {
+                reviews: vec![Review {
+                    task: key.into(),
+                    succeeded: true,
+                    explanation: "Evidence checked; execution accepted".into(),
+                }],
+                ..Update::default()
+            },
+            None,
+        )
+        .unwrap();
+}
+fn workflow(h: &Harness, bot: &Bot) -> Workflow {
+    h.engine
+        .create_workflow(NewWorkflow {
+            name: "Receipt handoff".into(),
+            when_to_use: "Test receipts".into(),
+            def: WorkflowDef {
+                version: 1,
+                start: Some("one".into()),
+                start_pos: None,
+                done_pos: None,
+                steps: vec![
+                    Step {
+                        id: "one".into(),
+                        name: "First".into(),
+                        bot_id: bot.id.clone(),
+                        instructions: "Review".into(),
+                        pos: None,
+                        automatic_child_review: false,
+                        arrows: vec![Arrow { to: "two".into(), outcome: None }],
+                    },
+                    Step {
+                        id: "two".into(),
+                        name: "Second".into(),
+                        bot_id: bot.id.clone(),
+                        instructions: "Verify".into(),
+                        pos: None,
+                        automatic_child_review: false,
+                        arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+                    },
+                ],
+            },
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn source_receipts_survive_prerequisites_workflow_steps_aggregate_retry_and_restore() {
+    for nested_child_batch in [false, true] {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+        let flow = workflow(&h, &bot);
+        let parent = root(&h, &bot).await;
+        let msg = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+        let first = task(&bot);
+        let mut second = task(&bot);
+        second.key = "workflow".into();
+        second.depends_on = vec!["child".into()];
+        second.executor = Executor::Workflow { name: flow.name };
+        let mut third = task(&bot);
+        third.key = "last".into();
+        third.depends_on = vec!["workflow".into()];
+        let run = h
+            .engine
+            .start_orchestration(
+                &parent.id,
+                &msg.id,
+                "handoffs",
+                Plan { title: "Handoffs".into(), goal: "Check".into(), tasks: vec![first, second, third] },
+            )
+            .unwrap();
+        let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+        h.engine.pump_session(&child.id).await;
+        let (files, mut report) = evidence(&h, "child");
+        report.verdict = bridge_proto::receipt::Verdict::ChangesNeeded;
+        report.coverage[0].status = bridge_proto::receipt::CheckStatus::Failed;
+        assert!(submit(&h, &child, "Needs work", &files, &report).await.ok);
+        let source = h.engine.orchestration_view(&run.id).unwrap().run.tasks[0].receipts[0].clone();
+        accept(&h, &run.id, "child");
+        let running = h.engine.orchestration_view(&run.id).unwrap().run;
+        let session =
+            h.engine.find_session_view(running.tasks[1].session_id.as_deref().unwrap()).await.unwrap().session;
+        let input = h
+            .engine
+            .session_messages(&session.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.workflow_mark.as_ref().is_some())
+            .unwrap();
+        assert_eq!(input.receipts, vec![source.clone()]);
+        std::fs::remove_file(&files[1]).unwrap();
+        assert_eq!(std::fs::read_to_string(&source.artifacts[1].attachment.path).unwrap(), "Evidence child");
+        let next = relaunch(&h);
+        next.engine.pump_session(&session.id).await;
+        let (files, report) = evidence(&next, "step-one");
+        assert!(submit(&next, &session, "First step", &files, &report).await.ok);
+        let view = next.engine.get_workflow_run(running.tasks[1].workflow_run_id.as_deref().unwrap()).unwrap();
+        let second_id = view.visits.last().unwrap().session_id.as_ref().unwrap();
+        let second = next.engine.find_session_view(second_id).await.unwrap().session;
+        let input = next
+            .engine
+            .session_messages(&second.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == view.visits.last().unwrap().request_message)
+            .unwrap();
+        assert_eq!(input.receipts.len(), 2);
+        assert_eq!(input.receipts[0], source);
+        finish_turn(&next, &pane(&next, &session)).await;
+        next.engine.pump_session(&second.id).await;
+        let (files, report) = evidence(&next, "step-two");
+        let result = submit(&next, &second, "Second step", &files, &report).await;
+        assert!(result.ok, "{result:?}");
+        let after = next.engine.orchestration_view(&run.id).unwrap().run;
+        assert_eq!(after.tasks[1].state, TaskState::AwaitingReview);
+        assert_eq!(after.tasks[1].receipts.len(), 3);
+        accept(&next, &run.id, "workflow");
+        let after = next.engine.orchestration_view(&run.id).unwrap().run;
+        let last = next.engine.find_session_view(after.tasks[2].session_id.as_deref().unwrap()).await.unwrap().session;
+        let input = Store::open(&next.paths.db_path())
+            .unwrap()
+            .get_message(after.tasks[2].request_message_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(input.receipts.len(), 3);
+        next.engine.pump_session(&last.id).await;
+        finish_turn(&next, &pane(&next, &last)).await;
+        // The parent's follow-up is the immediate answer target, but the original
+        // dispatch request remains the source of prerequisite receipts.
+        let clarification = Store::open(&next.paths.db_path())
+            .unwrap()
+            .insert_message(&NewMessage {
+                receipts: vec![],
+                sender: parent.bot_id.clone(),
+                recipient: last.bot_id.clone(),
+                sender_session: Some(parent.id.clone()),
+                recipient_session: Some(last.id.clone()),
+                kind: MessageKind::Text,
+                body: "Clarification from the parent".into(),
+                attachments: vec![],
+                system_code: None,
+                system_params: None,
+                status: MessageStatus::Queued,
+                chain_id: "clarification".into(),
+                hop: 1,
+                in_reply_to: None,
+            })
+            .unwrap();
+        next.engine.pump_session(&last.id).await;
+        if nested_child_batch {
+            let mut nested_child = task(&bot);
+            nested_child.manual_start = true;
+            let nested = next
+                .engine
+                .start_orchestration(
+                    &last.id,
+                    &clarification.id,
+                    "nested-after-clarification",
+                    Plan {
+                        title: "Nested check".into(),
+                        goal: "Preserve original handoff".into(),
+                        tasks: vec![nested_child],
+                    },
+                )
+                .unwrap();
+            next.engine.cancel_orchestration(&nested.id, Some("child")).await.unwrap();
+        }
+        let (files, report) = evidence(&next, "last");
+        assert!(submit(&next, &last, "Last result", &files, &report).await.ok);
+        let current = next.engine.orchestration_view(&run.id).unwrap().run;
+        assert_eq!(current.tasks[2].receipts.len(), 4);
+        assert_eq!(
+            Store::open(&next.paths.db_path())
+                .unwrap()
+                .get_message(current.tasks[2].result_message_id.as_deref().unwrap())
+                .unwrap()
+                .unwrap()
+                .in_reply_to,
+            Some(clarification.id)
+        );
+        accept(&next, &run.id, "last");
+        next.engine.pump_session(&parent.id).await;
+        let (files, report) = evidence(&next, "parent");
+        let finished = submit(&next, &parent, "Combined", &files, &report).await;
+        assert!(finished.ok, "{finished:?}");
+        let repeated = submit(&next, &parent, "Combined", &files, &report).await;
+        assert!(repeated.ok, "{repeated:?}");
+        assert_eq!(finished.message_id, repeated.message_id);
+        let after = next.engine.orchestration_view(&run.id).unwrap().run;
+        assert_eq!(after.final_receipts.len(), 5);
+        assert_eq!(after.final_receipts[0], source);
+        let item = next
+            .engine
+            .list_work_items()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.primary_session_id.as_deref() == Some(&parent.id))
+            .unwrap();
+        next.engine.archive_work_item(&item.id, true).unwrap();
+        next.engine.archive_work_item(&item.id, false).unwrap();
+        let restored = relaunch(&next);
+        assert_eq!(restored.engine.orchestration_view(&run.id).unwrap().run.final_receipts, after.final_receipts);
+        restored.engine.queue_user_message_to_session(&child.id, "Revise the original result", &[]).unwrap();
+        let reopened = restored.engine.orchestration_view(&run.id).unwrap().run;
+        assert!(reopened.tasks[0].receipts.is_empty());
+        assert!(reopened.final_receipts.is_empty() && reopened.final_files.is_empty());
+        let history = Store::open(&restored.paths.db_path())
+            .unwrap()
+            .get_message(after.tasks[0].result_message_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(history.receipts, vec![source]);
+        assert_eq!(reopened.tasks[2].receipts.len(), 4, "already-released prerequisite history remains intact");
+    }
+}
+
+#[tokio::test]
+async fn held_results_collect_late_child_receipts_without_deleting_snapshots() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Coordinator")).unwrap();
+    let parent = root(&h, &bot).await;
+    let msg = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+    let run = h
+        .engine
+        .start_orchestration(
+            &parent.id,
+            &msg.id,
+            "held",
+            Plan { title: "Held".into(), goal: "Check".into(), tasks: vec![task(&bot)] },
+        )
+        .unwrap();
+    let (files, report) = evidence(&h, "parent");
+    assert!(submit(&h, &parent, "Obsolete", &files, &report).await.ok);
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let old: String = db
+        .query_row("SELECT json_extract(files,'$[0].path') FROM work_item_pending_results", [], |r| r.get(0))
+        .unwrap();
+    assert!(submit(&h, &parent, "Current", &files, &report).await.ok);
+    let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&child.id).await;
+    let (child_files, child_report) = evidence(&h, "child");
+    assert!(submit(&h, &child, "Child", &child_files, &child_report).await.ok);
+    accept(&h, &run.id, "child");
+    let saved = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.body == "Current").unwrap();
+    assert_eq!(saved.receipts.len(), 2);
+    assert!(std::path::Path::new(&old).exists());
+    for r in &saved.receipts {
+        for a in &r.artifacts {
+            assert!(std::path::Path::new(&a.attachment.path).exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn coordinating_workflow_step_releases_held_receipts_into_later_steps() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Coordinator")).unwrap();
+    let flow = workflow(&h, &bot);
+    let item = h
+        .engine
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: "Workflow".into(),
+            instructions: "Coordinate children".into(),
+            executor: Executor::Workflow { name: flow.name },
+            manual_start: false,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    let workflow_id = item.workflow_run_id.unwrap();
+    let view = h.engine.get_workflow_run(&workflow_id).unwrap();
+    let visit = &view.visits[0];
+    let parent = h.engine.find_session_view(visit.session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&parent.id).await;
+    let run = h
+        .engine
+        .start_orchestration(
+            &parent.id,
+            &visit.request_message,
+            "nested",
+            Plan { title: "Nested".into(), goal: "Child evidence".into(), tasks: vec![task(&bot)] },
+        )
+        .unwrap();
+    let (files, report) = evidence(&h, "coordinator-step");
+    assert!(submit(&h, &parent, "Held step", &files, &report).await.ok);
+    let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&child.id).await;
+    let (files, report) = evidence(&h, "nested-child");
+    assert!(submit(&h, &child, "Nested evidence", &files, &report).await.ok);
+    accept(&h, &run.id, "child");
+    let combined = h.engine.orchestration_view(&run.id).unwrap().run.final_receipts;
+    assert_eq!(combined.len(), 2);
+    let view = h.engine.get_workflow_run(&workflow_id).unwrap();
+    assert_eq!(view.visits.len(), 2);
+    let db = Store::open(&h.paths.db_path()).unwrap();
+    let request = db.get_message(&view.visits[1].request_message).unwrap().unwrap();
+    assert_eq!(request.receipts, combined);
+    let next = relaunch(&h);
+    let last = next.engine.find_session_view(view.visits[1].session_id.as_deref().unwrap()).await.unwrap().session;
+    next.engine.pump_session(&last.id).await;
+    let response = next.engine.handle_bridge(result(&pane(&next, &last), "Final report without a new receipt")).await;
+    assert!(response.ok, "{response:?}");
+    let item = next.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == item.id).unwrap();
+    let final_message = db.get_message(item.result_message_id.as_deref().unwrap()).unwrap().unwrap();
+    assert_eq!(final_message.receipts, combined);
+}

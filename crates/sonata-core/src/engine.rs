@@ -1127,6 +1127,10 @@ impl Engine {
             (Origin::Bot { handle: &sender_handle }, body)
         };
         let mut text = envelope(from, &body, &files, remind, owed_to.as_deref());
+        if !msg.receipts.is_empty() {
+            text.push_str("\n\nStructured evidence receipts follow. Reports are agent assertions; submitter metadata and copied-file hashes were recorded by Sonata. Source receipts remain separate and do not imply parent acceptance. Verify the candidate and evidence before accepting a child. Snapshot paths identify the original engine copies; when using inbox copies, match their recorded SHA-256 to the source artifact.\n");
+            text.push_str(&serde_json::to_string_pretty(&msg.receipts)?);
+        }
         if self.store.get_session(session_id)?.is_some_and(|s| self.is_master(&s.bot_id).unwrap_or(false)) {
             text.push_str("\n\n");
             text.push_str(orchestration::GUIDANCE);

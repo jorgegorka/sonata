@@ -63,7 +63,10 @@ artifact identity. Workflow and aggregate results carry source receipts without
 synthesizing a collective pass. Propagation covers standalone task results,
 workflow steps, aggregate completion, held results, parent review, prerequisite
 handoffs, restart, and archive/restore. Legacy attachments with no hash and
-legacy results with no receipt remain readable and visibly unverified.
+legacy results with no receipt remain readable and visibly unverified. Reopening
+a task clears its current result and receipts while retaining historical messages.
+Discarded/replaced held snapshots remain on disk. Automatic garbage collection
+is deferred so it cannot race with an in-progress result release.
 
 Before upgrading an existing database, create `sonata.db.receipts.bak` using the
 existing SQLite backup convention. A backup failure aborts migration.

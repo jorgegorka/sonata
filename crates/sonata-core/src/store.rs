@@ -638,6 +638,22 @@ fn insert_marked_conn(conn: &Connection, id: &str, m: &NewMessage, mark: &Workfl
     Ok(get_message_conn(conn, id)?.expect("message just inserted"))
 }
 
+fn workflow_receipts_conn(conn: &Connection, run: &str) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let rows = conn
+        .prepare("SELECT request_message,result_message FROM workflow_visits WHERE run_id=?1 ORDER BY ord")?
+        .query_map([run], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut receipts = vec![];
+    for (request, result) in rows {
+        for id in std::iter::once(request).chain(result) {
+            if let Some(message) = get_message_conn(conn, &id)? {
+                crate::receipts::extend_unique(&mut receipts, &message.receipts);
+            }
+        }
+    }
+    Ok(receipts)
+}
+
 fn run_then_conn(
     conn: &Connection,
     run_id: &str,
@@ -651,7 +667,9 @@ fn run_then_conn(
                 params![run_id],
                 |r| r.get(0),
             )?;
-            (Some(open_visit_conn(conn, run_id, ord, open)?), None)
+            let mut open = open.clone();
+            crate::receipts::extend_unique(&mut open.message.receipts, &workflow_receipts_conn(conn, run_id)?);
+            (Some(open_visit_conn(conn, run_id, ord, &open)?), None)
         }
         RunThen::Pause(reason) => {
             conn.execute(
@@ -665,15 +683,7 @@ fn run_then_conn(
                 "UPDATE workflow_runs SET status = ?2, pause = NULL, ended_at = ?3 WHERE id = ?1",
                 params![run_id, RunStatus::Finished.as_str(), at],
             )?;
-            let mut receipts = Vec::new();
-            for id in conn.prepare("SELECT result_message FROM workflow_visits WHERE run_id=?1 AND result_message IS NOT NULL ORDER BY ord")?
-                .query_map([run_id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()? {
-                if let Some(result) = get_message_conn(conn, &id)? {
-                    for receipt in result.receipts {
-                        if !receipts.iter().any(|r: &crate::receipts::RecordedReceipt| r.id == receipt.id) { receipts.push(receipt); }
-                    }
-                }
-            }
+            let receipts = workflow_receipts_conn(conn, run_id)?;
             let finished = match (to_opener, notice) {
                 (Some((id, message, mark)), _) => {
                     Some(insert_marked_conn(conn, id, &NewMessage { receipts, ..message.clone() }, mark)?)
@@ -1487,7 +1497,11 @@ impl Store {
             _ => return Err(not_found().into()),
         }
         let ended = now();
-        let result = insert_marked_conn(&tx, &close.result_id, &close.result, &close.mark)?;
+        let mut report = close.result.clone();
+        if let Some(session) = &visit.session_id {
+            report.receipts = orchestration::step_completion_receipts(&tx, session, &report.receipts)?;
+        }
+        let result = insert_marked_conn(&tx, &close.result_id, &report, &close.mark)?;
         if let Some(session) = &visit.session_id {
             orchestration::finish_step_graph(&tx, session, &result)?;
         }
@@ -2151,11 +2165,20 @@ impl Store {
     pub fn insert_result(&self, id: &str, result: &NewMessage, answered: Option<&str>) -> Result<(Message, Session)> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let message = insert_message_conn(&tx, id, result)?;
         let session_id = result
             .sender_session
             .as_deref()
             .ok_or_else(|| CoreError::Internal("a result names the session that sends it".into()))?;
+        // in_reply_to can name a follow-up answer, rather than the dispatch
+        // request. Preserve the request being closed before clearing it.
+        let source = get_session_conn(&tx, session_id)?.and_then(|s| s.open_request_id);
+        let mut report = result.clone();
+        if let Some(request) = source.as_deref().map(|id| get_message_conn(&tx, id)).transpose()?.flatten() {
+            let mut receipts = request.receipts;
+            crate::receipts::extend_unique(&mut receipts, &report.receipts);
+            report.receipts = receipts;
+        }
+        let message = insert_message_conn(&tx, id, &report)?;
         tx.execute("UPDATE sessions SET open_request_id = NULL WHERE id = ?1", params![session_id])?;
         if let Some(answered) = answered {
             tx.execute("UPDATE messages SET answered_by = ?2 WHERE id = ?1", params![answered, id])?;

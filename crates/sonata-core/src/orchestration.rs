@@ -148,6 +148,8 @@ pub struct Orchestration {
     pub final_message_id: Option<String>,
     pub final_report: Option<String>,
     pub final_files: Vec<Attachment>,
+    #[serde(default)]
+    pub final_receipts: Vec<crate::receipts::RecordedReceipt>,
     pub created_at: String,
     pub ended_at: Option<String>,
 }
