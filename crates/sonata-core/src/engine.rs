@@ -50,9 +50,10 @@ mod work_items;
 mod workflows;
 pub use changing::Trash;
 pub use config_transfer::{
-    BackupPlace, DependencyChoice, ExportSummary, ImportMode, ImportOutcome, ImportPreview, ImportReport, ItemKind,
-    ItemStatus, PlannedItem, WorkflowFileEntry, WorkflowImportAction, WorkflowImportItem, WorkflowImportOutcome,
-    WorkflowImportPreview, WorkflowImportRequest, WrittenItem,
+    BackupPlace, DependencyChoice, ExportSummary, ImportMode, ImportOutcome, ImportPreview, ImportProvider,
+    ImportProviderChoice, ImportProviders, ImportReport, ItemKind, ItemStatus, PlannedItem, WorkflowFileEntry,
+    WorkflowImportAction, WorkflowImportItem, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest,
+    WrittenItem,
 };
 pub use config_transfer::{
     OnboardingApplyResult, OnboardingPreview, OnboardingProfile, OnboardingProgress, OnboardingProposal,

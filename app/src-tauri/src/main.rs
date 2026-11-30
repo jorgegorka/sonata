@@ -786,24 +786,36 @@ async fn import_workflow_config(
 async fn preview_config_import(
     engine: State<'_, Engine>,
     path: String,
+    providers: Option<sonata_core::engine::ImportProviders>,
     project_id: Option<String>,
 ) -> Result<ImportPreview, CommandError> {
     let engine = engine.request_project(project_id.as_deref(), &[])?;
 
-    blocking(move || commands::preview_config_import(&engine, &path)).await
+    blocking(move || {
+        engine
+            .preview_config_import_with_providers(std::path::Path::new(&path), &providers.unwrap_or_default())
+            .map_err(CommandError::from)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn import_config(
     engine: State<'_, Engine>,
     path: String,
+    providers: Option<sonata_core::engine::ImportProviders>,
     mode: ImportMode,
     token: String,
     project_id: Option<String>,
 ) -> Result<ImportOutcome, CommandError> {
     let engine = engine.request_project(project_id.as_deref(), &[])?;
 
-    blocking(move || commands::import_config(&engine, &path, mode, &token)).await
+    blocking(move || {
+        engine
+            .import_config_with_providers(std::path::Path::new(&path), mode, &token, &providers.unwrap_or_default())
+            .map_err(CommandError::from)
+    })
+    .await
 }
 
 #[tauri::command]

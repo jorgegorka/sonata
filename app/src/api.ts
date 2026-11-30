@@ -484,7 +484,13 @@ export interface PlannedItem {
   target: string;
   status: ItemStatus;
 }
+export interface ImportProvider { provider: Provider; model: string | null }
+export type ImportProviders = Record<string, ImportProvider>;
+export interface ImportProviderChoice { handle: string; provider: Provider | null; model: string | null }
 export interface ImportPreview {
+  providers?: ImportProviderChoice[];
+  can_add_new?: boolean;
+  can_replace?: boolean;
   token: string;
   skills: PlannedItem[];
   bots: PlannedItem[];
@@ -504,6 +510,7 @@ export type ImportOutcome = { outcome: "changed"; preview: ImportPreview } | { o
 
 export type DependencyChoice = "keep_local" | "replace";
 export interface WorkflowImportRequest {
+  providers?: ImportProviders;
   workflow: string;
   workflow_choice: DependencyChoice | null;
   new_name: string | null;
@@ -526,6 +533,7 @@ export interface WorkflowImportItem extends PlannedItem {
   used_by_workflows: string[];
 }
 export interface WorkflowImportPreview {
+  providers?: ImportProviderChoice[];
   token: string;
   items: WorkflowImportItem[];
   can_import: boolean;
@@ -677,9 +685,9 @@ export function projectApi(projectId?: string) {
   importWorkflowConfig: (path: string, request: WorkflowImportRequest, token: string) =>
     invoke<WorkflowImportOutcome>("import_workflow_config", { path, request, token }),
   exportConfig: (path: string) => invoke<ExportSummary>("export_config", { path }),
-  previewConfigImport: (path: string) => invoke<ImportPreview>("preview_config_import", { path }),
-  importConfig: (path: string, mode: ImportMode, token: string) =>
-    invoke<ImportOutcome>("import_config", { path, mode, token }),
+  previewConfigImport: (path: string, providers: ImportProviders = {}) => invoke<ImportPreview>("preview_config_import", { path, providers }),
+  importConfig: (path: string, mode: ImportMode, token: string, providers: ImportProviders = {}) =>
+    invoke<ImportOutcome>("import_config", { path, mode, token, providers }),
   finishSetup: (projectFolder: string | null) => invoke<void>("finish_setup", { projectFolder }),
   detectProviders: () => invoke<ProviderStatus[]>("detect_providers"),
   herdrStatus: () => invoke<HerdrStatus>("herdr_status"),

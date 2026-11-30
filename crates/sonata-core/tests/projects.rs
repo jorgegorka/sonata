@@ -274,6 +274,7 @@ async fn workflows_and_shared_skill_import_previews_respect_project_ownership() 
         .preview_workflow_import(
             &file,
             &sonata_core::engine::WorkflowImportRequest {
+                providers: Default::default(),
                 workflow: "Flow".into(),
                 workflow_choice: None,
                 new_name: None,

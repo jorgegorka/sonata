@@ -10,6 +10,7 @@ import {
   type WorkflowImportRequest,
 } from "../api";
 import { errorMessage } from "../errors";
+import ImportProvidersForm from "./ImportProviders";
 import ImportResult from "./ImportResult";
 
 interface Props {
@@ -210,6 +211,7 @@ export default function WorkflowImportPanel({ path, workflows, onBusy, onClose, 
       aria-busy={(!!request.workflow && !preview && !error) || applying}
     >
       <h2>{t("workflowTransfer.title")}</h2>
+      <ImportProvidersForm choices={view?.preview.providers ?? []} selections={request.providers ?? {}} disabled={applying} onChange={(providers) => setRequest({ ...request, providers })} />
       <p className="muted">{path.split("/").pop()}</p>
       {workflows.length > 1 && (
         <label>

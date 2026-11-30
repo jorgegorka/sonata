@@ -245,7 +245,7 @@ async fn invalid_incoming_bot_can_be_explicitly_kept_without_its_dependencies() 
     let w = workflow(&a, "Selected", &[b]);
     let path = package(&a, &w);
     rewrite(&path, |f| {
-        f.bots[0].provider = "future-provider".into();
+        f.bots[0].provider = Some("future-provider".into());
         f.skills[0].files.clear();
     });
     let h = harness();
@@ -281,6 +281,7 @@ async fn keeping_a_workflow_uses_its_local_graph() {
     let b = bot(&a, "Incoming", &[]);
     let w = workflow(&a, "Selected", &[b]);
     let path = package(&a, &w);
+    rewrite(&path, |f| f.version = 2);
     let h = harness();
     let b = bot(&h, "Local", &[]);
     workflow(&h, &w.name, &[b]);
@@ -289,6 +290,7 @@ async fn keeping_a_workflow_uses_its_local_graph() {
     let p = preview(&h, &path, &r);
     assert!(p.can_import);
     assert!(!p.items.iter().any(|i| i.item.name == "incoming"));
+    assert!(p.providers.is_empty(), "local-only helpers cannot receive source-file provider overrides");
     assert!(apply(&h, &path, &r).written.is_empty());
 }
 
@@ -475,4 +477,93 @@ async fn an_oversized_required_skill_is_refused_without_replacing_the_export() {
         Err(sonata_core::CoreError::Refused(sonata_core::Refusal::SkillTooLarge { .. }))
     ));
     assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn provider_templates_bind_source_handles_and_never_touch_master() {
+    use sonata_core::engine::{ImportProvider, ImportProviders};
+    use sonata_core::model::Provider;
+    let source = harness();
+    let writer = bot(&source, "Dev writer", &[]);
+    let flow = workflow(&source, "Dev: Implement change", &[writer]);
+    let path = package(&source, &flow);
+    rewrite(&path, |f| {
+        f.version = 2;
+        f.bots[0].handle = "master".into(); // Reserved local handle forces renaming.
+        f.bots[0].provider = None;
+        f.bots[0].master = false;
+        f.workflows[0].definition.steps[0].bot = Some("master".into());
+    });
+    let h = harness();
+    h.engine.finish_setup(None).unwrap();
+    let master_id = h.engine.master_id().unwrap().unwrap();
+    let original = h.engine.export_config().unwrap().bots.into_iter().find(|b| b.master).unwrap();
+    let unresolved = h.engine.preview_config_import(&path).unwrap();
+    assert!(!unresolved.can_add_new);
+    assert!(!unresolved.can_replace);
+    assert!(h.engine.import_config(&path, ImportMode::AddNew, &unresolved.token).is_err());
+    let mut providers =
+        ImportProviders::from([("master".into(), ImportProvider { provider: Provider::Codex, model: None })]);
+    let first = h.engine.preview_config_import_with_providers(&path, &providers).unwrap();
+    providers.get_mut("master").unwrap().provider = Provider::Claude;
+    let second = h.engine.preview_config_import_with_providers(&path, &providers).unwrap();
+    assert_ne!(first.token, second.token, "provider choices must invalidate preview authorization");
+    assert!(matches!(
+        h.engine.import_config_with_providers(&path, ImportMode::AddNew, &first.token, &providers).unwrap(),
+        ImportOutcome::Changed { .. }
+    ));
+    assert!(matches!(
+        h.engine.import_config_with_providers(&path, ImportMode::AddNew, &second.token, &providers).unwrap(),
+        ImportOutcome::Done { .. }
+    ));
+    let exported = h.engine.export_config().unwrap();
+    assert_eq!(exported.version, 1);
+    assert_eq!(h.engine.master_id().unwrap().as_deref(), Some(master_id.as_str()));
+    assert_eq!(exported.bots.iter().find(|b| b.master).unwrap(), &original);
+    let imported = exported.bots.iter().find(|b| !b.master).unwrap();
+    assert_ne!(imported.handle, "master");
+    assert_eq!(imported.provider.as_deref(), Some("claude"));
+    assert_eq!(exported.workflows[0].definition.steps[0].bot.as_deref(), Some(imported.handle.as_str()));
+}
+
+#[tokio::test]
+async fn version_two_add_new_cannot_silently_reuse_conflicting_helpers() {
+    use sonata_core::engine::{ImportProvider, ImportProviders};
+    use sonata_core::model::Provider;
+    let source = harness();
+    let reviewer = bot(&source, "Dev reviewer", &[]);
+    let flow = workflow(&source, "Dev: Review change", &[reviewer]);
+    let path = package(&source, &flow);
+    rewrite(&path, |f| {
+        f.version = 2;
+        f.bots[0].provider = None;
+    });
+    let h = harness();
+    let local = bot(&h, "Dev reviewer", &[]);
+    edit_bot(&h, &local, &[], "Unrelated local instructions");
+    let providers =
+        ImportProviders::from([("dev-reviewer".into(), ImportProvider { provider: Provider::Claude, model: None })]);
+    let preview = h.engine.preview_config_import_with_providers(&path, &providers).unwrap();
+    assert!(!preview.can_add_new);
+    assert!(preview.can_replace);
+    assert!(h.engine.import_config_with_providers(&path, ImportMode::AddNew, &preview.token, &providers).is_err());
+    assert!(h.engine.list_workflows().unwrap().is_empty());
+    let mut request = request(&flow.name);
+    request.providers = providers;
+    let p = h.engine.preview_workflow_import(&path, &request).unwrap();
+    assert!(!p.can_import);
+    request.bots.insert("dev-reviewer".into(), Choice::Replace);
+    apply(&h, &path, &request);
+    assert_eq!(h.engine.list_workflows().unwrap().len(), 1);
+}
+
+#[test]
+fn missing_provider_requires_config_version_two() {
+    let yaml = "format: sonata-config\nversion: 1\nexported_at: now\napp_version: test\nbots:\n- handle: dev-writer\n  name: Writer\n  color: '#123456'\n";
+    assert!(config_file::from_yaml(yaml).is_err());
+    assert!(config_file::from_yaml(&yaml.replace("version: 1", "version: 2")).is_ok());
+    assert!(matches!(
+        config_file::from_yaml(&yaml.replace("version: 1", "version: 999")),
+        Err(sonata_core::CoreError::Refused(sonata_core::Refusal::ConfigFileTooNew { .. }))
+    ));
 }

@@ -615,7 +615,14 @@
     "backupTrash": "Ce qui a été remplacé est dans la Corbeille sous le nom {{file}}. Importez-le avec Ajouter et remplacer pour le rétablir.",
     "backupKept": "Ce qui a été remplacé est conservé dans {{path}}. Importez-le avec Ajouter et remplacer pour le rétablir.",
     "failed": "L'importation s'est arrêtée : {{error}}",
-    "close": "Fermer"
+    "close": "Fermer",
+    "providers": "Choisir les fournisseurs",
+    "providersHelp": "Choisissez un fournisseur et éventuellement un modèle pour chaque assistant. Les bots existants ne changent que si vous les remplacez explicitement.",
+    "providerFor": "Fournisseur de @{{handle}}",
+    "selectProvider": "Sélectionner un fournisseur",
+    "modelFor": "Modèle de @{{handle}}",
+    "defaultModel": "Modèle par défaut",
+    "resolveConflicts": "Ce modèle entre en conflit avec des ressources locales. Examinez les différences et choisissez explicitement leur remplacement."
   },
   "errors": {
     "generic": "Un problème est survenu : {{error}}",
@@ -730,7 +737,11 @@
     "onboardingInterrupted": "La création a été interrompue. Vérifiez la sélection enregistrée et réessayez pour terminer.",
     "onboardingChanged": "La proposition ou ses dépendances ont changé. Vérifiez la sélection actualisée avant de la créer.",
     "onboardingRuntime": "Le moteur de bots est indisponible : {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Choisissez un fournisseur pour @{{handle}} avant l’importation.",
+    "importProviderSource": "Le choix du fournisseur doit utiliser un identifiant du fichier source : @{{handle}}.",
+    "importTemplateConflicts": "Choisissez les fournisseurs et résolvez les conflits du modèle avant l’importation. Choisissez explicitement le remplacement en cas de conflit.",
+    "configProviderMissing": "La version 1 exige un fournisseur pour @{{handle}}. Utilisez la version 2 pour les modèles avec choix du fournisseur."
   },
   "linux": {
     "skills": {

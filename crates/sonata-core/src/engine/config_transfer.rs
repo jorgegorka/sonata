@@ -10,7 +10,7 @@ use super::master::{is_hex_color, MASTER_SETTING};
 use super::*;
 use crate::bundled::{checkout_paragraph, find_checkout_paragraph};
 use crate::config_file::{
-    self, Blob, ConfigFile, FileBot, FileDef, FileSkill, FileStep, FileWorkflow, FORMAT, MAX_FILE_BYTES, VERSION,
+    self, Blob, ConfigFile, FileBot, FileDef, FileSkill, FileStep, FileWorkflow, FORMAT, MAX_FILE_BYTES,
 };
 use crate::handle::is_valid_handle;
 use crate::skills::{self, SKILL_FILE};
@@ -19,6 +19,45 @@ use crate::Refusal;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImportProvider {
+    pub provider: Provider,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+pub type ImportProviders = std::collections::BTreeMap<String, ImportProvider>;
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ImportProviderChoice {
+    pub handle: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+fn provider_choices(file: &ConfigFile) -> Vec<ImportProviderChoice> {
+    if file.version < 2 {
+        return vec![];
+    }
+    file.bots
+        .iter()
+        .map(|b| ImportProviderChoice {
+            handle: b.handle.clone(),
+            provider: b.provider.clone(),
+            model: b.model.clone(),
+        })
+        .collect()
+}
+fn with_providers(mut file: ConfigFile, providers: &ImportProviders) -> Result<ConfigFile> {
+    for (handle, selection) in providers {
+        let bot = file
+            .bots
+            .iter_mut()
+            .find(|b| &b.handle == handle)
+            .ok_or_else(|| Refusal::ImportProviderSource(handle.clone()))?;
+        bot.provider = Some(selection.provider.as_str().into());
+        bot.model = trimmed_model(selection.model.as_deref());
+    }
+    Ok(file)
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExportSummary {
@@ -29,6 +68,9 @@ pub struct ExportSummary {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ImportPreview {
+    pub providers: Vec<ImportProviderChoice>,
+    pub can_add_new: bool,
+    pub can_replace: bool,
     pub token: String,
     pub skills: Vec<PlannedItem>,
     pub bots: Vec<PlannedItem>,
@@ -170,8 +212,8 @@ fn checked_file_bot(
     if !is_hex_color(&bot.color) {
         return Err(Refusal::BotColorInvalid(bot.color.clone()).into());
     }
-    let provider =
-        Provider::parse(bot.provider.trim()).ok_or_else(|| Refusal::ProviderUnknown(bot.provider.clone()))?;
+    let provider = bot.provider.as_deref().ok_or_else(|| Refusal::ImportProviderRequired(bot.handle.clone()))?;
+    let provider = Provider::parse(provider.trim()).ok_or_else(|| Refusal::ProviderUnknown(provider.into()))?;
     let mut instructions = bot.instructions.clone();
     if bot.checkout {
         if let Some((range, _)) = find_checkout_paragraph(&instructions) {
@@ -266,7 +308,7 @@ fn file_bot(bot: &Bot, mut slugs: Vec<String>, master: bool) -> FileBot {
         handle: bot.handle.clone(),
         name: bot.display_name.clone(),
         color: bot.color.clone(),
-        provider: bot.provider.as_str().to_string(),
+        provider: Some(bot.provider.as_str().to_string()),
         model: bot.model.clone(),
         checkout,
         master,
@@ -354,7 +396,7 @@ impl Engine {
     fn configuration(&self, bots: Vec<FileBot>, skills: Vec<FileSkill>, workflows: Vec<FileWorkflow>) -> ConfigFile {
         ConfigFile {
             format: FORMAT.to_string(),
-            version: VERSION,
+            version: if bots.iter().any(|b| b.provider.is_none()) { 2 } else { 1 },
             exported_at: self.now_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             bots,
@@ -392,7 +434,15 @@ impl Engine {
     }
 
     pub fn preview_config_import(&self, path: &Path) -> Result<ImportPreview> {
+        self.preview_config_import_with_providers(path, &ImportProviders::new())
+    }
+    pub fn preview_config_import_with_providers(
+        &self,
+        path: &Path,
+        providers: &ImportProviders,
+    ) -> Result<ImportPreview> {
         let (file, digest) = config_file::read_file(path)?;
+        let file = with_providers(file, providers)?;
         let preview = self.plan(&file, &digest)?.preview;
         tracing::info!(
             path = %path.display(),
@@ -405,14 +455,27 @@ impl Engine {
     }
 
     pub fn import_config(&self, path: &Path, mode: ImportMode, token: &str) -> Result<ImportOutcome> {
+        self.import_config_with_providers(path, mode, token, &ImportProviders::new())
+    }
+    pub fn import_config_with_providers(
+        &self,
+        path: &Path,
+        mode: ImportMode,
+        token: &str,
+        providers: &ImportProviders,
+    ) -> Result<ImportOutcome> {
         let _importing = self.inner.importing.lock().unwrap();
         let (file, digest) = config_file::read_file(path)?;
+        let file = with_providers(file, providers)?;
         let plan = self.plan(&file, &digest)?;
         if plan.preview.token != token {
             tracing::info!(path = %path.display(), "the file or the install changed since the preview: nothing imported");
             return Ok(ImportOutcome::Changed { preview: plan.preview });
         }
         let replace = mode == ImportMode::AddAndReplace;
+        if !(if replace { plan.preview.can_replace } else { plan.preview.can_add_new }) {
+            return Err(Refusal::ImportTemplateConflicts.into());
+        }
         let skills: Vec<SkillStep> =
             plan.skills.into_iter().filter(|step| replace || step.existing.is_none()).collect();
         let bots: Vec<BotStep> = plan.bots.into_iter().filter(|step| replace || step.existing.is_none()).collect();
@@ -616,10 +679,29 @@ impl Engine {
         let mut hasher = Sha256::new();
         hasher.update(self.store.project_key().as_bytes());
         hasher.update(digest);
+        hasher.update(serde_json::to_vec(file)?);
         hasher.update(serde_json::to_vec(&(&skills, &bots, &workflows)).expect("a preview serializes"));
         let token = format!("{:x}", hasher.finalize());
         Ok(Plan {
-            preview: ImportPreview { token, skills, bots, workflows },
+            preview: ImportPreview {
+                providers: provider_choices(file),
+                can_replace: file.version < 2
+                    || !skills
+                        .iter()
+                        .chain(bots.iter())
+                        .chain(workflows.iter())
+                        .any(|i| matches!(i.status, ItemStatus::Invalid { .. })),
+                can_add_new: file.version < 2
+                    || !skills
+                        .iter()
+                        .chain(bots.iter())
+                        .chain(workflows.iter())
+                        .any(|i| matches!(i.status, ItemStatus::Invalid { .. } | ItemStatus::Different)),
+                token,
+                skills,
+                bots,
+                workflows,
+            },
             skills: skill_steps,
             bots: bot_steps,
             workflows: workflow_steps,

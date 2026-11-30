@@ -172,6 +172,14 @@ pub enum Refusal {
     BotColorInvalid(String),
     #[error("unknown provider {0}")]
     ProviderUnknown(String),
+    #[error("choose a provider for @{0} before importing")]
+    ImportProviderRequired(String),
+    #[error("provider selection must use a source file handle: {0}")]
+    ImportProviderSource(String),
+    #[error("resolve provider choices and conflicting template resources before importing; use explicit replacement for conflicts")]
+    ImportTemplateConflicts,
+    #[error("version 1 requires a provider for @{0}; use version 2 for provider-selectable templates")]
+    ConfigProviderMissing(String),
     #[error("the skill {0} is neither in the file nor in the library")]
     SkillUnknown(String),
     #[error("the import needs {0}, which can't be imported")]
@@ -270,6 +278,10 @@ impl Refusal {
             Refusal::SkillFolderTaken(_) => "skillFolderTaken",
             Refusal::BotColorInvalid(_) => "botColorInvalid",
             Refusal::ProviderUnknown(_) => "providerUnknown",
+            Refusal::ImportProviderRequired(_) => "importProviderRequired",
+            Refusal::ImportProviderSource(_) => "importProviderSource",
+            Refusal::ImportTemplateConflicts => "importTemplateConflicts",
+            Refusal::ConfigProviderMissing(_) => "configProviderMissing",
             Refusal::SkillUnknown(_) => "skillUnknown",
             Refusal::ImportDependsOn(_) => "importDependsOn",
             Refusal::LanguageUnknown(_) => "languageUnknown",
@@ -337,6 +349,10 @@ impl Refusal {
             Refusal::SkillFolderTaken(slug) => json!({ "slug": slug }),
             Refusal::BotColorInvalid(color) => json!({ "color": color }),
             Refusal::ProviderUnknown(provider) => json!({ "provider": provider }),
+            Refusal::ImportProviderRequired(handle) => json!({ "handle": handle }),
+            Refusal::ImportProviderSource(handle) | Refusal::ConfigProviderMissing(handle) => {
+                json!({ "handle": handle })
+            }
             Refusal::SkillUnknown(slug) => json!({ "slug": slug }),
             Refusal::ImportDependsOn(name) => json!({ "name": name }),
             _ => json!({}),
@@ -422,6 +438,10 @@ impl Refusal {
             Refusal::ConfigFileWrongFormat,
             Refusal::ConfigFileTooNew { version: 2 },
             Refusal::ConfigFileTwoMasters,
+            Refusal::ImportProviderRequired("dev-writer".into()),
+            Refusal::ImportProviderSource("local-only".into()),
+            Refusal::ImportTemplateConflicts,
+            Refusal::ConfigProviderMissing("writer".into()),
             Refusal::ConfigFileRepeats("@research".into()),
             Refusal::ConfigExportTooLarge { mb: 256 },
             Refusal::ConfigBackupTooLarge { mb: 256 },

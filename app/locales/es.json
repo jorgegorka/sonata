@@ -615,7 +615,14 @@
     "backupTrash": "Lo reemplazado está en la Papelera como {{file}}. Impórtalo con Añadir y reemplazar para recuperarlo.",
     "backupKept": "Lo reemplazado se guardó en {{path}}. Impórtalo con Añadir y reemplazar para recuperarlo.",
     "failed": "La importación se detuvo: {{error}}",
-    "close": "Cerrar"
+    "close": "Cerrar",
+    "providers": "Elegir proveedores",
+    "providersHelp": "Elige un proveedor y un modelo opcional para cada asistente. Los bots existentes solo cambian si los sustituyes expresamente.",
+    "providerFor": "Proveedor de @{{handle}}",
+    "selectProvider": "Selecciona un proveedor",
+    "modelFor": "Modelo de @{{handle}}",
+    "defaultModel": "Predeterminado del proveedor",
+    "resolveConflicts": "Esta plantilla entra en conflicto con recursos locales. Revisa las diferencias y elige sustituirlos expresamente."
   },
   "errors": {
     "generic": "Algo salió mal: {{error}}",
@@ -730,7 +737,11 @@
     "onboardingInterrupted": "La creación se interrumpió. Revisa la selección guardada y reintenta para terminar.",
     "onboardingChanged": "La propuesta o sus dependencias han cambiado. Revisa la selección actualizada antes de crearla.",
     "onboardingRuntime": "El motor de bots no está disponible: {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Elige un proveedor para @{{handle}} antes de importar.",
+    "importProviderSource": "La selección del proveedor debe usar un identificador del archivo de origen: @{{handle}}.",
+    "importTemplateConflicts": "Selecciona los proveedores y resuelve los conflictos de la plantilla antes de importar. Elige reemplazar explícitamente cuando haya conflictos.",
+    "configProviderMissing": "La versión 1 requiere un proveedor para @{{handle}}. Usa la versión 2 para plantillas con proveedores seleccionables."
   },
   "linux": {
     "skills": {

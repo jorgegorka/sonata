@@ -615,7 +615,14 @@
     "backupTrash": "What was replaced is in the Trash as {{file}}. Import it with Add and replace to put it back.",
     "backupKept": "What was replaced is kept at {{path}}. Import it with Add and replace to put it back.",
     "failed": "The import stopped: {{error}}",
-    "close": "Close"
+    "close": "Close",
+    "providers": "Choose providers",
+    "providersHelp": "Choose a provider and optional model for each helper. Existing bots change only when you explicitly replace them.",
+    "providerFor": "Provider for @{{handle}}",
+    "selectProvider": "Select a provider",
+    "modelFor": "Model for @{{handle}}",
+    "defaultModel": "Provider default",
+    "resolveConflicts": "This template conflicts with local resources. Review the differences and choose replacement explicitly."
   },
   "errors": {
     "generic": "Something went wrong: {{error}}",
@@ -730,7 +737,11 @@
     "onboardingInterrupted": "Creation was interrupted. Review the saved selection and retry to finish it.",
     "onboardingChanged": "The proposal or its dependencies changed. Review the refreshed selection before creating it.",
     "onboardingRuntime": "The bot engine is unavailable: {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Choose a provider for @{{handle}} before importing.",
+    "importProviderSource": "Provider selection must use a handle from the source file: @{{handle}}.",
+    "importTemplateConflicts": "Resolve provider choices and template conflicts before importing. Choose replacement explicitly for conflicts.",
+    "configProviderMissing": "Version 1 requires a provider for @{{handle}}. Use version 2 for templates with selectable providers."
   },
   "linux": {
     "skills": {

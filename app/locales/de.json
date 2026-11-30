@@ -615,7 +615,14 @@
     "backupTrash": "Das Ersetzte liegt im Papierkorb als {{file}}. Importiere es mit Hinzufügen und ersetzen, um es zurückzuholen.",
     "backupKept": "Das Ersetzte liegt in {{path}}. Importiere es mit Hinzufügen und ersetzen, um es zurückzuholen.",
     "failed": "Der Import wurde angehalten: {{error}}",
-    "close": "Schließen"
+    "close": "Schließen",
+    "providers": "Anbieter auswählen",
+    "providersHelp": "Wähle für jeden Helfer einen Anbieter und optional ein Modell. Bestehende Bots ändern sich nur bei ausdrücklichem Ersetzen.",
+    "providerFor": "Anbieter für @{{handle}}",
+    "selectProvider": "Anbieter auswählen",
+    "modelFor": "Modell für @{{handle}}",
+    "defaultModel": "Standard des Anbieters",
+    "resolveConflicts": "Diese Vorlage steht im Konflikt mit lokalen Ressourcen. Prüfe die Unterschiede und wähle das Ersetzen ausdrücklich."
   },
   "errors": {
     "generic": "Etwas ist schiefgelaufen: {{error}}",
@@ -730,7 +737,11 @@
     "onboardingInterrupted": "Die Erstellung wurde unterbrochen. Prüfen Sie die gespeicherte Auswahl und versuchen Sie es erneut.",
     "onboardingChanged": "Der Vorschlag oder seine Abhängigkeiten haben sich geändert. Prüfen Sie die aktualisierte Auswahl vor der Erstellung.",
     "onboardingRuntime": "Die Bot-Engine ist nicht verfügbar: {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Wähle vor dem Import einen Anbieter für @{{handle}}.",
+    "importProviderSource": "Die Anbieterauswahl muss einen Namen aus der Quelldatei verwenden: @{{handle}}.",
+    "importTemplateConflicts": "Wähle die Anbieter und löse Vorlagenkonflikte vor dem Import. Wähle bei Konflikten ausdrücklich das Ersetzen.",
+    "configProviderMissing": "Version 1 erfordert einen Anbieter für @{{handle}}. Verwende Version 2 für Vorlagen mit wählbaren Anbietern."
   },
   "linux": {
     "skills": {
