@@ -9,7 +9,10 @@ not a second acceptance decision and its verdict does not advance a workflow.
 `sbot result --receipt receipt.json --file evidence.txt` reads the human report
 from stdin. `sbot orchestration finish` accepts the same optional receipt.
 Existing callers without receipts remain supported. The development bundle
-requires them and leaves automatic child review disabled.
+requires them for acceptance and leaves automatic child review disabled. If
+identity cannot be truthfully established, a coordinated child may return a
+receipt-less blocked explanation; its parent must resolve the missing context
+before accepting evidence.
 
 A receipt has `version: 1`, a `stage`, a `verdict`, `specs`, `candidate`, `checks`,
 `coverage`, and optional `limitations` (defaults to an empty list). Review stages also require `scope_key` and

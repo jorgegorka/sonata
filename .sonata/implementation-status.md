@@ -22,7 +22,7 @@ DAG and manual start enabled. Their IDs and dependency readback are recorded in
 
 E01 passed through the real engine bridge with Claude and Codex; see
 `docs/development/early-trial.md`. E01 passed independent Claude review after harness safeguards and fixture checks.
-D04 passed independent Claude review round 3. Receipts now survive prerequisites,
+D04 is committed as `bcf9563` after independent Claude review round 3. Receipts now survive prerequisites,
 follow-up messages, nested coordination, workflow steps, aggregates, retries,
 restart and archive/restore. Current receipts clear on reopen; history remains.
 Discarded/replaced held snapshots are retained on disk; automatic cleanup was
@@ -66,3 +66,10 @@ D04 validation: 1,006 core/protocol/CLI tests passed before final review fixes;
 9 receipt tests (including direct and nested clarification handoffs), 46
 orchestration tests and 25 asking tests pass after those fixes. D07 stage import
 and execution use FakeRuntime; they do not establish live agent behavior.
+
+D07 passed independent Claude review round 3. The seven stage workflows have
+scoped prompts, conditional context requirements, immutable review/QA candidate
+rules, explicit product-decision handling and local publication preparation.
+A real importer/FakeRuntime test checks all workflow names, assigned bots/skills,
+Master preservation and receipt verdicts; skill validation passes. The eighth
+Deliver batch workflow and deterministic coordinator helper remain D08.

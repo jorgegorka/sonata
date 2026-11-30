@@ -1,0 +1,7 @@
+Sonata Development Delivery adapts the spec structure and stage/evidence practices
+of Flow Next v9.20.1, https://flow-next.dev/ and https://github.com/gmickel/flow-next.
+Flow Next is MIT-licensed, Copyright (c) 2025 Gordon Mickel.
+
+Sonata retains its own orchestration, receipt storage and parent acceptance.
+The pack's instructions and code are adapted for Sonata rather than installing
+Flow Next's orchestrator or claiming its performance results.
