@@ -12,17 +12,17 @@ DAG and manual start enabled. Their IDs and dependency readback are recorded in
 - D02: committed locally as `e78c91e` after three independent Claude review rounds.
   The standalone fix passes 44 orchestration tests. Two nonblocking legacy-data
   concerns from the final review are closed by D03's one-time migration cleanup.
-- D01: approved spec and receipt contract (`docs/development/receipt-contract.md`).
-- D03: optional CLI receipts, strict typed reports, engine provenance, copied evidence
+- D01: committed as `b2ad1f0` after independent review.
+- D03: committed as `66b51a9` after final independent review with no findings. Optional CLI receipts, strict typed reports, engine provenance, copied evidence
   and SHA-256, pending-result storage, task-input snapshots and backup-before-migration.
   The minimal single-stage Review-change receipt reaches existing parent review.
-- D06: config v2 provider-selectable templates, source-handle overrides, preview
+- D06: committed as `91c312f` after independent review and standalone tests. Config v2 provider-selectable templates, source-handle overrides, preview
   fingerprints, collision protection, Master-preservation tests, import selectors
   and four-language strings. Concrete exports remain v1.
 
-D01, D03 and D06 remain uncommitted. No task may be recorded as independently reviewed
-before the required review actually runs. Some receipt transport needed for the
-E01 trial is present; D04's full propagation audit is still outstanding.
+E01 passed through the real engine bridge with Claude and Codex; see
+`docs/development/early-trial.md`. E01 passed independent Claude review after harness safeguards and fixture checks.
+D04's full propagation audit is underway.
 
 ## Independent review and next gate
 
@@ -33,11 +33,10 @@ legacy cleanup with a one-time migration that also handles completed runs and
 follow-up conversations, preserving future holds despite a backwards clock.
 D01, D03 and D06 passed independent review round 2. Two minor D03 follow-ups
 (unstarted-child migration preservation and scoped snapshot reference checks)
-are fixed and pass focused tests. The final D03 check is pending. Review artifacts are under
+are fixed and pass focused tests. The final D03 review found no remaining defects. Review artifacts are under
 `/private/tmp/sonata-flow-implementation/`.
 
-E01 must run with a real independent reviewer before D04/D05 build on the receipt
-schema. D07–D10 remain outstanding, including coordinator worktree routing,
+E01 has passed, releasing D04/D05 work on the receipt schema. D07–D10 remain outstanding, including coordinator worktree routing,
 persisted review budget, the full import bundle, Delivery Notes fixture and
 isolated browser acceptance. The fixture and live E01 harness are prepared and built. Live GitHub/GitLab publication is excluded by user
 choice; no remote, push, test PR/MR, merge or release is authorized for this trial.
@@ -56,5 +55,5 @@ Validation at this checkpoint: 1,000 Rust core/CLI/protocol tests passed before 
 focused import UI tests passed; the UI production build and desktop app test compilation
 passed. The desktop compiler reported existing platform/dead-code warnings.
 The full suite and the focused snapshot tests use FakeRuntime, not live agents.
-No integrated live review or browser acceptance is claimed. After the final minor fixes,
+The early integrated live review passed; browser acceptance remains untested. After the final minor fixes,
 46 orchestration tests, 6 receipt tests, and the asking suite also pass.
