@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: async () => true, open: async () => "/checkout/new" }));
+vi.mock("./components/TerminalView", () => ({ default: ({ sessionId }: { sessionId: string }) => <div data-terminal-session={sessionId} /> }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -122,6 +123,82 @@ describe("done tasks on the board", () => {
     host.remove();
   });
 
+  it("keeps task and selected-session controls distinct in the shared drawer toolbar", async () => {
+    sessions = [session("task", { status: "working" }), session("child", { bot_id: "worker", opened_by: "task", status: "idle" })];
+    tauri.answers.list_work_items = (args) => listWorkItems(args).map((item) => ({ ...item, state: "working", outcome: null }));
+    await mount();
+    await click(button("task", column("running")));
+    const originalDrawer = drawer();
+    const toolbar = () => drawer().querySelector(".drawer-toolbar")!;
+    const metadata = () => drawer().querySelector(".drawer-session-meta")!;
+    expect(drawer().querySelector(".chat-header")).toBeNull();
+    expect(metadata().textContent).toContain("@master · Claude Code · Working");
+    expect(drawer().querySelector(".task-state")?.textContent).toContain("Task:");
+    expect(button("Add subtask", toolbar())).toBeTruthy();
+    await click(button("Stop", toolbar()));
+    expect(called("stop_turn")).toEqual([{ projectId: "default", sessionId: "task" }]);
+    await click(button("Terminal", toolbar()));
+    expect(drawer().querySelector("[data-terminal-session]")?.getAttribute("data-terminal-session")).toBe("task");
+    await click(button("Hide terminal", toolbar()));
+    expect(drawer().querySelector("[data-terminal-session]")).toBeNull();
+
+    await click(button("@worker", drawer()));
+    expect(drawer()).toBe(originalDrawer);
+    expect(metadata().textContent).toContain("@worker · Claude Code · Idle");
+    expect([...toolbar().querySelectorAll("button")].some((b) => b.textContent === "Stop")).toBe(false);
+    await act(async () => emit({ type: "session_updated", session: { ...sessions[1], status: "working" } }));
+    await click(button("Stop", toolbar()));
+    expect(called("stop_turn").slice(-1)).toEqual([{ projectId: "default", sessionId: "child" }]);
+    await click(button("Cancel task", toolbar()));
+    expect(called("cancel_work_item")).toEqual([{ projectId: "default", taskId: "task" }]);
+
+    await click(button("Hand-offs", drawer()));
+    expect(drawer().querySelector(".drawer-session-meta")).toBeNull();
+    expect(drawer().querySelector(".drawer-session-actions")).toBeNull();
+    await click(drawer().querySelector<HTMLButtonElement>(".drawer-list button")!);
+    expect(drawer()).toBe(originalDrawer);
+    expect(drawer().querySelector(".chat-header")).toBeNull();
+    expect(metadata().textContent).toContain("You can read it but not write in it.");
+    expect(toolbar().querySelector(".panel-toggle")).not.toBeNull();
+    expect(toolbar().querySelector(".action-menu")).toBeNull();
+    await click(button("@master", drawer()));
+    expect(metadata().textContent).toContain("@master");
+    await click(button("Open the full chat", drawer()));
+    expect(drawer()).toBeNull();
+    expect(host.querySelector(".chat-header .avatar")).not.toBeNull();
+    expect(button("← Board")).toBeTruthy();
+  });
+
+  it("renames the selected child session from the drawer menu", async () => {
+    tauri.answers.rename_session = (args) => {
+      const { sessionId, name } = args as { sessionId: string; name: string };
+      const updated = { ...sessions.find((s) => s.id === sessionId)!, title: name };
+      sessions = sessions.map((s) => (s.id === sessionId ? updated : s));
+      emit({ type: "session_updated", session: updated });
+      return updated;
+    };
+    await mount();
+    await click(button("task", column("finished")));
+    await click(button("@worker", drawer()));
+    const metadata = () => drawer().querySelector(".drawer-session-meta")!;
+    expect(metadata().textContent).toContain("child");
+    expect(metadata().textContent).toContain("@worker");
+    await click(drawer().querySelector<HTMLElement>(".action-menu summary")!);
+    await click(button("Rename session", drawer().querySelector(".action-menu")!));
+    const input = drawer().querySelector<HTMLInputElement>(".drawer-session-meta input")!;
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Renamed child");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(called("rename_session")).toEqual([{ sessionId: "child", name: "Renamed child" }]);
+    expect(drawer().querySelector(".drawer-title")?.textContent).toBe("task");
+    expect(drawer().querySelector(".drawer-session-meta input")).toBeNull();
+    expect(metadata().textContent).toContain("Renamed child");
+    expect(metadata().textContent).toContain("@worker");
+  });
+
   it("marks done, opens read-only member and handoff history, then restores the task", async () => {
     await mount();
     expect(column("done")).toBeNull();
@@ -183,6 +260,30 @@ describe("done tasks on the board", () => {
     await click(button("Restore", column("done")));
     expect(titles(column("done"))).toEqual([]);
     expect(titles(column("finished"))).toEqual(["task"]);
+  });
+
+  it("keeps cancel and start on archived work that is still working or held", async () => {
+    sessions = [
+      session("task", { archived_at: NOW, status: "working" }),
+      session("held", { archived_at: NOW }),
+    ];
+    tauri.answers.list_work_items = (args) => listWorkItems(args).map((item) => item.id === "held"
+      ? { ...item, state: "pending", manual_start: true, outcome: null }
+      : { ...item, state: "working", outcome: null });
+    await mount();
+    await click(button("Show done"));
+    const taskCard = button("task", column("done")).closest("article")!;
+    expect(button("Cancel task", taskCard)).toBeTruthy();
+    expect([...taskCard.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Add subtask")).toBe(false);
+    expect(button("Restore", taskCard)).toBeTruthy();
+    await click(button("task", column("done")));
+    const toolbar = drawer().querySelector(".drawer-toolbar")!;
+    expect(button("Cancel task", toolbar)).toBeTruthy();
+    await click(button("Cancel task", toolbar));
+    expect(called("cancel_work_item")).toEqual([{ projectId: "default", taskId: "task" }]);
+    const held = button("held", column("done")).closest("article")!;
+    expect(button("Start", held)).toBeTruthy();
+    expect([...held.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Add subtask")).toBe(false);
   });
 
   it("shows an empty Done column and resets its visibility on a later board visit", async () => {

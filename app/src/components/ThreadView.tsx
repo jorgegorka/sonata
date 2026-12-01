@@ -4,6 +4,7 @@ import type { BotView, Message, SessionView, ThreadSummary } from "../api";
 import { threadName } from "../state";
 import MessageItem from "./MessageItem";
 import PanelGlyph from "./PanelGlyph";
+import type { RenderChatLayout } from "./ChatLayout";
 
 interface Props {
   thread: ThreadSummary;
@@ -16,6 +17,7 @@ interface Props {
   onBackToArchive?: () => void;
   onBack?: () => void;
   readOnly?: boolean;
+  renderLayout?: RenderChatLayout;
 }
 
 export default function ThreadView({
@@ -29,6 +31,7 @@ export default function ThreadView({
   onBackToArchive,
   onBack,
   readOnly = onBackToArchive !== undefined,
+  renderLayout,
 }: Props) {
   const { t } = useTranslation();
   const browserLabel = browserOpen ? t("browser.hide") : t("browser.show");
@@ -40,34 +43,37 @@ export default function ThreadView({
   }, [messages.length]);
 
   const nameOf = (id: string) => bots.find((b) => b.id === id)?.display_name ?? t("thread.deletedBot");
-  return (
+  const metadata = (
+    <div>
+      <div className="chat-title">{threadName(thread, sessions, bots, t)}</div>
+      <div className="muted">{t(readOnly ? "thread.archived" : "thread.readOnly")}</div>
+    </div>
+  );
+  const actions = (
+    <div className="header-actions">
+      {onBack && (
+        <button className="link-button" onClick={onBack}>
+          {t("board.back")}
+        </button>
+      )}
+      {onBackToArchive && (
+        <button className="link-button" onClick={onBackToArchive}>
+          ← {t("archive.title")}
+        </button>
+      )}
+      <button
+        className="icon-button panel-toggle"
+        onClick={onToggleBrowser}
+        aria-label={browserLabel}
+        title={browserLabel}
+      >
+        <PanelGlyph side="right" />
+      </button>
+    </div>
+  );
+  const content = (
     <section className="chat">
-      <header className="chat-header">
-        <div>
-          <div className="chat-title">{threadName(thread, sessions, bots, t)}</div>
-          <div className="muted">{t(readOnly ? "thread.archived" : "thread.readOnly")}</div>
-        </div>
-        <div className="header-actions">
-          {onBack && (
-            <button className="link-button" onClick={onBack}>
-              {t("board.back")}
-            </button>
-          )}
-          {onBackToArchive && (
-            <button className="link-button" onClick={onBackToArchive}>
-              ← {t("archive.title")}
-            </button>
-          )}
-          <button
-            className="icon-button panel-toggle"
-            onClick={onToggleBrowser}
-            aria-label={browserLabel}
-            title={browserLabel}
-          >
-            <PanelGlyph side="right" />
-          </button>
-        </div>
-      </header>
+      {!renderLayout && <header className="chat-header">{metadata}{actions}</header>}
       <div ref={messagesRef} className="messages">
         {messages.length === 0 && <p className="muted empty">{t("thread.empty")}</p>}
         {messages.map((m) => (
@@ -83,4 +89,5 @@ export default function ThreadView({
       </div>
     </section>
   );
+  return renderLayout ? renderLayout({ metadata, actions, content }) : content;
 }

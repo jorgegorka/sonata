@@ -83,7 +83,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("one task creation interface", () => {
-  it("uses the shared form from the board, bot shortcut, workflow Run, and a newly created bot", async () => {
+  it("opens bot settings from the rail and the shared task form from the board, workflow Run, and a newly created bot", async () => {
     await mount(); await click(button("New task"));
     expect(dialog().open).toBe(true);
     expect(host.querySelector("aside.drawer")).toBeNull();
@@ -92,9 +92,12 @@ describe("one task creation interface", () => {
     expect(form().querySelector("select")?.value).toBe("bot:master");
     await click(button("Close"));
     await click(host.querySelector<HTMLButtonElement>('button[aria-label^="worker ·"]')!);
-    expect(dialog().open).toBe(true);
-    expect(form().querySelector("select")?.value).toBe("bot:worker");
-    await click(button("Close"));
+    expect(dialog()).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('form.editor-page input')?.value).toBe("worker");
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label^="master ·"]')!);
+    expect(host.querySelector<HTMLInputElement>('form.editor-page input')?.value).toBe("master");
+    await click(button("Cancel"));
+    expect(dialog()).toBeNull();
     await click(button("Workflows")); await click(button("Run"));
     expect(dialog().open).toBe(true);
     expect(form().querySelector("select")?.value).toBe("workflow:flow");

@@ -25,11 +25,12 @@ export default function SessionName({ session, label, onError }: Props) {
 
 export function SessionNameInput({ session, label, onDone, onError }: Props & { onDone: () => void }) {
   const { t } = useTranslation();
-  const [draft, setDraft] = useState(session.title ?? "");
+  const shown = session.title?.trim() ? session.title : label;
+  const [draft, setDraft] = useState(shown);
   const cancelled = useRef(false);
 
   function finish() {
-    const name = cancelled.current ? null : renamedTo(draft, session.title);
+    const name = cancelled.current ? null : renamedTo(draft, shown);
     onDone();
     if (name !== null) api.renameSession(session.id, name).catch(onError);
   }

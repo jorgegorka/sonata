@@ -39,7 +39,18 @@ export default function WorkBoard(props: Props) {
   const open = (item: WorkItem) => { props.onCloseCreation(); const execution = executions.get(item.id); setSelected(execution ? null : item); if (execution) props.onOpen(execution); };
   const columns = ["pending", "running", "needs_you", "finished", "done"].filter((c) => (c !== "pending" || showPending) && (c !== "done" || showDone));
   const columnLabels: Record<string, string> = { pending: "work.pending", running: "board.running", needs_you: "board.needsYou", finished: "board.finished", done: "board.doneColumn" };
-  const context = (item: WorkItem, detailed = false): ReactNode => {
+  const actions = (item: WorkItem): ReactNode => {
+    const start = item.state === "pending" && item.manual_start;
+    const add = !item.archived_at;
+    const cancel = ["pending", "working", "needs_you"].includes(item.state);
+    if (!start && !add && !cancel) return null;
+    return <div className="task-actions">
+      {start && <button disabled={busy} onClick={() => act(() => api.startWorkItem(item.id))}>{t("work.start")}</button>}
+      {add && <button onClick={() => props.onCreate(item)}>{t("work.addSubtask")}</button>}
+      {cancel && <button disabled={busy} onClick={() => act(() => api.cancelWorkItem(item.id))}>{t("orchestration.cancelTask")}</button>}
+    </div>;
+  };
+  const context = (item: WorkItem, detailed = false, includeActions = true): ReactNode => {
     const parent = items.find((w) => w.id === item.parent_id);
     const children = items.filter((w) => w.parent_id === item.id);
     const progress = taskProgress(item.id, items);
@@ -64,11 +75,7 @@ export default function WorkBoard(props: Props) {
         <h3>{t("orchestration.criteria")}</h3><ul>{item.execution.spec.acceptance_criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul>
         {item.execution.result && <><h3>{t("orchestration.result")}</h3><p className="work-instructions">{item.execution.result}</p></>}
       </details>}
-      <div className="task-actions">
-        {item.state === "pending" && item.manual_start && <button disabled={busy} onClick={() => act(() => api.startWorkItem(item.id))}>{t("work.start")}</button>}
-        {!item.archived_at && <button onClick={() => props.onCreate(item)}>{t("work.addSubtask")}</button>}
-        {["pending", "working", "needs_you"].includes(item.state) && <button disabled={busy} onClick={() => act(() => api.cancelWorkItem(item.id))}>{t("orchestration.cancelTask")}</button>}
-      </div>
+      {includeActions && actions(item)}
     </div>;
   };
   const card = (item: WorkItem) => {
@@ -114,6 +121,9 @@ export default function WorkBoard(props: Props) {
       siblings={items.filter((w) => w.parent_id === props.creation?.parent?.id)}
       onClose={props.onCloseCreation} onSaved={(item) => { props.onSaved(item); props.onCloseCreation(); }} />
       : selected ? <aside className="drawer" aria-label={selected.title}><header className="drawer-header"><div className="drawer-top"><h2 className="drawer-title">{selected.title}</h2><Button variant="ghost" className="icon-button" aria-label={t("board.close")} onClick={() => setSelected(null)}><Icon name="close" /></Button></div></header><div className="drawer-body work-details">{context(items.find((w) => w.id === selected.id) ?? selected, true)}</div></aside>
-      : props.drawer?.([...executions.values()].filter((task): task is BoardTask => task !== null), now, boardData, (task) => task.workItem && <div className="work-details">{context(task.workItem, true)}</div>)}
+      : props.drawer?.([...executions.values()].filter((task): task is BoardTask => task !== null), now, boardData, (task) => task.workItem ? ({
+        details: <div className="work-details drawer-work-details">{context(task.workItem, true, false)}</div>,
+        actions: actions(task.workItem),
+      }) : null)}
   </div>;
 }

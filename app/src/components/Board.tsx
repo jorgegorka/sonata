@@ -8,6 +8,11 @@ import { useWorkItems } from "./useWorkItems";
 import type { BoardData } from "./useBoardData";
 import type { TaskCreation } from "./WorkItemForm";
 
+export interface DrawerTaskContent {
+  details: ReactNode;
+  actions: ReactNode;
+}
+
 export interface Props {
   bots: BotView[];
   sessions: SessionView[];
@@ -19,7 +24,7 @@ export interface Props {
   onCreate: (parent?: WorkItem, executor?: TaskCreation["executor"]) => void;
   onCloseCreation: () => void;
   onError: (e: unknown) => void;
-  drawer?: (tasks: BoardTask[], now: Date, data: BoardData, context?: (task: BoardTask) => ReactNode) => ReactNode;
+  drawer?: (tasks: BoardTask[], now: Date, data: BoardData, context?: (task: BoardTask) => DrawerTaskContent | null) => ReactNode;
   data?: BoardData;
   now?: Date;
 }

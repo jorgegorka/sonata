@@ -21,7 +21,7 @@ import type { BoardTask } from "./board";
 import AboutView from "./components/AboutView";
 import ArchivedSessionView from "./components/ArchivedSessionView";
 import ArchiveView from "./components/ArchiveView";
-import Board, { markDone } from "./components/Board";
+import Board, { markDone, type DrawerTaskContent } from "./components/Board";
 import BrowserPanel from "./components/BrowserPanel";
 import Chat from "./components/Chat";
 import BotForm from "./components/BotForm";
@@ -31,7 +31,7 @@ import SettingsView from "./components/SettingsView";
 import OnboardingView from "./components/OnboardingView";
 import SkillForm from "./components/SkillForm";
 import SkillsView from "./components/SkillsView";
-import TaskDrawer, { HandoffList } from "./components/TaskDrawer";
+import TaskDrawer, { HandoffList, renderDrawerChat } from "./components/TaskDrawer";
 import TaskForm from "./components/TaskForm";
 import TasksView from "./components/TasksView";
 import ThreadView from "./components/ThreadView";
@@ -437,15 +437,18 @@ export default function App() {
         browserOpen={inDrawer ? false : browser.open}
         onToggleBrowser={inDrawer ? drawerBrowser : toggleBrowser}
         onBack={inDrawer ? undefined : () => navigate({ kind: "board" })}
+        renderLayout={inDrawer ? renderDrawerChat : undefined}
       />
     );
   };
 
-  const drawerOver = (view: DrawerView) => (boardTasks: BoardTask[], now: Date, data: BoardData, context?: (task: BoardTask) => ReactNode) => {
+  const drawerOver = (view: DrawerView) => (boardTasks: BoardTask[], now: Date, data: BoardData, context?: (task: BoardTask) => DrawerTaskContent | null) => {
     const task = view.root === null ? null : (boardTasks.find((candidate) => candidate.id === view.root) ?? null);
     if (view.root !== null && task === null) return null;
     const show = view.show;
     let body: ReactNode = null;
+    let hasChatHeader = false;
+    const taskContent = task && context?.(task);
     if (show.kind === "handoffs" && task) {
       const available = task.column === "done" ? state.threads : state.threads.filter((th) => !hasArchivedEnd(th, state.sessions));
       body = (
@@ -458,6 +461,7 @@ export default function App() {
       );
     } else if (show.kind === "thread") {
       const shown = state.threads.find((th) => th.id === show.id);
+      hasChatHeader = shown !== undefined;
       body = shown && (
         <ThreadView
           key={shown.id}
@@ -469,11 +473,13 @@ export default function App() {
           browserOpen={false}
           onToggleBrowser={drawerBrowser}
           readOnly={task?.column === "done"}
+          renderLayout={renderDrawerChat}
         />
       );
     } else if (show.kind === "session") {
       const shown = state.sessions.find((s) => s.id === show.id);
       const shownBot = shown && state.bots.find((b) => b.id === shown.bot_id);
+      hasChatHeader = !!shown && !!shownBot && !isArchived(shown);
       body = shown && shownBot && (isArchived(shown) ? (
         <ArchivedSessionView
           key={shown.id}
@@ -498,7 +504,9 @@ export default function App() {
       <OpenLinkContext.Provider value={drawerLink}>
         <TaskDrawer
           task={task}
-          taskContext={task && context?.(task)}
+          taskContext={taskContent?.details}
+          taskActions={taskContent?.actions}
+          hasChatHeader={hasChatHeader}
           drawer={view}
           bots={state.bots}
           sessions={state.sessions}
@@ -536,7 +544,7 @@ export default function App() {
           archiveOpen={archiveOpen}
           settingsOpen={page?.kind === "settings" || page?.kind === "newSkill" || page?.kind === "editSkill"}
           onBoard={() => navigate({ kind: "board" })}
-          onBot={(botId) => createTask(undefined, { kind: "bot", id: botId })}
+          onBot={(botId) => navigate({ kind: "edit", id: botId })}
           onNewBot={() => navigate({ kind: "new" })}
           onWorkflows={() => navigate({ kind: "workflows" })}
           onTasks={() => navigate({ kind: "tasks" })}

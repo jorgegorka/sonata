@@ -92,6 +92,7 @@
     "openFull": "Abrir el chat completo",
     "close": "Cerrar",
     "handoffs": "Traspasos",
+    "taskStatus": "Tarea:",
     "noHandoffs": "Aún no hay traspasos. Cuando un bot pase esta tarea a otro, su conversación aparecerá aquí.",
     "pickBot": "Bot",
     "limited": "Esperando al límite de uso",

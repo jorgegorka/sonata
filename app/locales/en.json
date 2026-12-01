@@ -92,6 +92,7 @@
     "openFull": "Open the full chat",
     "close": "Close",
     "handoffs": "Hand-offs",
+    "taskStatus": "Task:",
     "noHandoffs": "No hand-offs yet. When a bot passes this task to another, their conversation shows here.",
     "pickBot": "Bot",
     "limited": "Waiting for the usage limit",

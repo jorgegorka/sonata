@@ -92,6 +92,7 @@
     "openFull": "Ouvrir la discussion en grand",
     "close": "Fermer",
     "handoffs": "Relais",
+    "taskStatus": "Tâche :",
     "noHandoffs": "Pas encore de relais. Quand un bot passe cette tâche à un autre, leur conversation s'affiche ici.",
     "pickBot": "Bot",
     "limited": "En attente de la limite d'utilisation",

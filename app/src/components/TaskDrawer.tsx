@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   api,
@@ -21,6 +22,21 @@ import WorkflowMap from "./WorkflowMap";
 import WorkflowPause, { StopRun } from "./WorkflowPause";
 import RestoreTaskButton from "./RestoreTaskButton";
 import { isTaskTerminal } from "../orchestration";
+import type { ChatLayout, RenderChatLayout } from "./ChatLayout";
+
+const ChatHeaderSlots = createContext<{ metadata: HTMLDivElement | null; actions: HTMLDivElement | null }>({ metadata: null, actions: null });
+
+function DrawerChatLayout({ metadata, actions, content }: ChatLayout) {
+  const slots = useContext(ChatHeaderSlots);
+  return <>
+    {slots.metadata && createPortal(metadata, slots.metadata)}
+    {slots.actions && createPortal(actions, slots.actions)}
+    {content}
+  </>;
+}
+
+// Keep Chat and the drawer mounted while placing their controls in shared header slots.
+export const renderDrawerChat: RenderChatLayout = (layout) => <DrawerChatLayout {...layout} />;
 
 interface Props {
   task: BoardTask | null;
@@ -36,67 +52,78 @@ interface Props {
   onError: (e: unknown) => void;
   children: ReactNode;
   taskContext?: ReactNode;
+  taskActions?: ReactNode;
+  hasChatHeader?: boolean;
 }
 
 export default function TaskDrawer(props: Props) {
   const { task, drawer, bots, sessions, onOpenFull, onMarkDone, onClose, onError, children } = props;
   const { t } = useTranslation();
+  const [metadataSlot, setMetadataSlot] = useState<HTMLDivElement | null>(null);
+  const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
+  const slots = useMemo(() => ({ metadata: metadataSlot, actions: actionsSlot }), [metadataSlot, actionsSlot]);
   if (!task) return null;
   const title = sessionLabel(task.root, sessions, bots, t);
   const process = task?.orchestration;
   const canMarkDone = task?.workItem ? task.workItem.state === "finished" : !process || (process.taskKey ? process.run.tasks.some((t) => t.spec.key === process.taskKey && isTaskTerminal(t)) : process.run.status !== "active");
   return (
-    <aside className="drawer" aria-label={title}>
-      <header className="drawer-header">
-        <div className="drawer-top">
-          <h2 className="drawer-title" title={title}>
-            <SessionName key={task.root.id} session={task.root} label={title} onError={onError} />
-          </h2>
-          <button
-            className="icon-button drawer-icon"
-            disabled={fullChatOf(drawer) === null}
-            aria-label={t("board.openFull")}
-            title={t("board.openFull")}
-            onClick={onOpenFull}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className="stroke-glyph">
-              <path d="M10 2.5h3.5V6M13.5 2.5L9 7M6 13.5H2.5V10M2.5 13.5L7 9" />
-            </svg>
-          </button>
-          {task && (task.column === "done" ? (
-            <RestoreTaskButton workItemId={task.workItem?.id} taskId={task.id} onError={onError} />
-          ) : (
-            <button disabled={!canMarkDone} onClick={onMarkDone}>{t("board.markDone")}</button>
-          ))}
-          <button
-            className="icon-button drawer-icon"
-            aria-label={t("board.close")}
-            title={t("board.close")}
-            onClick={onClose}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className="stroke-glyph">
-              <path d="M4 4l8 8M12 4l-8 8" />
-            </svg>
-          </button>
-        </div>
-        {task && <TaskLine {...props} task={task} />}
-      </header>
-      {task?.workflow && (
-        <RunPanel
-          key={`${task.id}:${task.workflow.run_id}`}
-          glance={task.workflow}
-          bots={bots}
-          onShow={props.onShow}
-          onError={onError}
-          archivedMembers={task.column === "done" ? task.members.map((m) => m.id) : undefined}
-        />
-      )}
-      <div className="drawer-body">{props.taskContext}{children}</div>
-    </aside>
+    <ChatHeaderSlots.Provider value={slots}>
+      <aside className="drawer" aria-label={title}>
+        <header className="drawer-header">
+          <div className="drawer-top">
+            <h2 className="drawer-title" title={title}>
+              <SessionName key={task.root.id} session={task.root} label={title} onError={onError} />
+            </h2>
+            <button
+              className="icon-button drawer-icon"
+              disabled={fullChatOf(drawer) === null}
+              aria-label={t("board.openFull")}
+              title={t("board.openFull")}
+              onClick={onOpenFull}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className="stroke-glyph">
+                <path d="M10 2.5h3.5V6M13.5 2.5L9 7M6 13.5H2.5V10M2.5 13.5L7 9" />
+              </svg>
+            </button>
+            {task && (task.column === "done" ? (
+              <RestoreTaskButton workItemId={task.workItem?.id} taskId={task.id} onError={onError} />
+            ) : (
+              <button disabled={!canMarkDone} onClick={onMarkDone}>{t("board.markDone")}</button>
+            ))}
+            <button
+              className="icon-button drawer-icon"
+              aria-label={t("board.close")}
+              title={t("board.close")}
+              onClick={onClose}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" className="stroke-glyph">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </div>
+          <TaskLine {...props} task={task} metadataRef={setMetadataSlot} />
+        </header>
+        {(props.taskActions || props.hasChatHeader) && <div className="drawer-toolbar">
+          {props.taskActions}
+          {props.hasChatHeader && <div className="drawer-session-actions" ref={setActionsSlot} />}
+        </div>}
+        {task?.workflow && (
+          <RunPanel
+            key={`${task.id}:${task.workflow.run_id}`}
+            glance={task.workflow}
+            bots={bots}
+            onShow={props.onShow}
+            onError={onError}
+            archivedMembers={task.column === "done" ? task.members.map((m) => m.id) : undefined}
+          />
+        )}
+        <div className="drawer-body">{props.taskContext}{children}</div>
+      </aside>
+    </ChatHeaderSlots.Provider>
   );
 }
 
-function TaskLine({ task, drawer, bots, activity, now, onShow }: Props & { task: BoardTask }) {
+function TaskLine({ task, drawer, bots, activity, now, onShow, hasChatHeader, metadataRef }: Props & { task: BoardTask; metadataRef: (element: HTMLDivElement | null) => void }) {
   const { t } = useTranslation();
   const [allOf, setAllOf] = useState<string | null>(null);
   const entries = trailOf(task);
@@ -163,10 +190,14 @@ function TaskLine({ task, drawer, bots, activity, now, onShow }: Props & { task:
       >
         {t("board.handoffs")}
       </button>
-      <span className={`task-state ${tone}`}>
-        <span className={`state-dot ${tone}`} aria-hidden="true" />
-        {stateText(task, now, t)}
-      </span>
+      <div className="drawer-status">
+        {hasChatHeader && <div className="drawer-session-meta" ref={metadataRef} />}
+        <span className={`task-state ${tone}`}>
+          <span className={`state-dot ${tone}`} aria-hidden="true" />
+          {hasChatHeader && <span>{t("board.taskStatus")}</span>}
+          {stateText(task, now, t)}
+        </span>
+      </div>
     </div>
   );
 }

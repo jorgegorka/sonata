@@ -92,6 +92,7 @@
     "openFull": "Ganzen Chat öffnen",
     "close": "Schließen",
     "handoffs": "Übergaben",
+    "taskStatus": "Aufgabe:",
     "noHandoffs": "Noch keine Übergaben. Wenn ein Bot diese Aufgabe an einen anderen weitergibt, erscheint ihr Gespräch hier.",
     "pickBot": "Bot",
     "limited": "Wartet auf das Nutzungslimit",
