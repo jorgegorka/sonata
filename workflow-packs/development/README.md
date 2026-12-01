@@ -91,3 +91,6 @@ workflow-packs/development/tests -v` and `cargo test -p sonata-core --test
 development_pack`. The early real Codex/Claude trial is documented in
 `docs/development/early-trial.md`. Use separate SONATA_DATA_DIR and
 SONATA_BOTS_ROOT for any live trial; never point the trial at the normal app DB.
+
+See [implementation validation](../../docs/development/implementation-validation.md)
+for pinned candidates, real-provider/browser evidence, recovery observations and limits.

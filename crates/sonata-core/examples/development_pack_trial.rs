@@ -4,15 +4,56 @@ use bridge_proto::receipt::{Stage, Verdict};
 use sonata_core::{
     engine::{Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders},
     model::*,
-    orchestration::TaskState,
+    orchestration::{OrchestrationView, Task, TaskState, TaskView},
     paths::AppPaths,
+    receipts::RecordedReceipt,
     runtime::herdr::HerdrRuntime,
     store::Store,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+type TrialResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--check-recorded") {
+        let root = PathBuf::from(std::env::args().nth(2).ok_or("recorded trial directory")?);
+        let bundle = PathBuf::from(std::env::args().nth(3).ok_or("reviewed bundle path")?);
+        let candidate = std::env::args().nth(4).ok_or("pinned candidate SHA")?;
+        let data: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("trial-state.json"))?)?;
+        let runs = data["runs"]
+            .as_array()
+            .ok_or("Recorded runs missing")?
+            .iter()
+            .map(|value| {
+                let executions = value["executions"]
+                    .as_array()
+                    .ok_or("Recorded executions missing")?
+                    .iter()
+                    .map(|entry| {
+                        Ok(TaskView {
+                            task: serde_json::from_value(entry.clone())?,
+                            session_ids: serde_json::from_value(entry["session_ids"].clone())?,
+                        })
+                    })
+                    .collect::<TrialResult<Vec<_>>>()?;
+                Ok(OrchestrationView { run: serde_json::from_value(value.clone())?, executions })
+            })
+            .collect::<TrialResult<Vec<_>>>()?;
+        let records: Vec<RecordedReceipt> = serde_json::from_slice(&std::fs::read(root.join("final-receipts.json"))?)?;
+        let verdict = validate_outcome(&records, &runs)?;
+        verify_candidate(&root, &bundle, &root.join("coordinator-state.json"), &candidate)?;
+        std::fs::write(
+            root.join("recorded-validation.json"),
+            serde_json::to_vec_pretty(
+                &serde_json::json!({"verdict":verdict,"candidate":candidate,"validation":"Engine records replayed; no providers started"}),
+            )?,
+        )?;
+        println!("Recorded trial assertions passed: {verdict:?}");
+        return Ok(());
+    }
     let repository = std::fs::canonicalize(std::env::args().nth(1).expect("original repository"))?;
     let bundle = std::fs::canonicalize(std::env::args().nth(2).expect("reviewed development bundle"))?;
     let candidate = std::env::args().nth(3).expect("reviewed full commit SHA");
@@ -135,84 +176,8 @@ Every receipt uses the canonical helper context, engine-attached spec and local 
             if let Some(id) = item.and_then(|w| w.result_message_id.as_deref()) {
                 let records = scoped.receipt_records(id)?;
                 std::fs::write(root.join("final-receipts.json"), serde_json::to_vec_pretty(&records)?)?;
-                let final_receipt =
-                    records.iter().find(|r| r.report.stage == Stage::DeliverBatch).ok_or("Final receipt missing")?;
-                let tasks: Vec<_> = runs.iter().flat_map(|r| &r.run.tasks).collect();
-                if tasks.iter().any(|t| !t.state.terminal()) {
-                    return Err("Unresolved child at final completion".into());
-                }
-                if tasks.iter().any(|t| {
-                    t.state == TaskState::Succeeded
-                        && t.receipts.iter().any(|r| matches!(r.report.verdict, Verdict::Blocked | Verdict::Failed))
-                }) {
-                    return Err("A blocked/failed receipt was accepted as a successful execution".into());
-                }
-                if !tasks.iter().any(|t| {
-                    t.state == TaskState::Succeeded
-                        && t.receipts
-                            .iter()
-                            .any(|r| r.report.stage == Stage::QaProbe && r.report.verdict == Verdict::Passed)
-                }) {
-                    return Err("No accepted actual capability probe".into());
-                }
-                if !tasks.iter().any(|t| {
-                    t.state == TaskState::Succeeded
-                        && t.receipts
-                            .iter()
-                            .any(|r| r.report.stage == Stage::ReviewChange && r.report.verdict == Verdict::Passed)
-                }) {
-                    return Err("No accepted independent approval of the fixture candidate".into());
-                }
-                let verification = tasks
-                    .iter()
-                    .rev()
-                    .find(|t| t.receipts.iter().any(|r| r.report.stage == Stage::VerifyCompletion))
-                    .ok_or("Final verification missing")?;
-                let verdict = verification
-                    .receipts
-                    .iter()
-                    .find(|r| r.report.stage == Stage::VerifyCompletion)
-                    .ok_or("Verification receipt missing")?
-                    .report
-                    .verdict;
-                match verdict {
-                    Verdict::Blocked
-                        if verification.state == TaskState::Failed
-                            && final_receipt.report.verdict == Verdict::Blocked =>
-                    {
-                        ()
-                    }
-                    Verdict::Passed
-                        if verification.state == TaskState::Succeeded
-                            && final_receipt.report.verdict == Verdict::Passed =>
-                    {
-                        ()
-                    }
-                    _ => return Err("Final execution/receipt decisions disagree".into()),
-                }
-                let check = std::process::Command::new("python3")
-                    .arg("-c")
-                    .arg(
-                        r#"
-import json,sys
-sys.path.insert(0, sys.argv[1])
-from coordinator import Coordinator
-co = Coordinator(sys.argv[2])
-identity = co.identity()
-assert identity['head_sha'] == sys.argv[3] == co.state['head_sha'], 'Trial changed the pinned candidate'
-print(json.dumps({'original_checkout_unchanged': True, 'candidate': identity}, indent=2))
-"#,
-                    )
-                    .arg(bundle.parent().ok_or("Bundle directory missing")?.join("skills/dev-delivery/scripts"))
-                    .arg(&state)
-                    .arg(&candidate)
-                    .output()?;
-                std::fs::write(root.join("candidate-verification.json"), &check.stdout)?;
-                if !check.status.success() {
-                    return Err(
-                        format!("Candidate verification failed: {}", String::from_utf8_lossy(&check.stderr)).into()
-                    );
-                }
+                let verdict = validate_outcome(&records, &runs)?;
+                verify_candidate(root, &bundle, &state, &candidate)?;
                 println!("Trial assertions passed; final acceptance verdict: {verdict:?}. See final-receipts.json.");
                 return Ok(());
             }
@@ -234,4 +199,174 @@ print(json.dumps({'original_checkout_unchanged': True, 'candidate': identity}, i
     events.abort();
     watchdog.abort();
     result
+}
+
+fn own_receipts<'a>(run: &'a OrchestrationView, task: &'a Task) -> Vec<&'a RecordedReceipt> {
+    task.receipts
+        .iter()
+        .filter(|receipt| {
+            task.session_id.as_deref() == Some(receipt.session_id.as_str())
+                || run
+                    .executions
+                    .iter()
+                    .filter(|execution| execution.task.spec.key == task.spec.key)
+                    .any(|execution| execution.session_ids.contains(&receipt.session_id))
+        })
+        .collect()
+}
+
+fn validate_outcome(records: &[RecordedReceipt], runs: &[OrchestrationView]) -> TrialResult<Verdict> {
+    if runs.is_empty() || runs.iter().any(|run| run.run.status != sonata_core::orchestration::Status::Completed) {
+        return Err("The orchestration has not finished".into());
+    }
+    let final_receipt =
+        records.iter().find(|r| r.report.stage == Stage::DeliverBatch).ok_or("Final receipt missing")?;
+    let tasks: Vec<_> = runs.iter().flat_map(|run| run.run.tasks.iter().map(move |task| (run, task))).collect();
+    if tasks.iter().any(|(_, t)| !t.state.terminal()) {
+        return Err("Unresolved child at final completion".into());
+    }
+    if tasks.iter().any(|(run, t)| {
+        t.state == TaskState::Succeeded
+            && own_receipts(run, t).iter().any(|r| matches!(r.report.verdict, Verdict::Blocked | Verdict::Failed))
+    }) {
+        return Err("A blocked/failed receipt was accepted as a successful execution".into());
+    }
+    if !tasks.iter().any(|(run, t)| {
+        t.state == TaskState::Succeeded
+            && own_receipts(run, t)
+                .iter()
+                .any(|r| r.report.stage == Stage::QaProbe && r.report.verdict == Verdict::Passed)
+    }) {
+        return Err("No accepted actual capability probe".into());
+    }
+    if !tasks.iter().any(|(run, t)| {
+        t.state == TaskState::Succeeded
+            && own_receipts(run, t)
+                .iter()
+                .any(|r| r.report.stage == Stage::ReviewChange && r.report.verdict == Verdict::Passed)
+    }) {
+        return Err("No accepted independent approval of the fixture candidate".into());
+    }
+    let (verification, verification_receipt) = tasks
+        .iter()
+        .flat_map(|(run, task)| own_receipts(run, task).into_iter().map(move |receipt| (*task, receipt)))
+        .filter(|(_, receipt)| receipt.report.stage == Stage::VerifyCompletion)
+        .max_by_key(|(_, receipt)| receipt.report.review_round)
+        .ok_or("Final verification missing")?;
+    let verdict = verification_receipt.report.verdict;
+    match verdict {
+        Verdict::Blocked
+            if verification.state == TaskState::Failed && final_receipt.report.verdict == Verdict::Blocked =>
+        {
+            ()
+        }
+        Verdict::Passed
+            if verification.state == TaskState::Succeeded && final_receipt.report.verdict == Verdict::Passed =>
+        {
+            ()
+        }
+        _ => return Err("Final execution/receipt decisions disagree".into()),
+    }
+    Ok(verdict)
+}
+
+fn verify_candidate(root: &Path, bundle: &Path, state: &Path, candidate: &str) -> TrialResult<()> {
+    let check = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(
+            r#"
+import json,sys
+sys.path.insert(0, sys.argv[1])
+from coordinator import Coordinator
+co = Coordinator(sys.argv[2])
+identity = co.identity()
+assert identity['head_sha'] == sys.argv[3] == co.state['head_sha'], 'Trial changed the pinned candidate'
+print(json.dumps({'original_checkout_unchanged': True, 'candidate': identity}, indent=2))
+"#,
+        )
+        .arg(bundle.parent().ok_or("Bundle directory missing")?.join("skills/dev-delivery/scripts"))
+        .arg(&state)
+        .arg(&candidate)
+        .output()?;
+    std::fs::write(root.join("candidate-verification.json"), &check.stdout)?;
+    if !check.status.success() {
+        return Err(format!("Candidate verification failed: {}", String::from_utf8_lossy(&check.stderr)).into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sonata_core::orchestration::{Assignment, Executor, Orchestration, Status, TaskSpec};
+
+    fn receipt(id: &str, stage: Stage, verdict: Verdict, round: Option<u32>) -> RecordedReceipt {
+        serde_json::from_value(serde_json::json!({
+            "id":id,"submitted_at":"2026-12-01T00:00:00Z","bot_id":"qa","session_id":format!("step-{id}"),"provider":"claude","model":null,"artifacts":[],
+            "report":{"version":1,"stage":stage,"verdict":verdict,"specs":[],"candidate":{"repository":"/repo","worktree":"/repo/tree","branch":"qa","base_sha":"a".repeat(40),"head_sha":"a".repeat(40),"dirty":false},"checks":[],"coverage":[],"scope_key":round.map(|_| "batch:scope"),"review_round":round}
+        })).unwrap()
+    }
+
+    fn task(record: RecordedReceipt) -> Task {
+        let mut task = Task::new(
+            TaskSpec {
+                key: record.id.clone(),
+                title: "Synthetic receipt history".into(),
+                instructions: "Validate source provenance".into(),
+                acceptance_criteria: vec!["Preserve distinct review rounds".into()],
+                executor: Executor::Bot { handle: "qa".into() },
+                depends_on: vec![],
+                files: vec![],
+                manual_start: false,
+            },
+            Assignment::Bot { bot_id: "qa".into() },
+        );
+        task.session_id = Some(format!("workflow-{}", record.id));
+        task.receipts = vec![record];
+        task.state = TaskState::Succeeded;
+        task
+    }
+
+    #[test]
+    fn latest_review_uses_its_own_receipt_and_keeps_inherited_history() {
+        let probe = task(receipt("probe", Stage::QaProbe, Verdict::Passed, None));
+        let review = task(receipt("review", Stage::ReviewChange, Verdict::Passed, Some(1)));
+        let first = task(receipt("first", Stage::VerifyCompletion, Verdict::ChangesNeeded, Some(1)));
+        let mut second = task(receipt("second", Stage::VerifyCompletion, Verdict::Passed, Some(2)));
+        // Prerequisite receipts are deliberately earlier in the list.
+        second.receipts.insert(0, first.receipts[0].clone());
+        let tasks = vec![probe, review, first, second];
+        let executions = tasks
+            .iter()
+            .map(|t| TaskView { task: t.clone(), session_ids: vec![format!("step-{}", t.spec.key)] })
+            .collect();
+        let mut run = OrchestrationView {
+            run: Orchestration {
+                id: "run".into(),
+                project_id: "project".into(),
+                session_id: "parent".into(),
+                request_message_id: "request".into(),
+                title: "Replay".into(),
+                goal: "Check receipt provenance".into(),
+                revision: 1,
+                status: Status::Completed,
+                tasks,
+                final_message_id: Some("final".into()),
+                final_report: Some("Complete".into()),
+                final_files: vec![],
+                final_receipts: vec![],
+                created_at: "now".into(),
+                ended_at: Some("now".into()),
+            },
+            executions,
+        };
+        let final_receipt = receipt("batch", Stage::DeliverBatch, Verdict::Passed, None);
+        assert_eq!(validate_outcome(&[final_receipt.clone()], &[run.clone()]).unwrap(), Verdict::Passed);
+        assert_eq!(run.run.tasks[3].receipts[0].report.verdict, Verdict::ChangesNeeded);
+        // A newer rejected result cannot borrow an older approval.
+        run.run.tasks[2].receipts[0].report.verdict = Verdict::Passed;
+        run.run.tasks[3].receipts[1].report.verdict = Verdict::Blocked;
+        run.run.tasks[3].state = TaskState::Failed;
+        assert!(validate_outcome(&[final_receipt], &[run]).unwrap_err().to_string().contains("decisions disagree"));
+    }
 }

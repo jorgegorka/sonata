@@ -7,3 +7,9 @@ and failures honestly. Record each requirement exactly once in final coverage;
 every required R-ID must have passed evidence produced at this exact final
 candidate. Skipped, blocked or absent requirements prevent a passed verdict. Do not publish, merge,
 change implementation or schedule a review loop.
+
+List the actual in-scope checks, including failed attempts. Put unrelated activities
+and untested platforms in limitations instead of inventing skipped check entries
+for them. The coordinator requires every included final check to pass. If setup
+fails, preserve that failure and return it to the parent for an explicit remedy
+and a new review round; never relabel or erase it to obtain a passed verdict.
