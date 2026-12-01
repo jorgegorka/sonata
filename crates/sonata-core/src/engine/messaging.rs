@@ -131,6 +131,8 @@ impl Engine {
                 && !matches!(
                     &req.command,
                     BridgeCommand::Bots
+                        | BridgeCommand::OrchestrationLookup { .. }
+                        | BridgeCommand::OrchestrationCatalog
                         | BridgeCommand::Skills
                         | BridgeCommand::BotShow { .. }
                         | BridgeCommand::Workflows
@@ -143,7 +145,9 @@ impl Engine {
             }
         }
         let response = match req.command {
-            command @ (BridgeCommand::OrchestrationStart { .. }
+            command @ (BridgeCommand::OrchestrationLookup { .. }
+            | BridgeCommand::OrchestrationCatalog
+            | BridgeCommand::OrchestrationStart { .. }
             | BridgeCommand::OrchestrationShow { .. }
             | BridgeCommand::OrchestrationUpdate { .. }
             | BridgeCommand::OrchestrationFinish { .. }

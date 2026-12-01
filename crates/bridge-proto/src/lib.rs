@@ -8,9 +8,10 @@ pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
 impl BridgeCommand {
     pub fn protocol_version(&self) -> u32 {
         match self {
-            Self::Result { receipt: Some(_), .. } | Self::OrchestrationFinish { receipt: Some(_), .. } => {
-                RECEIPT_PROTOCOL_VERSION
-            }
+            Self::OrchestrationCatalog
+            | Self::OrchestrationLookup { .. }
+            | Self::Result { receipt: Some(_), .. }
+            | Self::OrchestrationFinish { receipt: Some(_), .. } => RECEIPT_PROTOCOL_VERSION,
             _ => PROTOCOL_VERSION,
         }
     }
@@ -29,6 +30,10 @@ pub struct BridgeRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum BridgeCommand {
+    OrchestrationCatalog,
+    OrchestrationLookup {
+        key: String,
+    },
     OrchestrationStart {
         key: String,
         body: String,

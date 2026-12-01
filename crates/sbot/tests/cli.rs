@@ -416,3 +416,241 @@ async fn orchestration_finish_receipt_survives_cli_retry() {
     assert_eq!(reports[0].receipts.len(), 1);
     assert!(reports[0].receipts[0].artifacts[0].attachment.sha256.is_some());
 }
+
+#[tokio::test]
+async fn nonmaster_catalog_reads_only_its_project_without_granting_master_commands() {
+    use sonata_core::model::{Arrow, NewWorkflow, ProjectInput, Step, WorkflowDef, DONE};
+    let s = setup().await;
+    s.engine
+        .create_workflow(NewWorkflow {
+            name: "Dev: Review change".into(),
+            when_to_use: "Review".into(),
+            def: WorkflowDef {
+                version: 1,
+                start: Some("review_change".into()),
+                start_pos: None,
+                done_pos: None,
+                steps: vec![Step {
+                    id: "review_change".into(),
+                    name: "Review".into(),
+                    bot_id: s.bot_id.clone(),
+                    instructions: "Private role text".into(),
+                    pos: None,
+                    automatic_child_review: false,
+                    arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+                }],
+            },
+        })
+        .unwrap();
+    let other = s
+        .engine
+        .create_project(ProjectInput {
+            name: "Other".into(),
+            default_directory: Some(s._tmp.path().display().to_string()),
+            default_provider: Provider::Codex,
+        })
+        .unwrap();
+    s.engine
+        .for_project(&other.id)
+        .unwrap()
+        .create_bot(NewBot {
+            display_name: "Other project helper".into(),
+            color: "#123456".into(),
+            provider: Provider::Codex,
+            model: Some("private-model".into()),
+            skill_ids: vec![],
+            instructions: "Private".into(),
+        })
+        .unwrap();
+    let (ok, output, error) = sbot(&["orchestration", "catalog"], Some("w1:p1"), &s.socket, None).await;
+    assert!(ok, "{error}");
+    let catalog: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(catalog["version"], 1);
+    assert_eq!(catalog["bots"].as_array().unwrap().len(), 2);
+    assert_eq!(catalog["workflows"][0]["name"], "Dev: Review change");
+    assert_eq!(catalog["workflows"][0]["steps"][0]["bot_id"], s.bot_id);
+    assert_eq!(catalog["workflows"][0]["steps"][0]["automatic_child_review"], false);
+    assert!(!output.contains("private-model") && !output.contains("Private role text"));
+    let (ok, _, error) = sbot(&["bot", "show", "writer"], Some("w1:p1"), &s.socket, None).await;
+    assert!(!ok && error.contains("Only"), "Existing Master-only inspection remains restricted");
+}
+
+#[tokio::test]
+async fn development_helper_bootstraps_context_before_dispatch_and_resumes_the_same_child() {
+    use sonata_core::engine::{ImportMode, ImportOutcome, ImportProvider, ImportProviders};
+    let s = setup().await;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let bundle = s._tmp.path().join("development.yaml");
+    let built = std::process::Command::new("python3")
+        .arg(root.join("workflow-packs/development/build.py"))
+        .arg("--output")
+        .arg(&bundle)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{:?}", built);
+    let file = sonata_core::config_file::read_file(&bundle).unwrap().0;
+    let providers: ImportProviders = file
+        .bots
+        .iter()
+        .map(|b| {
+            (
+                b.handle.clone(),
+                ImportProvider {
+                    provider: if b.handle == "dev-writer" { Provider::Codex } else { Provider::Claude },
+                    model: None,
+                },
+            )
+        })
+        .collect();
+    let preview = s.engine.preview_config_import_with_providers(&bundle, &providers).unwrap();
+    let outcome =
+        s.engine.import_config_with_providers(&bundle, ImportMode::AddNew, &preview.token, &providers).unwrap();
+    assert!(matches!(outcome, ImportOutcome::Done { .. }));
+    let script = s._tmp.path().join("dispatch.py");
+    std::fs::write(&script, r#"
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from coordinator import Coordinator
+state = Path(sys.argv[2]).resolve()
+co = Coordinator(state)
+candidate = {'repository':'/original','worktree':'/candidate','branch':'feature','base_sha':'a'*40,'head_sha':'a'*40,'dirty':False}
+co.state = {'created':True,'config':{'batch_id':'integration','title':'Probe','goal':'Probe actual task dispatch','branch':'feature','evidence_dir':str(state.parent / 'evidence'),'test_environment':'local fixture','output_paths':[],'qa_required':True},'repository':'/original','worktree':'/candidate','head_sha':'a'*40,'base_sha':'a'*40,'approvals':{},'contexts':{},'orchestration_id':None}
+co.save()
+# Git is tested separately. This test crosses the real CLI/bridge/SQLite engine
+# boundary using FakeRuntime, without creating another repository/worktree.
+co.identity = lambda **_: candidate
+request={'stage':'qa_probe','key':'probe','title':'Probe','instructions':'Return actual capability evidence','acceptance_criteria':['Evidence observed'],'specs':[],'requirements':[]}
+first = co.dispatch(request)
+assert len(first['tasks']) == 1 and first['tasks'][0]['state'] == 'running', first
+child=first['tasks'][0]
+assert not child['spec']['manual_start']
+assert len(child['inputs']) == 1 and child['inputs'][0]['sha256']
+context=json.loads(Path(child['inputs'][0]['path']).read_text())
+assert context['orchestration_id'] == first['id']
+assert context['candidate']['worktree'] == '/candidate'
+resumed=Coordinator(state)
+resumed.identity=lambda **_: candidate
+assert resumed.dispatch(request)['resume']['spec']['key'] == 'probe'
+assert len(resumed.graph()['tasks']) == 1
+print(json.dumps(first))
+"#).unwrap();
+    let path = format!(
+        "{}:{}",
+        Path::new(env!("CARGO_BIN_EXE_sbot")).parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new("python3")
+        .arg(script)
+        .arg(root.join("workflow-packs/development/skills/dev-delivery/scripts"))
+        .arg(s._tmp.path().join("coordinator-state.json"))
+        .env("PATH", &path)
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("SBOT_SOCKET", &s.socket)
+        .env_remove("CODEX_THREAD_ID")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let child_session = run["tasks"][0]["session_id"].as_str().unwrap();
+    s.engine.pump_session(child_session).await;
+    let log = s._tmp.path().join("probe.log");
+    std::fs::write(&log, "Synthetic receipt evidence for the real bridge acceptance test").unwrap();
+    let receipt = s._tmp.path().join("probe-receipt.json");
+    std::fs::write(&receipt, serde_json::json!({"version":1,"stage":"qa_probe","verdict":"passed","candidate":{"repository":"/original","worktree":"/candidate","branch":"feature","base_sha":"a".repeat(40),"head_sha":"a".repeat(40),"dirty":false},"specs":[],"checks":[{"name":"Synthetic engine test evidence","status":"passed","evidence":[log]}],"coverage":[]}).to_string()).unwrap();
+    let (ok, _, error) = sbot(
+        &["result", "--receipt", receipt.to_str().unwrap(), "--file", log.to_str().unwrap()],
+        Some("w1:p2"),
+        &s.socket,
+        Some("Synthetic probe result"),
+    )
+    .await;
+    assert!(ok, "{error}");
+    let accept = s._tmp.path().join("accept.py");
+    std::fs::write(
+        &accept,
+        r#"
+import sys
+sys.path.insert(0,sys.argv[1])
+from coordinator import Coordinator
+co=Coordinator(sys.argv[2])
+co.identity=lambda **_:co.state['contexts']['probe']['candidate']
+co.accept('probe','Inspected source receipt and hashed snapshot in the integration test')
+assert co.graph()['tasks'][0]['state']=='succeeded'
+assert co.state['contexts']['probe']['accepted_verdict']=='passed'
+assert co.accept('probe','Observe the existing acceptance')['already_accepted']['state']=='succeeded'
+"#,
+    )
+    .unwrap();
+    let accepted = Command::new("python3")
+        .arg(accept)
+        .arg(root.join("workflow-packs/development/skills/dev-delivery/scripts"))
+        .arg(s._tmp.path().join("coordinator-state.json"))
+        .env("PATH", &path)
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("SBOT_SOCKET", &s.socket)
+        .env_remove("CODEX_THREAD_ID")
+        .output()
+        .await
+        .unwrap();
+    assert!(accepted.status.success(), "{}", String::from_utf8_lossy(&accepted.stderr));
+}
+
+#[tokio::test]
+async fn operation_lookup_and_start_recovery_survive_later_turns_without_reusing_changed_input() {
+    let s = setup().await;
+    let body = r#"{"title":"Recovery","goal":"Recover once","tasks":[{"key":"child","title":"Child","instructions":"Wait","acceptance_criteria":["Checked"],"executor":{"kind":"bot","handle":"writer"},"manual_start":true}]}"#;
+    let (ok, output, error) =
+        sbot(&["orchestration", "start", "--key", "durable"], Some("w1:p1"), &s.socket, Some(body)).await;
+    assert!(ok, "{error}");
+    let run: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let (ok, output, error) =
+        sbot(&["orchestration", "lookup", "--key", "start:durable"], Some("w1:p1"), &s.socket, None).await;
+    assert!(ok, "{error}");
+    let lookup: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(lookup["applied"], true);
+    assert_eq!(lookup["run"]["id"], run["id"]);
+    let session = run["session_id"].as_str().unwrap();
+    let later = s.engine.queue_user_message_to_session(session, "Resume the same operation", &[]).unwrap();
+    let recovered =
+        s.engine.start_orchestration(session, &later.id, "durable", serde_json::from_str(body).unwrap()).unwrap();
+    assert_eq!(recovered.id, run["id"]);
+    let changed = body.replace("Recover once", "Different work");
+    assert!(s
+        .engine
+        .start_orchestration(session, &later.id, "durable", serde_json::from_str(&changed).unwrap())
+        .is_err());
+    let (ok, output, error) =
+        sbot(&["orchestration", "lookup", "--key", "update:missing:never"], Some("w1:p1"), &s.socket, None).await;
+    assert!(ok, "{error}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&output).unwrap()["applied"], false);
+}
+
+#[tokio::test]
+async fn application_refusals_have_a_distinct_exit_code_from_transport_failures() {
+    let s = setup().await;
+    let refused = Command::new(env!("CARGO_BIN_EXE_sbot"))
+        .args(["orchestration", "show", "missing"])
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("SBOT_SOCKET", &s.socket)
+        .env_remove("CODEX_THREAD_ID")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(3));
+    let transport = Command::new(env!("CARGO_BIN_EXE_sbot"))
+        .args(["orchestration", "show", "missing"])
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("SBOT_SOCKET", s._tmp.path().join("absent.sock"))
+        .env_remove("CODEX_THREAD_ID")
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(transport.status.code(), Some(1));
+}

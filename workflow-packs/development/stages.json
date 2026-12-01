@@ -40,5 +40,11 @@
     "name": "Dev: Prepare PR",
     "bot": "dev-coordinator",
     "when_to_use": "Prepare local PR/MR artifacts after final verification. Requires approved specs/R-IDs and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths). Only the parent may publish."
+  },
+  {
+    "stage": "deliver_batch",
+    "name": "Dev: Deliver batch",
+    "bot": "dev-coordinator",
+    "when_to_use": "Deliver a development request with specs, isolated worktree, independent review and evidence. Sets up context and selects required Dev stages. Requires repository access and local commit authorization; publication needs separate existing authority."
   }
 ]

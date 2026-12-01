@@ -52,9 +52,13 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
     };
     assert!(report.error.is_none(), "{report:?}");
     assert_eq!(h.engine.list_bots().await.unwrap().into_iter().find(|b| b.bot.id == master).unwrap().bot, before);
+    let concrete = h.engine.export_config().unwrap();
+    assert_eq!(concrete.version, 1);
+    assert!(concrete.bots.iter().all(|b| b.provider.is_some()));
+    assert_eq!(concrete.workflows.len(), 8);
     let store = Store::open(&h.paths.db_path()).unwrap();
     let flows = h.engine.list_workflows().unwrap();
-    assert_eq!(flows.len(), 7);
+    assert_eq!(flows.len(), 8);
     let names = flows.iter().map(|f| f.name.as_str()).collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         names,
@@ -65,7 +69,8 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
             "Dev: Implement change",
             "Dev: Review change",
             "Dev: Verify completion",
-            "Dev: Prepare PR"
+            "Dev: Prepare PR",
+            "Dev: Deliver batch"
         ]
         .into_iter()
         .collect()
@@ -138,6 +143,8 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
         "references/coordinator.md",
         "references/context.md",
         "assets/spec.md",
+        "scripts/coordinator.py",
+        "scripts/publication.py",
         "NOTICE",
         "FLOW-NEXT-LICENSE",
     ] {

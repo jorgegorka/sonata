@@ -61,8 +61,10 @@ impl Engine {
     pub fn start_orchestration(&self, session_id: &str, request: &str, key: &str, plan: Plan) -> Result<Orchestration> {
         self.store.require_active()?;
         let session = self.store.get_session(session_id)?.ok_or_else(|| invalid("Conversation not found."))?;
-        let fp = fingerprint(&("start", request, &plan))?;
         let operation = format!("start:{key}");
+        let prior = self.store.orchestration_operation(session_id, &operation)?;
+        let request = prior.as_ref().map(|run| run.request_message_id.as_str()).unwrap_or(request);
+        let fp = fingerprint(&("start", request, &plan))?;
         if let Some(run) = self.store.orchestration_replay(session_id, &operation, &fp)? {
             self.dispatch_orchestration(&run.id)?;
             return self.store.get_orchestration(&run.id);
@@ -496,16 +498,42 @@ impl Engine {
         }
         let answer = flight.as_ref().map(|f| f.message_id.as_str());
         let result = match command {
+            BridgeCommand::OrchestrationLookup { key } => (|| -> Result<String> {
+                let run = self.store.orchestration_operation(&caller.session_id, &key)?;
+                Ok(serde_json::to_string_pretty(
+                    &serde_json::json!({"applied":run.is_some(), "run":run, "engine_instance":self.inner.instance_id}),
+                )?)
+            })(),
+            BridgeCommand::OrchestrationCatalog => (|| -> Result<String> {
+                let bots = self.store.list_bots()?.into_iter().map(|b| serde_json::json!({
+                    "id": b.id, "handle": b.handle, "provider": b.provider, "model": b.model, "config_version": b.config_version,
+                })).collect::<Vec<_>>();
+                let workflows = self.store.list_workflows()?.into_iter().map(|w| serde_json::json!({
+                    "id": w.id, "name": w.name, "start": w.def.start,
+                    "steps": w.def.steps.iter().map(|s| serde_json::json!({"id":s.id,"bot_id":s.bot_id,"automatic_child_review":s.automatic_child_review,"arrows":s.arrows})).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>();
+                Ok(serde_json::to_string_pretty(&serde_json::json!({"version":1,"bots":bots,"workflows":workflows}))?)
+            })(),
             BridgeCommand::OrchestrationStart { key, body } => {
-                if flight
-                    .as_ref()
-                    .is_none_or(|f| self.store.get_message(&f.message_id).ok().flatten().is_some_and(|m| is_event(&m)))
+                let prior =
+                    self.store.orchestration_operation(&caller.session_id, &format!("start:{key}")).ok().flatten();
+                if prior.is_none()
+                    && flight.as_ref().is_none_or(|f| {
+                        self.store.get_message(&f.message_id).ok().flatten().is_some_and(|m| is_event(&m))
+                    })
                 {
                     return refuse(ErrorCode::NotAllowed, "Start orchestration while handling a task request.");
                 }
                 serde_json::from_str::<Plan>(&body)
                     .map_err(CoreError::from)
-                    .and_then(|plan| self.start_orchestration(&caller.session_id, answer.unwrap(), &key, plan))
+                    .and_then(|plan| {
+                        self.start_orchestration(
+                            &caller.session_id,
+                            prior.as_ref().map(|r| r.request_message_id.as_str()).or(answer).unwrap(),
+                            &key,
+                            plan,
+                        )
+                    })
                     .and_then(|run| Ok(serde_json::to_string_pretty(&run)?))
             }
             BridgeCommand::OrchestrationShow { id } => {

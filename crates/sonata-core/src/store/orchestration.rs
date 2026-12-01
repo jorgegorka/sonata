@@ -337,6 +337,19 @@ impl Store {
             .collect()
     }
 
+    pub fn orchestration_operation(&self, session: &str, key: &str) -> Result<Option<Orchestration>> {
+        self.check_owner("sessions", session)?;
+        let conn = self.conn.lock().unwrap();
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT run_id FROM orchestration_operations WHERE session_id = ?1 AND operation_key = ?2",
+                params![session, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        id.map(|id| read(&conn, &id)).transpose()
+    }
+
     pub fn orchestration_replay(&self, session: &str, key: &str, fingerprint: &str) -> Result<Option<Orchestration>> {
         self.check_owner("sessions", session)?;
         replay(&self.conn.lock().unwrap(), session, key, fingerprint)

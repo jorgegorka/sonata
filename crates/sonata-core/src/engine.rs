@@ -211,6 +211,7 @@ impl Live {
 }
 
 struct Inner {
+    instance_id: String,
     runtime: Arc<dyn BotRuntime>,
     cfg: EngineConfig,
     bots_root: std::sync::RwLock<PathBuf>,
@@ -313,6 +314,7 @@ impl Engine {
         let engine = Self {
             store,
             inner: Arc::new(Inner {
+                instance_id: new_id(),
                 runtime,
                 bots_root: std::sync::RwLock::new(cfg.paths.bots_root.clone()),
                 cfg,

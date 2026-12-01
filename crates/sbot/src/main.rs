@@ -314,8 +314,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(message) => {
-            eprintln!("sbot: {message}");
-            ExitCode::FAILURE
+            eprintln!("sbot: {}", message.message);
+            if message.refused {
+                ExitCode::from(3)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -326,6 +330,13 @@ fn cli_session_id() -> Option<String> {
 
 #[derive(Subcommand)]
 enum OrchestrationCommand {
+    #[command(about = "Read current project executor configuration without changing it")]
+    Catalog,
+    #[command(about = "Inspect whether an operation key was applied in this conversation")]
+    Lookup {
+        #[arg(long)]
+        key: String,
+    },
     #[command(about = "Start a task graph from JSON on stdin")]
     Start {
         #[arg(long)]
@@ -365,13 +376,26 @@ fn cli_session_id_from(value: Option<String>) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
-fn run(cli: Cli) -> Result<String, String> {
+// Exit 3 identifies a definitive application refusal; transport/local errors
+// remain exit 1. Callers must never treat a timeout as proof of non-application.
+struct CliError {
+    message: String,
+    refused: bool,
+}
+impl From<String> for CliError {
+    fn from(message: String) -> Self {
+        Self { message, refused: false }
+    }
+}
+fn run(cli: Cli) -> Result<String, CliError> {
     let pane_id = std::env::var("HERDR_PANE_ID")
         .map_err(|_| "not running inside a Sonata bot (HERDR_PANE_ID is not set)".to_string())?;
     let socket =
         std::env::var("SBOT_SOCKET").map_err(|_| "Sonata is not running (SBOT_SOCKET is not set)".to_string())?;
     let command = match cli.command {
         Command::Orchestration { command } => match command {
+            OrchestrationCommand::Catalog => BridgeCommand::OrchestrationCatalog,
+            OrchestrationCommand::Lookup { key } => BridgeCommand::OrchestrationLookup { key },
             OrchestrationCommand::Start { key } => BridgeCommand::OrchestrationStart { key, body: read_body()? },
             OrchestrationCommand::Show { id } => BridgeCommand::OrchestrationShow { id },
             OrchestrationCommand::Update { id, revision, key } => {
@@ -468,7 +492,7 @@ fn run(cli: Cli) -> Result<String, String> {
         &BridgeRequest { v: command.protocol_version(), pane_id, cli_session_id: cli_session_id(), command },
     )?;
     if let Some(error) = response.error {
-        return Err(error.message);
+        return Err(CliError { message: error.message, refused: true });
     }
     if let Some(output) = response.output {
         return Ok(output);
