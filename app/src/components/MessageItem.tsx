@@ -1,34 +1,17 @@
+import ReceiptDetails from "./ReceiptDetails";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import type { TFunction } from "i18next";
-import { memo, useContext, useRef, useState, type AnchorHTMLAttributes } from "react";
-import { linkAction } from "../links";
-import { OpenLinkContext } from "../openLink";
+import { memo, useRef, useState } from "react";
+import { MessageLink } from "./MessageLink";
 import { api, USER, type Message, type WorkflowMark } from "../api";
 import { opensPrograms } from "../files";
 import { systemParams } from "../errors";
 import { formatReset } from "../limits";
 import { elementSummary, splitPageElements } from "../pick";
 
-export function MessageLink({ href, children }: AnchorHTMLAttributes<HTMLAnchorElement>) {
-  const openInline = useContext(OpenLinkContext);
-  return (
-    <a
-      href={href}
-      onClick={(e) => {
-        e.preventDefault();
-        const action = linkAction(href, e);
-        if (action === "ignore" || !href) return;
-        if (action === "inline" && openInline) openInline(href);
-        else void openUrl(href);
-      }}
-    >
-      {children}
-    </a>
-  );
-}
+export { MessageLink } from "./MessageLink";
 
 function resetTime(params: Record<string, string> | null, language: string): { time?: string } {
   return params?.resets_at ? { time: formatReset(params.resets_at, new Date(), language) } : {};
@@ -148,7 +131,7 @@ export default memo(function MessageItem({ message, senderName, mine, onError, r
         <ul className="attachments">
           {message.attachments.map((a, i) => (
             <li key={`${i}-${a.path}`} className="attachment">
-              <span className="attachment-name">📎 {a.name}</span>
+              <span className="attachment-name">📎 {a.name}{!a.sha256 && (message.receipts?.length || ["result", "finished"].includes(message.workflow_mark?.role ?? "")) && <small className="muted"> · {t("receipt.unverified")}</small>}</span>
               {!opensPrograms(a.name) && (
                 <button onClick={() => void api.openAttachment(message.id, i, false).catch(onError)}>
                   {t("message.open")}
@@ -161,6 +144,8 @@ export default memo(function MessageItem({ message, senderName, mine, onError, r
           ))}
         </ul>
       )}
+      {((message.receipts?.length ?? 0) > 0 || (message.workflow_mark?.workflow.startsWith("Dev: ") && ["result", "finished"].includes(message.workflow_mark?.role ?? ""))) &&
+        <ReceiptDetails receipts={message.receipts} messageId={message.id} onError={onError} />}
       {message.status === "interrupted" && (
         <div className="muted">
           {t("message.interrupted")}{" "}

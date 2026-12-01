@@ -741,7 +741,8 @@
     "importProviderRequired": "Choisissez un fournisseur pour @{{handle}} avant l’importation.",
     "importProviderSource": "Le choix du fournisseur doit utiliser un identifiant du fichier source : @{{handle}}.",
     "importTemplateConflicts": "Choisissez les fournisseurs et résolvez les conflits du modèle avant l’importation. Choisissez explicitement le remplacement en cas de conflit.",
-    "configProviderMissing": "La version 1 exige un fournisseur pour @{{handle}}. Utilisez la version 2 pour les modèles avec choix du fournisseur."
+    "configProviderMissing": "La version 1 exige un fournisseur pour @{{handle}}. Utilisez la version 2 pour les modèles avec choix du fournisseur.",
+    "receiptChanged": "La preuve à {{path}} a changé depuis l’envoi. Affichez le fichier pour l’inspecter."
   },
   "linux": {
     "skills": {
@@ -926,5 +927,62 @@
   "editor": {
     "discardTitle": "Abandonner les modifications ?",
     "discardMessage": "Les modifications non enregistrées seront perdues."
+  },
+  "receipt": {
+    "title": "Reçus de preuves ({{count}})",
+    "missing": "Aucun reçu structuré joint.",
+    "explanation": "Les verdicts et le candidat sont déclarés par l’agent. Sonata enregistre l’auteur et les empreintes des copies. L’acceptation du parent est une décision distincte.",
+    "external": "Lien externe · sans copie",
+    "unattached": "Aucune copie jointe",
+    "hash": "SHA-256 enregistré à l’envoi",
+    "unverified": "Aucune empreinte enregistrée",
+    "unavailable": "Copie indisponible",
+    "identity": "ID du reçu",
+    "submitted": "Envoyé",
+    "submitter": "Fournisseur / modèle configurés · bot / session",
+    "providerDefault": "Valeur par défaut du fournisseur",
+    "scope": "Périmètre de revue",
+    "round": "· tour {{n}}",
+    "candidate": "Candidat déclaré par l’agent",
+    "repository": "Dépôt",
+    "worktree": "Arbre de travail",
+    "branch": "Branche",
+    "base_sha": "Commit de base",
+    "head_sha": "Commit candidat",
+    "workingTree": "État de l’arbre",
+    "dirty": "Modifications non validées déclarées",
+    "clean": "État propre déclaré",
+    "specs": "Copies des spécifications",
+    "checks": "Vérifications",
+    "coverage": "Couverture des exigences",
+    "noCoverage": "Aucune couverture de l’implémentation déclarée.",
+    "none": "Aucun élément déclaré",
+    "exitCode": "Code de sortie : {{code}}",
+    "limitations": "Limites",
+    "stage": {
+      "define_spec": "Définir la spécification",
+      "review_spec": "Revoir la spécification",
+      "break_down_spec": "Décomposer la spécification",
+      "implement_change": "Implémenter le changement",
+      "review_change": "Revoir le changement",
+      "verify_completion": "Vérifier la réalisation",
+      "prepare_pr": "Préparer la PR",
+      "deliver_batch": "Livrer le lot",
+      "qa_probe": "Test de capacité QA"
+    },
+    "status": {
+      "passed": "Réussi",
+      "changes_needed": "Modifications requises",
+      "blocked": "Bloqué",
+      "failed": "Échec",
+      "skipped": "Ignoré"
+    },
+    "parentDecision": "État et revue de la tâche source",
+    "sourceState": "Tâche source : {{state}}",
+    "decisionElsewhere": "Aucune décision pour cet envoi ne figure ici. Il peut s’agir d’un envoi antérieur.",
+    "loading": "Chargement des preuves…",
+    "loadFailed": "Impossible de charger les preuves.",
+    "noParent": "Cette tâche principale n’a pas de revue parent.",
+    "reportedVerdict": "Verdict de l’agent : {{verdict}}"
   }
 }

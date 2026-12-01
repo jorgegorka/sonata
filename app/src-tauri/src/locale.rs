@@ -89,6 +89,7 @@ mod tests {
             "trashFailed",
             "skillTrashFailed",
             "fileGone",
+            "receiptChanged",
             "opensPrograms",
             "openFailed",
             "browserBadUrl",

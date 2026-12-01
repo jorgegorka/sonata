@@ -113,7 +113,29 @@ export interface SessionView {
 export interface Attachment {
   name: string;
   path: string;
+  sha256?: string | null;
 }
+export type ReceiptStage = "define_spec" | "review_spec" | "break_down_spec" | "implement_change" | "review_change" | "verify_completion" | "prepare_pr" | "deliver_batch" | "qa_probe";
+export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked";
+export interface ReceiptCheck {
+  name: string; status: EvidenceStatus; command?: string | null; exit_code?: number | null;
+  evidence: string[]; reason?: string | null;
+}
+export interface ReceiptCoverage {
+  spec_id: string; requirement_id: string; status: EvidenceStatus; evidence: string[]; reason?: string | null;
+}
+export interface RecordedReceipt {
+  id: string; submitted_at: string; bot_id: string; session_id: string; provider: Provider; model: string | null;
+  report: {
+    version: number; stage: ReceiptStage; verdict: "passed" | "changes_needed" | "blocked" | "failed";
+    candidate: { repository: string; worktree: string; branch: string; base_sha: string; head_sha: string; dirty: boolean };
+    specs: { id: string; file: string }[]; scope_key?: string | null; review_round?: number | null;
+    checks: ReceiptCheck[]; coverage: ReceiptCoverage[]; limitations: string[];
+  };
+  artifacts: { reference: string; attachment: Attachment }[];
+}
+export interface ReceiptArtifactState { receipt_id: string; index: number; available: boolean }
+
 
 export interface Message {
   id: string;
@@ -125,6 +147,7 @@ export interface Message {
   kind: MessageKind;
   body: string;
   attachments: Attachment[];
+  receipts?: RecordedReceipt[];
   system_code: string | null;
   system_params: Record<string, string> | null;
   status: MessageStatus;
@@ -170,6 +193,8 @@ export interface OrchestrationTask {
   result_message_id: string | null;
   result: string | null;
   attachments: Attachment[];
+  receipts?: RecordedReceipt[];
+  inputs?: Attachment[];
   review: string | null;
   archived_at: string | null;
 }
@@ -178,7 +203,7 @@ export interface Orchestration {
   id: string; project_id: string; session_id: string; request_message_id: string;
   title: string; goal: string; revision: number; status: "active" | "completed" | "cancelled";
   tasks: OrchestrationTask[]; executions: OrchestrationExecution[];
-  final_message_id: string | null; final_report: string | null; final_files: Attachment[];
+  final_message_id: string | null; final_report: string | null; final_files: Attachment[]; final_receipts?: RecordedReceipt[];
   created_at: string; ended_at: string | null;
 }
 
@@ -635,6 +660,10 @@ export function projectApi(projectId?: string) {
   tryUsageLimitNow: (provider: Provider) => invoke<void>("try_usage_limit_now", { provider }),
   listBotThreads: () => invoke<ThreadSummary[]>("list_bot_threads"),
   getThreadMessages: (threadId: string) => invoke<Message[]>("get_thread_messages", { threadId }),
+  receiptRecords: (messageId: string) => invoke<RecordedReceipt[]>("receipt_records", { messageId }),
+  receiptArtifacts: (messageId: string) => invoke<ReceiptArtifactState[]>("receipt_artifacts", { messageId }),
+  openReceiptArtifact: (messageId: string, receiptId: string, index: number, reveal: boolean) =>
+    invoke<void>("open_receipt_artifact", { messageId, receiptId, index, reveal }),
   openAttachment: (messageId: string, index: number, reveal: boolean) =>
     invoke<void>("open_attachment", { messageId, index, reveal }),
   updateBot: (botId: string, input: CreateBotInput) => invoke<Bot>("update_bot", { botId, input }),

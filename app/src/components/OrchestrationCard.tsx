@@ -1,3 +1,4 @@
+import ReceiptDetails, { receiptDecisions } from "./ReceiptDetails";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import type { Orchestration } from "../api";
@@ -20,6 +21,7 @@ export function OrchestrationSummary({ run, onTask, onError }: { run: Orchestrat
       <button className="link-button" onClick={() => onTask?.(task.spec.key)} disabled={!onTask}>{task.spec.title}</button>
       <span className="muted"> · {t(`orchestration.state.${task.state}`)}</span>
     </li>)}</ul>
+    {run.final_message_id && <ReceiptDetails receipts={run.final_receipts} decisions={receiptDecisions(run)} messageId={run.final_message_id} onError={onError} />}
     {run.status === "active" && <button disabled={busy} onClick={() => act(() => api.cancelOrchestration(run.id))}>{t("orchestration.cancelProcess")}</button>}
   </div>;
 }
@@ -70,6 +72,7 @@ export function OrchestrationTaskDetails({ card, onClose, onExecution, onDepende
         <button className="link-button" onClick={() => onDependency(key)}>{run.tasks.find((t) => t.spec.key === key)?.spec.title ?? key}</button>
       </li>)}</ul></>}
       {task.result && <><h3>{t("orchestration.result")}</h3><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: MessageLink }}>{task.result}</ReactMarkdown></>}
+      {task.result_message_id && <ReceiptDetails receipts={task.receipts} decisions={receiptDecisions(run)} messageId={task.result_message_id} onError={onError} />}
       {task.review && <><h3>{t("orchestration.review")}</h3><p>{task.review}</p></>}
       {task.attachments.length > 0 && <ul className="attachments">{task.attachments.map((file, i) => <li key={file.path} className="attachment">
         <span className="attachment-name">{file.name}</span>

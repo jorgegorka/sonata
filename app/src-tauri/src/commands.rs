@@ -525,6 +525,36 @@ pub fn attachment_command(
     reveal: bool,
 ) -> Result<Command, CommandError> {
     let path = engine.attachment_path(message_id, index)?;
+    stored_file_command(&path, reveal)
+}
+
+pub fn receipt_artifact_command(
+    engine: &Engine,
+    message_id: &str,
+    receipt_id: &str,
+    index: usize,
+    reveal: bool,
+) -> Result<Command, CommandError> {
+    let artifact = engine.receipt_artifact(message_id, receipt_id, index)?;
+    receipt_file_command(&artifact, reveal)
+}
+
+fn receipt_file_command(artifact: &sonata_core::model::Attachment, reveal: bool) -> Result<Command, CommandError> {
+    let path = Path::new(&artifact.path);
+    let command = stored_file_command(path, reveal)?;
+    if !reveal {
+        if let Some(expected) = &artifact.sha256 {
+            let actual = sonata_core::attachments::hash_file(path)
+                .map_err(|e| CommandError::new("openFailed", json!({"error": e.to_string()})))?;
+            if &actual != expected {
+                return Err(CommandError::new("receiptChanged", json!({"path": artifact.path})));
+            }
+        }
+    }
+    Ok(command)
+}
+
+fn stored_file_command(path: &Path, reveal: bool) -> Result<Command, CommandError> {
     if !path.exists() {
         return Err(CommandError::new("fileGone", json!({ "path": path.to_string_lossy() })));
     }
@@ -898,6 +928,29 @@ with tickets",
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("expected {n} prompts, got {}", rt.state().prompts.len());
+    }
+
+    #[test]
+    fn receipt_open_checks_the_recorded_hash_and_preserves_file_protections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evidence.txt");
+        std::fs::write(&path, "original").unwrap();
+        let mut artifact = sonata_core::model::Attachment {
+            name: "evidence.txt".into(),
+            path: path.display().to_string(),
+            sha256: Some(sonata_core::attachments::hash_file(&path).unwrap()),
+        };
+        assert!(receipt_file_command(&artifact, false).is_ok());
+        std::fs::write(&path, "changed").unwrap();
+        assert_eq!(receipt_file_command(&artifact, false).unwrap_err().code, "receiptChanged");
+        assert!(receipt_file_command(&artifact, true).is_ok());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(receipt_file_command(&artifact, false).unwrap_err().code, "fileGone");
+        let program = tmp.path().join("install.command");
+        std::fs::write(&program, "echo no").unwrap();
+        artifact.path = program.display().to_string();
+        artifact.sha256 = None;
+        assert_eq!(receipt_file_command(&artifact, false).unwrap_err().code, "opensPrograms");
     }
 
     #[tokio::test]
