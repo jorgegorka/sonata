@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 1.0.16 — 2026-12-04
+
+Signed and notarized Apple Silicon macOS release with the built-in Development
+Delivery installer in Workflows. The Omarchy package remains 1.0.15.
+
 - Include Development Delivery inside the app. Install it from Workflows with
   editable helper providers, without a downloaded file or source checkout.
 - Preview component replacements and affected projects, preserve backups and

@@ -6,7 +6,7 @@ orchestrator. Flow Next inspired the practices; see NOTICE and FLOW-NEXT-LICENSE
 
 ## Install in Sonata
 
-In builds with the built-in installer, open **Workflows → Install Development
+In Sonata 1.0.16 and later, open **Workflows → Install Development
 Delivery**, review the four provider/model choices, and choose **Install**. The
 complete pack is embedded in the application and installs offline without this
 repository, Python, or a downloaded file. **Start a development task** then opens
@@ -18,7 +18,7 @@ affected projects. Replacements use the normal import backup. Skills are shared
 across projects; helper bots and workflows belong to the selected project.
 Reopen the installer to repair missing components or retry an interrupted import.
 
-The published 1.0.15 app uses manual import: download the complete
+Sonata 1.0.15 uses manual import: download the complete
 [development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml)
 and open **Settings → Configuration → Import into project**.
 
