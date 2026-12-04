@@ -78,6 +78,19 @@ describe("workflow import preview", () => {
     host.remove();
   });
 
+  it("requires a template provider and submits it by source handle after preview", async () => {
+    const initial = { ...preview([rootItem()], false), providers: [{ handle: "master", provider: null, model: null }] };
+    mocks.preview.mockResolvedValueOnce(initial);
+    await mount();
+    expect(button("Import workflow").disabled).toBe(true);
+    mocks.preview.mockResolvedValueOnce({ ...preview([rootItem()], true, "provider-selected"), providers: [{ handle: "master", provider: "claude", model: null }] });
+    await change(host.querySelector("fieldset select")!, "claude");
+    expect(mocks.preview).toHaveBeenLastCalledWith("/tmp/file.yaml", expect.objectContaining({ providers: { master: { provider: "claude", model: null } } }));
+    mocks.apply.mockResolvedValue({ outcome: "done", report: { written: [], backup: null, error: null } });
+    await click(button("Import workflow"));
+    expect(mocks.apply).toHaveBeenLastCalledWith("/tmp/file.yaml", expect.objectContaining({ providers: { master: { provider: "claude", model: null } } }), "provider-selected");
+  });
+
   it("selects the only workflow automatically, but requires a selection in full exports", async () => {
     await mount(["Selected", "Other"]);
     expect(mocks.preview).not.toHaveBeenCalled();

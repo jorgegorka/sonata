@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub const FORMAT: &str = "sonata-config";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,7 +32,8 @@ pub struct FileBot {
     pub handle: String,
     pub name: String,
     pub color: String,
-    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -123,7 +124,13 @@ pub fn from_yaml(text: &str) -> crate::Result<ConfigFile> {
             return Err(Refusal::ConfigFileTooNew { version: u32::try_from(version).unwrap_or(u32::MAX) }.into());
         }
     }
-    serde_yaml_ng::from_str(text).map_err(not_yaml)
+    let file: ConfigFile = serde_yaml_ng::from_str(text).map_err(not_yaml)?;
+    if file.version < 2 {
+        if let Some(bot) = file.bots.iter().find(|b| b.provider.is_none()) {
+            return Err(Refusal::ConfigProviderMissing(bot.handle.clone()).into());
+        }
+    }
+    Ok(file)
 }
 
 pub fn read_file(path: &Path) -> crate::Result<(ConfigFile, [u8; 32])> {
@@ -300,7 +307,7 @@ mod tests {
             handle: "plan".into(),
             name: "Plan".into(),
             color: "blue".into(),
-            provider: "claude".into(),
+            provider: Some("claude".into()),
             model: None,
             checkout: false,
             master: false,
@@ -378,8 +385,8 @@ mod tests {
         assert!(matches!(refused(from_yaml("format: other\nversion: 1")), Refusal::ConfigFileWrongFormat));
         assert!(matches!(refused(from_yaml("- a\n- b")), Refusal::ConfigFileWrongFormat));
         assert!(matches!(
-            refused(from_yaml("format: sonata-config\nversion: 2")),
-            Refusal::ConfigFileTooNew { version: 2 }
+            refused(from_yaml("format: sonata-config\nversion: 3")),
+            Refusal::ConfigFileTooNew { version: 3 }
         ));
     }
 
@@ -409,7 +416,7 @@ mod tests {
     #[test]
     fn a_provider_this_app_does_not_know_still_reads() {
         let yaml = format!("{HEADER_YAML}bots:\n- handle: g\n  name: G\n  color: blue\n  provider: gemini\n");
-        assert_eq!(from_yaml(&yaml).unwrap().bots[0].provider, "gemini");
+        assert_eq!(from_yaml(&yaml).unwrap().bots[0].provider.as_deref(), Some("gemini"));
     }
 
     #[test]

@@ -616,7 +616,14 @@
     "backupTrash": "What was replaced is in the Trash as {{file}}. Import it with Add and replace to put it back.",
     "backupKept": "What was replaced is kept at {{path}}. Import it with Add and replace to put it back.",
     "failed": "The import stopped: {{error}}",
-    "close": "Close"
+    "close": "Close",
+    "providers": "Choose providers",
+    "providersHelp": "Choose a provider and optional model for each helper. Existing bots change only when you explicitly replace them.",
+    "providerFor": "Provider for @{{handle}}",
+    "selectProvider": "Select a provider",
+    "modelFor": "Model for @{{handle}}",
+    "defaultModel": "Provider default",
+    "resolveConflicts": "This template conflicts with local resources. Review the differences and choose replacement explicitly."
   },
   "errors": {
     "generic": "Something went wrong: {{error}}",
@@ -731,7 +738,12 @@
     "onboardingInterrupted": "Creation was interrupted. Review the saved selection and retry to finish it.",
     "onboardingChanged": "The proposal or its dependencies changed. Review the refreshed selection before creating it.",
     "onboardingRuntime": "The bot engine is unavailable: {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Choose a provider for @{{handle}} before importing.",
+    "importProviderSource": "Provider selection must use a handle from the source file: @{{handle}}.",
+    "importTemplateConflicts": "Resolve provider choices and template conflicts before importing. Choose replacement explicitly for conflicts.",
+    "configProviderMissing": "Version 1 requires a provider for @{{handle}}. Use version 2 for templates with selectable providers.",
+    "receiptChanged": "The evidence at {{path}} has changed since submission. Reveal the file to inspect it."
   },
   "linux": {
     "skills": {
@@ -916,5 +928,62 @@
   "editor": {
     "discardTitle": "Discard changes?",
     "discardMessage": "Your unsaved changes will be lost."
+  },
+  "receipt": {
+    "title": "Evidence receipts ({{count}})",
+    "missing": "No structured receipt attached.",
+    "explanation": "Verdicts and candidate details are reported by the agent. Sonata records the submitter and copied file hashes. Parent acceptance is a separate decision.",
+    "external": "External link · not snapshotted",
+    "unattached": "No attached snapshot",
+    "hash": "SHA-256 recorded at submission",
+    "unverified": "No recorded hash",
+    "unavailable": "Snapshot unavailable",
+    "identity": "Receipt ID",
+    "submitted": "Submitted",
+    "submitter": "Configured provider / model · bot / session",
+    "providerDefault": "Provider default",
+    "scope": "Review scope",
+    "round": "· round {{n}}",
+    "candidate": "Candidate reported by agent",
+    "repository": "Repository",
+    "worktree": "Worktree",
+    "branch": "Branch",
+    "base_sha": "Base commit",
+    "head_sha": "Candidate commit",
+    "workingTree": "Working tree",
+    "dirty": "Uncommitted changes reported",
+    "clean": "Clean reported",
+    "specs": "Spec snapshots",
+    "checks": "Checks",
+    "coverage": "Requirement coverage",
+    "noCoverage": "No implementation coverage reported.",
+    "none": "None reported",
+    "exitCode": "Exit code: {{code}}",
+    "limitations": "Limitations",
+    "stage": {
+      "define_spec": "Define spec",
+      "review_spec": "Review spec",
+      "break_down_spec": "Break down spec",
+      "implement_change": "Implement change",
+      "review_change": "Review change",
+      "verify_completion": "Verify completion",
+      "prepare_pr": "Prepare PR",
+      "deliver_batch": "Deliver batch",
+      "qa_probe": "QA capability probe"
+    },
+    "status": {
+      "passed": "Passed",
+      "changes_needed": "Changes needed",
+      "blocked": "Blocked",
+      "failed": "Failed",
+      "skipped": "Skipped"
+    },
+    "parentDecision": "Source task status and review",
+    "sourceState": "Source task: {{state}}",
+    "decisionElsewhere": "No decision for this submission is included here. It may be an earlier submission.",
+    "loading": "Loading evidence…",
+    "loadFailed": "Evidence could not be loaded.",
+    "noParent": "No parent review for this top-level task.",
+    "reportedVerdict": "Agent verdict: {{verdict}}"
   }
 }

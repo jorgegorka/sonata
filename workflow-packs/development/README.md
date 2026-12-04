@@ -1,0 +1,96 @@
+# Development workflows for Sonata
+
+This optional pack brings spec files, independent review and recorded evidence
+into Sonata's existing orchestration. It does not run Flow Next as a second
+orchestrator. Flow Next inspired the practices; see NOTICE and FLOW-NEXT-LICENSE.
+
+Build `development.sonata.yaml` with:
+
+```sh
+python3 workflow-packs/development/build.py --output workflow-packs/development/development.sonata.yaml
+```
+
+Import the complete file from Sonata Settings → Import. It contains eight
+workflows, four prefixed helper bots and the dev-delivery skill with its scripts.
+Import the complete bundle: importing only Deliver batch does not bring workflows
+that it selects dynamically by name. Keep the exact `Dev: ...` workflow names.
+The coordinator checks them at runtime and stops if an import renamed one.
+
+Choose Codex for dev-writer and Claude for dev-reviewer. Claude is also a suitable
+initial choice for dev-qa and dev-coordinator; configure actual QA tools before
+using UI acceptance. The model-family check runs at batch start and review, after
+any provider edits. An unrecognized model or a same-family reviewer blocks the
+batch. The check describes configured models, not provider-side attestation.
+Tool availability is established by an actual probe task, never by provider name.
+
+The provider-free template uses config version 2, so older Sonata versions report
+that the file is too new. Concrete exports remain version 1. Overrides use source
+bot handles even if import renames a helper. Existing conflicting helper names
+must be resolved explicitly; every packaged helper has `master: false` and import
+preserves the local Master. Stage bot IDs are resolved through the imported
+workflows, so renamed helpers remain usable.
+
+Start **Dev: Deliver batch** with the request, repository, worktree/branch choices,
+authorized local commit scope, and test environment. It sets up task contexts and
+selects stages. Direct stage runs need the context described in the skill;
+workflow steps cannot recover earlier chat history. Specs are committed under
+`.sonata/specs/` and appear in the eventual diff. Each task receives copied spec
+snapshots and qualified IDs such as `notes:R1`.
+
+The coordinator creates an isolated worktree, records the original checkout's
+baseline, and serializes writers, reviewers and QA there. Children receive its
+canonical path and branch even when their bot's own project folder differs.
+The baseline does not audit ignored files or submodule contents. A mismatch
+requires inspection; the pack never reverts the user's checkout.
+
+Only the coordinator loops reviews. Three persisted Review children per stable
+spec/task/final scope is the maximum, including failures and cancellations.
+Corrections and restarts preserve the scope and count. Exhaustion goes to the
+user. Stage workflows have one unconditional end; the coordinator acts on receipt
+verdicts, while Sonata's existing parent acceptance decides task completion.
+
+Receipts show reported candidates, commands/exit codes, coverage, skips and
+limitations separately from engine-recorded snapshot hashes and parent decisions.
+Local evidence must be attached. URLs are not snapshotted. Engine hashes establish
+file identity, not proof that a command ran. A reviewer/parent must inspect actual
+evidence. Old tasks without receipts remain readable. Discarded held evidence is
+retained on disk; automatic cleanup is deferred.
+
+Evidence Open verifies its recorded hash and refuses runnable files; Reveal
+remains available for inspection. The result drawer preserves each source receipt
+rather than replacing differing verdicts with a combined pass. A changed spec
+invalidates its approval; final verification requires all approved specs/R-IDs at
+the exact combined clean candidate. UI acceptance requires actual interactions.
+
+Publication is optional. Local-only batches set `publication: null`. The separate
+helper supports authorized same-repository GitHub/GitLab draft creation with
+existing-request discovery and uncertain-response reconciliation. Its config is:
+
+```json
+{
+  "authorized": true,
+  "approval_reference": "Actual user authorization",
+  "forge": "github",
+  "repository": "github.com/owner/repo",
+  "remote": "origin",
+  "remote_url": "git@github.com:owner/repo.git",
+  "branch": "feature/notes",
+  "base": "main"
+}
+```
+
+Use `python3 scripts/publication.py --state /external/batch/state.json --title
+'Title' --body-file /external/batch/pr.md` from the imported skill. It never merges,
+releases or silently creates a new request after an uncertain response. A found
+existing request is returned unchanged; its candidate still needs inspection.
+Only mocked GitHub/GitLab publication has been tested in this implementation.
+No live push, PR/MR, new remote, merge or release was authorized for validation.
+
+The source tests are `python3 -m unittest discover -s
+workflow-packs/development/tests -v` and `cargo test -p sonata-core --test
+development_pack`. The early real Codex/Claude trial is documented in
+`docs/development/early-trial.md`. Use separate SONATA_DATA_DIR and
+SONATA_BOTS_ROOT for any live trial; never point the trial at the normal app DB.
+
+See [implementation validation](../../docs/development/implementation-validation.md)
+for pinned candidates, real-provider/browser evidence, recovery observations and limits.

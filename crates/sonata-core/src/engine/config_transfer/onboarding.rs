@@ -398,7 +398,7 @@ impl Engine {
                     *skill = renamed.clone();
                 }
             }
-            bot.provider = self.default_provider()?.as_str().into();
+            bot.provider = Some(self.default_provider()?.as_str().into());
             bot.model = None;
             bot.checkout = true;
         }

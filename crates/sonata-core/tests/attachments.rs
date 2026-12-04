@@ -43,7 +43,11 @@ async fn a_users_file_is_copied_into_the_bots_inbox_and_listed_in_the_prompt() {
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Notes");
     assert_eq!(
         msg.attachments,
-        vec![Attachment { name: "my notes.md".into(), path: copy.to_string_lossy().into_owned() }]
+        vec![Attachment {
+            sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
+            name: "my notes.md".into(),
+            path: copy.to_string_lossy().into_owned()
+        }]
     );
     assert!(Path::new(&notes).exists(), "the user's own file stays");
     h.engine.pump(&bot.id).await;

@@ -41,6 +41,13 @@ pub fn master_instructions(project: Option<&Path>) -> String {
 }
 
 pub fn checkout_paragraph(project: Option<&Path>) -> String {
+    legacy_checkout_paragraph(project).replace(
+        "Work in this folder when the request concerns this project.",
+        "Use this folder by default. When task instructions name a dedicated worktree, use that path instead and keep the original checkout unchanged.",
+    )
+}
+
+fn legacy_checkout_paragraph(project: Option<&Path>) -> String {
     match project {
         Some(path) => format!(
             "The project folder is at `{}`. Work in this folder when the request concerns this project. \
@@ -59,16 +66,19 @@ pub fn find_checkout_paragraph(instructions: &str) -> Option<(Range<usize>, Opti
     if let Some(start) = instructions.find(&unset) {
         return Some((start..start + unset.len(), None));
     }
-    let template = checkout_paragraph(Some(Path::new("\0")));
-    let (head, tail) = template.split_once('\0')?;
-    let start = instructions.find(head)?;
-    let path_start = start + head.len();
-    let path_end = path_start + instructions[path_start..].find(tail)?;
-    let path = &instructions[path_start..path_end];
-    if path.is_empty() || path.contains('\n') {
-        return None;
+    for template in [checkout_paragraph(Some(Path::new("\0"))), legacy_checkout_paragraph(Some(Path::new("\0")))] {
+        let (head, tail) = template.split_once('\0')?;
+        let Some(start) = instructions.find(head) else { continue };
+        let path_start = start + head.len();
+        let Some(end) = instructions[path_start..].find(tail) else { continue };
+        let path_end = path_start + end;
+        let path = &instructions[path_start..path_end];
+        if path.is_empty() || path.contains('\n') {
+            continue;
+        }
+        return Some((start..path_end + tail.len(), Some(PathBuf::from(path))));
     }
-    Some((start..path_end + tail.len(), Some(PathBuf::from(path))))
+    None
 }
 
 #[cfg(test)]
@@ -85,6 +95,18 @@ mod tests {
             assert_eq!(found.as_deref(), path);
             assert!(find_checkout_paragraph(&text.replace("project folder", "custom workspace")).is_none());
         }
+    }
+
+    #[test]
+    fn old_checkout_instructions_are_still_recognized_for_export_and_replacement() {
+        let old = legacy_checkout_paragraph(Some(Path::new("/original/project")));
+        let text = format!("Role.\n\n{old}\n\nCustom notes.");
+        let (range, path) = find_checkout_paragraph(&text).unwrap();
+        assert_eq!(path.as_deref(), Some(Path::new("/original/project")));
+        let mut updated = text.clone();
+        updated.replace_range(range, &checkout_paragraph(Some(Path::new("/new/project"))));
+        assert!(!updated.contains("/original/project"));
+        assert!(updated.contains("dedicated worktree") && updated.ends_with("Custom notes."));
     }
 
     #[test]

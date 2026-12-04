@@ -393,7 +393,7 @@ fn file_bot(handle: &str) -> FileBot {
         handle: handle.into(),
         name: format!("Bot {handle}"),
         color: "#3b82f6".into(),
-        provider: "claude".into(),
+        provider: Some("claude".into()),
         model: None,
         checkout: false,
         master: false,
@@ -457,9 +457,9 @@ async fn invalid_bots_say_why() {
     let preview = previewed_after(&h, |f| {
         f.skills.push(note_skill("bad", vec![text_entry("../x", "x")]));
         f.bots.push(FileBot { color: "blue".into(), ..file_bot("a") });
-        f.bots.push(FileBot { provider: "gemini".into(), ..file_bot("b") });
-        f.bots.push(FileBot { provider: "cursor".into(), ..file_bot("c") });
-        f.bots.push(FileBot { provider: "opencode".into(), model: Some("kimi".into()), ..file_bot("d") });
+        f.bots.push(FileBot { provider: Some("gemini".into()), ..file_bot("b") });
+        f.bots.push(FileBot { provider: Some("cursor".into()), ..file_bot("c") });
+        f.bots.push(FileBot { provider: Some("opencode".into()), model: Some("kimi".into()), ..file_bot("d") });
         f.bots.push(FileBot { skills: vec!["sonata".into(), "nope".into()], ..file_bot("e") });
         f.bots.push(FileBot { skills: vec!["sonata".into(), "bad".into()], ..file_bot("f") });
         f.bots.push(FileBot { name: "  ".into(), ..file_bot("g") });

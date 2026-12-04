@@ -616,7 +616,14 @@
     "backupTrash": "Das Ersetzte liegt im Papierkorb als {{file}}. Importiere es mit Hinzufügen und ersetzen, um es zurückzuholen.",
     "backupKept": "Das Ersetzte liegt in {{path}}. Importiere es mit Hinzufügen und ersetzen, um es zurückzuholen.",
     "failed": "Der Import wurde angehalten: {{error}}",
-    "close": "Schließen"
+    "close": "Schließen",
+    "providers": "Anbieter auswählen",
+    "providersHelp": "Wähle für jeden Helfer einen Anbieter und optional ein Modell. Bestehende Bots ändern sich nur bei ausdrücklichem Ersetzen.",
+    "providerFor": "Anbieter für @{{handle}}",
+    "selectProvider": "Anbieter auswählen",
+    "modelFor": "Modell für @{{handle}}",
+    "defaultModel": "Standard des Anbieters",
+    "resolveConflicts": "Diese Vorlage steht im Konflikt mit lokalen Ressourcen. Prüfe die Unterschiede und wähle das Ersetzen ausdrücklich."
   },
   "errors": {
     "generic": "Etwas ist schiefgelaufen: {{error}}",
@@ -731,7 +738,12 @@
     "onboardingInterrupted": "Die Erstellung wurde unterbrochen. Prüfen Sie die gespeicherte Auswahl und versuchen Sie es erneut.",
     "onboardingChanged": "Der Vorschlag oder seine Abhängigkeiten haben sich geändert. Prüfen Sie die aktualisierte Auswahl vor der Erstellung.",
     "onboardingRuntime": "Die Bot-Engine ist nicht verfügbar: {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Wähle vor dem Import einen Anbieter für @{{handle}}.",
+    "importProviderSource": "Die Anbieterauswahl muss einen Namen aus der Quelldatei verwenden: @{{handle}}.",
+    "importTemplateConflicts": "Wähle die Anbieter und löse Vorlagenkonflikte vor dem Import. Wähle bei Konflikten ausdrücklich das Ersetzen.",
+    "configProviderMissing": "Version 1 erfordert einen Anbieter für @{{handle}}. Verwende Version 2 für Vorlagen mit wählbaren Anbietern.",
+    "receiptChanged": "Die Evidenz unter {{path}} wurde seit der Abgabe geändert. Zeigen Sie die Datei zur Prüfung an."
   },
   "linux": {
     "skills": {
@@ -916,5 +928,62 @@
   "editor": {
     "discardTitle": "Änderungen verwerfen?",
     "discardMessage": "Nicht gespeicherte Änderungen gehen verloren."
+  },
+  "receipt": {
+    "title": "Evidenzbelege ({{count}})",
+    "missing": "Kein strukturierter Beleg angehängt.",
+    "explanation": "Urteile und Kandidat werden vom Agenten angegeben. Sonata erfasst Absender und Datei-Hashes der Kopien. Die Annahme durch den übergeordneten Bot ist eine separate Entscheidung.",
+    "external": "Externer Link · keine Kopie",
+    "unattached": "Keine angehängte Kopie",
+    "hash": "SHA-256 bei der Abgabe erfasst",
+    "unverified": "Kein Hash erfasst",
+    "unavailable": "Kopie nicht verfügbar",
+    "identity": "Beleg-ID",
+    "submitted": "Abgegeben",
+    "submitter": "Konfigurierter Anbieter / Modell · Bot / Sitzung",
+    "providerDefault": "Anbieterstandard",
+    "scope": "Prüfbereich",
+    "round": "· Runde {{n}}",
+    "candidate": "Vom Agenten angegebener Kandidat",
+    "repository": "Repository",
+    "worktree": "Arbeitsbaum",
+    "branch": "Branch",
+    "base_sha": "Basis-Commit",
+    "head_sha": "Kandidaten-Commit",
+    "workingTree": "Zustand des Arbeitsbaums",
+    "dirty": "Nicht eingecheckte Änderungen angegeben",
+    "clean": "Sauberer Zustand angegeben",
+    "specs": "Spezifikationskopien",
+    "checks": "Prüfungen",
+    "coverage": "Anforderungsabdeckung",
+    "noCoverage": "Keine Implementierungsabdeckung angegeben.",
+    "none": "Keine Angaben",
+    "exitCode": "Exit-Code: {{code}}",
+    "limitations": "Einschränkungen",
+    "stage": {
+      "define_spec": "Spezifikation erstellen",
+      "review_spec": "Spezifikation prüfen",
+      "break_down_spec": "Spezifikation aufteilen",
+      "implement_change": "Änderung implementieren",
+      "review_change": "Änderung prüfen",
+      "verify_completion": "Fertigstellung prüfen",
+      "prepare_pr": "PR vorbereiten",
+      "deliver_batch": "Paket liefern",
+      "qa_probe": "QA-Fähigkeit prüfen"
+    },
+    "status": {
+      "passed": "Bestanden",
+      "changes_needed": "Änderungen erforderlich",
+      "blocked": "Blockiert",
+      "failed": "Fehlgeschlagen",
+      "skipped": "Übersprungen"
+    },
+    "parentDecision": "Status und Prüfung der Quellaufgabe",
+    "sourceState": "Quellaufgabe: {{state}}",
+    "decisionElsewhere": "Hier ist keine Entscheidung für diese Abgabe enthalten. Es kann eine frühere Abgabe sein.",
+    "loading": "Evidenz wird geladen…",
+    "loadFailed": "Evidenz konnte nicht geladen werden.",
+    "noParent": "Für diese Hauptaufgabe gibt es keine übergeordnete Prüfung.",
+    "reportedVerdict": "Agentenurteil: {{verdict}}"
   }
 }

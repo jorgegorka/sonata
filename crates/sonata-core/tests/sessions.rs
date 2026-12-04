@@ -334,6 +334,7 @@ async fn a_relaunch_cuts_off_one_sessions_turn_and_keeps_the_turn_its_sibling_be
         let bot = store.insert_bot(&claude_bot("Reviewer"), "reviewer").unwrap();
         let [one, two] = [(); 2].map(|()| store.create_session(&bot.id, None, None).unwrap());
         let to = |session: &Session, body: &str, status| NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: bot.id.clone(),
             sender_session: None,

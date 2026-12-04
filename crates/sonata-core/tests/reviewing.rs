@@ -259,6 +259,7 @@ async fn archive_refuses_a_working_session_and_archives_the_rest() {
     finish_turn(&h, &qp).await;
     let store = Store::open(&h.paths.db_path()).unwrap();
     let queued = NewMessage {
+        receipts: vec![],
         sender: USER.into(),
         recipient: q1.bot_id.clone(),
         sender_session: None,

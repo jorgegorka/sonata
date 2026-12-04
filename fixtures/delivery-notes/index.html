@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivery Notes</title><link rel="icon" href="data:,">
+<style>
+body{font:18px system-ui,sans-serif;background:#f6f7fb;color:#1b2438;max-width:640px;margin:60px auto;padding:0 24px}h1{font-size:40px}form{display:flex;gap:12px;margin:24px 0}input,button,select{font:inherit;padding:10px;border:1px solid #66718a;border-radius:6px}input[type=text]{flex:1;min-width:0}button{background:#254bd6;color:white}li{padding:16px 0;list-style:none;border-bottom:1px solid #d9dfeb}ul{padding:0}li label{display:flex;gap:12px}input:checked+span{text-decoration:line-through}#error{color:#a52525}#summary{color:#47536d}
+</style>
+<main><p>Sonata verification fixture</p><h1>Delivery Notes</h1>
+<form id="form"><input type="text" id="note" aria-describedby="error" aria-label="New note" placeholder="What needs doing?" autocomplete="off"><button>Add note</button></form>
+<p id="error" role="alert"></p><label>Show <select id="filter"><option value="all">All notes</option><option value="open">Open notes</option><option value="complete">Completed notes</option></select></label>
+<p id="summary" aria-live="polite"></p><ul id="notes"></ul></main>
+<script type="module">
+import { addNote, toggleNote, visibleNotes } from './notes.js';
+let notes = [];
+const list = document.querySelector('#notes');
+const filter = document.querySelector('#filter');
+function render() {
+  list.replaceChildren();
+  for (const note of visibleNotes(notes, filter.value)) {
+    const item = document.createElement('li'), label = document.createElement('label'), check = document.createElement('input'), title = document.createElement('span');
+    check.type = 'checkbox'; check.checked = note.complete; title.textContent = note.title;
+    check.addEventListener('change', () => { notes = toggleNote(notes, note.id); render(); });
+    label.append(check, title); item.append(label); list.append(item);
+  }
+  document.querySelector('#summary').textContent = `${visibleNotes(notes, filter.value).length} shown · ${notes.length} total`;
+}
+document.querySelector('#form').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = document.querySelector('#note');
+  try { notes = addNote(notes, input.value); input.value = ''; input.removeAttribute('aria-invalid'); document.querySelector('#error').textContent = ''; render(); }
+  catch (error) { input.setAttribute('aria-invalid', 'true'); document.querySelector('#error').textContent = error.message; }
+});
+filter.addEventListener('change', render); render();
+</script></html>

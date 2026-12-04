@@ -106,3 +106,10 @@ describe("unified tasks", () => {
     expect(calls).toContainEqual(["archive_work_item",{taskId:"child",archived:true}]);
   });
 });
+
+it("loads result receipts from the detailed card drawer without a live session", async () => {
+  await mount([item("Finished batch", { state: "finished", primary_session_id: null, session_ids: [], result_message_id: "aggregate" })]);
+  await act(async () => button("Finished batch").click());
+  expect(host.querySelector("aside")?.textContent).toContain("No structured receipt attached");
+  expect(calls).toContainEqual(["receipt_records", { messageId: "aggregate" }]);
+});

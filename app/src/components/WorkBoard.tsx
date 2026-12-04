@@ -1,3 +1,4 @@
+import WorkItemReceipts from "./WorkItemReceipts";
 import { Button, Icon, PageHeader } from "./ui";
 import { useEffect, useState, type ReactNode } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -75,6 +76,7 @@ export default function WorkBoard(props: Props) {
         <h3>{t("orchestration.criteria")}</h3><ul>{item.execution.spec.acceptance_criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul>
         {item.execution.result && <><h3>{t("orchestration.result")}</h3><p className="work-instructions">{item.execution.result}</p></>}
       </details>}
+      {detailed && item.result_message_id && <WorkItemReceipts key={item.result_message_id} item={item} items={items} onError={onError} />}
       {includeActions && actions(item)}
     </div>;
   };

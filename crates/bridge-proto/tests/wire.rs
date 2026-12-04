@@ -13,6 +13,7 @@ fn orchestration_commands_preserve_revision_keys_and_stdin_bodies() {
             body: "{\"reviews\":[]}".into(),
         },
         BridgeCommand::OrchestrationFinish {
+            receipt: None,
             id: "process".into(),
             revision: 8,
             body: "Full result\nwith evidence".into(),
@@ -146,7 +147,10 @@ fn new_commands_round_trip_and_default_their_fields() {
         }
     );
     for (cmd, json) in [
-        (BridgeCommand::Result { body: "Done.".into(), files: vec![], outcome: None }, r#""cmd":"result""#),
+        (
+            BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None },
+            r#""cmd":"result""#,
+        ),
         (BridgeCommand::BotShow { handle: "@plan".into() }, r#""cmd":"bot_show""#),
         (BridgeCommand::Skills, r#""cmd":"skills""#),
         (BridgeCommand::SkillCopy { slug: "sonata-plan".into() }, r#""cmd":"skill_copy""#),
@@ -302,13 +306,21 @@ fn ask_carries_its_options_in_order() {
 #[test]
 fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
     let old: BridgeRequest = serde_json::from_str(r#"{"v":1,"pane_id":"p","cmd":"result","body":"Done."}"#).unwrap();
-    assert_eq!(old.command, BridgeCommand::Result { body: "Done.".into(), files: vec![], outcome: None });
+    assert_eq!(
+        old.command,
+        BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None }
+    );
     assert!(!serde_json::to_string(&old).unwrap().contains("outcome"));
     let req = BridgeRequest {
         v: 1,
         pane_id: "p".into(),
         cli_session_id: None,
-        command: BridgeCommand::Result { body: "LGTM".into(), files: vec![], outcome: Some("approved".into()) },
+        command: BridgeCommand::Result {
+            receipt: None,
+            body: "LGTM".into(),
+            files: vec![],
+            outcome: Some("approved".into()),
+        },
     };
     let text = serde_json::to_string(&req).unwrap();
     assert!(text.contains(r#""outcome":"approved""#), "{text}");

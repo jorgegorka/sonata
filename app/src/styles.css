@@ -628,3 +628,18 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
   .wf-head { padding: 12px 20px; gap: 10px; }
   .wf-canvas { flex-basis: 220px; }
 }
+
+.receipt-details { margin-block: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.receipt-details summary { cursor: pointer; font-weight: 600; }
+.receipt-details h4, .receipt-details h5 { margin: 14px 0 6px; }
+.receipt-record + .receipt-record { border-top: 1px solid var(--border); margin-top: 16px; }
+.receipt-record dl { margin: 8px 0; }
+.receipt-record dt { font-size: .85em; color: var(--muted); margin-top: 6px; }
+.receipt-record dd { margin: 0; overflow-wrap: anywhere; }
+.receipt-record code, .receipt-record pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.receipt-evidence { padding-left: 18px; }
+.receipt-evidence li { margin-block: 8px; overflow-wrap: anywhere; }
+.receipt-path, .receipt-hash { display: block; font-size: .85em; }
+.receipt-actions { display: flex; gap: 6px; margin-top: 5px; }
+.receipt-verdict { font-size: .85em; font-weight: 500; border: 1px solid currentColor; border-radius: 5px; padding: 2px 5px; }
+.receipt-verdict.blocked, .receipt-verdict.failed, .receipt-verdict.changes_needed { color: var(--error); }

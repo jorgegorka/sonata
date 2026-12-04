@@ -174,6 +174,22 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Sql("INSERT INTO settings (key, value) VALUES ('onboarding_pending', CASE WHEN EXISTS (SELECT 1 FROM settings WHERE key = 'setup_done' AND value = 'true') THEN 'false' ELSE 'true' END);"),
     Migration::Sql(orchestration::SCHEMA),
     Migration::Code(work_items::migrate),
+    Migration::Sql(r#"
+        ALTER TABLE messages ADD COLUMN receipts TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE work_item_pending_results ADD COLUMN receipts TEXT NOT NULL DEFAULT '[]';
+        -- Old engines could leave a follow-up's result held after the owner had
+        -- already completed or cancelled its batch. Repair only existing rows at
+        -- upgrade, with no wall-clock comparison that could discard future work.
+        DELETE FROM work_item_pending_results AS p WHERE EXISTS (
+            SELECT 1 FROM work_item_sessions ws WHERE ws.session_id=p.session_id
+            AND EXISTS (SELECT 1 FROM orchestrations o JOIN work_item_sessions os ON os.session_id=o.session_id
+                WHERE os.work_item_id=ws.work_item_id AND o.status IN ('completed','cancelled'))
+            AND NOT EXISTS (SELECT 1 FROM orchestrations o JOIN work_item_sessions os ON os.session_id=o.session_id
+                WHERE os.work_item_id=ws.work_item_id AND o.status='active')
+            AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=ws.work_item_id
+                AND c.orchestration_id IS NULL AND (c.state!='finished' OR json_extract(c.execution,'$.state')='awaiting_review'))
+        );
+    "#),
 ];
 
 fn sessions_from_bots(conn: &Connection) -> rusqlite::Result<()> {
@@ -263,10 +279,10 @@ const SESSION_COLUMNS: &str = "id, bot_id, number, title, provider_session_id, s
      waiting_options, project_id";
 const MESSAGE_COLUMNS: &str = "id, thread_id, sender, recipient, kind, body, system_code, \
      system_params, status, chain_id, hop, in_reply_to, created_at, delivered_at, attachments, \
-     sender_session, recipient_session, task_id, task_name, task_since, workflow_mark, workflow_request";
+     sender_session, recipient_session, task_id, task_name, task_since, workflow_mark, workflow_request, receipts";
 const MESSAGE_INSERT_COLUMNS: &str = "id, thread_id, sender, recipient, kind, body, system_code, \
      system_params, status, chain_id, hop, in_reply_to, created_at, delivered_at, attachments, \
-     sender_session, recipient_session";
+     sender_session, recipient_session, receipts";
 const TASK_COLUMNS: &str = "id, name, bot_id, prompt, every_days, at_time, starts_on, enabled, next_run_at, \
      last_run_at, last_run_session, skipped_at, created_at, updated_at, project_id";
 const WORKFLOW_COLUMNS: &str = "id, name, when_to_use, definition, created_at, updated_at, project_id";
@@ -458,6 +474,7 @@ fn message_from_row(r: &Row) -> rusqlite::Result<Message> {
             .map(|m| serde_json::from_str(&m).map_err(|_| bad_value("workflow_mark", &m)))
             .transpose()?,
         workflow_request: r.get(21)?,
+        receipts: serde_json::from_str(&r.get::<_, String>(22)?).map_err(|e| bad_value("receipts", &e.to_string()))?,
         attachments: serde_json::from_str(&attachments).map_err(|_| bad_value("attachments", &attachments))?,
     })
 }
@@ -621,6 +638,22 @@ fn insert_marked_conn(conn: &Connection, id: &str, m: &NewMessage, mark: &Workfl
     Ok(get_message_conn(conn, id)?.expect("message just inserted"))
 }
 
+fn workflow_receipts_conn(conn: &Connection, run: &str) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let rows = conn
+        .prepare("SELECT request_message,result_message FROM workflow_visits WHERE run_id=?1 ORDER BY ord")?
+        .query_map([run], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut receipts = vec![];
+    for (request, result) in rows {
+        for id in std::iter::once(request).chain(result) {
+            if let Some(message) = get_message_conn(conn, &id)? {
+                crate::receipts::extend_unique(&mut receipts, &message.receipts);
+            }
+        }
+    }
+    Ok(receipts)
+}
+
 fn run_then_conn(
     conn: &Connection,
     run_id: &str,
@@ -634,7 +667,9 @@ fn run_then_conn(
                 params![run_id],
                 |r| r.get(0),
             )?;
-            (Some(open_visit_conn(conn, run_id, ord, open)?), None)
+            let mut open = open.clone();
+            crate::receipts::extend_unique(&mut open.message.receipts, &workflow_receipts_conn(conn, run_id)?);
+            (Some(open_visit_conn(conn, run_id, ord, &open)?), None)
         }
         RunThen::Pause(reason) => {
             conn.execute(
@@ -648,9 +683,14 @@ fn run_then_conn(
                 "UPDATE workflow_runs SET status = ?2, pause = NULL, ended_at = ?3 WHERE id = ?1",
                 params![run_id, RunStatus::Finished.as_str(), at],
             )?;
+            let receipts = workflow_receipts_conn(conn, run_id)?;
             let finished = match (to_opener, notice) {
-                (Some((id, message, mark)), _) => Some(insert_marked_conn(conn, id, message, mark)?),
-                (None, Some(notice)) => Some(insert_message_conn(conn, &new_id(), notice)?),
+                (Some((id, message, mark)), _) => {
+                    Some(insert_marked_conn(conn, id, &NewMessage { receipts, ..message.clone() }, mark)?)
+                }
+                (None, Some(notice)) => {
+                    Some(insert_message_conn(conn, &new_id(), &NewMessage { receipts, ..notice.clone() })?)
+                }
                 (None, None) => None,
             };
             orchestration::workflow_finished_conn(conn, run_id, finished.as_ref())?;
@@ -837,7 +877,7 @@ fn store_message_conn(conn: &Connection, id: &str, m: &NewMessage, answers: bool
     conn.execute(
         &format!(
             "INSERT INTO messages ({MESSAGE_INSERT_COLUMNS}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
         ),
         params![
             id,
@@ -856,7 +896,8 @@ fn store_message_conn(conn: &Connection, id: &str, m: &NewMessage, answers: bool
             delivered_at,
             attachments_json,
             m.sender_session,
-            m.recipient_session
+            m.recipient_session,
+            serde_json::to_string(&m.receipts)?
         ],
     )?;
     if m.status != MessageStatus::Failed {
@@ -1122,6 +1163,12 @@ impl Store {
                 if let Some(old_backup) = v4_backup {
                     let db = old_backup.to_string_lossy();
                     back_up(&conn, Path::new(&format!("{}.work-items.bak", db.trim_end_matches(".v4.bak"))))?;
+                }
+            }
+            if i == 16 && current > 0 {
+                if let Some(old_backup) = v4_backup {
+                    let db = old_backup.to_string_lossy();
+                    back_up(&conn, Path::new(&format!("{}.receipts.bak", db.trim_end_matches(".v4.bak"))))?;
                 }
             }
             let projects = i == 12;
@@ -1450,7 +1497,11 @@ impl Store {
             _ => return Err(not_found().into()),
         }
         let ended = now();
-        let result = insert_marked_conn(&tx, &close.result_id, &close.result, &close.mark)?;
+        let mut report = close.result.clone();
+        if let Some(session) = &visit.session_id {
+            report.receipts = orchestration::step_completion_receipts(&tx, session, &report.receipts)?;
+        }
+        let result = insert_marked_conn(&tx, &close.result_id, &report, &close.mark)?;
         if let Some(session) = &visit.session_id {
             orchestration::finish_step_graph(&tx, session, &result)?;
         }
@@ -1707,6 +1758,7 @@ impl Store {
         let session = create_session_conn(&tx, &task.bot_id, Some(title), None)?;
         let message_id = new_id();
         let new = NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: task.bot_id.clone(),
             sender_session: None,
@@ -2113,11 +2165,20 @@ impl Store {
     pub fn insert_result(&self, id: &str, result: &NewMessage, answered: Option<&str>) -> Result<(Message, Session)> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let message = insert_message_conn(&tx, id, result)?;
         let session_id = result
             .sender_session
             .as_deref()
             .ok_or_else(|| CoreError::Internal("a result names the session that sends it".into()))?;
+        // in_reply_to can name a follow-up answer, rather than the dispatch
+        // request. Preserve the request being closed before clearing it.
+        let source = get_session_conn(&tx, session_id)?.and_then(|s| s.open_request_id);
+        let mut report = result.clone();
+        if let Some(request) = source.as_deref().map(|id| get_message_conn(&tx, id)).transpose()?.flatten() {
+            let mut receipts = request.receipts;
+            crate::receipts::extend_unique(&mut receipts, &report.receipts);
+            report.receipts = receipts;
+        }
+        let message = insert_message_conn(&tx, id, &report)?;
         tx.execute("UPDATE sessions SET open_request_id = NULL WHERE id = ?1", params![session_id])?;
         if let Some(answered) = answered {
             tx.execute("UPDATE messages SET answered_by = ?2 WHERE id = ?1", params![answered, id])?;
@@ -2596,11 +2657,12 @@ mod tests {
     }
 
     fn user_msg(to: &Session, body: &str) -> NewMessage {
-        NewMessage { recipient_session: Some(to.id.clone()), ..to_bot(&to.bot_id, body) }
+        NewMessage { receipts: vec![], recipient_session: Some(to.id.clone()), ..to_bot(&to.bot_id, body) }
     }
 
     fn to_bot(bot_id: &str, body: &str) -> NewMessage {
         NewMessage {
+            receipts: vec![],
             sender: crate::model::USER.into(),
             recipient: bot_id.into(),
             sender_session: None,
@@ -2618,11 +2680,17 @@ mod tests {
     }
 
     fn between(from: &Session, to: &Session, body: &str) -> NewMessage {
-        NewMessage { sender: from.bot_id.clone(), sender_session: Some(from.id.clone()), ..user_msg(to, body) }
+        NewMessage {
+            receipts: vec![],
+            sender: from.bot_id.clone(),
+            sender_session: Some(from.id.clone()),
+            ..user_msg(to, body)
+        }
     }
 
     fn question_from(w: &Session) -> NewMessage {
         NewMessage {
+            receipts: vec![],
             sender: w.bot_id.clone(),
             sender_session: Some(w.id.clone()),
             recipient: crate::model::USER.into(),
@@ -2636,15 +2704,20 @@ mod tests {
     }
 
     fn result_from(w: &Session, asker: &Session) -> NewMessage {
-        NewMessage { status: MessageStatus::Delivered, ..between(w, asker, "done") }
+        NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..between(w, asker, "done") }
     }
 
     fn asked(s: &Store) -> (Session, Session, Message) {
         let a = s.insert_bot(&new_bot("A"), "a").unwrap();
         let b = s.insert_bot(&new_bot("B"), "b").unwrap();
         let (asker, w) = (session(s, &a), session(s, &b));
-        let r =
-            s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..between(&asker, &w, "do it") }).unwrap();
+        let r = s
+            .insert_message(&NewMessage {
+                receipts: vec![],
+                status: MessageStatus::Delivered,
+                ..between(&asker, &w, "do it")
+            })
+            .unwrap();
         (asker, w, r)
     }
 
@@ -2732,7 +2805,7 @@ mod tests {
     fn a_question_is_all_or_nothing() {
         let s = Store::open_in_memory().unwrap();
         let (asker, w, r) = asked(&s);
-        let bad_notice = NewMessage { sender_session: Some("gone".into()), ..notice_in(&asker) };
+        let bad_notice = NewMessage { receipts: vec![], sender_session: Some("gone".into()), ..notice_in(&asker) };
         assert!(s.insert_question("q1", &question_from(&w), &[], Some(&r.id), Some(&bad_notice), Some(&r.id)).is_err());
         assert!(s.get_message("q1").unwrap().is_none());
         let w = s.get_session(&w.id).unwrap().unwrap();
@@ -2745,8 +2818,13 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let (asker, w, r) = asked(&s);
         s.insert_question("q1", &question_from(&w), &[], Some(&r.id), None, Some(&r.id)).unwrap();
-        let users_answer =
-            s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..user_msg(&w, "the 2nd") }).unwrap();
+        let users_answer = s
+            .insert_message(&NewMessage {
+                receipts: vec![],
+                status: MessageStatus::Delivered,
+                ..user_msg(&w, "the 2nd")
+            })
+            .unwrap();
         let (msg, w) = s.insert_result("res", &result_from(&w, &asker), Some(&users_answer.id)).unwrap();
         assert_eq!(msg.recipient_session.as_deref(), Some(asker.id.as_str()));
         assert_eq!(w.open_request_id, None);
@@ -2780,7 +2858,8 @@ mod tests {
         let waiting = |s: &Store| s.get_session(&w.id).unwrap().unwrap().waiting_question_id;
         s.insert_question("q1", &question_from(&w), &[], Some(&r.id), None, Some(&r.id)).unwrap();
         let note = s.insert_message(&between(&w, &asker, "halfway")).unwrap();
-        s.insert_message(&NewMessage { in_reply_to: Some(note.id), ..between(&asker, &w, "noted") }).unwrap();
+        s.insert_message(&NewMessage { receipts: vec![], in_reply_to: Some(note.id), ..between(&asker, &w, "noted") })
+            .unwrap();
         assert_eq!(waiting(&s).as_deref(), Some("q1"), "an answer is no answer to the user's question");
         s.insert_message(&between(&asker, &w, "the user says yes")).unwrap();
         assert_eq!(waiting(&s), None);
@@ -2802,7 +2881,9 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let bot = s.insert_bot(&new_bot("A"), "a").unwrap();
         let one = session(&s, &bot);
-        let m = s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..user_msg(&one, "hi") }).unwrap();
+        let m = s
+            .insert_message(&NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&one, "hi") })
+            .unwrap();
         assert_eq!(s.unanswered_deliveries().unwrap().len(), 1);
         s.conn.lock().unwrap().execute("UPDATE messages SET answered_by = 'x' WHERE id = ?1", params![m.id]).unwrap();
         assert!(s.unanswered_deliveries().unwrap().is_empty());
@@ -2997,9 +3078,9 @@ mod tests {
         let b = s.insert_bot(&new_bot("B"), "b").unwrap();
         let (a1, b1) = (session(&s, &a), session(&s, &b));
         let missing = [
-            NewMessage { recipient_session: None, ..user_msg(&a1, "to a") },
-            NewMessage { sender_session: None, ..between(&a1, &b1, "from a") },
-            NewMessage { sender_session: None, ..NewMessage::system(&a1, "bot_blocked", json!({})) },
+            NewMessage { receipts: vec![], recipient_session: None, ..user_msg(&a1, "to a") },
+            NewMessage { receipts: vec![], sender_session: None, ..between(&a1, &b1, "from a") },
+            NewMessage { receipts: vec![], sender_session: None, ..NewMessage::system(&a1, "bot_blocked", json!({})) },
         ];
         for m in &missing {
             let err = s.insert_message(m).unwrap_err();
@@ -3018,7 +3099,8 @@ mod tests {
         );
         let to_b = s.insert_message(&between(&a1, &b1, "hi b")).unwrap();
         assert_eq!(to_b.thread_id, s.thread_for(&b1.id, &a1.id).unwrap());
-        let late = s.insert_message(&NewMessage { sender: "gone".into(), ..user_msg(&b1, "late") }).unwrap();
+        let late =
+            s.insert_message(&NewMessage { receipts: vec![], sender: "gone".into(), ..user_msg(&b1, "late") }).unwrap();
         assert_eq!((late.sender_session, late.thread_id), (None, s.thread_for("gone", &b1.id).unwrap()));
     }
 
@@ -3048,6 +3130,7 @@ mod tests {
         );
 
         let ask = |from: &Session, body: &str| NewMessage {
+            receipts: vec![],
             sender: from.bot_id.clone(),
             sender_session: Some(from.id.clone()),
             ..to_bot(&b.id, body)
@@ -3090,7 +3173,8 @@ mod tests {
         s.insert_message(&user_msg(&b1, "2")).unwrap();
         s.insert_message(&user_msg(&a1, "3")).unwrap();
         s.insert_message(&user_msg(&a2, "4")).unwrap();
-        s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..user_msg(&a1, "5") }).unwrap();
+        s.insert_message(&NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&a1, "5") })
+            .unwrap();
         let bodies = |id: &str| s.queued_for_session(id).unwrap().into_iter().map(|m| m.body).collect::<Vec<_>>();
         assert_eq!(
             (bodies(&a1.id), bodies(&a2.id), bodies(&b1.id)),
@@ -3177,7 +3261,12 @@ mod tests {
         assert!(matches!(late, Err(CoreError::Refused(crate::Refusal::SessionNotFound(_)))), "{late:?}");
         let late = s.insert_message(&between(&c1, &b2, "late"));
         assert!(matches!(late, Err(CoreError::Refused(crate::Refusal::SessionNotFound(_)))), "{late:?}");
-        let to_a = NewMessage { recipient: a.id.clone(), recipient_session: None, ..between(&c1, &b2, "late") };
+        let to_a = NewMessage {
+            receipts: vec![],
+            recipient: a.id.clone(),
+            recipient_session: None,
+            ..between(&c1, &b2, "late")
+        };
         let late = s.insert_routed(&new_id(), &to_a, Route::Shared);
         assert!(matches!(late, Err(CoreError::Refused(crate::Refusal::SessionNotFound(_)))), "{late:?}");
         assert!(s.sessions_of(&a.id).unwrap().is_empty(), "it opened no session");
@@ -3312,7 +3401,12 @@ mod tests {
         let retried = s.retry_interrupted(&cut.id, &user_msg(&b1, "cut off"));
         assert!(matches!(retried, Err(CoreError::Refused(crate::Refusal::SessionArchived(_)))), "{retried:?}");
         assert_eq!(s.get_message(&cut.id).unwrap().unwrap().status, MessageStatus::Interrupted, "rolled back");
-        let to_a = NewMessage { recipient: a.id.clone(), recipient_session: None, ..between(&b1, &a1, "late") };
+        let to_a = NewMessage {
+            receipts: vec![],
+            recipient: a.id.clone(),
+            recipient_session: None,
+            ..between(&b1, &a1, "late")
+        };
         let routed = s.insert_routed(&new_id(), &to_a, Route::Shared);
         assert!(matches!(routed, Err(CoreError::Refused(crate::Refusal::SessionArchived(_)))), "{routed:?}");
         assert_eq!(s.sessions_of(&a.id).unwrap().len(), 1, "it opened no session");
@@ -3326,7 +3420,12 @@ mod tests {
         let b1 = s.create_session(&b.id, None, Some(&a1.id)).unwrap();
         s.insert_message(&between(&a1, &b1, "first")).unwrap();
         s.archive_session(&b1.id, |_| Ok(())).unwrap();
-        let ask = NewMessage { recipient: b.id.clone(), recipient_session: None, ..between(&a1, &b1, "again") };
+        let ask = NewMessage {
+            receipts: vec![],
+            recipient: b.id.clone(),
+            recipient_session: None,
+            ..between(&a1, &b1, "again")
+        };
         let routed = s.insert_routed(&new_id(), &ask, Route::Shared).unwrap();
         assert!(routed.created, "a new session instead of the archived one");
         assert_eq!(routed.session.opened_by.as_deref(), Some(a1.id.as_str()));
@@ -3345,7 +3444,9 @@ mod tests {
         let [a1, a2] = [(); 2].map(|()| session(&s, &a));
         s.insert_message(&user_msg(&a1, "1")).unwrap();
         s.insert_message(&user_msg(&a2, "2")).unwrap();
-        let cut = s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..user_msg(&a2, "3") }).unwrap();
+        let cut = s
+            .insert_message(&NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&a2, "3") })
+            .unwrap();
         s.archive_session(&a2.id, |_| Ok(())).unwrap();
         assert_eq!(s.sessions_with_queued().unwrap(), vec![a1.id]);
         let unanswered: Vec<String> = s.unanswered_deliveries().unwrap().into_iter().map(|m| m.id).collect();
@@ -3439,9 +3540,11 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let bot = s.insert_bot(&new_bot("A"), "a").unwrap();
         let one = session(&s, &bot);
-        let delivered = |body: &str| NewMessage { status: MessageStatus::Delivered, ..user_msg(&one, body) };
+        let delivered =
+            |body: &str| NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&one, body) };
         let answered = s.insert_message(&delivered("answered")).unwrap();
         s.insert_message(&NewMessage {
+            receipts: vec![],
             sender: bot.id.clone(),
             sender_session: Some(one.id.clone()),
             recipient: crate::model::USER.into(),
@@ -3452,6 +3555,7 @@ mod tests {
         .unwrap();
         let fell_back = s.insert_message(&delivered("fell back")).unwrap();
         s.insert_message(&NewMessage {
+            receipts: vec![],
             in_reply_to: Some(fell_back.id.clone()),
             ..NewMessage::system(&one, "no_output_captured", json!({}))
         })
@@ -3469,8 +3573,11 @@ mod tests {
         let s = Store::open_in_memory().unwrap();
         let a = s.insert_bot(&new_bot("A"), "a").unwrap();
         let [one, two] = [(); 2].map(|()| s.create_session(&a.id, None, None).unwrap());
-        let delivered =
-            |session: &Session, body: &str| NewMessage { status: MessageStatus::Delivered, ..user_msg(session, body) };
+        let delivered = |session: &Session, body: &str| NewMessage {
+            receipts: vec![],
+            status: MessageStatus::Delivered,
+            ..user_msg(session, body)
+        };
         let cut = s.insert_message(&delivered(&one, "cut off")).unwrap();
         s.insert_message(&delivered(&two, "of a removed session")).unwrap();
         s.conn.lock().unwrap().execute("DELETE FROM sessions WHERE id = ?1", params![two.id]).unwrap();
@@ -3498,9 +3605,14 @@ mod tests {
         let a = s.insert_bot(&new_bot("A"), "a").unwrap();
         let b = s.insert_bot(&new_bot("B"), "b").unwrap();
         let (a1, b1) = (session(&s, &a), session(&s, &b));
-        let delivered = |body: &str| NewMessage { status: MessageStatus::Delivered, ..user_msg(&a1, body) };
+        let delivered =
+            |body: &str| NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&a1, body) };
         let answer = s
-            .insert_message(&NewMessage { status: MessageStatus::Delivered, ..between(&b1, &a1, "the answer") })
+            .insert_message(&NewMessage {
+                receipts: vec![],
+                status: MessageStatus::Delivered,
+                ..between(&b1, &a1, "the answer")
+            })
             .unwrap();
         let cut = s.insert_message(&delivered("cut off")).unwrap();
         s.mark_turn_ended(&answer.id).unwrap();
@@ -3860,9 +3972,12 @@ mod tests {
         let bot = s.insert_bot(&new_bot("A"), "a").unwrap();
         let one = session(&s, &bot);
         assert!(s.insert_message(&user_msg(&one, "no files")).unwrap().attachments.is_empty());
-        let files = vec![Attachment { name: "a b.md".into(), path: "/x/inbox/01JCHOSEN-a b.md".into() }];
+        let files = vec![Attachment { sha256: None, name: "a b.md".into(), path: "/x/inbox/01JCHOSEN-a b.md".into() }];
         let m = s
-            .insert_message_with_id("01JCHOSEN", &NewMessage { attachments: files.clone(), ..user_msg(&one, "files") })
+            .insert_message_with_id(
+                "01JCHOSEN",
+                &NewMessage { receipts: vec![], attachments: files.clone(), ..user_msg(&one, "files") },
+            )
             .unwrap();
         assert_eq!(m.id, "01JCHOSEN");
         assert_eq!(s.get_message("01JCHOSEN").unwrap().unwrap().attachments, files);
@@ -3910,7 +4025,7 @@ mod tests {
             let expected = if *bot == a.id { &a1.id } else { &b1.id };
             assert_eq!(session.as_ref(), Some(expected));
         }
-        s.insert_message(&NewMessage { sender: "gone".into(), ..user_msg(&b1, "late") }).unwrap();
+        s.insert_message(&NewMessage { receipts: vec![], sender: "gone".into(), ..user_msg(&b1, "late") }).unwrap();
         let t = s.bot_threads().unwrap().remove(0);
         let raw = if t.participant_a == "gone" { &t.session_a } else { &t.session_b };
         let known = if t.participant_a == "gone" { &t.session_b } else { &t.session_a };
@@ -3926,7 +4041,8 @@ mod tests {
         let b1 = session(&s, &b);
         let first = s.insert_message(&between(&a1, &b1, "x")).unwrap();
         let second = s.insert_message(&between(&a2, &b1, "x")).unwrap();
-        let late = s.insert_message(&NewMessage { sender: "gone".into(), ..user_msg(&b1, "late") }).unwrap();
+        let late =
+            s.insert_message(&NewMessage { receipts: vec![], sender: "gone".into(), ..user_msg(&b1, "late") }).unwrap();
         s.insert_message(&user_msg(&a1, "from the user")).unwrap();
         let threads: Vec<(String, String, String)> =
             s.bot_threads().unwrap().into_iter().map(|t| (t.id, t.participant_a, t.participant_b)).collect();
@@ -3949,8 +4065,9 @@ mod tests {
         let bot = s.insert_bot(&new_bot("A"), "a").unwrap();
         let one = session(&s, &bot);
         let queued = s.insert_message(&user_msg(&one, "q")).unwrap();
-        let delivered =
-            s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..user_msg(&one, "d") }).unwrap();
+        let delivered = s
+            .insert_message(&NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&one, "d") })
+            .unwrap();
         assert_eq!(s.cancel_queued(&queued.id).unwrap().unwrap().status, MessageStatus::Cancelled);
         assert_eq!(s.cancel_queued(&queued.id).unwrap(), None, "already cancelled");
         assert_eq!(s.cancel_queued(&delivered.id).unwrap(), None);
@@ -3987,11 +4104,22 @@ mod tests {
         let to_a = s.insert_message(&user_msg(&a1, "for a")).unwrap();
         let from_a = s.insert_message(&between(&a1, &b1, "from a")).unwrap();
         let to_b = s.insert_message(&user_msg(&b1, "for b")).unwrap();
-        let done = s.insert_message(&NewMessage { status: MessageStatus::Delivered, ..user_msg(&a1, "done") }).unwrap();
-        let cut_to_a =
-            s.insert_message(&NewMessage { status: MessageStatus::Interrupted, ..user_msg(&a1, "cut") }).unwrap();
+        let done = s
+            .insert_message(&NewMessage { receipts: vec![], status: MessageStatus::Delivered, ..user_msg(&a1, "done") })
+            .unwrap();
+        let cut_to_a = s
+            .insert_message(&NewMessage {
+                receipts: vec![],
+                status: MessageStatus::Interrupted,
+                ..user_msg(&a1, "cut")
+            })
+            .unwrap();
         let cut_from_a = s
-            .insert_message(&NewMessage { status: MessageStatus::Interrupted, ..between(&a1, &b1, "cut from a") })
+            .insert_message(&NewMessage {
+                receipts: vec![],
+                status: MessageStatus::Interrupted,
+                ..between(&a1, &b1, "cut from a")
+            })
             .unwrap();
 
         let (bot, cancelled) = s.delete_bot(&a.id).unwrap().unwrap();
@@ -4292,6 +4420,7 @@ mod tests {
         let ids: Vec<String> = [
             user_msg(&a1, "task"),
             NewMessage {
+                receipts: vec![],
                 sender: a.id.clone(),
                 sender_session: Some(a1.id.clone()),
                 recipient: USER.into(),

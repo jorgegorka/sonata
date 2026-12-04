@@ -59,6 +59,7 @@ async fn turn_on_a_question() -> (Harness, String, String, String, String) {
         let p1 = store.create_session(&planner.id, None, None).unwrap();
         let r1 = store.create_session(&reviewer.id, None, None).unwrap();
         let question = NewMessage {
+            receipts: vec![],
             sender: planner.id,
             recipient: reviewer.id.clone(),
             sender_session: Some(p1.id.clone()),

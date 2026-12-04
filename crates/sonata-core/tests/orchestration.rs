@@ -361,7 +361,7 @@ async fn workflow_assignment_uses_its_snapshot_even_if_template_is_deleted_befor
 }
 
 #[tokio::test]
-async fn missing_required_inputs_fail_visibly_before_dispatch() {
+async fn required_inputs_are_snapshotted_and_hashed_before_dispatch() {
     let h = harness();
     let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
     let artifact = h.paths.bots_root.join("artifact.txt");
@@ -372,9 +372,9 @@ async fn missing_required_inputs_fail_visibly_before_dispatch() {
     std::fs::remove_file(&artifact).unwrap();
     result_of(&h, &run, "a", "Input").await;
     let run = review(&h, &run, "a", true);
-    assert_eq!(run.tasks[1].state, TaskState::Failed);
-    assert!(run.tasks[1].review.as_ref().unwrap().contains("artifact.txt"));
-    assert!(run.tasks[1].session_id.is_none());
+    assert_eq!(run.tasks[1].state, TaskState::Running);
+    assert!(run.tasks[1].inputs[0].sha256.is_some());
+    assert_eq!(std::fs::read_to_string(&run.tasks[1].inputs[0].path).unwrap(), "Verified source");
 }
 
 #[tokio::test]
@@ -399,6 +399,7 @@ async fn result_artifacts_reach_bot_and_workflow_dependents() {
         .handle_bridge(request(
             &pane(&h, &session),
             BridgeCommand::Result {
+                receipt: None,
                 body: "Evidence attached".into(),
                 files: vec![artifact.to_string_lossy().into_owned()],
                 outcome: None,
@@ -1259,4 +1260,411 @@ async fn work_item_attachment_failures_leave_no_task_or_partial_snapshot() {
     database.execute_batch("DROP TRIGGER reject_task;").unwrap();
     let saved = create(vec![file.to_string_lossy().into_owned()]).unwrap();
     assert!(std::path::Path::new(&saved.execution.unwrap().spec.files[0]).is_file());
+}
+
+#[tokio::test]
+async fn unsuccessful_children_discard_held_results_once_and_allow_a_fresh_result() {
+    use sonata_core::store::Store;
+    for cause in ["rejected", "user_cancelled", "parent_cancelled_child", "dispatch_failed", "stopped_workflow"] {
+        let h = harness_after(|_| {});
+        let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+        let mut first = bot_spec("first", &worker, &[]);
+        first.manual_start = cause == "dispatch_failed";
+        if cause == "stopped_workflow" {
+            let wf = workflow(&h, "Child flow", &[&worker]);
+            first.executor = Executor::Workflow { name: wf.name };
+        }
+        let run =
+            start(&h, vec![first, bot_spec("dependent", &worker, &["first"]), bot_spec("independent", &worker, &[])]);
+        let parent = h.engine.find_session_view(&run.session_id).await.unwrap().session;
+        h.engine.pump_session(&parent.id).await;
+        assert!(h.engine.handle_bridge(result(&pane(&h, &parent), "Premature success")).await.ok);
+        let store = Store::open(&h.paths.db_path()).unwrap();
+        assert!(store.has_pending_task_result(&parent.id).unwrap());
+        match cause {
+            "rejected" => {
+                result_of(&h, &run, "first", "Needs correction").await;
+                assert!(store.has_pending_task_result(&parent.id).unwrap(), "awaiting review is not failure");
+                review(&h, &run, "first", false);
+            }
+            "user_cancelled" => {
+                let child = h
+                    .engine
+                    .list_work_items()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|w| w.execution.as_ref().is_some_and(|t| t.spec.key == "first"))
+                    .unwrap();
+                h.engine.cancel_work_item(&child.id).await.unwrap();
+            }
+            "parent_cancelled_child" => h.engine.cancel_orchestration(&run.id, Some("first")).await.unwrap(),
+            "stopped_workflow" => {
+                h.engine.stop_run(current(&h, &run).tasks[0].workflow_run_id.as_ref().unwrap()).await.unwrap()
+            }
+            "dispatch_failed" => {
+                store.fail_orchestration_dispatch(&run.id, &current(&h, &run).tasks[0], "Executor unavailable").unwrap()
+            }
+            _ => unreachable!(),
+        }
+        assert!(!store.has_pending_task_result(&parent.id).unwrap(), "{cause}");
+        let loaded = current(&h, &run);
+        assert_eq!(loaded.tasks[1].state, TaskState::Blocked);
+        assert_eq!(loaded.tasks[2].state, TaskState::Running);
+        assert!(store.stage_work_item_result(&parent.id, "Another early result", &[], None, &[]).is_err());
+        let notices = |h: &Harness| {
+            h.engine
+                .session_messages(&parent.id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.body.contains("held parent result was discarded"))
+                .count()
+        };
+        assert_eq!(notices(&h), 1, "{cause}");
+        let next = relaunch(&h);
+        next.engine.list_work_items().await.unwrap();
+        assert_eq!(notices(&next), 1, "restart must not duplicate the child event");
+        result_of(&next, &run, "independent", "Independent work succeeded").await;
+        review(&next, &run, "independent", true);
+        assert_eq!(current(&next, &run).status, Status::Active, "must not release stale success");
+        next.engine.pump_session(&parent.id).await;
+        let response = next
+            .engine
+            .handle_bridge(result(&pane(&next, &parent), "Fresh report: first failed; independent succeeded"))
+            .await;
+        assert!(response.ok, "{cause}: {response:?}");
+        assert_eq!(current(&next, &run).status, Status::Completed);
+        assert!(!next.engine.session_messages(&parent.id).unwrap().iter().any(|m| m.body == "Premature success"));
+    }
+}
+
+#[tokio::test]
+async fn cancelling_the_parent_removes_held_results_without_waking_it() {
+    use sonata_core::store::Store;
+    let h = harness_after(|_| {});
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("child", &worker, &[])]);
+    let parent = h.engine.find_session_view(&run.session_id).await.unwrap().session;
+    h.engine.pump_session(&parent.id).await;
+    assert!(h.engine.handle_bridge(result(&pane(&h, &parent), "Stale result")).await.ok);
+    h.engine.cancel_work_item(&parent.id).await.unwrap();
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    assert!(!store.has_pending_task_result(&parent.id).unwrap());
+    assert!(!h
+        .engine
+        .session_messages(&parent.id)
+        .unwrap()
+        .iter()
+        .any(|m| m.body.contains("held parent result was discarded")));
+    let next = relaunch(&h);
+    assert_eq!(current(&next, &run).status, Status::Cancelled);
+    assert!(store.ready_work_item_results().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn held_results_ignore_unsuccessful_children_from_a_finished_batch() {
+    use sonata_core::store::Store;
+    let h = harness_after(|_| {});
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let first = start(&h, vec![bot_spec("old", &worker, &[])]);
+    result_of(&h, &first, "old", "Rejected work").await;
+    let reviewed = review(&h, &first, "old", false);
+    h.engine.finish_orchestration(&first.id, reviewed.revision, "First batch failed", &[], None).unwrap();
+    let request = h.engine.queue_user_message_to_session(&first.session_id, "New independent batch", &[]).unwrap();
+    let second = h
+        .engine
+        .start_orchestration(
+            &first.session_id,
+            &request.id,
+            "second",
+            Plan { title: "Second batch".into(), goal: request.body, tasks: vec![bot_spec("new", &worker, &[])] },
+        )
+        .unwrap();
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    assert!(store.stage_work_item_result(&second.session_id, "Second batch succeeded", &[], None, &[]).unwrap());
+    result_of(&h, &second, "new", "Succeeded").await;
+    review(&h, &second, "new", true);
+    assert_eq!(current(&h, &second).status, Status::Completed);
+    assert!(!store.has_pending_task_result(&second.session_id).unwrap());
+}
+
+#[tokio::test]
+async fn whole_batch_cancellation_discards_even_an_all_successful_held_result() {
+    use sonata_core::store::Store;
+    let h = harness_after(|_| {});
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("child", &worker, &[])]);
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    assert!(store.stage_work_item_result(&run.session_id, "Stale", &[], None, &[]).unwrap());
+    result_of(&h, &run, "child", "Done").await;
+    // Stop after the durable acceptance transaction, before the engine releases
+    // ready results, as a crash or a concurrent cancellation could do.
+    store
+        .update_orchestration(
+            &run.id,
+            current(&h, &run).revision,
+            "accept",
+            "accept",
+            vec![],
+            vec![],
+            &[Review { task: "child".into(), succeeded: true, explanation: "Checked".into() }],
+            None,
+        )
+        .unwrap();
+    assert!(store.has_pending_task_result(&run.session_id).unwrap());
+    store.cancel_orchestration(&run.id, None).unwrap();
+    assert!(!store.has_pending_task_result(&run.session_id).unwrap());
+    assert!(store.ready_work_item_results().unwrap().is_empty());
+    assert!(!h
+        .engine
+        .session_messages(&run.session_id)
+        .unwrap()
+        .iter()
+        .any(|m| m.system_code.as_deref() == Some("orchestration_event") && m.status == MessageStatus::Queued));
+}
+
+#[tokio::test]
+async fn failure_discards_followup_results_and_restart_repairs_legacy_holds_once() {
+    use sonata_core::store::Store;
+    for legacy in [false, true] {
+        let h = harness_after(|_| {});
+        let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+        let run = start(&h, vec![bot_spec("child", &worker, &[])]);
+        let store = Store::open(&h.paths.db_path()).unwrap();
+        let parent = store.get_session(&run.session_id).unwrap().unwrap();
+        let followup = store.create_session(&parent.bot_id, Some("Follow-up"), Some(&parent.id)).unwrap();
+        let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+        conn.execute("UPDATE work_items SET followup_session_id=?2 WHERE id=?1", [&parent.id, &followup.id]).unwrap();
+        assert!(store.stage_work_item_result(&followup.id, "Stale follow-up", &[], None, &[]).unwrap());
+        result_of(&h, &run, "child", "Needs changes").await;
+        review(&h, &run, "child", false);
+        assert!(!store.has_pending_task_result(&followup.id).unwrap());
+        let event = h
+            .engine
+            .session_messages(&parent.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.body.contains("held parent result was discarded"))
+            .unwrap();
+        if legacy {
+            // Simulate an old engine which delivered its failure event but left live paths held.
+            conn.execute("INSERT INTO work_item_pending_results(session_id,body,files,created_at) VALUES (?1,'Legacy stale','[]','old')", [&followup.id]).unwrap();
+            conn.execute("UPDATE messages SET body='Unrelated older event',status='delivered',answered_by='old',delivered_at='old',turn_ended_at='old' WHERE id=?1", [&event.id]).unwrap();
+            store.reconcile_work_item_dependencies(&run.id).unwrap();
+            let (ended, delivered): (Option<String>, Option<String>) = conn
+                .query_row("SELECT turn_ended_at,delivered_at FROM messages WHERE id=?1", [&event.id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert!(ended.is_none() && delivered.is_none());
+            assert!(!store.get_message(&event.id).unwrap().unwrap().body.contains("Unrelated older event"));
+            // A crash during redelivery must still be recoverable.
+            store.set_message_status(&event.id, MessageStatus::Delivered).unwrap();
+            assert!(store.unanswered_deliveries().unwrap().iter().any(|m| m.id == event.id));
+        }
+        let next = relaunch(&h);
+        next.engine.recover().await.unwrap();
+        assert!(!store.has_pending_task_result(&followup.id).unwrap());
+        let notices: Vec<_> = next
+            .engine
+            .session_messages(&parent.id)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.body.contains("held parent result was discarded"))
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].id, event.id, "recovery must reuse the child event");
+        let before = notices[0].clone();
+        store.reconcile_work_item_dependencies(&run.id).unwrap();
+        let after = store.get_message(&event.id).unwrap().unwrap();
+        assert_eq!(after.body, before.body);
+        assert_eq!(after.status, before.status);
+        assert!(!next.engine.session_messages(&parent.id).unwrap().iter().any(|m| m.body == "Stale follow-up"));
+    }
+}
+
+#[tokio::test]
+async fn upgrade_discards_cancelled_batch_holds_before_reopening_or_advancing_a_workflow() {
+    use sonata_core::store::Store;
+    for workflow_parent in [false, true] {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+        let run = if workflow_parent {
+            let wf = workflow(&h, "Parent flow", &[&bot, &bot]);
+            let parent = h.engine.start_workflow(&wf.id, "Coordinate", &[]).unwrap();
+            let request =
+                h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+            h.engine
+                .start_orchestration(
+                    &parent.id,
+                    &request.id,
+                    "nested",
+                    Plan {
+                        title: "Nested batch".into(),
+                        goal: request.body,
+                        tasks: vec![bot_spec("child", &bot, &[])],
+                    },
+                )
+                .unwrap()
+        } else {
+            start(&h, vec![bot_spec("child", &bot, &[])])
+        };
+        let store = Store::open(&h.paths.db_path()).unwrap();
+        store.cancel_orchestration(&run.id, None).unwrap();
+        let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+        conn.execute("INSERT INTO work_item_pending_results(session_id,body,files,created_at) VALUES (?1,'Pre-cancel stale result','[]','2000-01-01T00:00:00Z')", [&run.session_id]).unwrap();
+        conn.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+        let next = relaunch(&h);
+        next.engine.recover().await.unwrap();
+        assert!(!store.has_pending_task_result(&run.session_id).unwrap());
+        if workflow_parent {
+            let view = store.latest_run_of_session(&run.session_id).unwrap().unwrap();
+            assert_eq!(view.status, RunStatus::Running);
+            assert_eq!(store.open_visit_of_session(&run.session_id).unwrap().unwrap().1.step_id, "s0");
+        } else {
+            next.engine.queue_user_message_to_session(&run.session_id, "A new request", &[]).unwrap();
+            assert!(store.ready_work_item_results().unwrap().is_empty());
+        }
+        assert!(!next
+            .engine
+            .session_messages(&run.session_id)
+            .unwrap()
+            .iter()
+            .any(|m| m.body == "Pre-cancel stale result"));
+    }
+}
+
+#[tokio::test]
+async fn cancelled_unstarted_board_child_does_not_block_a_later_batch() {
+    use sonata_core::{store::Store, work_items::NewWorkItem};
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let make = |parent_id, title: &str| {
+        h.engine
+            .create_work_item(NewWorkItem {
+                parent_id,
+                title: title.into(),
+                instructions: "Do work".into(),
+                executor: Executor::Bot { handle: bot.handle.clone() },
+                manual_start: true,
+                depends_on: vec![],
+                files: vec![],
+            })
+            .unwrap()
+    };
+    let parent = make(None, "Parent");
+    let cancelled = make(Some(parent.id.clone()), "Cancelled before starting");
+    let child = make(Some(parent.id.clone()), "Independent child");
+    h.engine.cancel_work_item(&cancelled.id).await.unwrap();
+    h.engine.start_work_item(&parent.id).unwrap();
+    h.engine.start_work_item(&child.id).unwrap();
+    let items = h.engine.list_work_items().await.unwrap();
+    let parent = items.iter().find(|w| w.id == parent.id).unwrap();
+    let child = items.iter().find(|w| w.id == child.id).unwrap();
+    let run = h.engine.orchestration_view(child.orchestration_id.as_deref().unwrap()).unwrap().run;
+    let session = parent.primary_session_id.as_deref().unwrap();
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    assert!(store.stage_work_item_result(session, "Batch finished", &[], None, &[]).unwrap());
+    let key = &child.execution.as_ref().unwrap().spec.key;
+    result_of(&h, &run, key, "Done").await;
+    review(&h, &run, key, true);
+    assert_eq!(current(&h, &run).status, Status::Completed);
+    assert!(!store.has_pending_task_result(session).unwrap());
+}
+
+#[tokio::test]
+async fn receipt_upgrade_repairs_terminal_followup_holds_once_without_clock_dependence() {
+    use sonata_core::store::Store;
+    for cancelled in [false, true] {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+        let first = start(&h, vec![bot_spec("old", &bot, &[])]);
+        let store = Store::open(&h.paths.db_path()).unwrap();
+        if cancelled {
+            store.cancel_orchestration(&first.id, None).unwrap();
+        } else {
+            result_of(&h, &first, "old", "Rejected").await;
+            let reviewed = review(&h, &first, "old", false);
+            h.engine.finish_orchestration(&first.id, reviewed.revision, "Finished with failure", &[], None).unwrap();
+        }
+        let parent = store.get_session(&first.session_id).unwrap().unwrap();
+        let followup = store.create_session(&parent.bot_id, Some("Old follow-up"), Some(&parent.id)).unwrap();
+        let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+        // A future timestamp proves the upgrade repair uses durable state, not the clock.
+        conn.execute("INSERT INTO work_item_pending_results(session_id,body,files,created_at) VALUES (?1,'Old follow-up result','[]','2999-01-01T00:00:00Z')", [&followup.id]).unwrap();
+        conn.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+        let next = relaunch(&h);
+        assert!(!store.has_pending_task_result(&followup.id).unwrap());
+        let backup = rusqlite::Connection::open(format!("{}.receipts.bak", h.paths.db_path().display())).unwrap();
+        assert_eq!(
+            backup
+                .query_row("SELECT count(*) FROM work_item_pending_results WHERE session_id=?1", [&followup.id], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap(),
+            1
+        );
+
+        let request = next.engine.queue_user_message_to_session(&parent.id, "New batch", &[]).unwrap();
+        let second = next
+            .engine
+            .start_orchestration(
+                &parent.id,
+                &request.id,
+                "new-batch",
+                Plan { title: "New batch".into(), goal: request.body, tasks: vec![bot_spec("new", &bot, &[])] },
+            )
+            .unwrap();
+        assert!(store.stage_work_item_result(&parent.id, "New valid result", &[], None, &[]).unwrap());
+        // Even a backwards clock must not rerun the legacy cleanup on new holds.
+        conn.execute(
+            "UPDATE work_item_pending_results SET created_at='1900-01-01T00:00:00Z' WHERE session_id=?1",
+            [&parent.id],
+        )
+        .unwrap();
+        assert!(store.ready_work_item_results().unwrap().is_empty());
+        assert!(store.has_pending_task_result(&parent.id).unwrap());
+        let reopened = relaunch(&next);
+        assert!(store.has_pending_task_result(&parent.id).unwrap());
+        result_of(&reopened, &second, "new", "Done").await;
+        review(&reopened, &second, "new", true);
+        assert_eq!(current(&reopened, &second).status, Status::Completed);
+        assert!(!reopened
+            .engine
+            .session_messages(&parent.id)
+            .unwrap()
+            .iter()
+            .any(|m| m.body == "Old follow-up result"));
+    }
+}
+
+#[tokio::test]
+async fn receipt_upgrade_preserves_a_hold_waiting_for_an_unstarted_board_child() {
+    use sonata_core::{
+        orchestration::{Assignment, Task},
+        store::Store,
+    };
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let first = start(&h, vec![bot_spec("old", &bot, &[])]);
+    result_of(&h, &first, "old", "Done").await;
+    let reviewed = review(&h, &first, "old", true);
+    h.engine.finish_orchestration(&first.id, reviewed.revision, "First batch finished", &[], None).unwrap();
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    let mut task = Task::new(bot_spec("later", &bot, &[]), Assignment::Bot { bot_id: bot.id.clone() });
+    task.spec.manual_start = true;
+    store.insert_pending_work_item("unstarted", &task, Some(&first.session_id), &[]).unwrap();
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute("UPDATE work_items SET state='working' WHERE id=?1", [&first.session_id]).unwrap();
+    assert!(store.stage_work_item_result(&first.session_id, "Waiting for later child", &[], None, &[]).unwrap());
+    conn.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+    let next = relaunch(&h);
+    assert!(store.has_pending_task_result(&first.session_id).unwrap());
+    assert!(store.ready_work_item_results().unwrap().is_empty());
+    next.engine.start_work_item("unstarted").unwrap();
+    let active = store.own_orchestration(&first.session_id).unwrap().unwrap();
+    result_of(&next, &active, "later", "Later child done").await;
+    review(&next, &active, "later", true);
+    assert!(!store.has_pending_task_result(&first.session_id).unwrap());
+    assert_eq!(current(&next, &active).status, Status::Completed);
 }

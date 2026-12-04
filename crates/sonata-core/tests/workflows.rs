@@ -261,7 +261,14 @@ async fn the_requests_files_reach_the_first_bots_inbox() {
     let stored = format!("{}-spec.md", request.id);
     let copy = h.paths.bot_dir("plan").join("inbox").join(&stored);
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Spec");
-    assert_eq!(request.attachments, vec![Attachment { name: "spec.md".into(), path: copy.to_string_lossy().into() }]);
+    assert_eq!(
+        request.attachments,
+        vec![Attachment {
+            sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
+            name: "spec.md".into(),
+            path: copy.to_string_lossy().into()
+        }]
+    );
     let prompt = prompt_of(&h, &session);
     assert!(!prompt.contains("Request:"), "{prompt}");
     assert!(prompt.ends_with(&format!("\n\nAttachments:\n- `inbox/{stored}`")), "{prompt}");
@@ -339,6 +346,7 @@ fn master_run(store: &Store) -> (Bot, Session, RunMoved) {
         opened_by: Some(asker.id.clone()),
         message_id: message_id.clone(),
         message: NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: plan.id.clone(),
             sender_session: None,
@@ -678,6 +686,7 @@ async fn a_results_files_reach_the_next_bot() {
     let report = report.to_string_lossy().into_owned();
 
     let command = BridgeCommand::Result {
+        receipt: None,
         body: "LGTM, see the report.".into(),
         files: vec![report.clone()],
         outcome: Some("approved".into()),
@@ -690,16 +699,27 @@ async fn a_results_files_reach_the_next_bot() {
     let stored = format!("{}-report.md", visit.id);
     let copy = h.paths.bot_dir("testing").join("inbox").join(&stored);
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Report");
-    assert_eq!(visit.attachments, vec![Attachment { name: "report.md".into(), path: copy.to_string_lossy().into() }]);
+    assert_eq!(
+        visit.attachments,
+        vec![Attachment {
+            sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
+            name: "report.md".into(),
+            path: copy.to_string_lossy().into()
+        }]
+    );
     let prompt = prompt_of(&h, &testing);
     assert!(prompt.ends_with(&format!("\n\nAttachments:\n- `inbox/{stored}`")), "{prompt}");
     let chat = h.engine.session_messages(&review.id).unwrap();
     let result = chat.iter().find(|m| m.body == "LGTM, see the report.").expect("the result");
-    assert_eq!(result.attachments, vec![Attachment { name: "report.md".into(), path: report }]);
+    assert_eq!(result.attachments.len(), 1);
+    assert_eq!(result.attachments[0].name, "report.md");
+    assert_ne!(result.attachments[0].path, report, "results retain a snapshot rather than a live source path");
+    assert!(result.attachments[0].sha256.is_some());
+    assert_eq!(std::fs::read_to_string(&result.attachments[0].path).unwrap(), "# Report");
 }
 
 #[tokio::test]
-async fn a_file_gone_before_the_next_visit_is_left_out() {
+async fn a_result_file_survives_source_removal_before_the_next_visit() {
     let h = harness_after(|_| {});
     let a = h.engine.create_bot(claude_bot("Alpha")).unwrap();
     let b = h.engine.create_bot(claude_bot("Beta")).unwrap();
@@ -709,7 +729,7 @@ async fn a_file_gone_before_the_next_visit_is_left_out() {
     settle().await;
     let with_file = |pane: &str, body: &str, file: &std::path::Path| {
         let files = vec![file.to_string_lossy().into_owned()];
-        request(pane, BridgeCommand::Result { body: body.into(), files, outcome: None })
+        request(pane, BridgeCommand::Result { receipt: None, body: body.into(), files, outcome: None })
     };
     let notes = h.paths.bot_dir("alpha").join("notes.md");
     std::fs::write(&notes, "# Notes").unwrap();
@@ -728,15 +748,19 @@ async fn a_file_gone_before_the_next_visit_is_left_out() {
     let gamma = only_session(&h, &c);
     let visit = first_message(&h, &gamma);
     let names: Vec<&str> = visit.attachments.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, vec!["draft.md"]);
+    assert_eq!(names, vec!["notes.md", "draft.md"]);
     let inbox: Vec<String> = std::fs::read_dir(h.paths.bot_dir("gamma").join("inbox"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(inbox, vec![format!("{}-draft.md", visit.id)]);
+    assert_eq!(inbox.len(), 2);
+    assert!(inbox.contains(&format!("{}-notes.md", visit.id)));
+    assert!(inbox.contains(&format!("{}-draft.md", visit.id)));
+    assert_eq!(std::fs::read_to_string(&visit.attachments[0].path).unwrap(), "# Notes");
     let prompt = prompt_of(&h, &gamma);
     assert!(prompt.contains("--- Step \"Step 1\" (@alpha), visit 1:\nNotes attached."), "{prompt}");
-    assert!(prompt.ends_with(&format!("\n\nAttachments:\n- `inbox/{}-draft.md`", visit.id)), "{prompt}");
+    assert!(prompt.contains(&format!("- `inbox/{}-notes.md`", visit.id)), "{prompt}");
+    assert!(prompt.ends_with(&format!("- `inbox/{}-draft.md`", visit.id)), "{prompt}");
 }
 
 #[tokio::test]
@@ -859,7 +883,8 @@ async fn a_late_result_clears_its_steps_pause() {
     std::fs::write(&report, "# Report").unwrap();
     let with_report = || {
         let files = vec![report.to_string_lossy().into_owned()];
-        let command = BridgeCommand::Result { body: "LGTM".into(), files, outcome: Some("approved".into()) };
+        let command =
+            BridgeCommand::Result { receipt: None, body: "LGTM".into(), files, outcome: Some("approved".into()) };
         request(&review_pane, command)
     };
 
@@ -1858,6 +1883,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
     let draft = h.paths.bot_dir("plan").join("draft.md");
     std::fs::write(&draft, "# Draft").unwrap();
     let first = BridgeCommand::Result {
+        receipt: None,
         body: "A first plan.".into(),
         files: vec![draft.to_string_lossy().into()],
         outcome: Some("check".into()),
@@ -1868,6 +1894,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
     let notes = h.paths.bot_dir("feature").join("notes.md");
     std::fs::write(&notes, "# Notes").unwrap();
     let check = BridgeCommand::Result {
+        receipt: None,
         body: "Checked: fine.".into(),
         files: vec![notes.to_string_lossy().into()],
         outcome: None,
@@ -1903,7 +1930,14 @@ async fn a_master_run_reports_back_when_it_finishes() {
     );
     let copy = h.paths.bot_dir("master").join("inbox").join(format!("{}-notes.md", finished.id));
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "# Notes");
-    assert_eq!(finished.attachments, vec![Attachment { name: "notes.md".into(), path: copy.to_string_lossy().into() }]);
+    assert_eq!(
+        finished.attachments,
+        vec![Attachment {
+            sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
+            name: "notes.md".into(),
+            path: copy.to_string_lossy().into()
+        }]
+    );
 
     assert_eq!(
         prompt_of(&h, &session),

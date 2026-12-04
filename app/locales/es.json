@@ -616,7 +616,14 @@
     "backupTrash": "Lo reemplazado está en la Papelera como {{file}}. Impórtalo con Añadir y reemplazar para recuperarlo.",
     "backupKept": "Lo reemplazado se guardó en {{path}}. Impórtalo con Añadir y reemplazar para recuperarlo.",
     "failed": "La importación se detuvo: {{error}}",
-    "close": "Cerrar"
+    "close": "Cerrar",
+    "providers": "Elegir proveedores",
+    "providersHelp": "Elige un proveedor y un modelo opcional para cada asistente. Los bots existentes solo cambian si los sustituyes expresamente.",
+    "providerFor": "Proveedor de @{{handle}}",
+    "selectProvider": "Selecciona un proveedor",
+    "modelFor": "Modelo de @{{handle}}",
+    "defaultModel": "Predeterminado del proveedor",
+    "resolveConflicts": "Esta plantilla entra en conflicto con recursos locales. Revisa las diferencias y elige sustituirlos expresamente."
   },
   "errors": {
     "generic": "Algo salió mal: {{error}}",
@@ -731,7 +738,12 @@
     "onboardingInterrupted": "La creación se interrumpió. Revisa la selección guardada y reintenta para terminar.",
     "onboardingChanged": "La propuesta o sus dependencias han cambiado. Revisa la selección actualizada antes de crearla.",
     "onboardingRuntime": "El motor de bots no está disponible: {{error}}",
-    "orchestration": "{{error}}"
+    "orchestration": "{{error}}",
+    "importProviderRequired": "Elige un proveedor para @{{handle}} antes de importar.",
+    "importProviderSource": "La selección del proveedor debe usar un identificador del archivo de origen: @{{handle}}.",
+    "importTemplateConflicts": "Selecciona los proveedores y resuelve los conflictos de la plantilla antes de importar. Elige reemplazar explícitamente cuando haya conflictos.",
+    "configProviderMissing": "La versión 1 requiere un proveedor para @{{handle}}. Usa la versión 2 para plantillas con proveedores seleccionables.",
+    "receiptChanged": "La evidencia en {{path}} ha cambiado desde su envío. Muestra el archivo para inspeccionarlo."
   },
   "linux": {
     "skills": {
@@ -916,5 +928,62 @@
   "editor": {
     "discardTitle": "¿Descartar los cambios?",
     "discardMessage": "Se perderán los cambios sin guardar."
+  },
+  "receipt": {
+    "title": "Recibos de evidencia ({{count}})",
+    "missing": "Sin recibo estructurado adjunto.",
+    "explanation": "El agente declara los veredictos y el candidato. Sonata registra el autor y los hashes de las copias. La aceptación del padre es una decisión independiente.",
+    "external": "Enlace externo · sin copia",
+    "unattached": "No hay copia adjunta",
+    "hash": "SHA-256 registrado al enviar",
+    "unverified": "Sin hash registrado",
+    "unavailable": "Copia no disponible",
+    "identity": "ID del recibo",
+    "submitted": "Enviado",
+    "submitter": "Proveedor / modelo configurados · bot / sesión",
+    "providerDefault": "Predeterminado del proveedor",
+    "scope": "Ámbito de revisión",
+    "round": "· ronda {{n}}",
+    "candidate": "Candidato declarado por el agente",
+    "repository": "Repositorio",
+    "worktree": "Árbol de trabajo",
+    "branch": "Rama",
+    "base_sha": "Commit base",
+    "head_sha": "Commit candidato",
+    "workingTree": "Estado del árbol",
+    "dirty": "Se declaran cambios sin commit",
+    "clean": "Se declara limpio",
+    "specs": "Copias de especificaciones",
+    "checks": "Comprobaciones",
+    "coverage": "Cobertura de requisitos",
+    "noCoverage": "No se ha declarado cobertura de implementación.",
+    "none": "No se ha declarado ninguno",
+    "exitCode": "Código de salida: {{code}}",
+    "limitations": "Limitaciones",
+    "stage": {
+      "define_spec": "Definir especificación",
+      "review_spec": "Revisar especificación",
+      "break_down_spec": "Desglosar especificación",
+      "implement_change": "Implementar cambio",
+      "review_change": "Revisar cambio",
+      "verify_completion": "Verificar finalización",
+      "prepare_pr": "Preparar PR",
+      "deliver_batch": "Entregar lote",
+      "qa_probe": "Prueba de capacidad de QA"
+    },
+    "status": {
+      "passed": "Correcto",
+      "changes_needed": "Requiere cambios",
+      "blocked": "Bloqueado",
+      "failed": "Fallido",
+      "skipped": "Omitido"
+    },
+    "parentDecision": "Estado y revisión de la tarea de origen",
+    "sourceState": "Tarea de origen: {{state}}",
+    "decisionElsewhere": "Esta vista no incluye una decisión para este envío. Puede ser un envío anterior.",
+    "loading": "Cargando evidencias…",
+    "loadFailed": "No se pudieron cargar las evidencias.",
+    "noParent": "Esta tarea principal no tiene revisión del padre.",
+    "reportedVerdict": "Veredicto del agente: {{verdict}}"
   }
 }

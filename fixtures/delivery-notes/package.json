@@ -1,0 +1,1 @@
+{"name":"sonata-delivery-notes-fixture","private":true,"type":"module","engines":{"node":">=20"},"scripts":{"test":"node --test notes.test.js","start":"node server.js"}}

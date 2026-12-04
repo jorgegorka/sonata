@@ -10,6 +10,8 @@ pub enum DependencyChoice {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowImportRequest {
+    #[serde(default)]
+    pub providers: ImportProviders,
     pub workflow: String,
     #[serde(default)]
     pub workflow_choice: Option<DependencyChoice>,
@@ -54,6 +56,7 @@ pub struct WorkflowImportItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkflowImportPreview {
+    pub providers: Vec<ImportProviderChoice>,
     pub token: String,
     pub items: Vec<WorkflowImportItem>,
     pub can_import: bool,
@@ -242,7 +245,8 @@ impl Engine {
         digest: &[u8; 32],
         request: &WorkflowImportRequest,
     ) -> Result<WorkflowPlan> {
-        check_file(file)?;
+        let file = with_providers(file.clone(), &request.providers)?;
+        check_file(&file)?;
         let source = file
             .workflows
             .iter()
@@ -316,7 +320,8 @@ impl Engine {
             reasons.entry(key.clone()).or_default().push(step.name.clone());
             effective.insert(key, (input, incoming, local));
         }
-        let bot_file = self.configuration(effective.values().map(|(b, _, _)| b.clone()).collect(), vec![], vec![]);
+        let mut bot_file = self.configuration(effective.values().map(|(b, _, _)| b.clone()).collect(), vec![], vec![]);
+        bot_file.version = file.version;
         let (bot_items, mut bot_steps) = self.plan_bots_with_dependencies(&bot_file, &[], false)?;
         let mut items = Vec::new();
         let mut resolved = HashMap::new();
@@ -344,7 +349,7 @@ impl Engine {
             if let Some(before) = local_file.as_ref().filter(|_| entry.item.status != ItemStatus::Unchanged) {
                 let mut normalized = input.clone();
                 if let Some(s) = bot_steps.iter().find(|s| s.file_handle == *key) {
-                    normalized.provider = s.new.provider.as_str().to_string();
+                    normalized.provider = Some(s.new.provider.as_str().to_string());
                     normalized.name = s.new.display_name.clone();
                     normalized.color = s.new.color.clone();
                     normalized.model = s.new.model.clone();
@@ -529,7 +534,15 @@ impl Engine {
         let can_import =
             items.iter().all(|i| !matches!(i.action, WorkflowImportAction::Choose | WorkflowImportAction::Blocked));
         Ok(WorkflowPlan {
-            preview: WorkflowImportPreview { token: format!("{:x}", hash.finalize()), items, can_import },
+            preview: WorkflowImportPreview {
+                providers: provider_choices(&bot_file)
+                    .into_iter()
+                    .filter(|choice| effective.get(&choice.handle).is_some_and(|(_, incoming, _)| *incoming))
+                    .collect(),
+                token: format!("{:x}", hash.finalize()),
+                items,
+                can_import,
+            },
             skills: selected_skills,
             bots: selected_bots,
             workflows,

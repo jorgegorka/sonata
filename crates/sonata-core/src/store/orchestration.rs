@@ -102,12 +102,14 @@ pub(super) fn notice(conn: &Connection, run: &Orchestration, event: &str, body: 
     if exists {
         return Ok(None);
     }
+    let discarded = discard_unsuccessful_result(conn, run)?;
+    let suffix = if discarded { DISCARDED_RESULT } else { "" };
     let session = open_session_conn(conn, &run.session_id)?;
     let id = new_id();
-    let message = NewMessage {
+    let message = NewMessage { receipts: vec![],
         sender: USER.into(), recipient: session.bot_id, sender_session: None,
         recipient_session: Some(session.id), kind: MessageKind::Text,
-        body: format!("Orchestration {} ({}) — {body}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id),
+        body: format!("Orchestration {} ({}) — {body}{suffix}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id),
         system_code: Some("orchestration_event".into()), system_params: Some(json!({"run_id": run.id})),
         attachments: vec![], status: MessageStatus::Queued, chain_id: new_id(), hop: 0, in_reply_to: None,
     };
@@ -116,9 +118,64 @@ pub(super) fn notice(conn: &Connection, run: &Orchestration, event: &str, body: 
     Ok(Some(message))
 }
 
+fn unsuccessful(run: &Orchestration) -> bool {
+    run.tasks.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Cancelled | TaskState::Blocked))
+}
+
+const DISCARDED_RESULT: &str = " The held parent result was discarded because a child finished unsuccessfully. Assess the child outcomes and submit a fresh result when ready.";
+
+fn discard_owner_results(conn: &Connection, run: &Orchestration) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM work_item_pending_results WHERE session_id IN (SELECT session_id FROM work_item_sessions WHERE work_item_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1))",
+        [&run.session_id],
+    )? > 0)
+}
+
+fn has_owner_result(conn: &Connection, run: &Orchestration) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_item_pending_results WHERE session_id IN (SELECT session_id FROM work_item_sessions WHERE work_item_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1)))",
+        [&run.session_id], |r| r.get(0),
+    )?)
+}
+
+fn discard_unsuccessful_result(conn: &Connection, run: &Orchestration) -> Result<bool> {
+    if !unsuccessful(run) {
+        return Ok(false);
+    }
+    discard_owner_results(conn, run)
+}
+
+// Recovery can encounter a result held by an older engine after its child event was
+// delivered. Reuse that event, including its identity, instead of adding a separate
+// discard notification. The delete and event update share the caller's transaction.
+pub(super) fn reconcile_held_result(conn: &Connection, run: &Orchestration) -> Result<()> {
+    if run.status != Status::Active || !unsuccessful(run) || !has_owner_result(conn, run)? {
+        return Ok(());
+    }
+    let event: Option<String> = conn.query_row(
+        "SELECT e.message_id FROM orchestration_events e JOIN messages m ON m.id=e.message_id WHERE e.run_id=?1 AND (e.event_key LIKE 'ready:%' OR e.event_key LIKE 'resolved:%' OR e.event_key LIKE 'blocked:%' OR e.event_key LIKE 'failed:%' OR e.event_key LIKE 'stopped:%') ORDER BY m.created_at DESC, m.id DESC LIMIT 1",
+        [&run.id], |r| r.get(0),
+    ).optional()?;
+    if let Some(event) = event {
+        discard_owner_results(conn, run)?;
+        let body = format!("Orchestration {} ({}) — A child finished unsuccessfully.{DISCARDED_RESULT}\nRead `sbot orchestration show {}` for the current state. This is an automated event, not new user authorization.", run.title, run.id, run.id);
+        conn.execute("UPDATE messages SET body=?2,status='queued',answered_by=NULL,turn_ended_at=NULL,delivered_at=NULL WHERE id=?1", params![event,body])?;
+    } else {
+        ready_notice(conn, run)?;
+    }
+    Ok(())
+}
+
 fn ready_notice(conn: &Connection, run: &Orchestration) -> Result<Option<Message>> {
     if run.status == Status::Active && run.tasks.iter().all(|t| t.state.terminal()) {
         notice(conn, run, &format!("ready:{}", run.revision), "All tasks are resolved. Review the whole outcome, add any necessary in-scope follow-up tasks, or save the combined report with `sbot orchestration finish`.")
+    } else if run.status == Status::Active && unsuccessful(run) && has_owner_result(conn, run)? {
+        notice(
+            conn,
+            run,
+            &format!("resolved:{}", run.revision),
+            "A child finished unsuccessfully. Independent tasks continue.",
+        )
     } else {
         Ok(None)
     }
@@ -148,6 +205,7 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message) -> Result<(
     task.result_message_id = Some(result.id.clone());
     task.result = Some(result.body.clone());
     task.attachments = result.attachments.clone();
+    task.receipts = result.receipts.clone();
     acknowledge(conn, task.request_message_id.as_deref(), &result.id)?;
     conn.execute(
         "UPDATE messages SET system_code = 'orchestration_event', system_params = ?2 WHERE id = ?1",
@@ -173,6 +231,43 @@ pub(super) fn workflow_finished_conn(conn: &Connection, workflow: &str, result: 
     Ok(())
 }
 
+pub(super) fn combined_receipts(
+    conn: &Connection,
+    run: &Orchestration,
+    submitted: &[crate::receipts::RecordedReceipt],
+) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let mut receipts = work_items::task_request_receipts(conn, &run.session_id)?;
+    if let Some(request) = get_message_conn(conn, &run.request_message_id)? {
+        crate::receipts::extend_unique(&mut receipts, &request.receipts);
+    }
+    for task in &run.tasks {
+        // These request records preserve the exact prerequisite handoff, even if
+        // a prerequisite is later reopened or its current result changes.
+        if let Some(id) = &task.request_message_id {
+            if let Some(request) = get_message_conn(conn, id)? {
+                crate::receipts::extend_unique(&mut receipts, &request.receipts);
+            }
+        }
+        crate::receipts::extend_unique(&mut receipts, &task.receipts);
+    }
+    crate::receipts::extend_unique(&mut receipts, submitted);
+    Ok(receipts)
+}
+
+pub(super) fn step_completion_receipts(
+    conn: &Connection,
+    session: &str,
+    submitted: &[crate::receipts::RecordedReceipt],
+) -> Result<Vec<crate::receipts::RecordedReceipt>> {
+    let id: Option<String> = conn
+        .query_row("SELECT id FROM orchestrations WHERE session_id=?1 AND status='active'", [session], |r| r.get(0))
+        .optional()?;
+    match id {
+        Some(id) => combined_receipts(conn, &read(conn, &id)?, submitted),
+        None => Ok(submitted.to_vec()),
+    }
+}
+
 /// A coordinating workflow step closes its graph in the same transaction as its visit.
 pub(super) fn finish_step_graph(conn: &Connection, session: &str, result: &Message) -> Result<()> {
     let id: Option<String> = conn
@@ -187,6 +282,7 @@ pub(super) fn finish_step_graph(conn: &Connection, session: &str, result: &Messa
     run.final_message_id = Some(result.id.clone());
     run.final_report = Some(result.body.clone());
     run.final_files = result.attachments.clone();
+    run.final_receipts = result.receipts.clone();
     run.ended_at = Some(now());
     run.revision += 1;
     save(conn, &run)?;
@@ -239,6 +335,19 @@ impl Store {
             .map(|id| read(&conn, &id))
             .filter(|r: &Result<Orchestration>| r.as_ref().map_or(true, |r| self.includes(&r.project_id)))
             .collect()
+    }
+
+    pub fn orchestration_operation(&self, session: &str, key: &str) -> Result<Option<Orchestration>> {
+        self.check_owner("sessions", session)?;
+        let conn = self.conn.lock().unwrap();
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT run_id FROM orchestration_operations WHERE session_id = ?1 AND operation_key = ?2",
+                params![session, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        id.map(|id| read(&conn, &id)).transpose()
     }
 
     pub fn orchestration_replay(&self, session: &str, key: &str, fingerprint: &str) -> Result<Option<Orchestration>> {
@@ -441,14 +550,22 @@ impl Store {
         report: &str,
         files: &[Attachment],
         answered: Option<&str>,
+        receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<Message> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let mut run = read(&tx, id)?;
-        if run.status == Status::Completed && run.final_report.as_deref() == Some(report) && run.final_files == files {
-            return get_message_conn(&tx, run.final_message_id.as_deref().unwrap())?
-                .ok_or_else(|| invalid("The final report was removed."));
+        let submitted = receipts;
+        let receipts = combined_receipts(&tx, &run, submitted)?;
+        if run.status == Status::Completed {
+            let message = get_message_conn(&tx, run.final_message_id.as_deref().unwrap())?
+                .ok_or_else(|| invalid("The final report was removed."))?;
+            if crate::receipts::same_submission(&message, report, files, &receipts)
+                || crate::receipts::same_submission(&message, report, files, submitted)
+            {
+                return Ok(message);
+            }
         }
         require_active(&run, revision)?;
         if report.trim().is_empty() || run.tasks.iter().any(|t| !t.state.terminal()) {
@@ -460,6 +577,7 @@ impl Store {
         let recipient_session = request.sender_session.clone();
         let recipient = request.sender.clone();
         let message = NewMessage {
+            receipts,
             sender: session.bot_id,
             recipient: recipient.clone(),
             sender_session: Some(session.id.clone()),
@@ -481,6 +599,7 @@ impl Store {
         run.final_message_id = Some(message.id.clone());
         run.final_report = Some(report.into());
         run.final_files = files.to_vec();
+        run.final_receipts = message.receipts.clone();
         run.ended_at = Some(now());
         run.revision += 1;
         save(&tx, &run)?;
@@ -492,7 +611,7 @@ impl Store {
         )?;
         if !workflow_step {
             tx.execute("UPDATE sessions SET open_request_id=NULL WHERE id=?1", [&session.id])?;
-            tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [&session.id])?;
+            discard_owner_results(&tx, &run)?;
             if !result_conn(&tx, &session.id, &message)? {
                 work_items::complete(&tx, &session.id, &message)?;
             }
@@ -526,6 +645,8 @@ impl Store {
         run.revision += 1;
         save(&tx, &run)?;
         if key.is_none() {
+            // A cancelled owner must never be resumed by its old held result.
+            discard_owner_results(&tx, &run)?;
             cancel_events(&tx, id)?;
         } else {
             ready_notice(&tx, &run)?;

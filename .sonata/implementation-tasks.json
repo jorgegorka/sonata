@@ -1,0 +1,123 @@
+[
+  {
+    "id": "01M8PGRT99XCCTMP62D75129HM",
+    "parent_id": null,
+    "title": "Add spec-driven development delivery to Sonata",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": []
+  },
+  {
+    "id": "01M8PGVBE9EDJTF9W9D100F061",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D02 \u00b7 Fix held results after unsuccessful children",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": []
+  },
+  {
+    "id": "01M8PGWSF44HXQGCHZJ7SJ5MD6",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D01 \u00b7 Define specification and receipt contracts",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": []
+  },
+  {
+    "id": "01M8PGX5FQEC0S5M8JYWQ2A9B8",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D03 \u00b7 Implement receipt submission and hashed snapshots",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGVBE9EDJTF9W9D100F061",
+      "01M8PGWSF44HXQGCHZJ7SJ5MD6"
+    ]
+  },
+  {
+    "id": "01M8PGXV84NS7XFFJDT4114VG7",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "E01 \u00b7 Run an early real Review-change trial",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGX5FQEC0S5M8JYWQ2A9B8"
+    ]
+  },
+  {
+    "id": "01M8PGY0J52M1RCW28FJVSTF3S",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D06 \u00b7 Add version-2 configurable imports",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGWSF44HXQGCHZJ7SJ5MD6"
+    ]
+  },
+  {
+    "id": "01M8PH3BBJGE6KTVQ7Q75GMRJA",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D04 \u00b7 Propagate receipts through every completion path",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGXV84NS7XFFJDT4114VG7"
+    ]
+  },
+  {
+    "id": "01M8PH3GRG5QDXCP5P9G1G7T04",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D05 \u00b7 Display evidence and existing parent decisions",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PH3BBJGE6KTVQ7Q75GMRJA"
+    ]
+  },
+  {
+    "id": "01M8PH3P440RDR1XYKPDS3B44G",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D07 \u00b7 Build reusable stage workflows",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGWSF44HXQGCHZJ7SJ5MD6",
+      "01M8PGXV84NS7XFFJDT4114VG7"
+    ]
+  },
+  {
+    "id": "01M8PH4430J0TB77T9BZCDD8RJ",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D08 \u00b7 Implement batch coordination and bounded review",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGVBE9EDJTF9W9D100F061",
+      "01M8PH3BBJGE6KTVQ7Q75GMRJA",
+      "01M8PH3P440RDR1XYKPDS3B44G"
+    ]
+  },
+  {
+    "id": "01M8PH49ENC7Q845HHM3A52GKJ",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D09 \u00b7 Package complete bundle and guide",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PGY0J52M1RCW28FJVSTF3S",
+      "01M8PH3P440RDR1XYKPDS3B44G",
+      "01M8PH4430J0TB77T9BZCDD8RJ"
+    ]
+  },
+  {
+    "id": "01M8PH4EVR8ECC1BX89M4QR53E",
+    "parent_id": "01M8PGRT99XCCTMP62D75129HM",
+    "title": "D10 \u00b7 Run isolated integrated acceptance and fix findings",
+    "manual_start": 1,
+    "state": "pending",
+    "dependencies": [
+      "01M8PH3GRG5QDXCP5P9G1G7T04",
+      "01M8PH49ENC7Q845HHM3A52GKJ"
+    ]
+  }
+]

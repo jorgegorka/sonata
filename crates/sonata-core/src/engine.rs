@@ -35,12 +35,15 @@ mod defaults;
 mod deleting;
 mod drafts;
 mod editing;
+mod evidence;
 mod follow_up;
 mod limits;
 mod master;
 mod messaging;
 mod orchestration;
 mod projects;
+mod receipt_view;
+pub use receipt_view::ReceiptArtifactState;
 mod reviewing;
 mod settings;
 mod skills;
@@ -50,9 +53,10 @@ mod work_items;
 mod workflows;
 pub use changing::Trash;
 pub use config_transfer::{
-    BackupPlace, DependencyChoice, ExportSummary, ImportMode, ImportOutcome, ImportPreview, ImportReport, ItemKind,
-    ItemStatus, PlannedItem, WorkflowFileEntry, WorkflowImportAction, WorkflowImportItem, WorkflowImportOutcome,
-    WorkflowImportPreview, WorkflowImportRequest, WrittenItem,
+    BackupPlace, DependencyChoice, ExportSummary, ImportMode, ImportOutcome, ImportPreview, ImportProvider,
+    ImportProviderChoice, ImportProviders, ImportReport, ItemKind, ItemStatus, PlannedItem, WorkflowFileEntry,
+    WorkflowImportAction, WorkflowImportItem, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest,
+    WrittenItem,
 };
 pub use config_transfer::{
     OnboardingApplyResult, OnboardingPreview, OnboardingProfile, OnboardingProgress, OnboardingProposal,
@@ -207,6 +211,7 @@ impl Live {
 }
 
 struct Inner {
+    instance_id: String,
     runtime: Arc<dyn BotRuntime>,
     cfg: EngineConfig,
     bots_root: std::sync::RwLock<PathBuf>,
@@ -309,6 +314,7 @@ impl Engine {
         let engine = Self {
             store,
             inner: Arc::new(Inner {
+                instance_id: new_id(),
                 runtime,
                 bots_root: std::sync::RwLock::new(cfg.paths.bots_root.clone()),
                 cfg,
@@ -552,6 +558,7 @@ impl Engine {
             attachments::copy_to_inbox(&checked, &dir, &id).map_err(Refusal::Attachment)?
         };
         let new = NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: bot_id.into(),
             sender_session: None,
@@ -1124,6 +1131,10 @@ impl Engine {
             (Origin::Bot { handle: &sender_handle }, body)
         };
         let mut text = envelope(from, &body, &files, remind, owed_to.as_deref());
+        if !msg.receipts.is_empty() {
+            text.push_str("\n\nStructured evidence receipts follow. Reports are agent assertions; submitter metadata and copied-file hashes were recorded by Sonata. Source receipts remain separate and do not imply parent acceptance. Verify the candidate and evidence before accepting a child. Snapshot paths identify the original engine copies; when using inbox copies, match their recorded SHA-256 to the source artifact.\n");
+            text.push_str(&serde_json::to_string_pretty(&msg.receipts)?);
+        }
         if self.store.get_session(session_id)?.is_some_and(|s| self.is_master(&s.bot_id).unwrap_or(false)) {
             text.push_str("\n\n");
             text.push_str(orchestration::GUIDANCE);
@@ -1505,6 +1516,7 @@ impl Engine {
         let hop = flight.hop + 1;
         if to_user && text.trim().is_empty() {
             let notice = NewMessage {
+                receipts: vec![],
                 chain_id: flight.chain_id.clone(),
                 hop,
                 in_reply_to: Some(flight.message_id.clone()),
@@ -1540,6 +1552,7 @@ impl Engine {
             }
         }
         let new = NewMessage {
+            receipts: vec![],
             sender: session.bot_id.clone(),
             recipient: flight.sender.clone(),
             sender_session: Some(session.id.clone()),

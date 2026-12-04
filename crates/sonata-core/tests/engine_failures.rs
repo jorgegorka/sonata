@@ -427,6 +427,7 @@ async fn relaunch_interrupts_cut_off_turns_and_delivers_the_queue() {
         let bot = store.insert_bot(&claude_bot("Researcher"), "researcher").unwrap();
         let session = store.create_session(&bot.id, None, None).unwrap();
         let to_bot = |body: &str, status| NewMessage {
+            receipts: vec![],
             sender: USER.into(),
             recipient: bot.id.clone(),
             sender_session: None,
@@ -444,6 +445,7 @@ async fn relaunch_interrupts_cut_off_turns_and_delivers_the_queue() {
         let answered = store.insert_message(&to_bot("answered", MessageStatus::Delivered)).unwrap();
         store
             .insert_message(&NewMessage {
+                receipts: vec![],
                 sender: bot.id.clone(),
                 recipient: USER.into(),
                 sender_session: Some(session.id.clone()),

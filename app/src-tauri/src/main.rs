@@ -665,6 +665,44 @@ async fn open_attachment(
 }
 
 #[tauri::command]
+fn receipt_records(
+    engine: State<'_, Engine>,
+    message_id: String,
+    project_id: Option<String>,
+) -> Result<Vec<sonata_core::receipts::RecordedReceipt>, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("messages", message_id.as_str())])?;
+    Ok(engine.receipt_records(&message_id)?)
+}
+
+#[tauri::command]
+fn receipt_artifacts(
+    engine: State<'_, Engine>,
+    message_id: String,
+    project_id: Option<String>,
+) -> Result<Vec<sonata_core::engine::ReceiptArtifactState>, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("messages", message_id.as_str())])?;
+    Ok(engine.receipt_artifacts(&message_id)?)
+}
+
+#[tauri::command]
+async fn open_receipt_artifact(
+    engine: State<'_, Engine>,
+    message_id: String,
+    receipt_id: String,
+    index: usize,
+    reveal: bool,
+    project_id: Option<String>,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("messages", message_id.as_str())])?;
+    let command = tokio::task::spawn_blocking(move || {
+        commands::receipt_artifact_command(&engine, &message_id, &receipt_id, index, reveal)
+    })
+    .await
+    .map_err(CommandError::internal)??;
+    commands::run_open(command).await
+}
+
+#[tauri::command]
 async fn update_bot(
     engine: State<'_, Engine>,
     bot_id: String,
@@ -786,24 +824,36 @@ async fn import_workflow_config(
 async fn preview_config_import(
     engine: State<'_, Engine>,
     path: String,
+    providers: Option<sonata_core::engine::ImportProviders>,
     project_id: Option<String>,
 ) -> Result<ImportPreview, CommandError> {
     let engine = engine.request_project(project_id.as_deref(), &[])?;
 
-    blocking(move || commands::preview_config_import(&engine, &path)).await
+    blocking(move || {
+        engine
+            .preview_config_import_with_providers(std::path::Path::new(&path), &providers.unwrap_or_default())
+            .map_err(CommandError::from)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn import_config(
     engine: State<'_, Engine>,
     path: String,
+    providers: Option<sonata_core::engine::ImportProviders>,
     mode: ImportMode,
     token: String,
     project_id: Option<String>,
 ) -> Result<ImportOutcome, CommandError> {
     let engine = engine.request_project(project_id.as_deref(), &[])?;
 
-    blocking(move || commands::import_config(&engine, &path, mode, &token)).await
+    blocking(move || {
+        engine
+            .import_config_with_providers(std::path::Path::new(&path), mode, &token, &providers.unwrap_or_default())
+            .map_err(CommandError::from)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1173,6 +1223,9 @@ fn main() {
             list_bot_threads,
             get_thread_messages,
             open_attachment,
+            receipt_artifacts,
+            receipt_records,
+            open_receipt_artifact,
             update_bot,
             delete_bot,
             open_bot_folder,

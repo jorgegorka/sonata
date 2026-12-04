@@ -70,6 +70,7 @@ impl Engine {
         }
         let from_user = old.sender == USER;
         let copy = NewMessage {
+            receipts: vec![],
             sender: old.sender,
             recipient: old.recipient,
             sender_session: old.sender_session,

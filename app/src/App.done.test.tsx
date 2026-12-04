@@ -169,6 +169,23 @@ describe("done tasks on the board", () => {
     expect(button("← Board")).toBeTruthy();
   });
 
+  it("keeps result receipts in the shared drawer and task actions in its toolbar", async () => {
+    tauri.answers.list_work_items = (args) => listWorkItems(args).map((item) => item.id === "task"
+      ? { ...item, result_message_id: "aggregate" } : item);
+    tauri.answers.receipt_records = () => [];
+    await mount();
+    await click(button("task", column("finished")));
+    expect(called("receipt_records")).toContainEqual({ projectId: "default", messageId: "aggregate" });
+    expect(drawer().querySelector(".drawer-work-details")?.textContent).toContain("No structured receipt attached");
+    expect(button("Add subtask", drawer().querySelector(".drawer-toolbar")!)).toBeTruthy();
+    expect([...drawer().querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Add subtask")).toHaveLength(1);
+
+    await click(button("@worker", drawer()));
+    expect(drawer().querySelector(".drawer-work-details")?.textContent).toContain("No structured receipt attached");
+    expect(button("Add subtask", drawer().querySelector(".drawer-toolbar")!)).toBeTruthy();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("renames the selected child session from the drawer menu", async () => {
     tauri.answers.rename_session = (args) => {
       const { sessionId, name } = args as { sessionId: string; name: string };

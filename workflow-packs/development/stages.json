@@ -1,0 +1,50 @@
+[
+  {
+    "stage": "define_spec",
+    "name": "Dev: Define spec",
+    "bot": "dev-writer",
+    "when_to_use": "Draft a feature spec. Requires new spec ID and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths). Use Dev: Deliver batch for setup."
+  },
+  {
+    "stage": "review_spec",
+    "name": "Dev: Review spec",
+    "bot": "dev-reviewer",
+    "when_to_use": "Review a draft spec before approval. Requires draft snapshot/R-IDs, scope/round and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths). Use Dev: Deliver batch for setup."
+  },
+  {
+    "stage": "break_down_spec",
+    "name": "Dev: Break down spec",
+    "bot": "dev-coordinator",
+    "when_to_use": "Split an approved spec into implementation tasks; optional for small work. Requires approved snapshots/R-IDs and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths)."
+  },
+  {
+    "stage": "implement_change",
+    "name": "Dev: Implement change",
+    "bot": "dev-writer",
+    "when_to_use": "Implement one approved task. Requires approved snapshots/assigned R-IDs and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths). Use Dev: Deliver batch for setup."
+  },
+  {
+    "stage": "review_change",
+    "name": "Dev: Review change",
+    "bot": "dev-reviewer",
+    "when_to_use": "Review an exact code candidate. Requires approved snapshots/R-IDs, scope/round and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths). Use Dev: Deliver batch for setup."
+  },
+  {
+    "stage": "verify_completion",
+    "name": "Dev: Verify completion",
+    "bot": "dev-qa",
+    "when_to_use": "Verify final coverage and real UI acceptance. Requires approved snapshots/all R-IDs, scope/round and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths)."
+  },
+  {
+    "stage": "prepare_pr",
+    "name": "Dev: Prepare PR",
+    "bot": "dev-coordinator",
+    "when_to_use": "Prepare local PR/MR artifacts after final verification. Requires approved specs/R-IDs and development context (repo/worktree/branch/base/head, evidence directory, test environment/output paths). Only the parent may publish."
+  },
+  {
+    "stage": "deliver_batch",
+    "name": "Dev: Deliver batch",
+    "bot": "dev-coordinator",
+    "when_to_use": "Deliver a development request with specs, isolated worktree, independent review and evidence. Sets up context and selects required Dev stages. Requires repository access and local commit authorization; publication needs separate existing authority."
+  }
+]
