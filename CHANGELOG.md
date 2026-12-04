@@ -42,9 +42,10 @@ The macOS download and update feed now offer 1.0.15.
 
 - Publish the signed and notarized macOS installer, signed updater archive and
   complete development workflow import bundle for 1.0.15.
+- Publish the x86_64 Omarchy package. Quit Sonata before upgrading; saved data
+  stays in place. AppImage and DEB packages are still pending.
 - Include README instructions for configuring the helpers and starting a supervised
-  local development batch. The Omarchy package remains 1.0.7; AppImage and DEB
-  packages are still pending.
+  local development batch.
 
 ## 1.0.14 — 2026-12-04
 
