@@ -1,7 +1,7 @@
 {
-  "version": "1.0.13",
-  "url": "https://jorgegorka.github.io/sonata/downloads/Sonata_1.0.13.app.tar.gz",
-  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUakFGU0x5OVErUGRPOXBhZVlMOWdmOUNHZ1VaelB1SFRMb3FUdlNQdmFVY0lpcC9hZ1k5YWZXSDRoQnhnOVA5NWpxWUJGYndva2tNTWtCVWxHbGJmRmpWSG1WdmRmVndRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODYyNzQ0CWZpbGU6U29uYXRhXzEuMC4xMy5hcHAudGFyLmd6CXZlcnNpb246MS4wLjEzCmFkOW5WZkxjc0xFOUYzMnpMUmVlUTZkMG1VeFVQS0NZUjQydFp3RVh2VXU1NnB3MUNrcWlTYVNJUUJHU1JRVWwvNU1UQzBJNTBYTU44dEE1RnFsOUFBPT0K",
+  "version": "1.0.15",
+  "url": "https://jorgegorka.github.io/sonata/downloads/Sonata_1.0.15.app.tar.gz",
+  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUakFGU0x5OVErUGFvMmNkWjdBcTY2UENoVnU2VHNCVWxlMSsxaEJ4cENaMlhSVVVpWHloTStIcDRMNkZkeXVrUVBYaHN5VmhDc2pHRDZsTFllbjdqeTBOTGZVRE1MVWdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mzg1OTE4CWZpbGU6U29uYXRhXzEuMC4xNS5hcHAudGFyLmd6CXZlcnNpb246MS4wLjE1Cm8rbDZWRkwrSWxGY0lmN3JTYlFaRUlmTmNJS2FsdkllUWxGcXVWRHBaMjFmWEdia3c3QXVwbDIvOGdIeE81RjdycmIwc3Z0VTFSbmd6SkdZQnozOEN3PT0K",
   "notes_url": "https://github.com/jorgegorka/sonata/blob/master/CHANGELOG.md",
-  "sha256": "ba0ded7252497fac27b0c63c5ee92140c671e3cd958a5f39f6068cb765e42660"
+  "sha256": "8f4b7d006efaaa49c18e1ab2d182dbb5f5015df4a3b87f5119d29bc126d77a94"
 }

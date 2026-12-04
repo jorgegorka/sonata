@@ -6,7 +6,7 @@ name, instructions, model and skills. A built-in coordinator, **Master**, takes 
 delegates them to the right bots, checks their results and asks you before anything that needs
 your approval.
 
-> **Version:** 1.0.13. On Omarchy, install the x86_64 Arch package from the [1.0.7 release](https://github.com/jorgegorka/sonata/releases/tag/omarchy-1.0.7). macOS uses the signed and notarized [Apple Silicon DMG](https://jorgegorka.github.io/sonata/downloads/Sonata_1.0.13.dmg) ([SHA-256 checksum](https://jorgegorka.github.io/sonata/downloads/SHA256SUMS)), version 1.0.13. AppImage and DEB packages are coming soon. See the [changelog](CHANGELOG.md) for release notes.
+> **Version:** 1.0.15. Download the signed and notarized [Apple Silicon DMG](https://jorgegorka.github.io/sonata/downloads/Sonata_1.0.15.dmg) ([SHA-256 checksum](https://jorgegorka.github.io/sonata/downloads/SHA256SUMS)). On Omarchy, install the x86_64 Arch package from the [1.0.7 release](https://github.com/jorgegorka/sonata/releases/tag/omarchy-1.0.7). AppImage and DEB packages are coming soon. See the [changelog](CHANGELOG.md) for release notes.
 
 > [!WARNING]
 > Bots work on their own. Each CLI runs in its autonomous mode (for example Claude Code with
@@ -27,10 +27,13 @@ your approval.
 - **Bots** — each with a handle, color, provider, model, instructions and skills, working in its
   own folder. Chat with any bot directly, or let them message each other.
 - **Board** — follow every request from the moment you send it to its result, including the work
-  bots handed to each other on the way.
+  bots handed to each other on the way. Hover over a card title to read it in full, including
+  the original first line when Sonata generated a shortened title.
 - **Skills** — a shared library of `SKILL.md` folders, copied into each bot that uses them.
 - **Workflows** — hand a request from bot to bot, one step at a time, branching on each step's
   outcome until it reaches `Done`. Build them on a visual canvas or in a plain-text format.
+- **Development delivery** — an optional workflow pack for specifications, independent code
+  review, browser verification and recorded evidence, with a separate Git worktree for each batch.
 - **Recurring tasks** — give a bot the same request in a fresh session every few days, at a time
   you choose, while Sonata is running.
 - **Built-in browser** — open pages next to the chat, pick an element on the page and send a
@@ -73,6 +76,62 @@ again**. If creation stops partway through, Sonata lists what was created; **Ret
 creation** finishes the remaining work without duplicates. If you have edited or removed a
 resource from that proposal, generate a fresh proposal so your changes are preserved.
 
+## Development workflows (optional)
+
+Sonata 1.0.15 adds the optional **Development Delivery** pack, adapted from
+[Flow Next](https://flow-next.dev/). Sonata runs its stages through normal tasks and
+workflows. The pack includes eight workflows, four helper bots and the `dev-delivery` skill.
+
+1. Select the destination project and set its source directory to your repository.
+   Install and sign in to the coding CLIs you want the helper bots to use.
+2. Save the complete [development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml)
+   bundle, then select **Settings → Configuration → Import into project**.
+3. Assign a provider to each helper in the import preview. Start with the combination
+   used in the live trial below; model overrides can remain empty to use provider defaults.
+4. Choose **Add new**. Keep the exact `Dev: …` workflow names and import all eight
+   workflows together: **Dev: Deliver batch** selects other stages by name.
+   The import preserves your project's Master and existing configuration.
+
+| Helper | Initial provider | Role |
+| --- | --- | --- |
+| `dev-coordinator` | Codex | Coordinates stages and checks their results |
+| `dev-writer` | Codex | Writes specifications and implements approved changes |
+| `dev-reviewer` | Claude | Independently reviews specifications and code |
+| `dev-qa` | Claude | Verifies requirements against the finished app |
+
+The writer and reviewers must use different model families. For UI work, configure
+browser tools for the QA bot. The coordinator probes the actual required tools before
+implementation; a provider selection alone does not establish browser capability.
+
+Start **Workflows → Dev: Deliver batch → Run** with a small, supervised request:
+
+```text
+Add [small feature] to [absolute repository path].
+Create a separate worktree and feature branch.
+Write and review the specification, then ask for my approval.
+After approval, implement, independently review, and verify it.
+You may create local commits for this task.
+Keep delivery local: no push, PR, merge, or release.
+Test command: [...]
+App start command and local URL: [...]
+```
+
+The coordinator selects the stages, requests approval of the exact specification,
+and creates self-contained child tasks. Specifications are committed under
+`.sonata/specs/`. Work runs in the batch's worktree, with one writer, reviewer or QA
+task at a time. Review scopes allow up to three recorded rounds; unresolved issues
+return to you. Publication requires separate authorization.
+
+Task results preserve each source receipt, including reported checks, exit codes,
+requirement coverage, limitations and the candidate reviewed. The details panel
+shows recorded attachment hashes and parent decisions alongside the reports.
+Missing required checks prevent a passed final verification.
+
+See the [pack guide](workflow-packs/development/README.md) for individual stages,
+recovery and publication, and the [validation report](docs/development/implementation-validation.md)
+for what the live trial exercised and its limits. Start with a supervised local
+change: the recorded trial covered review and browser QA with an inspection-only writer.
+
 ## Tasks and subtasks
 
 Every task has a stable identity and can use a bot or its own workflow. Use **New task** or
@@ -104,6 +163,17 @@ dependencies and result. Cancelling a parent cancels its unfinished descendants.
 finished parent Done archives its descendants too. Restore preserves results without rerunning
 work or accepting reviews. Follow-up work reopens the task and its ancestors without restarting
 previously released dependents. Switching projects leaves background work running.
+
+The task drawer combines task and conversation controls in one toolbar. Task status stays
+separate from the selected conversation's bot, provider, and status. Use **Add subtask** or
+**Cancel task** for the task, and **Stop**, **Terminal**, or the conversation action menu for
+the selected session. The action menu also lets you rename a supporting conversation; the
+rename field starts with its current displayed title.
+
+Workflow graphs are collapsed when you open a task. Choose **Show workflow** to inspect the
+steps and **Hide workflow** to make more room for the conversation. Stop and paused-workflow
+controls remain available while the graph is hidden. Clicking a bot in the sidebar opens its
+editor; use **New task** on the board to start work with that bot.
 
 For agent integrations, `sbot orchestration start --key KEY` takes a JSON task graph on stdin.
 Each task has a `key`, `title`, `instructions`, `acceptance_criteria`, `executor` (a bot `handle`
@@ -267,7 +337,7 @@ provider with the account you signed in with.
 ## Installation
 
 Download the signed, notarized macOS DMG from
-[Sonata’s homepage](https://jorgegorka.github.io/sonata/). The 1.0.13 installer is stored in
+[Sonata’s homepage](https://jorgegorka.github.io/sonata/). The 1.0.15 installer is stored in
 `site/downloads/` and served by GitHub Pages. AppImage and DEB packages are pending. On
 Omarchy, install the 1.0.7 Arch package with the steps in [Omarchy](#omarchy). Elsewhere, use the
 source instructions below. Future automated desktop releases are published to
@@ -283,7 +353,7 @@ source instructions below. Future automated desktop releases are published to
   **herdr and sbot are included.**
 
 Once packages are published to GitHub Releases, the terminal installer below can install and
-update them. For the current Pages-hosted 1.0.13 release, use the DMG download above.
+update them. For the current Pages-hosted 1.0.15 release, use the DMG download above.
 
 ```sh
 curl -fsSL https://jorgegorka.github.io/sonata/install.sh | bash
@@ -443,11 +513,10 @@ dependencies, and enables the repository's pre-commit hook. Committing requires
 
 ```sh
 cargo build -p sbot
-cd app
-SONATA_HERDR_BIN="$PWD/../.tools/herdr/herdr" \
-SONATA_DATA_DIR="$PWD/../.tools/dev-data" \
-SONATA_BOTS_ROOT="$PWD/../.tools/dev-bots" \
-npm run tauri dev
+SONATA_HERDR_BIN="$(sh scripts/fetch-herdr.sh)" \
+SONATA_DATA_DIR="$PWD/.tools/dev-data" \
+SONATA_BOTS_ROOT="$PWD/.tools/dev-bots" \
+npm --prefix app run tauri dev
 ```
 
 These data overrides keep development work separate from an installed app. Rebuild `sbot`
@@ -481,8 +550,8 @@ npm --prefix app run bundle
 npm --prefix app run dmg
 ```
 
-For 1.0.13, these create `target/release/bundle/macos/Sonata.app` and
-`target/release/bundle/dmg/Sonata_1.0.13.dmg`. Both commands sign, submit to Apple and staple the
+For 1.0.15, these create `target/release/bundle/macos/Sonata.app` and
+`target/release/bundle/dmg/Sonata_1.0.15.dmg`. Both commands sign, submit to Apple and staple the
 accepted notarization ticket when the required credentials are present.
 
 See [Releasing Sonata](docs/releases.md) for the exact credential variables, verification

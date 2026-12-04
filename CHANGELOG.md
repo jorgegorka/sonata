@@ -2,6 +2,78 @@
 
 ## Unreleased
 
+## 1.0.15 — 2026-12-04
+
+Signed and notarized Apple Silicon macOS app and installer, with a signed updater
+archive and development workflow import bundle, available from the homepage.
+The macOS download and update feed now offer 1.0.15.
+
+### Development delivery
+
+- Add the optional Flow Next-inspired Development Delivery pack with eight workflows,
+  four helper bots and the `dev-delivery` skill. Start with **Dev: Deliver batch** to
+  define and review a specification, implement approved work, review the code and
+  verify the finished result.
+- Import provider-selectable configuration templates. Choose providers and models
+  in the preview while preserving the project's Master and existing configuration.
+- Coordinate batches in separate Git worktrees. Require independent writer/reviewer
+  model families, probe required QA tools, serialize work in the batch, and preserve
+  review counts and recovery decisions across interruptions.
+- Record structured result receipts with candidate and specification identities,
+  command exit codes, requirement coverage, skips and limitations. Copy local
+  evidence at submission and record its SHA-256 hash.
+- Preserve distinct source receipts through workflow hand-offs, nested tasks,
+  retries, held results and archived history. Show receipts and evidence in task
+  results alongside the existing parent acceptance decision.
+- Verify every required specification criterion against the final combined candidate.
+  Keep publication optional and separate from merging or releasing the change.
+
+### Fixes and compatibility
+
+- Discard held parent results after unsuccessful children, including recovery after
+  restarting Sonata, so an earlier report cannot incorrectly finish the parent.
+- Keep evidence receipts in task details while retaining the shared toolbar's task
+  and conversation actions when switching sessions.
+- Support the receipt database format introduced by development builds. Back up
+  existing data to `sonata.db.receipts.bak` before upgrading; old tasks and results
+  remain readable. Earlier releases cannot open the upgraded database.
+
+### Distribution
+
+- Publish the signed and notarized macOS installer, signed updater archive and
+  complete development workflow import bundle for 1.0.15.
+- Include README instructions for configuring the helpers and starting a supervised
+  local development batch. The Omarchy package remains 1.0.7; AppImage and DEB
+  packages are still pending.
+
+## 1.0.14 — 2026-12-04
+
+Local signed and notarized Apple Silicon macOS build, superseded by 1.0.15 before
+publication. These changes are included in 1.0.15.
+
+### Tasks and conversations
+
+- Combine task and conversation controls in the task drawer's toolbar, keeping
+  task status separate from the selected session's bot, provider, and status.
+  Keep task actions available while viewing sessions and hand-offs.
+- Collapse workflow graphs by default. Add **Show workflow** and **Hide workflow**
+  controls while keeping stop and paused-workflow actions available.
+- Show full task titles on card hover. For automatically shortened titles, show
+  the complete first description line while preserving custom titles.
+- Open a bot's editor from its sidebar entry. Start work from the board's
+  **New task** dialog.
+- Rename the selected supporting conversation from its action menu. Prefill the
+  rename field with the displayed title, including generated session names, and
+  avoid saving unchanged names.
+- Share the drawer layout with hand-off conversations while retaining read-only
+  access to archived history and the separate full-chat view.
+
+### Distribution
+
+- Build the signed and notarized macOS app and installer for 1.0.14, with a
+  matching signed automatic update archive.
+- Quit Sonata before replacing the app manually; saved data stays in place.
+
 ## 1.0.13 — 2026-11-28
 
 Signed and notarized Apple Silicon macOS DMG and signed automatic update archive.
