@@ -12,6 +12,8 @@ export interface TaskCreation {
   id: number;
   parent?: WorkItem;
   executor?: { kind: "bot" | "workflow"; id: string };
+  instructions?: string;
+  files?: string[];
 }
 
 interface Props {
@@ -35,13 +37,13 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const [workflowError, setWorkflowError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   const [title, setTitle] = useState("");
-  const [instructions, setInstructions] = useState("");
+  const [instructions, setInstructions] = useState(creation.instructions ?? "");
   const [initialExecutor] = useState(() => creation.executor
     ? `${creation.executor.kind}:${creation.executor.id}` : `bot:${bots[0]?.id ?? ""}`);
   const [executor, setExecutor] = useState(initialExecutor);
   const [manual, setManual] = useState(false);
   const [dependencies, setDependencies] = useState<string[]>([]);
-  const [files, setFiles] = useState<string[]>([]);
+  const [files, setFiles] = useState<string[]>(creation.files ?? []);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);

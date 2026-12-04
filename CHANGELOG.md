@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.0.17 — 2026-12-04
+
+Signed and notarized Apple Silicon macOS app and DMG with the project Overview
+dashboard. The homepage download and signed update feed offer 1.0.17.
+The Omarchy package remains 1.0.15.
+
+### Project overview
+
+- Open projects on Overview with a development roadmap, current phase, next
+  action, pending work and items needing attention. Keep the task board available.
+- Offer planning after specification approval. Detect changed specifications and
+  outdated final evidence, keeping task completion separate from approval.
+- Open the owning delivery conversation with a prepared continuation message.
+  New deliveries open the task dialog with Dev: Deliver batch selected.
+- Connect existing work and coordinator state. Automatically register new and
+  resumed batches, preserving separate roadmaps for nested deliveries.
+- Expand phases to inspect tasks, results and approval references. Refresh status
+  after app events and external specification or Git changes.
+
 ## 1.0.16 — 2026-12-04
 
 Signed and notarized Apple Silicon macOS release with the built-in Development

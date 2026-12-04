@@ -117,6 +117,22 @@ fn finish_project_setup(engine: State<'_, Engine>, input: ProjectInput) -> Resul
 }
 
 #[tauri::command]
+async fn project_overview(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+) -> Result<sonata_core::development::ProjectOverview, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[])?.project_overview().await?)
+}
+#[tauri::command]
+fn connect_delivery(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    link: sonata_core::development::DeliveryLink,
+) -> Result<(), CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[])?.connect_delivery(link)?)
+}
+
+#[tauri::command]
 async fn list_work_items(
     engine: State<'_, Engine>,
     project_id: Option<String>,
@@ -1185,6 +1201,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_projects,
             list_orchestrations,
+            project_overview,
+            connect_delivery,
             list_work_items,
             create_work_item,
             start_work_item,

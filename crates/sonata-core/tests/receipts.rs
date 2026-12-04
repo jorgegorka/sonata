@@ -299,7 +299,7 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         let path = tmp.path().join("sonata.db");
         drop(Store::open(&path).unwrap());
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+        db.execute_batch("DROP TABLE project_deliveries; ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
         drop(db);
         let backup = tmp.path().join("sonata.db.receipts.bak");
         if blocked {
@@ -309,7 +309,7 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
-            if blocked { 16 } else { 17 }
+            if blocked { 16 } else { 18 }
         );
         if !blocked {
             let old = rusqlite::Connection::open(&backup).unwrap();

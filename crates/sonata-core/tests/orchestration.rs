@@ -1513,7 +1513,7 @@ async fn upgrade_discards_cancelled_batch_holds_before_reopening_or_advancing_a_
         store.cancel_orchestration(&run.id, None).unwrap();
         let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
         conn.execute("INSERT INTO work_item_pending_results(session_id,body,files,created_at) VALUES (?1,'Pre-cancel stale result','[]','2000-01-01T00:00:00Z')", [&run.session_id]).unwrap();
-        conn.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+        conn.execute_batch("DROP TABLE project_deliveries; ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
         let next = relaunch(&h);
         next.engine.recover().await.unwrap();
         assert!(!store.has_pending_task_result(&run.session_id).unwrap());
@@ -1592,7 +1592,7 @@ async fn receipt_upgrade_repairs_terminal_followup_holds_once_without_clock_depe
         let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
         // A future timestamp proves the upgrade repair uses durable state, not the clock.
         conn.execute("INSERT INTO work_item_pending_results(session_id,body,files,created_at) VALUES (?1,'Old follow-up result','[]','2999-01-01T00:00:00Z')", [&followup.id]).unwrap();
-        conn.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+        conn.execute_batch("DROP TABLE project_deliveries; ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
         let next = relaunch(&h);
         assert!(!store.has_pending_task_result(&followup.id).unwrap());
         let backup = rusqlite::Connection::open(format!("{}.receipts.bak", h.paths.db_path().display())).unwrap();
@@ -1657,7 +1657,7 @@ async fn receipt_upgrade_preserves_a_hold_waiting_for_an_unstarted_board_child()
     let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
     conn.execute("UPDATE work_items SET state='working' WHERE id=?1", [&first.session_id]).unwrap();
     assert!(store.stage_work_item_result(&first.session_id, "Waiting for later child", &[], None, &[]).unwrap());
-    conn.execute_batch("ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
+    conn.execute_batch("DROP TABLE project_deliveries; ALTER TABLE messages DROP COLUMN receipts; ALTER TABLE work_item_pending_results DROP COLUMN receipts; PRAGMA user_version=16;").unwrap();
     let next = relaunch(&h);
     assert!(store.has_pending_task_result(&first.session_id).unwrap());
     assert!(store.ready_work_item_results().unwrap().is_empty());

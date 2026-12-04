@@ -262,6 +262,7 @@ class Coordinator:
             self.state["created"] = True
             self.save()
         Path(config["evidence_dir"]).mkdir(parents=True, exist_ok=True)
+        bridge(["track", "--state", str(self.path)])
         return self.inspect()
 
     def identity(self, allow_new_head=False):

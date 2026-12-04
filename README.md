@@ -6,7 +6,7 @@ name, instructions, model and skills. A built-in coordinator, **Master**, takes 
 delegates them to the right bots, checks their results and asks you before anything that needs
 your approval.
 
-> **Version:** 1.0.16. Download the signed and notarized [Apple Silicon DMG](https://jorgegorka.github.io/sonata/downloads/Sonata_1.0.16.dmg) ([SHA-256 checksum](https://jorgegorka.github.io/sonata/downloads/SHA256SUMS)). On Omarchy, install the x86_64 Arch package from the [1.0.15 release](https://github.com/jorgegorka/sonata/releases/tag/omarchy-1.0.15). AppImage and DEB packages are coming soon. See the [changelog](CHANGELOG.md) for release notes.
+> **Version:** 1.0.17, with the project Overview dashboard. Download the signed and notarized [Apple Silicon DMG](https://jorgegorka.github.io/sonata/downloads/Sonata_1.0.17.dmg) ([SHA-256 checksum](https://jorgegorka.github.io/sonata/downloads/SHA256SUMS)). On Omarchy, install the x86_64 Arch package from the [1.0.15 release](https://github.com/jorgegorka/sonata/releases/tag/omarchy-1.0.15). AppImage and DEB packages are coming soon. See the [changelog](CHANGELOG.md) for release notes.
 
 > [!WARNING]
 > Bots work on their own. Each CLI runs in its autonomous mode (for example Claude Code with
@@ -78,7 +78,7 @@ resource from that proposal, generate a fresh proposal so your changes are prese
 
 ## Development workflows (optional)
 
-Sonata 1.0.16 includes the optional **Development Delivery** pack, adapted from
+Sonata 1.0.16 and later include the optional **Development Delivery** pack, adapted from
 [Flow Next](https://flow-next.dev/). Sonata runs its stages through normal tasks and
 workflows. The pack includes eight workflows, four helper bots and the `dev-delivery` skill.
 
@@ -210,6 +210,19 @@ and default AI provider. Each project gets its own Master, bots, cards, schedule
 and workflows. The selector appears when more than one project is active, and
 Sonata remembers your selection. Work continues in the other projects when you switch.
 **Pause all bots** applies to every project.
+
+In 1.0.17, projects open on **Overview** with a development roadmap and a clear
+next action. Approved specifications lead to **Plan implementation**; changed
+specifications return to review. Expand each phase to inspect its tasks and
+results, and use the attention and pending-work panels to see what needs input.
+Next actions prepare a message in the owning conversation or a new delivery task
+for you to review and submit. The task board remains available in the sidebar.
+
+Existing stage work appears automatically. **Connect existing work** groups related
+tasks and can attach their coordinator state. Update a previously installed
+Development Delivery pack through its replacement preview to enable automatic
+registration of new and resumed batches. See the
+[workflow guide](workflow-packs/development/README.md#follow-project-progress).
 
 New bots inherit the project's provider unless you choose another. Changing the
 default does not change existing bots. Source-directory changes update managed
@@ -350,7 +363,7 @@ provider with the account you signed in with.
 ## Installation
 
 Download the signed, notarized macOS DMG from
-[Sonata’s homepage](https://jorgegorka.github.io/sonata/). The 1.0.16 installer is stored in
+[Sonata’s homepage](https://jorgegorka.github.io/sonata/). The 1.0.17 installer is stored in
 `site/downloads/` and served by GitHub Pages. AppImage and DEB packages are pending. On
 Omarchy, install the 1.0.15 Arch package with the steps in [Omarchy](#omarchy). Elsewhere, use the
 source instructions below. Future automated desktop releases are published to
@@ -366,7 +379,7 @@ source instructions below. Future automated desktop releases are published to
   **herdr and sbot are included.**
 
 Once packages are published to GitHub Releases, the terminal installer below can install and
-update them. For the current Pages-hosted 1.0.16 release, use the DMG download above.
+update them. For the current Pages-hosted 1.0.17 release, use the DMG download above.
 
 ```sh
 curl -fsSL https://jorgegorka.github.io/sonata/install.sh | bash
@@ -563,8 +576,8 @@ npm --prefix app run bundle
 npm --prefix app run dmg
 ```
 
-For 1.0.16, these create `target/release/bundle/macos/Sonata.app` and
-`target/release/bundle/dmg/Sonata_1.0.16.dmg`. Both commands sign, submit to Apple and staple the
+For 1.0.17, these create `target/release/bundle/macos/Sonata.app` and
+`target/release/bundle/dmg/Sonata_1.0.17.dmg`. Both commands sign, submit to Apple and staple the
 accepted notarization ticket when the required credentials are present.
 
 See [Releasing Sonata](docs/releases.md) for the exact credential variables, verification

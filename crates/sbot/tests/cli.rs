@@ -21,6 +21,34 @@ async fn setup() -> Setup {
 }
 
 #[tokio::test]
+async fn orchestration_track_registers_the_owning_task_without_dispatching_work() {
+    let s = setup().await;
+    let path = s._tmp.path().join("batch.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1, "config": {"title": "Notes delivery", "branch": "feature"},
+            "worktree": s._tmp.path(), "head_sha": "a".repeat(40), "orchestration_id": null
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = s.engine.list_work_items().await.unwrap();
+    for _ in 0..2 {
+        let (ok, _, error) =
+            sbot(&["orchestration", "track", "--state", path.to_str().unwrap()], Some("w1:p1"), &s.socket, None).await;
+        assert!(ok, "{error}");
+    }
+    let overview = s.engine.project_overview().await.unwrap();
+    assert_eq!(overview.deliveries.len(), 1);
+    assert!(overview.deliveries[0].saved);
+    assert_eq!(overview.deliveries[0].link.root_task_id, before[0].id);
+    assert_eq!(overview.deliveries[0].link.title, "Notes delivery");
+    assert_eq!(overview.items.len(), before.len());
+    assert!(overview.items.iter().all(|w| w.orchestration_id.is_none()));
+}
+
+#[tokio::test]
 async fn orchestration_cli_starts_reads_and_cancels_real_persisted_tasks() {
     let s = setup().await;
     s.engine.finish_setup(None).unwrap();

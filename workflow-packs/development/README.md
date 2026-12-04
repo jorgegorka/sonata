@@ -22,6 +22,43 @@ Sonata 1.0.15 uses manual import: download the complete
 [development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml)
 and open **Settings → Configuration → Import into project**.
 
+## Follow project progress
+
+The project opens on **Overview**. Each development delivery has its own roadmap:
+write specifications, review and approve them, optionally plan implementation,
+implement, review code, verify the combined result, and optionally prepare a pull
+request. The page highlights the next action, work waiting for attention, pending
+tasks and their dependencies. Expand a phase to inspect its tasks and results;
+the task board remains available from the sidebar and **Task board** button.
+
+A passed specification review is separate from the user's approval. Overview
+checks the recorded approval against the current spec file, and returns changed
+specifications to review. Final verification must cover the approved specification
+snapshots and their requirements at the current clean candidate. Task execution,
+receipt verdicts and the owning parent's acceptance remain separate signals.
+
+**Plan implementation**, **Resolve next step** and the other next actions open the
+owning delivery conversation with a prepared message. The user sends the message;
+opening the dashboard never starts tasks or approves a result. For standalone
+stage work, the action prepares a new **Dev: Deliver batch** task with the known
+results and spec attachments. Review that context before creating it.
+
+New and resumed batches register their coordinator state using
+`sbot orchestration track --state /absolute/path/to/state.json` during helper
+initialization. Existing stage tasks appear automatically as separate deliveries.
+Use **Connect existing work** to group related top-level tasks, name the delivery
+and optionally choose its coordinator state file. The state must belong to the
+selected owning task. Grouping changes dashboard metadata only. Independently
+tracked coordinators retain separate roadmaps, including nested deliveries.
+
+Previously installed copies of the helper need the updated pack installed through
+the existing replacement preview. Older work can instead be connected manually.
+Without a coordinator state file, the dashboard shows recorded task progress and
+asks for review rather than assuming a specification was approved. Status refreshes
+on app events, window focus and every 15 seconds while visible; **Refresh project
+status** also rereads external spec, state and Git changes. Unavailable state or a
+failed refresh is shown explicitly.
+
 ## Build or import the portable bundle
 
 Build `development.sonata.yaml` with:

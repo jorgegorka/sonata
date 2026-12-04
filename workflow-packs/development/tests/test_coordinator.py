@@ -25,6 +25,16 @@ def task(scope, n, state):
 
 
 class Guards(unittest.TestCase):
+    def test_initialization_registers_the_same_state_for_project_overview_on_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            co = c.Coordinator(Path(tmp) / 'state.json')
+            config = {'evidence_dir': str(Path(tmp) / 'evidence')}
+            co.state = {'config': config, 'created': True}
+            with patch.object(c, 'bridge', return_value={}) as bridge, patch.object(co, 'inspect', return_value={'ok': True}):
+                self.assertEqual(co.init(config), {'ok': True})
+                bridge.assert_called_once_with(['track', '--state', str(co.path)])
+            self.assertEqual(co.state, {'config': config, 'created': True})
+
     def test_restart_and_failed_cancelled_rounds_count_without_duplicate_dispatch(self):
         scope = 'batch:task:original'
         history = [task(scope, 1, 'failed'), task(scope, 2, 'cancelled'), task(scope, 3, 'awaiting_review')]

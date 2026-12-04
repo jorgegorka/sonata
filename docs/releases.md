@@ -6,16 +6,35 @@ Debian 12, or a compatible system with WebKitGTK 4.1. There is no headless editi
 
 ## Release hosting
 
-### Verified 1.0.16 release
+### Verified 1.0.17 release
+
+Version 1.0.17 is signed, notarized and distributed through GitHub Pages. It adds the project Overview
+dashboard, per-delivery roadmaps, approval freshness checks, next-step actions
+and connections for existing work. The macOS download and update feed offer
+1.0.17. Omarchy remains 1.0.15.
+
+The verified installer is `release-dist/1.0.17/artifacts/Sonata_1.0.17.dmg`.
+That directory also contains its checksum and matching signed updater archive;
+the public copies are in `site/downloads/`.
+Apple accepted the app submission `f88fc92f-74f1-4787-8ecd-1e1a8339e056`
+and DMG submission `a473e344-2a65-4a58-93be-d0a892b373b0`.
+Both tickets are stapled. Signature, Gatekeeper and disk-image checks passed,
+including the app mounted read-only from the installer and matching executable
+hashes. Verification records and build logs are in `release-dist/1.0.17/`.
+
+Release checks passed: 1,192 Rust tests (28 ignored), 588 UI tests, 43 release-tooling
+tests, version consistency, formatting and the source scan. The dashboard's main
+journeys were also checked in an isolated native development build before signing.
+
+### Previous 1.0.16 release
 
 Version 1.0.16 is signed, notarized and published through GitHub Pages. It includes
 **Workflows → Install Development Delivery**, which installs the complete pack
 from the application with provider selection and replacement previews.
-The app and DMG are at `target/release/bundle/macos/Sonata.app` and
-`target/release/bundle/dmg/Sonata_1.0.16.dmg`. The installer, signed updater archive,
+The installer, signed updater archive,
 signatures, checksums and update manifest are retained in
 `release-dist/1.0.16/artifacts/` and published from `site/downloads/`.
-The public macOS download and update feed offer 1.0.16. Omarchy remains 1.0.15.
+The immutable 1.0.16 downloads remain available at their original URLs.
 
 Fresh installation, repeat installation, replacement, shared-skill impact and
 partial-write recovery have automated coverage. The installer tests also pass
@@ -35,17 +54,17 @@ Use separate `SONATA_DATA_DIR` and `SONATA_BOTS_ROOT` paths for release smoke te
 and development runs; opening a normal profile with a development build can make
 that profile incompatible with an older installed release.
 
-### Repository-hosted 1.0.16 download
+### Repository-hosted 1.0.17 download
 
-The notarized Apple Silicon DMG is tracked as `site/downloads/Sonata_1.0.16.dmg`
+The notarized Apple Silicon DMG is tracked as `site/downloads/Sonata_1.0.17.dmg`
 and served by GitHub Pages. Its `SHA256SUMS` and `version.txt` are stored beside it.
-The matching `Sonata_1.0.16.app.tar.gz` archive and signature supply the macOS
+The matching `Sonata_1.0.17.app.tar.gz` archive and signature supply the macOS
 update feed. `UPDATES-SHA256SUMS` covers the updater artifacts separately.
 When the latest GitHub Release has no desktop packages, Pages verifies that checksum and renders the local
 download link. The terminal installer targets GitHub Releases and is not advertised
 for this repository-hosted download.
 
-The previous 1.0.0, 1.0.3, 1.0.4, 1.0.5, 1.0.7, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13 and 1.0.15 DMGs remain available at their original URLs. The secret scanner
+The previous 1.0.0, 1.0.3, 1.0.4, 1.0.5, 1.0.7, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13, 1.0.15 and 1.0.16 DMGs remain available at their original URLs. The secret scanner
 allows only these exact DMG paths and digests; other archives and private files
 remain excluded. A new repository-hosted installer requires updating
 that pin after signing, notarization and verification. Prefer GitHub Release assets
@@ -102,7 +121,7 @@ codesign --verify --deep --strict target/release/bundle/macos/Sonata.app
 xcrun stapler validate target/release/bundle/macos/Sonata.app
 spctl --assess --type execute target/release/bundle/macos/Sonata.app
 npm --prefix app run dmg
-xcrun stapler validate target/release/bundle/dmg/Sonata_1.0.16.dmg
+xcrun stapler validate target/release/bundle/dmg/Sonata_1.0.17.dmg
 ```
 
 Replace the DMG version for later releases. A signed artifact is ready to distribute
@@ -168,7 +187,7 @@ AppImage and DEB packages. The 1.0.15 Omarchy release uses the tag `omarchy-1.0.
 and ships `sonata-x86_64.pkg.tar.zst`.
 
 The homepage reads the latest GitHub release when Pages deploys. A release with
-no desktop packages leaves the repository-hosted 1.0.16 DMG in place. A desktop
+no desktop packages leaves the repository-hosted 1.0.17 DMG in place. A desktop
 release that is missing part of a platform still fails that deploy.
 
 Build the package from a checkout with `pkg/PKGBUILD` (`SONATA_SRC` must point

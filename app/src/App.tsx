@@ -2,6 +2,8 @@ import { Button, Icon } from "./components/ui";
 import UpdatePrompt from "./components/UpdatePrompt";
 import { useUpdates, updateIsVisible } from "./updates";
 import ProjectsView from "./components/ProjectsView";
+import ProjectOverview from "./components/ProjectOverview";
+import type { DeliveryView, PhaseProgress } from "./projectProgress";
 import { ProjectApiContext, ProjectContext } from "./projectContext";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -69,6 +71,7 @@ import {
 
 type Page =
   | { kind: "board" }
+  | { kind: "overview" }
   | { kind: "projects"; adding: boolean; creationId?: number }
   | Selection
   | { kind: "new" }
@@ -105,6 +108,7 @@ export default function App() {
   }, [allState, projectId]);
   const [browser, dispatchBrowser] = useReducer(browserReducer, panelStorage(), initialBrowser);
   const [page, setPage] = useState<Page | null>(null);
+  const [boardItemId, setBoardItemId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerView | null>(null);
   const [creation, setCreation] = useState<TaskCreation | null>(null);
   const creationSequence = useRef(0);
@@ -157,7 +161,7 @@ export default function App() {
         .then(([bots, sessions]) => {
           dispatch({ type: "bots_loaded", bots });
           dispatch({ type: "sessions_loaded", sessions });
-          const first: Page = bots.length === 0 ? { kind: "new" } : { kind: "board" };
+          const first: Page = { kind: "overview" };
           setPage((current) => (keepPage && current) || first);
         })
         .catch(fail),
@@ -188,7 +192,8 @@ export default function App() {
   }, [fail]);
   useEffect(() => {
     try { localStorage.setItem("sonata.project", projectId); } catch { /* storage can be unavailable */ }
-    setPage({ kind: "board" });
+    setPage({ kind: "overview" });
+    setBoardItemId(null);
     setDrawer(null);
     setCreation(null);
     setFollowed(null);
@@ -314,7 +319,7 @@ export default function App() {
   }, [fail, checkProviders, loadBots, refreshSkills, refreshTasks, refreshWorkflows, refreshProjects, togglePick]);
 
   useEffect(() => {
-    if (page?.kind !== "board") { setDrawer(null); setCreation(null); }
+    if (page?.kind !== "board") { setDrawer(null); setCreation(null); setBoardItemId(null); }
   }, [page]);
   useEffect(
     () => setDrawer((current) => current && drawerAfter(current, state.sessions, state.threads)),
@@ -357,7 +362,7 @@ export default function App() {
           <OnboardingView firstRun providers={providers} onCheckProviders={checkProviders}
             onDone={(showWorkflows) => {
               setSetupDone(true); setOnboardingPending(false);
-              void refreshProjects("default").then(() => loadBots(false)).then(() => setPage({ kind: showWorkflows ? "workflows" : "board" }));
+              void refreshProjects("default").then(() => loadBots(false)).then(() => setPage({ kind: showWorkflows ? "workflows" : "overview" }));
               refreshSkills(); refreshWorkflows();
             }} />
         </main>
@@ -378,12 +383,34 @@ export default function App() {
   const archivedSession = showsArchived(session, archiving) ? session : null;
   const archivedThread = thread && hasArchivedEnd(thread, state.sessions) ? thread : null;
   const archiveOpen = page?.kind === "archive" || archivedSession !== null || archivedThread !== null;
-  const home = (bots = state.bots): Page => (bots.length > 0 ? { kind: "board" } : { kind: "new" });
+  const home = (_bots = state.bots): Page => ({ kind: "overview" });
   const createTask = (parent?: WorkItem, executor?: TaskCreation["executor"]) => {
     if (projectRef.current !== projectId) return;
     navigate({ kind: "board" });
     setDrawer(null);
+    setBoardItemId(null);
     setCreation({ id: ++creationSequence.current, parent, executor });
+  };
+  const beginDelivery = (instructions = "", files: string[] = []) => {
+    const flow = workflows.find(w => w.name === "Dev: Deliver batch");
+    if (!flow) { navigate({ kind: "workflows" }); return; }
+    navigate({ kind: "board" }); setDrawer(null); setBoardItemId(null);
+    setCreation({ id: ++creationSequence.current, executor: { kind: "workflow", id: flow.id }, instructions, files });
+  };
+  const continueDelivery = (view: DeliveryView, phase: PhaseProgress | null) => {
+    const owner = state.sessions.find(s => s.id === view.delivery.owner_session_id);
+    if (owner && (phase?.status === "working" || view.delivery.link.state_path || view.records.some(r => r.task_id === view.delivery.link.root_task_id && r.stage === "deliver_batch"))) {
+      if (phase?.status !== "working") updateDraft(owner.id, draft => draft.text ? draft : {
+        ...draft, text: t("overview.continuePrompt", { title: view.delivery.link.title, phase: t(`overview.phase.${phase?.stage ?? "define_spec"}.title`) }),
+      });
+      navigate({ kind: "session", id: owner.id });
+      return;
+    }
+    const references = view.items.map(w => w.title).join("; ");
+    const files = [...new Set(view.records.flatMap(record => record.receipts.flatMap(receipt => receipt.artifacts
+      .filter(artifact => receipt.report.specs.some(spec => spec.file === artifact.reference)).map(artifact => artifact.attachment.path))))];
+    const results = view.items.filter(w => w.execution?.result).map(w => `${w.title}\n${w.execution!.result}`).join("\n\n");
+    beginDelivery(t("overview.adoptPrompt", { title: view.delivery.link.title, tasks: references, phase: t(`overview.phase.${phase?.stage ?? "define_spec"}.title`) }) + (results ? `\n\n${results}` : ""), files);
   };
   const skillsTab: Page = { kind: "settings", tab: "skills" };
 
@@ -539,6 +566,8 @@ export default function App() {
           bots={state.bots}
           sessions={state.sessions}
           boardOpen={page?.kind === "board"}
+          overviewOpen={page?.kind === "overview"}
+          onOverview={() => navigate({ kind: "overview" })}
           workflowsOpen={page?.kind === "workflows" || page?.kind === "newWorkflow" || page?.kind === "editWorkflow"}
           tasksOpen={page?.kind === "tasks" || page?.kind === "newTask" || page?.kind === "editTask"}
           archiveOpen={archiveOpen}
@@ -572,7 +601,7 @@ export default function App() {
           {banner}
           {page?.kind === "projects" || (projects !== null && !project) ? (
             <ProjectsView key={page?.kind === "projects" ? `${page.adding}-${page.creationId ?? 0}` : "empty"} projects={projects ?? []} adding={page?.kind === "projects" && page.adding}
-              onError={fail} onClose={() => navigate({ kind: "board" })}
+              onError={fail} onClose={() => navigate({ kind: "overview" })}
               onChanged={(selected) => { void refreshProjects(projectRef.current === projectId ? selected : undefined); void loadBots(true); refreshTasks(); refreshWorkflows(); refreshSkills(); }} />
           ) : page?.kind === "onboarding" ? (
             <OnboardingView firstRun={false} providers={providers} onCheckProviders={checkProviders}
@@ -580,8 +609,14 @@ export default function App() {
                 void loadBots(true); refreshSkills(); refreshWorkflows();
                 navigate(showWorkflows ? { kind: "workflows" } : { kind: "settings", tab: "settings" });
               }} />
+          ) : page?.kind === "overview" ? (
+            <ProjectOverview workflows={workflows} onBoard={() => navigate({ kind: "board" })}
+              onWorkflows={() => navigate({ kind: "workflows" })} onNew={() => beginDelivery()}
+              onContinue={continueDelivery} onError={fail}
+              onOpenTask={item => { navigate({ kind: "board" }); setBoardItemId(item.id); }} />
           ) : page?.kind === "board" ? (
             <Board
+              openItemId={boardItemId}
               bots={state.bots}
               sessions={state.sessions}
               paused={state.paused}

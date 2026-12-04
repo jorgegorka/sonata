@@ -1003,5 +1003,128 @@
     "loadFailed": "No se pudieron cargar las evidencias.",
     "noParent": "Esta tarea principal no tiene revisión del padre.",
     "reportedVerdict": "Veredicto del agente: {{verdict}}"
+  },
+  "overview": {
+    "title": "Resumen",
+    "intro": "El estado de {{project}} y los próximos pasos.",
+    "refresh": "Actualizar estado del proyecto",
+    "openBoard": "Tablero de tareas",
+    "newDelivery": "Nueva entrega",
+    "setup": "Configurar flujos de desarrollo",
+    "summary": "Resumen del proyecto",
+    "activeDeliveries": "Entregas activas",
+    "inProgress": "En curso",
+    "needsAttention": "Requiere atención",
+    "pendingWork": "Trabajo pendiente",
+    "deliveries": "Fases de desarrollo",
+    "connect": "Conectar trabajo existente",
+    "chooseDelivery": "Entrega",
+    "emptyTitle": "Dale a tu proyecto un próximo paso claro",
+    "emptyHint": "Inicia una entrega de desarrollo o conecta tareas existentes de especificación e implementación. Cada entrega conserva sus propias fases.",
+    "nextStep": "PRÓXIMO PASO",
+    "deliveryComplete": "ENTREGA COMPLETADA",
+    "completeTitle": "Verificado y listo",
+    "completeHint": "Las fases necesarias están completas para la versión registrada. Abre los resultados para revisar las pruebas.",
+    "openDelivery": "Abrir entrega",
+    "resolve": "Resolver próximo paso",
+    "connections": "Trabajo conectado",
+    "unconnected": "Se ha detectado trabajo existente. Continúa con un coordinador para registrar aprobaciones o conecta su estado guardado.",
+    "roadmap": "Fases de la entrega",
+    "optional": "Opcional",
+    "viewResult": "Ver resultado",
+    "openConversation": "Abrir conversación de la tarea",
+    "dependsOn": "Depende de: {{tasks}}",
+    "noAttention": "Ninguna tarea requiere tu atención.",
+    "noPending": "No hay tareas pendientes.",
+    "progressHint": "Las tareas terminadas y los resultados aprobados se registran por separado. Los intentos anteriores se conservan en el historial de cada fase.",
+    "specApproved": "Aprobada · versión actual",
+    "specUnapproved": "Pendiente de aprobación",
+    "specChanged": "Modificada o no disponible · revisar aprobación",
+    "loadFailed": "No se ha podido actualizar el estado. La información mostrada puede estar desactualizada.",
+    "loading": "Cargando progreso del proyecto…",
+    "connectHint": "Agrupa el trabajo de una misma entrega. Las subtareas se incluyen automáticamente. Conectar trabajo no inicia tareas ni aprueba resultados.",
+    "ownerTask": "Tarea responsable",
+    "chooseTask": "Elige una tarea",
+    "deliveryName": "Nombre de la entrega",
+    "relatedTasks": "Tareas relacionadas",
+    "coordinatorState": "Estado del coordinador (opcional)",
+    "stateHint": "Para un lote coordinado existente, elige su archivo state.json para mostrar las aprobaciones actuales y el estado de la versión.",
+    "chooseState": "Elegir archivo de estado",
+    "removeState": "Desconectar archivo de estado",
+    "saveConnection": "Guardar conexiones",
+    "continuePrompt": "Continúa «{{title}}» desde el lote existente y su conversación responsable. El panel indica: {{phase}}. Inspecciona el estado guardado, las especificaciones actuales, las aprobaciones y los resultados; explica y prepara el próximo paso válido. Conserva los límites de aprobación y publicación. Pregúntame por cualquier alcance o autorización pendiente antes de iniciar trabajo dependiente.",
+    "adoptPrompt": "Continúa la entrega «{{title}}». Trabajo existente: {{tasks}}. Próxima fase sugerida: {{phase}}. Reutiliza los resultados y las especificaciones adjuntos tras comprobar sus versiones y aprobaciones. Establece o reconecta el contexto, explica lo que falta y prepara el próximo paso válido. No consideres que terminar una tarea equivale a aprobarla ni repitas trabajo completado. Obtén el alcance, repositorio, worktree o autorización de commits que falten antes de implementar.",
+    "phase": {
+      "define_spec": {
+        "title": "Redactar especificaciones",
+        "hint": "Define los requisitos, límites y criterios de aceptación.",
+        "action": "Definir especificaciones"
+      },
+      "review_spec": {
+        "title": "Revisar y aprobar especificaciones",
+        "hint": "Revisa los requisitos y aprueba las versiones exactas antes de implementar.",
+        "action": "Revisar especificaciones"
+      },
+      "break_down_spec": {
+        "title": "Planificar implementación",
+        "hint": "Convierte las especificaciones aprobadas en tareas con dependencias y criterios de aceptación. Los cambios pequeños pueden continuar sin un plan separado.",
+        "action": "Planificar implementación"
+      },
+      "implement_change": {
+        "title": "Implementar",
+        "hint": "Desarrolla el alcance aprobado y registra los resultados de cada tarea.",
+        "action": "Iniciar implementación"
+      },
+      "review_change": {
+        "title": "Revisar cambios",
+        "hint": "Revisa de forma independiente cada implementación y resuelve los cambios solicitados.",
+        "action": "Revisar cambios"
+      },
+      "verify_completion": {
+        "title": "Verificar finalización",
+        "hint": "Comprueba cada requisito en la versión final, incluidos los recorridos reales de usuario cuando sean necesarios.",
+        "action": "Verificar finalización"
+      },
+      "prepare_pr": {
+        "title": "Preparar entrega",
+        "hint": "Prepara los materiales de PR o MR cuando se soliciten. Publicar requiere la autorización correspondiente.",
+        "action": "Preparar entrega"
+      }
+    },
+    "status": {
+      "not_started": "Sin iniciar",
+      "ready": "Listo",
+      "working": "En curso",
+      "needs_attention": "Requiere atención",
+      "complete": "Completo",
+      "not_used": "No utilizado"
+    },
+    "reason": {
+      "notStarted": "Esta fase aún no ha comenzado.",
+      "needsYou": "Una tarea necesita tu respuesta o una decisión de recuperación.",
+      "awaitingReview": "El resultado espera la revisión de su tarea padre.",
+      "blocked": "Una tarea falló, quedó bloqueada o fue cancelada. Abre su resultado para decidir cómo continuar.",
+      "running": "El trabajo está en curso. Abre la entrega para seguirlo.",
+      "pending": "Hay tareas esperando para comenzar. Revisa sus requisitos e inicio.",
+      "missingEvidence": "Una tarea terminó sin pruebas registradas suficientes para confirmar esta fase. Revisa su resultado con el coordinador.",
+      "changesNeeded": "El último resultado requiere cambios antes de completar esta fase.",
+      "completed": "El trabajo registrado de esta fase está completo.",
+      "approved": "Las versiones actuales de las especificaciones tienen aprobación registrada.",
+      "approval": "La revisión terminó. Registra la aprobación de las especificaciones actuales con el coordinador antes de continuar.",
+      "changedSpec": "Una especificación cambió o no está disponible. Revísala y renueva su aprobación antes de continuar.",
+      "planningUnused": "La implementación comenzó sin una tarea de planificación separada.",
+      "localOnly": "Esta entrega termina localmente por ahora. Preparar la entrega es opcional.",
+      "candidateChanged": "No se pueden confirmar las pruebas finales para la versión actual y las especificaciones aprobadas. Revísalo con el coordinador.",
+      "ready": "Los requisitos previos están completos. Puedes preparar este próximo paso.",
+      "sourceUnavailable": "El estado del coordinador no está disponible, pertenece a otra conversación o tiene una operación sin resolver. Abre la conversación responsable para recuperarlo.",
+      "unreviewedChanges": "Parte de la implementación no tiene una revisión posterior en su propio alcance. Revísala antes de la verificación final."
+    },
+    "taskStatus": {
+      "pending": "Pendiente",
+      "working": "En curso",
+      "needs_you": "Te necesita",
+      "finished": "Terminada",
+      "done": "Archivada"
+    }
   }
 }

@@ -1003,5 +1003,128 @@
     "loadFailed": "Impossible de charger les preuves.",
     "noParent": "Cette tâche principale n’a pas de revue parent.",
     "reportedVerdict": "Verdict de l’agent : {{verdict}}"
+  },
+  "overview": {
+    "title": "Vue d’ensemble",
+    "intro": "L’état de {{project}} et les prochaines étapes.",
+    "refresh": "Actualiser l’état du projet",
+    "openBoard": "Tableau des tâches",
+    "newDelivery": "Nouvelle livraison",
+    "setup": "Configurer les workflows de développement",
+    "summary": "Résumé du projet",
+    "activeDeliveries": "Livraisons actives",
+    "inProgress": "En cours",
+    "needsAttention": "À examiner",
+    "pendingWork": "Travail en attente",
+    "deliveries": "Étapes de développement",
+    "connect": "Relier le travail existant",
+    "chooseDelivery": "Livraison",
+    "emptyTitle": "Donnez une prochaine étape claire à votre projet",
+    "emptyHint": "Démarrez une livraison ou reliez les tâches de spécification et d’implémentation existantes. Chaque livraison garde ses propres étapes.",
+    "nextStep": "PROCHAINE ÉTAPE",
+    "deliveryComplete": "LIVRAISON TERMINÉE",
+    "completeTitle": "Vérifié et prêt",
+    "completeHint": "Les étapes requises sont terminées pour la version enregistrée. Ouvrez les résultats pour examiner les preuves.",
+    "openDelivery": "Ouvrir la livraison",
+    "resolve": "Résoudre la prochaine étape",
+    "connections": "Travail lié",
+    "unconnected": "Travail existant détecté. Continuez avec un coordinateur pour enregistrer les approbations ou reliez son état sauvegardé.",
+    "roadmap": "Étapes de la livraison",
+    "optional": "Facultatif",
+    "viewResult": "Voir le résultat",
+    "openConversation": "Ouvrir la conversation",
+    "dependsOn": "Dépend de : {{tasks}}",
+    "noAttention": "Aucune tâche ne demande votre attention.",
+    "noPending": "Aucune tâche en attente.",
+    "progressHint": "Les tâches terminées et les résultats approuvés sont suivis séparément. Les tentatives précédentes restent dans l’historique de chaque étape.",
+    "specApproved": "Approuvée · version actuelle",
+    "specUnapproved": "Approbation en attente",
+    "specChanged": "Modifiée ou indisponible · approbation à vérifier",
+    "loadFailed": "Impossible d’actualiser l’état. Les informations affichées peuvent être obsolètes.",
+    "loading": "Chargement de l’avancement du projet…",
+    "connectHint": "Regroupez le travail d’une même livraison. Les sous-tâches sont incluses automatiquement. Cette connexion ne démarre aucune tâche et n’approuve aucun résultat.",
+    "ownerTask": "Tâche responsable",
+    "chooseTask": "Choisir une tâche",
+    "deliveryName": "Nom de la livraison",
+    "relatedTasks": "Tâches associées",
+    "coordinatorState": "État du coordinateur (facultatif)",
+    "stateHint": "Pour un lot coordonné existant, choisissez son fichier state.json afin d’afficher les approbations et l’état de la version actuelle.",
+    "chooseState": "Choisir le fichier d’état",
+    "removeState": "Déconnecter le fichier d’état",
+    "saveConnection": "Enregistrer les connexions",
+    "continuePrompt": "Continuez « {{title}} » depuis le lot existant et sa conversation responsable. Le tableau indique : {{phase}}. Examinez l’état sauvegardé, les spécifications actuelles, les approbations et les résultats ; expliquez et préparez la prochaine étape valide. Conservez les limites d’approbation et de publication. Demandez-moi toute décision de périmètre ou autorisation manquante avant de démarrer le travail dépendant.",
+    "adoptPrompt": "Continuez la livraison « {{title}} ». Travail existant : {{tasks}}. Prochaine étape suggérée : {{phase}}. Réutilisez les résultats et spécifications joints après vérification de leurs versions et approbations. Établissez ou reconnectez le contexte, expliquez ce qui manque et préparez la prochaine étape valide. Une tâche terminée ne vaut pas approbation ; ne répétez pas le travail terminé. Obtenez le périmètre, dépôt, worktree ou autorisation de commit manquants avant l’implémentation.",
+    "phase": {
+      "define_spec": {
+        "title": "Rédiger les spécifications",
+        "hint": "Définissez les exigences, limites et critères d’acceptation.",
+        "action": "Définir les spécifications"
+      },
+      "review_spec": {
+        "title": "Examiner et approuver les spécifications",
+        "hint": "Examinez les exigences et approuvez les versions exactes avant l’implémentation.",
+        "action": "Examiner les spécifications"
+      },
+      "break_down_spec": {
+        "title": "Planifier l’implémentation",
+        "hint": "Transformez les spécifications approuvées en tâches avec dépendances et critères d’acceptation. Les petits changements peuvent se passer d’un plan séparé.",
+        "action": "Planifier l’implémentation"
+      },
+      "implement_change": {
+        "title": "Implémenter",
+        "hint": "Réalisez le périmètre approuvé et enregistrez les résultats de chaque tâche.",
+        "action": "Démarrer l’implémentation"
+      },
+      "review_change": {
+        "title": "Examiner les changements",
+        "hint": "Examinez chaque implémentation de façon indépendante et résolvez les changements demandés.",
+        "action": "Examiner les changements"
+      },
+      "verify_completion": {
+        "title": "Vérifier l’achèvement",
+        "hint": "Vérifiez chaque exigence sur la version finale, y compris les parcours utilisateur réels lorsque nécessaire.",
+        "action": "Vérifier l’achèvement"
+      },
+      "prepare_pr": {
+        "title": "Préparer la livraison",
+        "hint": "Préparez les éléments de PR ou MR sur demande. La publication nécessite toujours l’autorisation correspondante.",
+        "action": "Préparer la livraison"
+      }
+    },
+    "status": {
+      "not_started": "Non démarré",
+      "ready": "Prêt",
+      "working": "En cours",
+      "needs_attention": "À examiner",
+      "complete": "Terminé",
+      "not_used": "Non utilisé"
+    },
+    "reason": {
+      "notStarted": "Cette étape n’a pas encore commencé.",
+      "needsYou": "Une tâche attend votre réponse ou une décision de récupération.",
+      "awaitingReview": "Le résultat attend l’examen de sa tâche parente.",
+      "blocked": "Une tâche a échoué, est bloquée ou a été annulée. Ouvrez son résultat pour décider comment continuer.",
+      "running": "Le travail est en cours. Ouvrez la livraison pour le suivre.",
+      "pending": "Des tâches attendent de démarrer. Vérifiez leurs prérequis et paramètres de démarrage.",
+      "missingEvidence": "Une tâche est terminée sans preuves suffisantes pour confirmer cette étape. Examinez son résultat avec le coordinateur.",
+      "changesNeeded": "Le dernier résultat demande des changements avant de terminer cette étape.",
+      "completed": "Le travail enregistré pour cette étape est terminé.",
+      "approved": "Les versions actuelles des spécifications ont une approbation enregistrée.",
+      "approval": "L’examen est terminé. Enregistrez l’approbation des spécifications actuelles avec le coordinateur avant de continuer.",
+      "changedSpec": "Une spécification a changé ou est indisponible. Vérifiez-la et renouvelez son approbation avant de continuer.",
+      "planningUnused": "L’implémentation a commencé sans tâche de planification séparée.",
+      "localOnly": "Cette livraison se termine actuellement en local. Sa préparation reste facultative.",
+      "candidateChanged": "Les preuves finales ne peuvent pas être confirmées pour la version actuelle et les spécifications approuvées. Vérifiez avec le coordinateur.",
+      "ready": "Les prérequis sont remplis. Vous pouvez préparer cette prochaine étape.",
+      "sourceUnavailable": "L’état du coordinateur est indisponible, appartient à une autre conversation ou contient une opération non résolue. Ouvrez la conversation responsable pour le récupérer.",
+      "unreviewedChanges": "Une partie de l’implémentation n’a pas d’examen ultérieur dans son périmètre. Examinez-la avant la vérification finale."
+    },
+    "taskStatus": {
+      "pending": "En attente",
+      "working": "En cours",
+      "needs_you": "Vous attend",
+      "finished": "Terminée",
+      "done": "Archivée"
+    }
   }
 }

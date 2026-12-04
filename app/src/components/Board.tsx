@@ -27,6 +27,7 @@ export interface Props {
   drawer?: (tasks: BoardTask[], now: Date, data: BoardData, context?: (task: BoardTask) => DrawerTaskContent | null) => ReactNode;
   data?: BoardData;
   now?: Date;
+  openItemId?: string | null;
 }
 
 export async function markDone(

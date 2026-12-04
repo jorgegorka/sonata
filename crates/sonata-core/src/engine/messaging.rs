@@ -145,7 +145,8 @@ impl Engine {
             }
         }
         let response = match req.command {
-            command @ (BridgeCommand::OrchestrationLookup { .. }
+            command @ (BridgeCommand::OrchestrationTrack { .. }
+            | BridgeCommand::OrchestrationLookup { .. }
             | BridgeCommand::OrchestrationCatalog
             | BridgeCommand::OrchestrationStart { .. }
             | BridgeCommand::OrchestrationShow { .. }

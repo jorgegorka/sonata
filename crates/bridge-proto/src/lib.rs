@@ -9,6 +9,7 @@ impl BridgeCommand {
     pub fn protocol_version(&self) -> u32 {
         match self {
             Self::OrchestrationCatalog
+            | Self::OrchestrationTrack { .. }
             | Self::OrchestrationLookup { .. }
             | Self::Result { receipt: Some(_), .. }
             | Self::OrchestrationFinish { receipt: Some(_), .. } => RECEIPT_PROTOCOL_VERSION,
@@ -31,6 +32,9 @@ pub struct BridgeRequest {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum BridgeCommand {
     OrchestrationCatalog,
+    OrchestrationTrack {
+        state_path: String,
+    },
     OrchestrationLookup {
         key: String,
     },

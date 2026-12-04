@@ -78,7 +78,7 @@ function button(label: string, scope: Element = host): HTMLButtonElement {
   return found!;
 }
 const click = (element: HTMLElement) => act(async () => element.click());
-const mount = () => act(async () => root.render(<App />));
+const mount = async () => { await act(async () => root.render(<App />)); await click(button("Task board")); };
 function archive(archived_at: string | null) {
   sessions = sessions.map((s) => s.id === "task" || s.id === "child" ? { ...s, archived_at } : s);
   for (const s of sessions.filter((s) => s.id === "task" || s.id === "child")) emit({ type: "session_updated", session: s });
@@ -99,6 +99,7 @@ describe("done tasks on the board", () => {
       list_projects: () => [{ id: "default", name: "Default", default_directory: null, default_provider: "claude", archived_at: null }],
       get_settings: () => ({ setup_done: true, language_resolved: "en" }),
       list_bots: () => [bot("master"), bot("worker")],
+      project_overview: () => ({ items: [], tasks: [], deliveries: [] }),
       list_work_items: listWorkItems,
       list_sessions: () => sessions,
       list_bot_threads: () => [thread],
@@ -330,6 +331,7 @@ describe("project selection", () => {
       get_settings: () => ({ setup_done: true, language_resolved: "en" }),
       list_projects: () => projects,
       list_bots: () => [bot("master"), { ...bot("second-master"), project_id: "second", handle: "master", provider: "codex" }],
+      project_overview: () => ({ items: [], tasks: [], deliveries: [] }),
       list_work_items: listWorkItems,
       list_sessions: () => sessions, list_bot_threads: () => [], get_paused: () => false,
       usage_limits: () => [], detect_providers: () => [], list_skills: () => [], list_tasks: () => [], list_workflows: () => [],
@@ -351,11 +353,13 @@ describe("project selection", () => {
     expect(drawer()).not.toBeNull();
     await select("second");
     expect(drawer()).toBeNull();
+    await click(button("Task board"));
     expect(titles(host)).toEqual(["Second card"]);
     expect(called("set_paused")).toEqual([]);
     await act(async () => emit({ type: "session_added", session: session("Background card") }));
     expect(titles(host)).toEqual(["Second card"]);
     await select("default");
+    await click(button("Task board"));
     expect(titles(host)).toContain("Background card");
   });
   it("uses the selected project's provider by default when creating a bot", async () => {
@@ -400,6 +404,7 @@ describe("project selection", () => {
     tauri.answers.list_projects = () => [...projects, created];
     await act(async () => finish());
     expect(host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')?.value).toBe("second");
+    await click(button("Task board"));
     expect(titles(host)).toEqual(["Second card"]);
   });
   it("reopens project creation from the global action after dismissing it", async () => {
@@ -424,6 +429,7 @@ describe("project selection", () => {
     tauri.answers.restore_project = () => { items = [projects[0]]; return items[0]; };
     await click(button("Restore project"));
     expect(called("restore_project")).toEqual([{ projectId: "default" }]);
+    await click(button("Task board"));
     expect(titles(host)).toEqual(["First card"]);
   });
 });

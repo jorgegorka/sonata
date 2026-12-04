@@ -47,7 +47,7 @@ function button(text: string): HTMLButtonElement {
   expect(found, text).toBeDefined(); return found!;
 }
 const click = (element: HTMLElement) => act(async () => element.click());
-const mount = () => act(async () => root.render(<App />));
+const mount = async () => { await act(async () => root.render(<App />)); await click(button("Task board")); };
 async function fill(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
     Object.getOwnPropertyDescriptor(element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!.call(element, value);
@@ -71,6 +71,7 @@ beforeEach(() => {
     list_bots: () => [bot("master"), bot("worker"), bot("second-worker", "second")],
     list_sessions: () => [], list_bot_threads: () => [], get_paused: () => false, usage_limits: () => [], detect_providers: () => [],
     list_skills: () => [], list_tasks: () => [], list_workflows: () => [workflow], session_activity: () => [], session_glances: () => [],
+    project_overview: () => ({ items: [], tasks: [], deliveries: [] }),
     list_work_items: ({ projectId }: { projectId: string }) => items.filter((w) => w.project_id === projectId),
     create_work_item: ({ input, projectId }: { input: NewWorkItem; projectId: string }) => {
       const created = { ...item("created", projectId), parent_id: input.parent_id, title: input.title || input.instructions };
@@ -83,6 +84,16 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("one task creation interface", () => {
+  it("opens the project overview by default and prepares a delivery without starting it", async () => {
+    bridge.answers.list_workflows = () => [{ ...workflow, name: "Dev: Deliver batch" }];
+    await act(async () => root.render(<App />));
+    expect(host.querySelector(".project-overview")).not.toBeNull();
+    await click(button("New delivery"));
+    expect(form().querySelector("select")?.value).toBe("workflow:flow");
+    expect(calls("create_work_item")).toEqual([]);
+    expect(form().querySelector("textarea")?.value).toBe("");
+  });
+
   it("opens bot settings from the rail and the shared task form from the board, workflow Run, and a newly created bot", async () => {
     await mount(); await click(button("New task"));
     expect(dialog().open).toBe(true);
@@ -259,7 +270,7 @@ describe("one task creation interface", () => {
     bridge.answers.create_work_item = () => create.promise;
     await mount(); await click(button("New task")); await fill(form().querySelector("textarea")!, "First project");
     await click(button("Create task"));
-    await project("second"); expect(form()).toBeNull(); await click(button("New task"));
+    await project("second"); expect(form()).toBeNull(); await click(button("Task board")); await click(button("New task"));
     await fill(form().querySelector("textarea")!, "Second project");
     await act(async () => { read.resolve([item("old")]); create.resolve(item("late")); });
     expect(form().querySelector("textarea")?.value).toBe("Second project");

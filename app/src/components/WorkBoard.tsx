@@ -1,6 +1,6 @@
 import WorkItemReceipts from "./WorkItemReceipts";
 import { Button, Icon, PageHeader } from "./ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
 import type { WorkItem } from "../api";
@@ -38,6 +38,13 @@ export default function WorkBoard(props: Props) {
   const status = (item: WorkItem) => item.archived_at ? "done" : item.state === "pending" ? "pending"
     : executions.get(item.id)?.column ?? (item.state === "working" ? "running" : item.state);
   const open = (item: WorkItem) => { props.onCloseCreation(); const execution = executions.get(item.id); setSelected(execution ? null : item); if (execution) props.onOpen(execution); };
+  const opened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!props.openItemId) { opened.current = null; return; }
+    if (opened.current === props.openItemId) return;
+    const item = items.find(w => w.id === props.openItemId);
+    if (item) { opened.current = item.id; open(item); }
+  }, [props.openItemId, items]);
   const columns = ["pending", "running", "needs_you", "finished", "done"].filter((c) => (c !== "pending" || showPending) && (c !== "done" || showDone));
   const columnLabels: Record<string, string> = { pending: "work.pending", running: "board.running", needs_you: "board.needsYou", finished: "board.finished", done: "board.doneColumn" };
   const actions = (item: WorkItem): ReactNode => {

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod development;
 mod orchestration;
 mod projects;
 mod work_items;
@@ -190,6 +191,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
                 AND c.orchestration_id IS NULL AND (c.state!='finished' OR json_extract(c.execution,'$.state')='awaiting_review'))
         );
     "#),
+    Migration::Sql(development::SCHEMA),
 ];
 
 fn sessions_from_bots(conn: &Connection) -> rusqlite::Result<()> {

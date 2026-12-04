@@ -1003,5 +1003,128 @@
     "loadFailed": "Evidence could not be loaded.",
     "noParent": "No parent review for this top-level task.",
     "reportedVerdict": "Agent verdict: {{verdict}}"
+  },
+  "overview": {
+    "title": "Overview",
+    "intro": "Where {{project}} stands, and what to do next.",
+    "refresh": "Refresh project status",
+    "openBoard": "Task board",
+    "newDelivery": "New delivery",
+    "setup": "Set up development workflows",
+    "summary": "Project summary",
+    "activeDeliveries": "Active deliveries",
+    "inProgress": "In progress",
+    "needsAttention": "Needs attention",
+    "pendingWork": "Pending work",
+    "deliveries": "Development roadmap",
+    "connect": "Connect existing work",
+    "chooseDelivery": "Delivery",
+    "emptyTitle": "Give your project a clear next step",
+    "emptyHint": "Start a development delivery or connect existing specification and implementation tasks. Each delivery keeps its own roadmap.",
+    "nextStep": "NEXT STEP",
+    "deliveryComplete": "DELIVERY COMPLETE",
+    "completeTitle": "Verified and ready",
+    "completeHint": "The required stages are complete for the recorded candidate. Open the results to review the evidence.",
+    "openDelivery": "Open delivery",
+    "resolve": "Resolve next step",
+    "connections": "Connected work",
+    "unconnected": "Existing work detected. Continue with a coordinator to record approvals, or connect its saved state.",
+    "roadmap": "Delivery phases",
+    "optional": "Optional",
+    "viewResult": "View result",
+    "openConversation": "Open task conversation",
+    "dependsOn": "Depends on: {{tasks}}",
+    "noAttention": "No tasks are waiting for your attention.",
+    "noPending": "No pending tasks.",
+    "progressHint": "Finished tasks and approved results are tracked separately. Earlier attempts stay in each phase’s history.",
+    "specApproved": "Approved · current version",
+    "specUnapproved": "Approval pending",
+    "specChanged": "Changed or unavailable · approval needs checking",
+    "loadFailed": "Could not refresh project status. Displayed information may be out of date.",
+    "loading": "Loading project progress…",
+    "connectHint": "Group work that belongs to the same delivery. Subtasks are included automatically. Connecting work does not start tasks or approve results.",
+    "ownerTask": "Owning task",
+    "chooseTask": "Choose a task",
+    "deliveryName": "Delivery name",
+    "relatedTasks": "Related tasks",
+    "coordinatorState": "Coordinator state (optional)",
+    "stateHint": "For an existing coordinated batch, choose its state.json file to show current specification approvals and candidate status.",
+    "chooseState": "Choose state file",
+    "removeState": "Disconnect state file",
+    "saveConnection": "Save connections",
+    "continuePrompt": "Continue “{{title}}” from the existing batch and owning conversation. The dashboard points to: {{phase}}. Inspect the saved state, current specifications, approvals and task results; explain and prepare the next valid step. Preserve existing approval and publication boundaries. Ask me about any unresolved scope or authority before starting dependent work.",
+    "adoptPrompt": "Continue development delivery “{{title}}”. Existing work: {{tasks}}. Suggested next phase: {{phase}}. Reuse the attached results and specification snapshots after checking their current versions and approvals. Establish or reconnect the delivery context, explain what is missing, and prepare the next valid step. Do not treat finished tasks as approval or repeat completed work. Obtain any missing scope, repository, worktree or commit authority before implementation.",
+    "phase": {
+      "define_spec": {
+        "title": "Write specifications",
+        "hint": "Capture the requirements, boundaries and acceptance criteria.",
+        "action": "Define specifications"
+      },
+      "review_spec": {
+        "title": "Review & approve specifications",
+        "hint": "Review the requirements and approve the exact specification versions before implementation.",
+        "action": "Review specifications"
+      },
+      "break_down_spec": {
+        "title": "Plan implementation",
+        "hint": "Turn the approved specifications into tasks with clear dependencies and acceptance criteria. Small changes may proceed without a separate plan.",
+        "action": "Plan implementation"
+      },
+      "implement_change": {
+        "title": "Implement",
+        "hint": "Build the approved scope and record the results for each task.",
+        "action": "Start implementation"
+      },
+      "review_change": {
+        "title": "Review changes",
+        "hint": "Independently review each implementation and resolve any requested changes.",
+        "action": "Review changes"
+      },
+      "verify_completion": {
+        "title": "Verify completion",
+        "hint": "Check every requirement against the final candidate, including actual user journeys where needed.",
+        "action": "Verify completion"
+      },
+      "prepare_pr": {
+        "title": "Prepare delivery",
+        "hint": "Prepare PR or MR materials when requested. Publishing still requires the existing authorization.",
+        "action": "Prepare delivery"
+      }
+    },
+    "status": {
+      "not_started": "Not started",
+      "ready": "Ready",
+      "working": "In progress",
+      "needs_attention": "Needs attention",
+      "complete": "Complete",
+      "not_used": "Not used"
+    },
+    "reason": {
+      "notStarted": "This phase has not started yet.",
+      "needsYou": "A task needs your answer or a recovery decision.",
+      "awaitingReview": "The result is waiting for its parent to review it.",
+      "blocked": "A task failed, was blocked or was cancelled. Open its result to decide how to continue.",
+      "running": "Work is in progress. Open the delivery to follow it.",
+      "pending": "Tasks are waiting to start. Check their prerequisites and start settings.",
+      "missingEvidence": "A task finished without enough recorded evidence to confirm this phase. Review its result with the coordinator.",
+      "changesNeeded": "The latest result requires changes before this phase can be completed.",
+      "completed": "The recorded work for this phase is complete.",
+      "approved": "The current specification versions have recorded approval.",
+      "approval": "The review finished. Record approval of the current specifications with the coordinator before proceeding.",
+      "changedSpec": "A specification changed or is unavailable. Check it and renew its approval before proceeding.",
+      "planningUnused": "Implementation began without a separate planning task.",
+      "localOnly": "This delivery currently finishes locally. Delivery preparation is optional.",
+      "candidateChanged": "The final evidence cannot be confirmed against the current candidate and approved specifications. Recheck with the coordinator.",
+      "ready": "Prerequisites are complete. You can prepare this next step.",
+      "sourceUnavailable": "The coordinator state is unavailable, belongs to another conversation, or has an unresolved operation. Open the owning conversation to recover it.",
+      "unreviewedChanges": "Some implementation work has no later review in its own scope. Review it before final verification."
+    },
+    "taskStatus": {
+      "pending": "Pending",
+      "working": "In progress",
+      "needs_you": "Needs you",
+      "finished": "Finished",
+      "done": "Archived"
+    }
   }
 }

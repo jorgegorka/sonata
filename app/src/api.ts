@@ -221,6 +221,16 @@ export interface NewWorkItem {
   manual_start: boolean; depends_on: string[]; files?: string[];
 }
 
+export interface DeliveryLink { root_task_id: string; title: string; task_ids: string[]; state_path: string | null }
+export interface DevelopmentTask { task_id: string; stage: ReceiptStage | null; receipts: RecordedReceipt[] }
+export interface DeliveryProgress {
+  link: DeliveryLink; saved: boolean; owner_session_id: string | null;
+  specs: { id: string; sha256: string; requirements: string[]; current: boolean; approved: boolean; reference: string | null }[];
+  contexts: Record<string, { stage: ReceiptStage | null; root_key: string | null; scope_key: string | null; accepted_verdict: string | null }>;
+  head_sha: string | null; candidate_current: boolean; publication_requested: boolean; source_error: string | null;
+}
+export interface ProjectOverview { items: WorkItem[]; tasks: DevelopmentTask[]; deliveries: DeliveryProgress[] }
+
 export type UiEvent = { project_id?: string } & (
   | { type: "message_added"; message: Message }
   | { type: "message_updated"; message: Message }
@@ -645,6 +655,8 @@ export function projectApi(projectId?: string) {
   createBot: (input: CreateBotInput) => invoke<Bot>("create_bot", { input }),
   listSessions: () => invoke<SessionView[]>("list_sessions"),
   listWorkItems: () => invoke<WorkItem[]>("list_work_items"),
+  projectOverview: () => invoke<ProjectOverview>("project_overview"),
+  connectDelivery: (link: DeliveryLink) => invoke<void>("connect_delivery", { link }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),

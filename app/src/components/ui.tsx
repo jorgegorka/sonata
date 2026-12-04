@@ -14,6 +14,7 @@ const paths = {
   dependency: "M3 5h5v5H3z M12 10h5v5h-5z M8 7h7v3",
   plus: "M10 4v12 M4 10h12",
   board: "M3 3h4v14H3z M8 3h4v9H8z M13 3h4v12h-4z",
+  overview: "M3 3h6v6H3z M12 3h5v4h-5z M3 12h6v5H3z M12 10h5v7h-5z",
   schedule: "M16 6a7 7 0 10.5 7 M16 2v4h-4 M10 6v4l3 2",
   archive: "M3 3h14v4H3z M4 7v10h12V7 M8 10h4",
   settings: "M3 5h14 M3 15h14 M7 3v4 M13 13v4 M3 10h14 M12 8v4",

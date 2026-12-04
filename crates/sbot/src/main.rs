@@ -330,6 +330,11 @@ fn cli_session_id() -> Option<String> {
 
 #[derive(Subcommand)]
 enum OrchestrationCommand {
+    #[command(about = "Connect this delivery to the project overview using its coordinator state")]
+    Track {
+        #[arg(long = "state")]
+        state_path: String,
+    },
     #[command(about = "Read current project executor configuration without changing it")]
     Catalog,
     #[command(about = "Inspect whether an operation key was applied in this conversation")]
@@ -394,6 +399,7 @@ fn run(cli: Cli) -> Result<String, CliError> {
         std::env::var("SBOT_SOCKET").map_err(|_| "Sonata is not running (SBOT_SOCKET is not set)".to_string())?;
     let command = match cli.command {
         Command::Orchestration { command } => match command {
+            OrchestrationCommand::Track { state_path } => BridgeCommand::OrchestrationTrack { state_path },
             OrchestrationCommand::Catalog => BridgeCommand::OrchestrationCatalog,
             OrchestrationCommand::Lookup { key } => BridgeCommand::OrchestrationLookup { key },
             OrchestrationCommand::Start { key } => BridgeCommand::OrchestrationStart { key, body: read_body()? },

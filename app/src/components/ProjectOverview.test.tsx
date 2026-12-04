@@ -1,0 +1,93 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { api, type ProjectOverview as OverviewData, type UiEvent, type WorkItem, type Workflow } from "../api";
+import { ProjectApiContext } from "../projectContext";
+import ProjectOverview from "./ProjectOverview";
+import i18n from "../i18n";
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/state.json" }));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const rootItem: WorkItem = { id: "root", project_id: "default", parent_id: null, title: "Notes", instructions: "Deliver notes", state: "working", outcome: null,
+  primary_session_id: "owner", session_ids: ["owner"], workflow_run_id: null, orchestration_id: null, execution: null, manual_start: false, created_at: "2026-12-01", finished_at: null, archived_at: null, result_message_id: null, depends_on: [] };
+const workflow: Workflow = { id: "flow", project_id: "default", name: "Dev: Deliver batch", when_to_use: "", def: { version: 1, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" };
+function fixture(): OverviewData {
+  return { items: [rootItem], tasks: [{ task_id: "root", stage: "deliver_batch", receipts: [] }], deliveries: [{
+    link: { root_task_id: "root", title: "Notes feature", task_ids: ["root"], state_path: "/state.json" }, saved: true, owner_session_id: "owner",
+    specs: [{ id: "notes", sha256: "hash", requirements: ["R1"], current: true, approved: true, reference: "User approved" }], contexts: {}, head_sha: "a".repeat(40), candidate_current: true, publication_requested: false, source_error: null,
+  }] };
+}
+let root: Root, host: HTMLElement, data: OverviewData;
+let listener: (event: UiEvent) => void;
+let scoped: typeof api;
+const onContinue = vi.fn(), onOpen = vi.fn(), onNew = vi.fn(), onWorkflows = vi.fn();
+const read = vi.fn(), save = vi.fn();
+const buttons = (text: string) => [...host.querySelectorAll("button")].filter(b => b.textContent?.trim() === text);
+const click = (node: HTMLElement) => act(async () => node.click());
+function render(value = scoped) {
+  return act(async () => root.render(<ProjectApiContext.Provider value={value}><ProjectOverview workflows={[workflow]} onBoard={() => {}} onWorkflows={onWorkflows}
+    onNew={onNew} onOpenTask={onOpen} onContinue={onContinue} onError={() => {}} /></ProjectApiContext.Provider>));
+}
+beforeEach(async () => {
+  await i18n.changeLanguage("en"); data = fixture();
+  onContinue.mockReset(); onOpen.mockReset(); onNew.mockReset(); onWorkflows.mockReset(); read.mockReset().mockImplementation(async () => data); save.mockReset().mockResolvedValue(undefined);
+  scoped = { ...api, projectOverview: read, connectDelivery: save, onUiEvent: async fn => { listener = fn; return () => {}; } };
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
+
+describe("project overview interactions", () => {
+  it("offers planning after approval, expands the evidence and routes the action to the owning delivery", async () => {
+    await render();
+    expect(host.querySelector(".delivery-next")?.textContent).toContain("Plan implementation");
+    const approval = [...host.querySelectorAll("summary")].find(s => s.textContent?.includes("Review & approve"))!;
+    await click(approval);
+    expect(approval.parentElement?.hasAttribute("open")).toBe(true);
+    expect(approval.parentElement?.textContent).toContain("User approved");
+    await click(buttons("Plan implementation")[0]);
+    expect(onContinue).toHaveBeenCalledWith(expect.objectContaining({ delivery: expect.objectContaining({ owner_session_id: "owner" }) }), expect.objectContaining({ stage: "break_down_spec" }));
+  });
+  it("includes a changed specification in attention counts even when no task is waiting", async () => {
+    await render();
+    data = fixture(); data.deliveries[0].specs[0].current = false; data.deliveries[0].specs[0].approved = false;
+    await act(async () => listener({ type: "work_items_changed" }));
+    expect(host.querySelector(".overview-summary .has-attention strong")?.textContent).toBe("1");
+    expect(host.querySelector(".overview-attention")?.textContent).toContain("A specification changed");
+    expect(host.querySelector(".delivery-next")?.textContent).toContain("Review & approve specifications");
+  });
+  it("connects existing work without starting or approving it", async () => {
+    await render(); await click(buttons("Connected work")[0]);
+    const dialog = host.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain("does not start tasks or approve results");
+    await act(async () => dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(save).toHaveBeenCalledWith({ root_task_id: "root", title: "Notes feature", task_ids: ["root"], state_path: "/state.json" });
+    expect(onContinue).not.toHaveBeenCalled(); expect(host.querySelector("dialog")).toBeNull();
+  });
+  it("keeps a registered nested delivery selectable when editing its connection", async () => {
+    data.items[0] = { ...rootItem, parent_id: "parent" };
+    data.items.push({ ...rootItem, id: "parent", title: "Parent" });
+    await render(); await click(buttons("Connected work")[0]);
+    expect(host.querySelector<HTMLSelectElement>("dialog select")?.value).toBe("root");
+    await act(async () => host.querySelector("dialog form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ root_task_id: "root", task_ids: ["root"] }));
+  });
+  it("retains readable data on refresh failure and disables dependent actions until retry succeeds", async () => {
+    await render(); read.mockRejectedValueOnce(new Error("Offline"));
+    await click(host.querySelector<HTMLButtonElement>('[aria-label="Refresh project status"]')!);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("out of date");
+    expect(buttons("Plan implementation")[0].disabled).toBe(true);
+    await click(buttons("Retry")[0]); expect(buttons("Plan implementation")[0].disabled).toBe(false);
+  });
+  it("does not let a delayed response leak the prior project's roadmap", async () => {
+    let finish!: (data: OverviewData) => void;
+    read.mockImplementationOnce(() => new Promise<OverviewData>(resolve => { finish = resolve; }));
+    await render();
+    const next = { ...scoped, projectOverview: async () => ({ items: [], tasks: [], deliveries: [] }) };
+    await render(next);
+    await act(async () => finish(data));
+    expect(host.textContent).not.toContain("Notes feature");
+    expect(host.textContent).toContain("Give your project a clear next step");
+  });
+});

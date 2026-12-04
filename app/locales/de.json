@@ -1003,5 +1003,128 @@
     "loadFailed": "Evidenz konnte nicht geladen werden.",
     "noParent": "Für diese Hauptaufgabe gibt es keine übergeordnete Prüfung.",
     "reportedVerdict": "Agentenurteil: {{verdict}}"
+  },
+  "overview": {
+    "title": "Übersicht",
+    "intro": "Der Stand von {{project}} und die nächsten Schritte.",
+    "refresh": "Projektstatus aktualisieren",
+    "openBoard": "Aufgabenboard",
+    "newDelivery": "Neue Lieferung",
+    "setup": "Entwicklungsworkflows einrichten",
+    "summary": "Projektübersicht",
+    "activeDeliveries": "Aktive Lieferungen",
+    "inProgress": "In Bearbeitung",
+    "needsAttention": "Benötigt Aufmerksamkeit",
+    "pendingWork": "Ausstehende Arbeit",
+    "deliveries": "Entwicklungsphasen",
+    "connect": "Bestehende Arbeit verknüpfen",
+    "chooseDelivery": "Lieferung",
+    "emptyTitle": "Geben Sie Ihrem Projekt einen klaren nächsten Schritt",
+    "emptyHint": "Starten Sie eine Entwicklungslieferung oder verknüpfen Sie bestehende Spezifikations- und Implementierungsaufgaben. Jede Lieferung behält ihre eigenen Phasen.",
+    "nextStep": "NÄCHSTER SCHRITT",
+    "deliveryComplete": "LIEFERUNG ABGESCHLOSSEN",
+    "completeTitle": "Geprüft und bereit",
+    "completeHint": "Die erforderlichen Phasen sind für den erfassten Stand abgeschlossen. Öffnen Sie die Ergebnisse, um die Nachweise zu prüfen.",
+    "openDelivery": "Lieferung öffnen",
+    "resolve": "Nächsten Schritt klären",
+    "connections": "Verknüpfte Arbeit",
+    "unconnected": "Bestehende Arbeit erkannt. Setzen Sie mit einem Koordinator fort, um Freigaben zu erfassen, oder verknüpfen Sie seinen gespeicherten Zustand.",
+    "roadmap": "Phasen der Lieferung",
+    "optional": "Optional",
+    "viewResult": "Ergebnis ansehen",
+    "openConversation": "Aufgabengespräch öffnen",
+    "dependsOn": "Abhängig von: {{tasks}}",
+    "noAttention": "Keine Aufgabe benötigt Ihre Aufmerksamkeit.",
+    "noPending": "Keine ausstehenden Aufgaben.",
+    "progressHint": "Beendete Aufgaben und freigegebene Ergebnisse werden getrennt erfasst. Frühere Versuche bleiben im Verlauf jeder Phase erhalten.",
+    "specApproved": "Freigegeben · aktuelle Version",
+    "specUnapproved": "Freigabe ausstehend",
+    "specChanged": "Geändert oder nicht verfügbar · Freigabe prüfen",
+    "loadFailed": "Der Status konnte nicht aktualisiert werden. Die angezeigten Informationen können veraltet sein.",
+    "loading": "Projektfortschritt wird geladen…",
+    "connectHint": "Gruppieren Sie die Arbeit einer Lieferung. Unteraufgaben werden automatisch einbezogen. Das Verknüpfen startet keine Aufgaben und erteilt keine Freigaben.",
+    "ownerTask": "Verantwortliche Aufgabe",
+    "chooseTask": "Aufgabe wählen",
+    "deliveryName": "Name der Lieferung",
+    "relatedTasks": "Zugehörige Aufgaben",
+    "coordinatorState": "Koordinatorzustand (optional)",
+    "stateHint": "Wählen Sie für einen bestehenden koordinierten Ablauf dessen state.json, um aktuelle Spezifikationsfreigaben und den Versionsstand anzuzeigen.",
+    "chooseState": "Zustandsdatei wählen",
+    "removeState": "Zustandsdatei trennen",
+    "saveConnection": "Verknüpfungen speichern",
+    "continuePrompt": "Setze „{{title}}“ im bestehenden Ablauf und verantwortlichen Gespräch fort. Die Übersicht zeigt: {{phase}}. Prüfe gespeicherten Zustand, aktuelle Spezifikationen, Freigaben und Ergebnisse; erkläre und bereite den nächsten gültigen Schritt vor. Bewahre bestehende Freigabe- und Veröffentlichungsgrenzen. Frage mich nach offenen Umfangsentscheidungen oder Berechtigungen, bevor abhängige Arbeit beginnt.",
+    "adoptPrompt": "Setze die Entwicklungslieferung „{{title}}“ fort. Bestehende Arbeit: {{tasks}}. Vorgeschlagene nächste Phase: {{phase}}. Verwende angehängte Ergebnisse und Spezifikationen nach Prüfung ihrer aktuellen Versionen und Freigaben. Stelle den Kontext her, erkläre fehlende Angaben und bereite den nächsten gültigen Schritt vor. Beendete Aufgaben sind keine Freigabe; wiederhole abgeschlossene Arbeit nicht. Hole fehlende Angaben zu Umfang, Repository, Worktree oder Commit-Berechtigung vor der Implementierung ein.",
+    "phase": {
+      "define_spec": {
+        "title": "Spezifikationen schreiben",
+        "hint": "Erfassen Sie Anforderungen, Grenzen und Abnahmekriterien.",
+        "action": "Spezifikationen definieren"
+      },
+      "review_spec": {
+        "title": "Spezifikationen prüfen und freigeben",
+        "hint": "Prüfen Sie die Anforderungen und geben Sie die genauen Versionen vor der Implementierung frei.",
+        "action": "Spezifikationen prüfen"
+      },
+      "break_down_spec": {
+        "title": "Implementierung planen",
+        "hint": "Erstellen Sie aus freigegebenen Spezifikationen Aufgaben mit Abhängigkeiten und Abnahmekriterien. Kleine Änderungen können ohne separaten Plan fortgesetzt werden.",
+        "action": "Implementierung planen"
+      },
+      "implement_change": {
+        "title": "Implementieren",
+        "hint": "Setzen Sie den freigegebenen Umfang um und erfassen Sie die Ergebnisse jeder Aufgabe.",
+        "action": "Implementierung starten"
+      },
+      "review_change": {
+        "title": "Änderungen prüfen",
+        "hint": "Prüfen Sie jede Implementierung unabhängig und beheben Sie angeforderte Änderungen.",
+        "action": "Änderungen prüfen"
+      },
+      "verify_completion": {
+        "title": "Abschluss verifizieren",
+        "hint": "Prüfen Sie jede Anforderung am endgültigen Stand, einschließlich tatsächlicher Nutzerabläufe, wo erforderlich.",
+        "action": "Abschluss verifizieren"
+      },
+      "prepare_pr": {
+        "title": "Lieferung vorbereiten",
+        "hint": "Bereiten Sie auf Anfrage PR- oder MR-Unterlagen vor. Die Veröffentlichung benötigt weiterhin die entsprechende Berechtigung.",
+        "action": "Lieferung vorbereiten"
+      }
+    },
+    "status": {
+      "not_started": "Nicht begonnen",
+      "ready": "Bereit",
+      "working": "In Bearbeitung",
+      "needs_attention": "Aufmerksamkeit nötig",
+      "complete": "Abgeschlossen",
+      "not_used": "Nicht verwendet"
+    },
+    "reason": {
+      "notStarted": "Diese Phase hat noch nicht begonnen.",
+      "needsYou": "Eine Aufgabe benötigt Ihre Antwort oder eine Wiederherstellungsentscheidung.",
+      "awaitingReview": "Das Ergebnis wartet auf die Prüfung durch die übergeordnete Aufgabe.",
+      "blocked": "Eine Aufgabe ist fehlgeschlagen, blockiert oder wurde abgebrochen. Öffnen Sie das Ergebnis, um das weitere Vorgehen zu entscheiden.",
+      "running": "Die Arbeit läuft. Öffnen Sie die Lieferung, um sie zu verfolgen.",
+      "pending": "Aufgaben warten auf den Start. Prüfen Sie Voraussetzungen und Starteinstellungen.",
+      "missingEvidence": "Eine Aufgabe wurde ohne ausreichende Nachweise beendet. Prüfen Sie das Ergebnis mit dem Koordinator.",
+      "changesNeeded": "Das neueste Ergebnis erfordert Änderungen, bevor diese Phase abgeschlossen werden kann.",
+      "completed": "Die erfasste Arbeit dieser Phase ist abgeschlossen.",
+      "approved": "Für die aktuellen Spezifikationsversionen ist eine Freigabe erfasst.",
+      "approval": "Die Prüfung ist beendet. Erfassen Sie vor dem Fortfahren die Freigabe der aktuellen Spezifikationen mit dem Koordinator.",
+      "changedSpec": "Eine Spezifikation wurde geändert oder ist nicht verfügbar. Prüfen Sie sie und erneuern Sie die Freigabe vor dem Fortfahren.",
+      "planningUnused": "Die Implementierung begann ohne separate Planungsaufgabe.",
+      "localOnly": "Diese Lieferung endet derzeit lokal. Die Lieferungsvorbereitung ist optional.",
+      "candidateChanged": "Die abschließenden Nachweise können nicht für den aktuellen Stand und die freigegebenen Spezifikationen bestätigt werden. Prüfen Sie dies mit dem Koordinator.",
+      "ready": "Die Voraussetzungen sind erfüllt. Sie können den nächsten Schritt vorbereiten.",
+      "sourceUnavailable": "Der Koordinatorzustand ist nicht verfügbar, gehört zu einem anderen Gespräch oder enthält einen offenen Vorgang. Öffnen Sie das verantwortliche Gespräch zur Wiederherstellung.",
+      "unreviewedChanges": "Für einen Teil der Implementierung fehlt eine spätere Prüfung im eigenen Umfang. Prüfen Sie ihn vor der abschließenden Verifikation."
+    },
+    "taskStatus": {
+      "pending": "Ausstehend",
+      "working": "In Bearbeitung",
+      "needs_you": "Benötigt Sie",
+      "finished": "Beendet",
+      "done": "Archiviert"
+    }
   }
 }

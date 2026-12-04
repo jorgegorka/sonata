@@ -13,6 +13,8 @@ interface Props {
   archiveOpen: boolean;
   settingsOpen: boolean;
   onBoard: () => void;
+  overviewOpen?: boolean;
+  onOverview?: () => void;
   onBot: (botId: string) => void;
   onNewBot: () => void;
   onWorkflows: () => void;
@@ -30,6 +32,8 @@ export default function Rail({
   archiveOpen,
   settingsOpen,
   onBoard,
+  overviewOpen,
+  onOverview,
   onBot,
   onNewBot,
   onWorkflows,
@@ -43,6 +47,7 @@ export default function Rail({
   const waitingLabel = t("sidebar.waitingForYou");
   return (
     <nav className="sidebar collapsed">
+      {onOverview && <button className={rowClass(!!overviewOpen) + " rail-overview"} onClick={onOverview} {...tip(t("overview.title"))}><Icon name="overview" /></button>}
       <button className={rowClass(boardOpen) + " rail-board"} onClick={onBoard} {...tip(t("sidebar.board"))}>
         <Icon name="board" />
       </button>

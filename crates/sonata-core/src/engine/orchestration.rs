@@ -498,6 +498,9 @@ impl Engine {
         }
         let answer = flight.as_ref().map(|f| f.message_id.as_str());
         let result = match command {
+            BridgeCommand::OrchestrationTrack { state_path } => {
+                self.track_development(&caller.session_id, &state_path).map(|()| "{}".into())
+            }
             BridgeCommand::OrchestrationLookup { key } => (|| -> Result<String> {
                 let run = self.store.orchestration_operation(&caller.session_id, &key)?;
                 Ok(serde_json::to_string_pretty(
