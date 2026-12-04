@@ -643,3 +643,11 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .receipt-actions { display: flex; gap: 6px; margin-top: 5px; }
 .receipt-verdict { font-size: .85em; font-weight: 500; border: 1px solid currentColor; border-radius: 5px; padding: 2px 5px; }
 .receipt-verdict.blocked, .receipt-verdict.failed, .receipt-verdict.changes_needed { color: var(--error); }
+
+.builtin-pack > p, .pack-conflicts p { margin: 0; }
+.builtin-pack .import-providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--space-3); min-width: 0; }
+.builtin-pack .import-providers > p { grid-column: 1 / -1; }
+.builtin-pack .import-providers > div, .pack-conflicts { display: flex; flex-direction: column; gap: var(--space-3); }
+.builtin-pack .import-providers label { display: flex; flex-direction: column; gap: var(--space-1); }
+.builtin-pack .import-providers input, .builtin-pack .import-providers select { width: 100%; min-width: 0; }
+.pack-conflicts > div { padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); }

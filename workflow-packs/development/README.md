@@ -4,6 +4,26 @@ This optional pack brings spec files, independent review and recorded evidence
 into Sonata's existing orchestration. It does not run Flow Next as a second
 orchestrator. Flow Next inspired the practices; see NOTICE and FLOW-NEXT-LICENSE.
 
+## Install in Sonata
+
+In builds with the built-in installer, open **Workflows → Install Development
+Delivery**, review the four provider/model choices, and choose **Install**. The
+complete pack is embedded in the application and installs offline without this
+repository, Python, or a downloaded file. **Start a development task** then opens
+the task dialog with **Dev: Deliver batch** selected; it does not start an agent.
+
+Existing identical components are reused. Changed components require an explicit
+**Replace listed components** action after reviewing changed fields/files and
+affected projects. Replacements use the normal import backup. Skills are shared
+across projects; helper bots and workflows belong to the selected project.
+Reopen the installer to repair missing components or retry an interrupted import.
+
+The published 1.0.15 app uses manual import: download the complete
+[development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml)
+and open **Settings → Configuration → Import into project**.
+
+## Build or import the portable bundle
+
 Build `development.sonata.yaml` with:
 
 ```sh

@@ -1,4 +1,22 @@
 {
+  "builtinPack": {
+    "title": "Development Delivery",
+    "description": "Turn a development request into a specification, implementation, independent review and verified result. This optional pack is included with Sonata.",
+    "open": "Install Development Delivery",
+    "install": "Install",
+    "replace": "Replace listed components",
+    "working": "Checking installation…",
+    "requirements": "Use different model families for writing and review. Configure and sign in to the coding tools in Settings. For UI work, the QA helper also needs browser tools; the coordinator checks them before implementation.",
+    "replacementHint": "These local components differ from the included pack. Replacement backs up their current contents first.",
+    "affectedProjects": "Shared skill used by projects: {{projects}}",
+    "contents": "Included: {{workflows}} workflows · {{bots}} helpers · {{skills}} skill",
+    "changed": "Your setup changed since this preview. Review the updated components before installing.",
+    "incomplete": "Some components still need attention. Refresh the preview to complete installation.",
+    "retry": "Refresh preview",
+    "installed": "Development Delivery is installed.",
+    "alreadyInstalled": "Development Delivery is already installed.",
+    "start": "Start a development task"
+  },
   "app": {
     "title": "Sonata"
   },

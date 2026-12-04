@@ -82,15 +82,28 @@ Sonata 1.0.15 adds the optional **Development Delivery** pack, adapted from
 [Flow Next](https://flow-next.dev/). Sonata runs its stages through normal tasks and
 workflows. The pack includes eight workflows, four helper bots and the `dev-delivery` skill.
 
+**Built-in installation (next release):**
+
 1. Select the destination project and set its source directory to your repository.
    Install and sign in to the coding CLIs you want the helper bots to use.
-2. Save the complete [development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml)
-   bundle, then select **Settings → Configuration → Import into project**.
-3. Assign a provider to each helper in the import preview. Start with the combination
-   used in the live trial below; model overrides can remain empty to use provider defaults.
-4. Choose **Add new**. Keep the exact `Dev: …` workflow names and import all eight
-   workflows together: **Dev: Deliver batch** selects other stages by name.
-   The import preserves your project's Master and existing configuration.
+2. Open **Workflows → Install Development Delivery**. The complete pack ships
+   inside Sonata; installation works offline and needs no downloaded file or source checkout.
+3. Review the four helper providers. The defaults are shown below; model overrides
+   can remain empty to use provider defaults. Existing helper choices are preserved.
+4. Choose **Install**, then **Start a development task** to open the task dialog
+   with **Dev: Deliver batch** selected. Installation does not start work automatically.
+
+If local components differ, the preview lists changed fields/files and projects
+using the shared skill. **Replace listed components** backs up those components
+before replacing them; **Cancel** preserves them. Reopening setup recognizes a
+complete installation and can repair missing components without duplicates.
+Your project's Master is preserved.
+
+For the published **1.0.15** app, download the complete
+[development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml),
+then use **Settings → Configuration → Import into project**, assign providers,
+and choose **Add new**. Import all eight workflows together and retain their exact
+`Dev: …` names: **Dev: Deliver batch** selects its stages by name.
 
 | Helper | Initial provider | Role |
 | --- | --- | --- |

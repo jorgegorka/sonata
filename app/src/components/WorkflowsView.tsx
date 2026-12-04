@@ -7,6 +7,7 @@ import { type BotView, type SentMessage, type Workflow, type WorkflowFileEntry }
 import { errorMessage } from "../errors";
 import { exportFileName, workflowExportFileName } from "../configImport";
 import WorkflowImportPanel from "./WorkflowImportPanel";
+import BuiltinPackInstaller from "./BuiltinPackInstaller";
 
 interface Props {
   workflows: Workflow[];
@@ -149,6 +150,7 @@ export default function WorkflowsView({ workflows, bots, onNew, onEdit, onRun, o
           onImported={onImported}
         />
       )}
+      <BuiltinPackInstaller disabled={configBusy || !!importing} onBusy={setConfigBusy} onImported={onImported} onRun={onRun} />
       {workflows.length === 0 && <p className="empty-state">{t("workflows.empty")}</p>}
       <ul className="resource-list">
         {workflows.map((workflow) => {

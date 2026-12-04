@@ -1,4 +1,22 @@
 {
+  "builtinPack": {
+    "title": "Entwicklung und Auslieferung",
+    "description": "Aus einer Entwicklungsanfrage werden eine Spezifikation, Implementierung, unabhängige Prüfung und ein überprüftes Ergebnis. Dieses optionale Paket ist in Sonata enthalten.",
+    "open": "Entwicklung und Auslieferung installieren",
+    "install": "Installieren",
+    "replace": "Aufgeführte Komponenten ersetzen",
+    "working": "Installation wird geprüft…",
+    "requirements": "Verwende unterschiedliche Modellfamilien zum Schreiben und Prüfen. Richte die Programmierwerkzeuge in den Einstellungen ein und melde dich an. Für Oberflächen benötigt der QA-Assistent auch Browserwerkzeuge; der Koordinator prüft sie vor der Implementierung.",
+    "replacementHint": "Diese lokalen Komponenten unterscheiden sich vom enthaltenen Paket. Vor dem Ersetzen wird ihr aktueller Inhalt gesichert.",
+    "affectedProjects": "Projekte, die den gemeinsamen Skill verwenden: {{projects}}",
+    "contents": "Enthalten: {{workflows}} Workflows · {{bots}} Assistenten · {{skills}} Skill",
+    "changed": "Deine Konfiguration hat sich seit dieser Vorschau geändert. Prüfe die aktualisierten Komponenten vor der Installation.",
+    "incomplete": "Einige Komponenten benötigen noch Aufmerksamkeit. Aktualisiere die Vorschau, um die Installation abzuschließen.",
+    "retry": "Vorschau aktualisieren",
+    "installed": "Entwicklung und Auslieferung ist installiert.",
+    "alreadyInstalled": "Entwicklung und Auslieferung ist bereits installiert.",
+    "start": "Entwicklungsaufgabe starten"
+  },
   "app": {
     "title": "Sonata"
   },

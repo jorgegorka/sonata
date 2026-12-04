@@ -16,9 +16,10 @@ function ModelInput({ value, provider, label, onApply }: {
   </label>;
 }
 
-export default function ImportProvidersForm({ choices, selections, disabled, onChange }: {
+export default function ImportProvidersForm({ choices, selections, disabled, onChange, allowEmpty = true }: {
   choices: ImportProviderChoice[]; selections: ImportProviders; disabled: boolean;
   onChange: (next: ImportProviders) => void;
+  allowEmpty?: boolean;
 }) {
   const { t } = useTranslation();
   if (!choices.length) return null;
@@ -37,7 +38,7 @@ export default function ImportProvidersForm({ choices, selections, disabled, onC
             else delete next[choice.handle];
             onChange(next);
           }}>
-            <option value="">{t("config.selectProvider")}</option>
+            {allowEmpty && <option value="">{t("config.selectProvider")}</option>}
             {PROVIDERS.map((id) => <option key={id} value={id}>{t(`providers.${id}`)}</option>)}
           </select>
         </label>

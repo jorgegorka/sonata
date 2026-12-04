@@ -2,6 +2,8 @@ mod workflow;
 pub use workflow::*;
 mod onboarding;
 pub use onboarding::*;
+mod builtin;
+pub use builtin::*;
 
 use std::io::Write;
 
@@ -472,6 +474,11 @@ impl Engine {
             tracing::info!(path = %path.display(), "the file or the install changed since the preview: nothing imported");
             return Ok(ImportOutcome::Changed { preview: plan.preview });
         }
+        Ok(ImportOutcome::Done { report: self.apply_config_plan(plan, mode)? })
+    }
+
+    // Both file imports and built-in packs hold the import lock before applying a plan.
+    fn apply_config_plan(&self, plan: Plan, mode: ImportMode) -> Result<ImportReport> {
         let replace = mode == ImportMode::AddAndReplace;
         if !(if replace { plan.preview.can_replace } else { plan.preview.can_add_new }) {
             return Err(Refusal::ImportTemplateConflicts.into());
@@ -484,7 +491,7 @@ impl Engine {
         let backup = match self.write_backup(&skills, &bots, &workflows) {
             Ok(backup) => backup,
             Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "could not back up what the import replaces: nothing imported");
+                tracing::warn!(error = %e, "could not back up what the import replaces: nothing imported");
                 return Err(e);
             }
         };
@@ -494,8 +501,8 @@ impl Engine {
             self.emit(UiEvent::SkillsChanged);
         }
         let backup = backup.map(|backup| self.put_backup_away(&backup));
-        tracing::info!(path = %path.display(), written = written.len(), stopped = error.is_some(), "configuration imported");
-        Ok(ImportOutcome::Done { report: ImportReport { written, backup, error } })
+        tracing::info!(written = written.len(), stopped = error.is_some(), "configuration imported");
+        Ok(ImportReport { written, backup, error })
     }
 
     fn write_backup(

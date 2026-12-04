@@ -533,6 +533,22 @@ export interface ImportReport {
 }
 export type ImportOutcome = { outcome: "changed"; preview: ImportPreview } | { outcome: "done"; report: ImportReport };
 
+export type BuiltinPack = "development-delivery";
+export interface BuiltinPackPreview {
+  preview: ImportPreview;
+  changes: {
+    kind: "skill" | "bot" | "workflow";
+    name: string;
+    changed_fields: string[];
+    changed_files: string[];
+    affected_projects: string[];
+  }[];
+  workflow_id: string | null;
+}
+export type BuiltinPackOutcome =
+  | { outcome: "changed"; preview: BuiltinPackPreview }
+  | { outcome: "done"; report: ImportReport; preview: BuiltinPackPreview };
+
 export type DependencyChoice = "keep_local" | "replace";
 export interface WorkflowImportRequest {
   providers?: ImportProviders;
@@ -717,6 +733,10 @@ export function projectApi(projectId?: string) {
   previewConfigImport: (path: string, providers: ImportProviders = {}) => invoke<ImportPreview>("preview_config_import", { path, providers }),
   importConfig: (path: string, mode: ImportMode, token: string, providers: ImportProviders = {}) =>
     invoke<ImportOutcome>("import_config", { path, mode, token, providers }),
+  previewBuiltinPack: (pack: BuiltinPack, providers: ImportProviders = {}) =>
+    invoke<BuiltinPackPreview>("preview_builtin_pack", { pack, providers }),
+  installBuiltinPack: (pack: BuiltinPack, mode: ImportMode, token: string, providers: ImportProviders) =>
+    invoke<BuiltinPackOutcome>("install_builtin_pack", { pack, mode, token, providers }),
   finishSetup: (projectFolder: string | null) => invoke<void>("finish_setup", { projectFolder }),
   detectProviders: () => invoke<ProviderStatus[]>("detect_providers"),
   herdrStatus: () => invoke<HerdrStatus>("herdr_status"),

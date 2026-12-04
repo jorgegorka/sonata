@@ -106,13 +106,13 @@ fn row(kind: ItemKind, item: PlannedItem, choice: Option<DependencyChoice>, can_
     }
 }
 
-fn fields<T: Serialize>(before: &T, after: &T, keys: &[&str]) -> Vec<String> {
+pub(super) fn fields<T: Serialize>(before: &T, after: &T, keys: &[&str]) -> Vec<String> {
     let before = serde_json::to_value(before).expect("configuration serializes");
     let after = serde_json::to_value(after).expect("configuration serializes");
     keys.iter().filter(|key| before[**key] != after[**key]).map(|key| (*key).to_string()).collect()
 }
 
-fn fingerprint<T: Serialize>(hasher: &mut Sha256, value: &T) {
+pub(super) fn fingerprint<T: Serialize>(hasher: &mut Sha256, value: &T) {
     let bytes = serde_json::to_vec(value).expect("configuration serializes");
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);

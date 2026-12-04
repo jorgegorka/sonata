@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Include Development Delivery inside the app. Install it from Workflows with
+  editable helper providers, without a downloaded file or source checkout.
+- Preview component replacements and affected projects, preserve backups and
+  existing provider choices, and repair partial installations without duplicates.
+- Open a development task with Dev: Deliver batch selected after installation.
+
 ## 1.0.15 — 2026-12-04
 
 Signed and notarized Apple Silicon macOS app and installer, with a signed updater

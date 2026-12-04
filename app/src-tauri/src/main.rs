@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use commands::{AppSettings, CommandError, CreateBotInput, HerdrStatus};
 use sonata_core::detect::{self, ProviderStatus};
+use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, BuiltinPackPreview, ImportProviders};
 use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, ImportOutcome, ImportPreview, UiEvent};
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
@@ -857,6 +858,30 @@ async fn import_config(
 }
 
 #[tauri::command]
+async fn preview_builtin_pack(
+    engine: State<'_, Engine>,
+    pack: BuiltinPack,
+    providers: ImportProviders,
+    project_id: Option<String>,
+) -> Result<BuiltinPackPreview, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[])?;
+    blocking(move || engine.preview_builtin_pack(pack, &providers).map_err(CommandError::from)).await
+}
+
+#[tauri::command]
+async fn install_builtin_pack(
+    engine: State<'_, Engine>,
+    pack: BuiltinPack,
+    providers: ImportProviders,
+    mode: ImportMode,
+    token: String,
+    project_id: Option<String>,
+) -> Result<BuiltinPackOutcome, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[])?;
+    blocking(move || engine.install_builtin_pack(pack, &providers, mode, &token).map_err(CommandError::from)).await
+}
+
+#[tauri::command]
 async fn get_skill_body(engine: State<'_, Engine>, skill_id: String) -> Result<String, CommandError> {
     commands::get_skill_body(&engine, &skill_id)
 }
@@ -1242,6 +1267,8 @@ fn main() {
             import_workflow_config,
             preview_config_import,
             import_config,
+            preview_builtin_pack,
+            install_builtin_pack,
             get_skill_body,
             update_skill,
             delete_skill,

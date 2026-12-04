@@ -24,6 +24,11 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
         .output()
         .expect("Python 3 is required to build the portable development pack");
     assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+    assert_eq!(
+        std::fs::read(&bundle).unwrap(),
+        include_bytes!("../../../workflow-packs/development/development.sonata.yaml"),
+        "regenerate the bundled development pack after changing its source files"
+    );
     let file = config_file::read_file(&bundle).unwrap().0;
     assert_eq!(file.version, 2);
     for skill in &file.skills {

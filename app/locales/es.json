@@ -1,4 +1,22 @@
 {
+  "builtinPack": {
+    "title": "Desarrollo y entrega",
+    "description": "Convierte una petición de desarrollo en una especificación, implementación, revisión independiente y resultado verificado. Este paquete opcional viene incluido en Sonata.",
+    "open": "Instalar Desarrollo y entrega",
+    "install": "Instalar",
+    "replace": "Reemplazar los componentes indicados",
+    "working": "Comprobando la instalación…",
+    "requirements": "Usa familias de modelos diferentes para escribir y revisar. Configura las herramientas de programación e inicia sesión en ellas desde Ajustes. Para cambios de interfaz, el ayudante de QA también necesita herramientas de navegador; el coordinador las comprueba antes de implementar.",
+    "replacementHint": "Estos componentes locales difieren del paquete incluido. Se guardará una copia de su contenido actual antes de reemplazarlos.",
+    "affectedProjects": "Proyectos que usan la habilidad compartida: {{projects}}",
+    "contents": "Incluye: {{workflows}} flujos · {{bots}} ayudantes · {{skills}} habilidad",
+    "changed": "Tu configuración ha cambiado desde esta vista previa. Revisa los componentes actualizados antes de instalar.",
+    "incomplete": "Algunos componentes aún necesitan atención. Actualiza la vista previa para completar la instalación.",
+    "retry": "Actualizar vista previa",
+    "installed": "Desarrollo y entrega está instalado.",
+    "alreadyInstalled": "Desarrollo y entrega ya está instalado.",
+    "start": "Iniciar una tarea de desarrollo"
+  },
   "app": {
     "title": "Sonata"
   },

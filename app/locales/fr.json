@@ -1,4 +1,22 @@
 {
+  "builtinPack": {
+    "title": "Développement et livraison",
+    "description": "Transformez une demande de développement en spécification, implémentation, revue indépendante et résultat vérifié. Ce pack facultatif est inclus dans Sonata.",
+    "open": "Installer Développement et livraison",
+    "install": "Installer",
+    "replace": "Remplacer les composants indiqués",
+    "working": "Vérification de l’installation…",
+    "requirements": "Utilisez des familles de modèles différentes pour écrire et réviser. Configurez les outils de programmation et connectez-vous dans les paramètres. Pour les interfaces, l’assistant QA a aussi besoin d’outils de navigation ; le coordinateur les vérifie avant l’implémentation.",
+    "replacementHint": "Ces composants locaux diffèrent du pack inclus. Leur contenu actuel sera sauvegardé avant tout remplacement.",
+    "affectedProjects": "Projets utilisant la compétence partagée : {{projects}}",
+    "contents": "Inclus : {{workflows}} workflows · {{bots}} assistants · {{skills}} compétence",
+    "changed": "Votre configuration a changé depuis cet aperçu. Vérifiez les composants actualisés avant l’installation.",
+    "incomplete": "Certains composants nécessitent encore votre attention. Actualisez l’aperçu pour terminer l’installation.",
+    "retry": "Actualiser l’aperçu",
+    "installed": "Développement et livraison est installé.",
+    "alreadyInstalled": "Développement et livraison est déjà installé.",
+    "start": "Démarrer une tâche de développement"
+  },
   "app": {
     "title": "Sonata"
   },
