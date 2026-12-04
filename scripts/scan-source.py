@@ -19,6 +19,8 @@ denied = re.compile(r"(?i)(^|/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa).*|cred
 failures = []
 # User-approved public installers are pinned to the notarized artifacts' digests.
 public_artifacts = {
+    "site/downloads/Sonata_1.0.16.dmg": "6472c546fdc816b79499f9761885efecef29abe04e68b2fd0de0eb72c68e13e7",
+    "site/downloads/Sonata_1.0.16.app.tar.gz": "62b166fed83ffbf4a1dd15543d7db22aed0677a1e18b0913f3be75c193eea2f5",
     "site/downloads/Sonata_1.0.15.dmg": "89fcba2b3d0bbf20d64e0b61b56dfc7e621e9d017f9f99400dd94121990ddd43",
     "site/downloads/Sonata_1.0.15.app.tar.gz": "8f4b7d006efaaa49c18e1ab2d182dbb5f5015df4a3b87f5119d29bc126d77a94",
     "site/downloads/Sonata_1.0.13.dmg": "3a83b979e883b9b31618ae726c82ebd32670b153d833953089d7e9ad1ef62960",
