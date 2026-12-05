@@ -136,9 +136,15 @@ line per step. `Approval: user` replaces the `Bot:` line of a step the user appr
 `approved` and a `changes_requested` arrow, the latter back to a step, its text says what to check, and
 a workflow cannot start with it.
 
+A verdict step's bot reports with `sbot result --verdict <verdict>`, or attaches its evidence with
+`--receipt <file> --file <evidence>`; the receipt's verdict is the step's verdict. When only the user can
+settle a product question, any step adds `--decision "<question>"` with up to four `--option` choices,
+and the run waits for the answer. Only the user approves and answers these questions, in the app.
+
 Use `sbot workflow edit "<name>"` with the replacement definition on stdin and `sbot workflow delete` only for changes the user requested or approved.
 Read existing definitions with `sbot workflow show "<name>"`. Every bot step needs a bot, clear instructions,
-and arrows for its outcomes. A step returns its result with `sbot result --outcome <outcome>`.
+and arrows for its outcomes. A step returns its result with `sbot result --outcome <outcome>`, or with
+its verdict as above.
 Pass the full approved requirements to later steps: they cannot read the preceding chat.
 Runs pause when they need the user, a bot is missing, or a step reaches its visit limit. Explain the
 pause; do not silently bypass it. Never claim an unapproved draft has been created or started.

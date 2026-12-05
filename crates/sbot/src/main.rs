@@ -4,8 +4,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use bridge_proto::{BotDetail, BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, SkillSummary};
-use clap::{Args, Parser, Subcommand};
+use bridge_proto::receipt::Verdict;
+use bridge_proto::{
+    BotDetail, BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest, SkillSummary,
+};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const STDIN_HINT: &str = "pass the message on stdin, e.g. sbot reply <<'EOF' ... EOF";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -56,7 +59,9 @@ enum Command {
         #[arg(long = "option", value_name = "TEXT")]
         options: Vec<String>,
     },
-    #[command(about = "Hand in the result of a request you were given. The text comes from stdin")]
+    #[command(
+        about = "Hand in the result of a request you were given. The text comes from stdin. A workflow step can add its verdict or a question for the user"
+    )]
     Result {
         #[arg(long, value_name = "PATH", help = "Attach a versioned JSON evidence receipt")]
         receipt: Option<PathBuf>,
@@ -66,6 +71,17 @@ enum Command {
         #[arg(help = "The outcome this workflow step chose, when the step names outcomes")]
         #[arg(long = "outcome", value_name = "TEXT")]
         outcome: Option<String>,
+        #[arg(help = "The verdict of a workflow step that reports one")]
+        #[arg(long, value_enum, value_name = "VERDICT")]
+        verdict: Option<VerdictArg>,
+        #[arg(help = "A question only the user can settle; the workflow waits for their answer")]
+        #[arg(long, value_name = "TEXT")]
+        decision: Option<String>,
+        #[arg(
+            help = "A choice the user can press to answer --decision; repeat for up to four, short, in the user's language"
+        )]
+        #[arg(long = "option", value_name = "TEXT", requires = "decision")]
+        options: Vec<String>,
     },
     #[command(about = "List the recurring tasks")]
     Tasks,
@@ -109,6 +125,27 @@ enum Command {
         #[command(subcommand)]
         command: SkillCommand,
     },
+}
+
+/// A workflow step's verdict, written as the wire word the app reads.
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum VerdictArg {
+    Passed,
+    ChangesNeeded,
+    Blocked,
+    Failed,
+}
+
+impl From<VerdictArg> for Verdict {
+    fn from(verdict: VerdictArg) -> Self {
+        match verdict {
+            VerdictArg::Passed => Verdict::Passed,
+            VerdictArg::ChangesNeeded => Verdict::ChangesNeeded,
+            VerdictArg::Blocked => Verdict::Blocked,
+            VerdictArg::Failed => Verdict::Failed,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -423,13 +460,13 @@ fn run(cli: Cli) -> Result<String, CliError> {
         Command::Send { to, files } => BridgeCommand::Send { to, files: absolute(files)?, body: read_body()? },
         Command::Bots => BridgeCommand::Bots,
         Command::Ask { files, options } => BridgeCommand::Ask { files: absolute(files)?, body: read_body()?, options },
-        Command::Result { files, outcome, receipt } => BridgeCommand::Result {
+        Command::Result { files, outcome, receipt, verdict, decision, options } => BridgeCommand::Result {
             receipt: read_receipt(receipt)?,
             files: absolute(files)?,
             body: read_body()?,
             outcome,
-            verdict: None,
-            decision: None,
+            verdict: verdict.map(Verdict::from),
+            decision: decision.map(|question| DecisionRequest { question, options }),
         },
         Command::Bot { command } => bot_command(command, read_body)?,
         Command::Tasks => BridgeCommand::Tasks,

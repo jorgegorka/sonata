@@ -2,7 +2,8 @@
 
 Sonata remains the orchestrator. Its existing parent review (`awaiting_review` and
 `reviews`) decides whether a child is accepted. A receipt records evidence; it is
-not a second acceptance decision and its verdict does not advance a workflow.
+not a second acceptance decision, and its verdict advances a workflow only at a
+step that reports a verdict (see "Workflow verdict steps").
 Two engine rules follow from the child's own latest receipt (never one inherited
 from a prerequisite or child): a parent cannot accept a `blocked` or `failed`
 result as succeeded, only reject it; and a board task or standalone workflow whose
@@ -20,7 +21,7 @@ before accepting evidence.
 
 A receipt has `version: 1`, a `stage`, a `verdict`, `specs`, `candidate`, `checks`,
 `coverage`, and optional `limitations` (defaults to an empty list). Review stages also require `scope_key` and
-`review_round` (1–3). Stages are `define_spec`, `review_spec`, `break_down_spec`,
+`review_round` (1 or more). Stages are `define_spec`, `review_spec`, `break_down_spec`,
 `implement_change`, `review_change`, `verify_completion`, `prepare_pr`,
 `deliver_batch`, and `qa_probe`. Verdicts are `passed`, `changes_needed`,
 `blocked`, and `failed`. Successfully reporting findings is a completed review
@@ -59,6 +60,27 @@ receipt ID, submission time, bot, session, and the bot's configured provider/mod
 at submission. This records configuration, not a provider-side model attestation.
 It computes SHA-256 from the copied
 bytes. Agent-provided hashes cannot become engine-recorded facts.
+
+## Workflow verdict steps
+
+A workflow step that reports a verdict (`Verdict: required`, `Verdict: with
+evidence`, or a `Reviews:` step) routes on the verdict of its own receipt in
+this result (never one inherited from a prerequisite or child), else on
+`sbot result --verdict <verdict>`.
+When both are given they must agree. The step follows the arrow named by the
+verdict; a verdict without an arrow stops the run for the user.
+
+`--verdict` without a receipt is accepted on a step that does not require
+evidence, and for a verdict that has no arrow, typically `blocked` or `failed`
+with the explanation in the result text. A step that requires evidence refuses
+it for a verdict that has an arrow: that verdict moves the work on only with a
+valid receipt.
+
+The engine, not the receipt, counts review rounds, from the run's history. A
+receipt's `review_round` is therefore any whole number from 1 and does not limit
+the rounds; the development coordinator still caps its own review loops (see
+"Coordinator policy"). A result with `--verdict` or `--decision` uses bridge
+protocol 3, so an older app refuses it instead of routing it as a plain result.
 
 ## Snapshot and storage
 

@@ -6,7 +6,7 @@ use sonata_core::model::{NewBot, Provider};
 use sonata_core::paths::AppPaths;
 use sonata_core::runtime::fake::FakeRuntime;
 use sonata_core::store::Store;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 struct Setup {
@@ -196,6 +196,110 @@ async fn result_passes_its_outcome() {
     let (ok, _, stderr) = sbot(&args, Some("w1:p1"), &s.socket, Some("Done.\n")).await;
     assert!(!ok);
     assert!(stderr.contains("--outcome is only for a workflow step"), "{stderr}");
+}
+
+/// Runs sbot in `dir` against a socket that answers like the app and returns the request it sent.
+async fn sent(dir: Option<&Path>, args: &[&str]) -> serde_json::Value {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("bridge.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let app = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut line = String::new();
+        tokio::io::BufReader::new(read).read_line(&mut line).await.unwrap();
+        write.write_all(b"{\"ok\":true,\"message_id\":\"m1\",\"to\":\"user\"}\n").await.unwrap();
+        line
+    });
+    let (ok, stdout, stderr) = sbot_in(dir, &[], args, Some("w1:p1"), &socket, Some("Done.")).await;
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.trim_end(), "result sent to user (message m1)");
+    serde_json::from_str(&app.await.unwrap()).unwrap()
+}
+
+/// Runs sbot with arguments clap must refuse, and returns its usage error. Were they accepted, sbot
+/// would fail later with exit 1 at the missing socket.
+async fn usage_error(args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_sbot"))
+        .args(args)
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("SBOT_SOCKET", "/nonexistent/bridge.sock")
+        .env_remove("CODEX_THREAD_ID")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    stderr
+}
+
+#[tokio::test]
+async fn result_sends_a_verdict_and_a_decision_on_protocol_3() {
+    let args = ["result", "--verdict", "changes_needed", "--decision", "Q", "--option", "A", "--option", "B"];
+    let request = sent(None, &args).await;
+    assert_eq!(request["v"], 3);
+    assert_eq!(request["cmd"], "result");
+    assert_eq!(request["body"], "Done.");
+    assert_eq!(request["verdict"], "changes_needed");
+    assert_eq!(request["decision"], serde_json::json!({"question": "Q", "options": ["A", "B"]}));
+    assert!(request.get("outcome").is_none() && request.get("receipt").is_none(), "{request}");
+}
+
+#[tokio::test]
+async fn result_sends_each_verdict_by_its_wire_word_without_a_decision() {
+    for word in ["passed", "changes_needed", "blocked", "failed"] {
+        let request = sent(None, &["result", "--verdict", word]).await;
+        assert_eq!(request["v"], 3);
+        assert_eq!(request["verdict"], word);
+        assert!(request.get("decision").is_none(), "{request}");
+    }
+}
+
+#[tokio::test]
+async fn result_without_gates_keeps_its_protocol() {
+    let plain = sent(None, &["result"]).await;
+    assert_eq!(plain["v"], 1);
+    assert!(plain.get("verdict").is_none() && plain.get("decision").is_none(), "{plain}");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.md"), "R1: Notes").unwrap();
+    let receipt = serde_json::json!({
+        "version": 1, "stage": "implement_change", "verdict": "blocked",
+        "candidate": { "repository": "/repo", "worktree": "/repo/worktree", "branch": "feature", "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+        "specs": [{"id": "notes", "file": "spec.md"}],
+        "checks": [{"name": "Tests", "status": "blocked", "reason": "No test runner"}],
+        "coverage": [{"spec_id": "notes", "requirement_id": "R1", "status": "blocked", "reason": "No test runner"}]
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let with_receipt = sent(Some(dir.path()), &["result", "--receipt", "receipt.json", "--file", "spec.md"]).await;
+    assert_eq!(with_receipt["v"], 2);
+    assert_eq!(with_receipt["receipt"]["verdict"], "blocked");
+    assert!(with_receipt.get("verdict").is_none() && with_receipt.get("decision").is_none(), "{with_receipt}");
+}
+
+#[tokio::test]
+async fn an_option_without_a_decision_is_a_usage_error() {
+    let stderr = usage_error(&["result", "--option", "A"]).await;
+    assert!(stderr.contains("required arguments were not provided") && stderr.contains("--decision"), "{stderr}");
+}
+
+#[tokio::test]
+async fn an_unknown_verdict_word_is_a_usage_error() {
+    let stderr = usage_error(&["result", "--verdict", "ok"]).await;
+    assert!(stderr.contains("invalid value 'ok' for '--verdict"), "{stderr}");
+    assert!(stderr.contains("passed, changes_needed, blocked, failed"), "{stderr}");
+}
+
+#[tokio::test]
+async fn result_help_explains_verdicts_and_decisions() {
+    let nowhere = Path::new("/nonexistent/bridge.sock");
+    let (ok, stdout, stderr) = sbot(&["result", "--help"], None, nowhere, None).await;
+    assert!(ok, "{stderr}");
+    for text in
+        ["--verdict <VERDICT>", "passed, changes_needed, blocked, failed", "--decision <TEXT>", "--option <TEXT>"]
+    {
+        assert!(stdout.contains(text), "missing {text}: {stdout}");
+    }
 }
 
 #[tokio::test]
