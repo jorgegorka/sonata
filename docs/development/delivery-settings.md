@@ -1,0 +1,1011 @@
+# Delivery settings: Phase 2 design
+
+Status: proposal, not implemented. Scope is Phase 2 of the Flow-Next review roadmap
+(`~/.claude/plans/in-the-last-week-sleepy-beaver.md`, "Phase 2: Project Delivery
+settings", and findings P4, P5, E5, E6, E7). It builds on Phase 1
+(`docs/development/workflow-gates.md`, commits 6dd7b57 to dc5bc18), whose open
+questions the product owner confirmed as recommended. Phase 1 is not released yet:
+`app/package.json` and `app/src-tauri/tauri.conf.json` still say 1.0.17.
+
+All references are to `crates/sonata-core/src` unless they say otherwise. Where the
+roadmap and the code disagree, this document follows the code; §10 lists the
+differences.
+
+## 1. Summary for product managers
+
+Today, someone has to answer technical questions every time a development batch
+starts: which folder, which branch, where evidence goes, which test environment.
+The coordinator bot then freezes your own copy of the code: if you commit or save
+a file while a batch runs, the batch stops for good. Phase 2 moves the technical
+setup to one screen. The admin fills it in once per project, and after that a task
+needs nothing technical from you.
+
+- **Delivery setup, once per project.** In *Manage projects*, each project gets a
+  **Delivery setup** screen. Whoever sets up the project's code fills it in:
+  - where the code is, and which branch new work starts from;
+  - which workflows change code;
+  - how to run the tests, and what the tests need;
+  - which bots write, review and test (Sonata checks that the reviewer and the
+    tester use a different AI company than the writer);
+  - whether Sonata may open draft pull requests, and where. Sonata only ever opens
+    drafts. The permission is stored now and used by a later phase.
+- **Check setup.** One button checks the setup: Git, the branch, making a separate
+  copy of the code, running the tests, and browser testing. The test and browser
+  checks run as a normal task on the board, called "Check delivery setup". The
+  screen shows each check as passed or failed, in plain words.
+- **Each task gets its own copy of the code.** When a task starts in a workflow
+  that changes code, Sonata makes a separate copy of the code on a new branch, and
+  bots work there. Your own folder stays as you left it, and you can keep working
+  in it. A batch no longer stops because "the original checkout changed".
+- **Approved files are watched.** If you approved a file (for example a spec) and a
+  bot later changes or deletes it in the task's copy without handing it in, the run
+  stops and asks you to approve it again before it goes on.
+- **Tidying up.** When a task finishes, Sonata removes its copy. The branch is
+  kept if it has work on it. Uncommitted changes are saved in Git first, so nothing
+  is lost. Evidence files that no task, chat or approval needs any more are removed
+  the next time Sonata starts. Files that the history shows are never removed.
+- **Bot editor warning.** If you change a bot so that a workflow's "different AI
+  company" rule no longer holds, the bot editor tells you which workflow and steps
+  are affected. You can still save. Affected runs stop at that step and ask you,
+  as in Phase 1.
+
+A PM never sees a path, branch, worktree or state file. The only new things on the
+board are the "Check delivery setup" task and a clear failure if a copy of the code
+can't be made.
+
+## 2. Model and storage
+
+### 2.1 Delivery settings (`model.rs`)
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliverySettings {
+    pub repository: String,            // canonical absolute path of the checkout root
+    pub base_branch: String,           // a local branch, e.g. "main"
+    #[serde(default = "yes")]
+    pub separate_copies: bool,         // a worktree per delivery; default on
+    #[serde(default)]
+    pub workflows: Vec<String>,        // ids of this project's workflows that change code
+    #[serde(default)]
+    pub test_command: String,          // one line; empty = none
+    #[serde(default)]
+    pub test_environment: String,      // free text for bots: services, settings, setup steps
+    #[serde(default)]
+    pub browser_qa: bool,
+    #[serde(default)]
+    pub roles: DeliveryRoles,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Publication>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryRoles {        // bot ids of this project; each optional
+    pub writer: Option<String>,
+    pub reviewer: Option<String>,
+    pub qa: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Publication {          // drafts only: there is no other mode
+    pub forge: Forge,             // github | gitlab
+    pub remote: String,           // e.g. "origin"
+    pub target: String,           // branch pull requests go into
+    pub remote_url: String,       // recorded by the engine at save
+    pub repository: String,       // host/owner/repo, recorded by the engine at save
+    pub allowed_at: String,
+}
+```
+
+`remote_url` and `repository` are the same identity `publication.py` binds an
+authorization to (`workflow-packs/development/skills/dev-delivery/scripts/publication.py:45-55`).
+The engine fills them; the UI never sends them.
+
+The view returned to the UI:
+
+```rust
+pub struct DeliveryView {
+    pub settings: Option<DeliverySettings>,
+    pub problems: Vec<Problem>,     // {code, params}: rules broken since the last save
+    pub check: SetupCheck,
+    pub copies: u32,                // tasks that have a copy right now
+}
+pub struct SetupCheck {
+    pub status: CheckStatus,        // not_checked | checking | passed | problems | outdated
+    pub checked_at: Option<String>,
+    pub items: Vec<CheckItem>,      // name: repository | copy | roles | publication | tests | browser
+    pub task_id: Option<String>,    // the "Check delivery setup" task
+}
+pub struct CheckItem { pub name: String, pub result: String /* passed | failed | skipped */,
+                       pub detail: Option<String>, pub evidence: Vec<Attachment> }
+```
+
+`Problem` reuses `Refusal::code()` and `Refusal::params()` (`refusal.rs:224`, `:339`).
+
+What is *not* added: no field on `WorkflowDef` (`model.rs:788-797`). Which
+workflows change code is an admin choice per project, kept in the settings. This
+leaves the workflow format (`WORKFLOW_FORMAT = 2`, `model.rs:689`), the plain-text
+form and export untouched, and avoids changing the 20 `WorkflowDef {…}` literals.
+
+### 2.2 Delivery copies (`model.rs`)
+
+```rust
+pub struct DeliveryWorkspace {
+    pub work_item_id: String,       // the delivery: a root task
+    pub project_id: String,
+    pub repository: String,         // the settings' repository when the copy was made
+    pub path: String,               // canonical worktree path under <data_dir>/deliveries
+    pub branch: String,
+    pub base_branch: String,
+    pub base_sha: String,
+    pub status: WorkspaceStatus,    // creating | ready | removed | failed
+    pub leftovers: Option<String>,  // refs/sonata/leftovers/<id>, when saved
+    pub error: Option<String>,
+    pub created_at: String,
+    pub removed_at: Option<String>,
+}
+```
+
+Each row keeps its own repository and base. Changing the settings never affects a
+copy that already exists.
+
+### 2.3 `Attachment.repo_path` (`model.rs:225-231`)
+
+```rust
+pub struct Attachment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,  // NEW: '/'-separated path inside the delivery copy
+}
+```
+
+The engine sets it only on its own snapshots of files that a bot handed in from
+inside a delivery copy (§3.6). Old JSON loads unchanged, and attachments without it
+serialize exactly as before. There are 18 `Attachment {…}` literals in `crates` and
+`app/src-tauri`; each gets `repo_path: None`. In `app/src/api.ts:113-116` the type
+gets `repo_path?: string`.
+
+### 2.4 Database: migration 20 (`store.rs:32-198`)
+
+One additive migration (index 19), written as `Migration::Code` with
+`IF NOT EXISTS`, like `workflow_gates` (`store.rs:229-246`), so a database that
+was rewound to an older version still upgrades:
+
+```sql
+CREATE TABLE IF NOT EXISTS project_delivery_settings (
+  project_id TEXT PRIMARY KEY REFERENCES projects(id),
+  settings TEXT NOT NULL,            -- JSON DeliverySettings
+  probe TEXT,                        -- JSON {settings_hash, started_at, engine: [CheckItem], task_id}
+  updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS delivery_workspaces (
+  work_item_id TEXT PRIMARY KEY,     -- no foreign key: a removed task's copy must still be cleaned up
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  repository TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+  branch TEXT NOT NULL, base_branch TEXT NOT NULL, base_sha TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('creating','ready','removed','failed')),
+  leftovers TEXT, error TEXT, created_at TEXT NOT NULL, removed_at TEXT);
+CREATE INDEX IF NOT EXISTS delivery_workspaces_open
+  ON delivery_workspaces(status) WHERE status != 'removed';
+```
+
+**Backup convention.** `Store::init` (`store.rs:1255-1304`) runs `back_up`
+(`store.rs:1229`) only before migrations that rewrite data (indices 4, 12, 15,
+16). Migration 20 only adds tables. It takes no copy and gets the same
+"no backup file" assertion as `store.rs:3414`. As with every migration, older
+builds refuse the upgraded file (`DatabaseTooNew`, `store.rs:1260`).
+
+### 2.5 Engine API, Tauri commands, client
+
+- `Engine::delivery_settings() -> DeliveryView`,
+  `Engine::save_delivery_settings(DeliverySettingsInput) -> DeliveryView`
+  (`require_active`, then validate per §4.1),
+  `Engine::check_delivery_setup(task_title: &str) -> DeliveryView` (§3.2). The
+  UI passes the task title in its own language. All three are project-scoped
+  through `Engine::request_project` (`engine/projects.rs:223`), like `update_bot`
+  (`app/src-tauri/src/main.rs:770-778`).
+- Tauri commands `get_delivery_settings`, `save_delivery_settings` and
+  `check_delivery_setup`, each taking `project_id: Option<String>`. In
+  `app/src/api.ts`, next to the project API (`:745-756`):
+  `getDeliverySettings()`, `saveDeliverySettings(input)` and
+  `checkDeliverySetup(title)`.
+- `Engine::set_command_path(String)`: the PATH used for the engine's Git commands.
+  `main.rs` calls it once the login-shell environment is read
+  (`app/src-tauri/src/main.rs:50-70`, awaited at `:1389`), the same way
+  `set_trash` is wired (`engine/changing.rs:81`). Until then, the inherited PATH
+  is used.
+- No new bridge commands. Bots learn where to work from their messages (§3.4).
+
+## 3. Engine behaviour
+
+### 3.1 What a delivery is
+
+A **delivery** is a root task (`parent_id` and `orchestration_id` are NULL) that
+either:
+
+- runs a workflow whose id is in `settings.workflows`
+  (`Assignment::Workflow { workflow_id, .. }`, `engine/work_items.rs:393`), or
+- is the setup check task (§3.2).
+
+This is decided when the task starts, not when it is created. A task created before
+the settings existed still becomes a delivery. Every task under a delivery uses
+the delivery's copy: child tasks, orchestration tasks, and the workflow runs those
+tasks start. A root task is found by walking up `parent_id`
+(`store/work_items.rs:10`). Plain tasks assigned directly to a bot are not
+deliveries in Phase 2 (§9, Q8).
+
+### 3.2 Settings and the setup check
+
+**Saving** validates the rules in §4.1. Git-based rules run only at save and at
+Check setup. When the view is read, the engine re-checks only the rules that need
+no Git: roles and workflows. These are what a bot edit or a deleted workflow can
+break later. They come back in `problems`, and nothing is blocked.
+
+**Check setup** (`check_delivery_setup`):
+
+1. It refuses `deliveryNotSet` if nothing is saved, and `deliveryCheckRunning`
+   while the previous check task is unfinished.
+2. **Engine checks**, run synchronously and stored in `probe.engine`:
+   - `repository`: Git is present and 2.17 or newer, the folder is the checkout
+     root, and the base branch exists.
+   - `copy` (only when separate copies are on): the engine makes a throwaway
+     detached worktree in `<data_dir>/deliveries/<project>/check-<ulid>` from the
+     base, then removes it.
+   - `roles`: §4.1 rules.
+   - `publication`: the remote still has exactly one push URL, and it equals the
+     recorded `remote_url`.
+3. **Bot checks**, only if a test command is set or browser QA is on. The engine
+   creates a root bot task titled `task_title`, assigned to the tester (or to the
+   writer if no tester is set; if neither is set, it refuses `deliveryCheckNoBot`).
+   The task is created with `manual_start` (`store/work_items.rs:16`), so
+   `reconcile_work_items` does not start it (`engine/work_items.rs:126`). Its id is
+   recorded in `probe.task_id`, and only then is it started. Because it is a
+   delivery (§3.1), it runs in its own copy. Its instructions are English prompt
+   text in `workflow/prompts.rs`. They ask the bot to follow the test environment,
+   run the test command, and, if browser QA is on, open a page with its browser
+   tool and take a screenshot. The bot hands in a receipt with stage `qa_probe`
+   (`crates/bridge-proto/src/receipt.rs:17`) and checks named `tests` and
+   `browser`, each with its command, exit code and attached output.
+4. **Results are worked out when the view is read**, so nothing has to hook task
+   completion. While the task is unfinished, the status is `checking`. Once it is
+   finished, `tests` and `browser` come from its result message's receipts
+   (`work_items.result_message_id` → `Message.receipts`). A check that is missing
+   counts as failed: "The check did not report this." The status is `outdated`
+   when the SHA-256 of the saved settings JSON differs from `probe.settings_hash`.
+   It is `passed` when every item passed or was skipped, and `problems` otherwise.
+
+The check gives advice. It does not gate anything: code tasks start whatever its
+status (§9, Q6). It replaces the per-batch QA probe for deliveries defined here.
+The legacy Development pack keeps its own probe until Phase 3 (§6).
+
+### 3.3 Copy lifecycle
+
+**Layout.** `<data_dir>/deliveries/<project_id>/<work_item_id>/code` is the
+worktree, and `…/evidence` is a scratch folder for the bots' logs and screenshots.
+Engine snapshots stay in `result-evidence/` (`engine/evidence.rs:42`). The scratch
+folder goes away with the copy, because anything a bot hands in is snapshotted.
+
+**Branch.** The branch is named `sonata/<slug>-<suffix>`. The slug is the task
+title transliterated with `deunicode` (already a dependency: `handle.rs:14`),
+lowercased, with runs of `[a-z0-9]` joined by `-`. It is at most 40 characters,
+and `task` if empty. The suffix is the last 6 characters of the task ULID,
+lowercased. The name is checked with `git check-ref-format --branch`. If it is
+taken, `-2`, `-3`… is appended. Names are lowercase, so branches can't clash on
+case-insensitive file systems.
+
+**Create** (`Engine::ensure_copy`, called from `start_work_item`,
+`engine/work_items.rs:352-444`). It runs before the first visit opens (`:410-417`)
+or, for a bot task, before the first message is written (`:376-391`):
+
+1. If settings are missing or the task is not a delivery, it returns `None`.
+   If separate copies are off, it returns a brief that names the repository, and
+   no row is made.
+2. `INSERT OR IGNORE` a row with status `creating`. The primary key means only
+   one call creates the copy. A call that finds a `ready` row reuses it. A call that
+   finds `creating` leaves the task pending until the next pass.
+3. `base_sha = git rev-parse --verify refs/heads/<base>^{commit}`.
+4. `git worktree add -b <branch> <path> <base_sha>`. The `<base_sha>` (not the
+   branch name) pins the base against a concurrent update.
+5. Canonicalize the path, create `evidence/`, and set the row to `ready`.
+
+If any step fails, the engine removes the partly made folder (only inside the
+deliveries root), runs `git worktree remove --force <path>` if Git registered
+it, and sets the row to `failed` with the error. The start then fails with
+`deliveryCopyFailed`, and the task fails with that text through
+`fail_pending_work_item` (`engine/work_items.rs:132-136`).
+
+**Reuse.** Later steps, Try again after a pause, subtasks and their workflow runs
+all find the root's `ready` row (§3.4).
+
+**Remove** (`Engine::tidy_copies`). It looks at `ready` rows whose task is
+finished or gone, and has no unfinished task below it. Finished covers Done,
+failed, cancelled (`engine/work_items.rs:15-66`), and the task chat being removed,
+which finishes and archives the task through the trigger at
+`store/work_items.rs:53-55`. For each row:
+
+1. If `git status --porcelain --untracked-files=all` shows anything, the engine
+   saves the leftovers without touching the copy's index. It sets
+   `GIT_INDEX_FILE=<scratch>/leftovers.index`, runs `git add -A`, `write-tree`,
+   `commit-tree <tree> -p HEAD -m "Sonata: uncommitted work of <title>"` with
+   `GIT_AUTHOR_*`/`GIT_COMMITTER_*` set to `Sonata <sonata@localhost>` (so a
+   machine with no Git identity still works), then
+   `update-ref refs/sonata/leftovers/<work_item_id> <commit>`. Ignored files such as
+   `node_modules` and build output are not saved.
+2. `git worktree remove --force <path>`, then remove
+   `<data_dir>/deliveries/<project>/<id>`.
+3. If `git rev-list --count <base_sha>..<branch>` is 0 and no leftovers were
+   saved, the branch is deleted with
+   `git update-ref -d refs/heads/<branch> <base_sha>` (deleted only if it still
+   points at the base). Otherwise the branch is kept.
+4. The row becomes `removed`, with `removed_at`. On error the row stays `ready`,
+   `error` is set, the problem is logged, and the next pass retries.
+
+`tidy_copies` runs at the end of `reconcile_work_items`
+(`engine/work_items.rs:104-149`, which runs after every result and task change),
+after `archive_work_item` and `cancel_work_item`, and once at startup. Its query
+usually returns no rows, and then it runs no Git at all.
+
+**Startup recovery** (from `recover`, `engine.rs:366-398`): a row left in
+`creating` by a crash has its folder removed (inside the deliveries root only) and
+its worktree unregistered, and the row is deleted. Its task is still pending, so
+the next start makes a new copy. Then `tidy_copies` runs.
+
+**Archive and restore.** Archiving a project is refused while runs or
+orchestrations are active (`store/projects.rs:176-190`). Copies only exist while
+tasks run, so archive and restore need nothing extra. Archiving or restoring a
+finished task (`engine/work_items.rs:7-13`) changes nothing: its copy is already
+gone.
+
+**Settings changes.** Running tasks keep their copy and their row's repository
+and base. New tasks use the new settings. Turning separate copies off affects only
+tasks that start afterwards.
+
+**What the engine does to the user's repository** (the only writes):
+
+| Write | When |
+|---|---|
+| `.git/worktrees/<name>` metadata | `worktree add` / `worktree remove` of its own copies |
+| `refs/heads/sonata/*` | created per delivery; deleted only when empty, compare-and-delete |
+| `refs/sonata/leftovers/*` and their objects | uncommitted work at removal; never deleted |
+
+It never runs `checkout`, `reset`, `clean`, `stash` or `commit` in the user's
+checkout. It never runs `git worktree prune`, which would also drop the
+bookkeeping of the user's *own* worktrees whose folders are missing, for example on
+an unplugged drive. It deletes folders only if they are registered in
+`delivery_workspaces` and inside `<data_dir>/deliveries` (checked with
+`folder_inside`, `engine.rs:249-254`).
+
+**Git helper** (new `engine/git.rs`). This is a synchronous `std::process::Command`
+with a timeout: it polls `try_wait` and kills on timeout. The timeout is 120 s for
+`worktree add`, 30 s for anything else. Every call passes
+`-c core.fsmonitor=false -c core.hooksPath=/dev/null` and sets
+`GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, and the PATH from §2.5. Hooks are off so the
+engine never runs repository scripts. The bots' own commits still run hooks. The
+existing async read-only helper for the Overview (`engine/development.rs:63-71`)
+stays as it is. The helper is synchronous because `start_work_item` and
+`reconcile_work_items` are synchronous. Callers run inside tokio
+(`engine/work_items.rs:439` spawns) and already do blocking file copies (up to
+100 MB, `attachments.rs:7`). §3.10 covers the cost.
+
+### 3.4 Telling bots where to work
+
+Bots keep their own folder as working directory (`LaunchSpec.cwd`, `engine.rs:747`).
+That is where their instruction files live. The bundled checkout paragraph
+already tells every bot: "When task instructions name a dedicated worktree, use
+that path instead and keep the original checkout unchanged."
+(`bundled.rs:43-47`). Claude and Codex bots run with permission bypass
+(`provider.rs:104`, `:255`), so they can work in the copy.
+
+The engine adds one section, `prompts::code_section(&CodeBrief)`:
+
+```
+Code:
+Work in the copy of the code at `<path>`, on branch `<branch>` (from `<base_branch>`).
+Commit your changes there and do not push. Leave `<repository>` as it is: the user works in it.
+Put logs, screenshots and other evidence in `<evidence>`, never inside the copy.
+Tests: `<test command>`
+Test environment: <test environment>
+```
+
+When separate copies are off, the first two lines become "The code is in
+`<repository>`. New work starts from branch `<base_branch>`." Lines whose value is
+empty are left out.
+
+Where it goes:
+
+- **Workflow steps.** `visit_body` (`workflow/prompts.rs:209-235`) gains
+  `code: Option<&str>`, placed after the request. `visit_open`
+  (`engine/workflows.rs:196-311`, call at `:267`) gets the brief from a new
+  `Ledger.workspace` (`engine/approvals.rs:12-18`, which derives `Default`).
+  `Engine::ledger` (`:27-35`) fills it from the run. It first looks for a task
+  with `workflow_run_id = run.id`; failing that, it uses the task that owns
+  `run.opener_session`. Either way it then walks to the root task. For a root run's
+  first visit the run is not stored yet, so `start_work_item` passes the brief in
+  `Ledger { workspace, ..Default::default() }`. A child run's first visit
+  (`engine/orchestration.rs:205-283`) resolves it through `opener_session`.
+- **Orchestration tasks run by a bot.** `task_brief`
+  (`engine/orchestration.rs:145-178`) appends the section. Tasks run by a workflow
+  don't get it there; their run's `visit_body` adds it, so it is never repeated.
+- **Bot-assigned deliveries** (the check task). `start_pending_work_item`
+  (`store/work_items.rs:658`) gains `code: Option<&str>`, appended to the first
+  message body (`:694`).
+
+### 3.5 The main-checkout guard: dropped
+
+The roadmap offers a cheap guard (HEAD and branch of the main checkout unchanged)
+or no guard once the engine manages the copies. **Phase 2 drops the guard.**
+
+- The copy is what isolates the work. The engine never writes to the user's
+  checkout (§3.3), and bots are told to leave it alone (§3.4).
+- Any guard on the main checkout punishes the user for working in it, which is the
+  P5 problem itself. A cheap HEAD/branch guard would still stop a delivery
+  whenever the developer commits or switches branch.
+- No guard can tell the user's edits from a bot's. The risk that a bot edits the
+  main checkout already exists for every task outside a delivery.
+
+The coordinator's full-checkout baseline goes too (§6): `identity()` re-hashes every
+tracked file at every step (`coordinator.py:90-106`, check at `:330`).
+
+### 3.6 Approved files on disk (Phase 1 Q3)
+
+Phase 1's check 5 notices when a step *hands in* a new version of an approved file,
+matched by file name (`workflow/gates.rs:186-206`). Phase 2 also notices changes
+made in the delivery copy that nobody handed in.
+
+1. **Recording where a file came from.** `prepare_evidence`
+   (`engine/evidence.rs:29-86`) already canonicalizes the source paths (`:46`).
+   When the session's root task has a `ready` copy and a source lies inside its
+   canonical path (and not under `.git`), the snapshot attachment gets
+   `repo_path` = the relative path with `/` separators. Approvals copy result
+   attachments (`engine/approvals.rs:39-72`, `deliverables_of` at `:81-87`), so
+   `workflow_approvals.artifacts` (`store.rs:207`) keeps `repo_path`.
+2. **Matching.** A new `gates::same_file(a, b)` compares `repo_path` when both
+   attachments have one, and otherwise the name. `stale()` uses it in place of
+   `name ==` (`workflow/gates.rs:192`, `:194`). As a result, two approved
+   `mod.rs` files in different folders no longer stand for each other.
+3. **Reading the disk.** A new `Engine::on_disk(run, approvals) -> Vec<Attachment>`
+   looks at every standing approval's artifact that has a `repo_path` and reads
+   `<copy>/<repo_path>`:
+   - same hash: skipped;
+   - different: snapshotted into a new `result-evidence/<ulid>/<n>/<name>` and
+     returned with its `repo_path`;
+   - missing, or no longer a regular file: returned as a **tombstone**,
+     `Attachment { sha256: None, path: "", name, repo_path: Some(..) }`.
+4. **Plugging into check 5.** The on-disk list is appended to `files` after the
+   handed-in deliverables, so the version on disk wins for the same file. That
+   happens wherever the pipeline enters with files: the step result
+   (`Gate::Result`, `engine/workflows.rs:414`), the answer to an approval
+   (`Gate::Fresh`, `engine/approvals.rs:166`) and Check again (`engine/gates.rs:77`).
+   In `stale()`, `newer` also accepts tombstones
+   (`f.sha256.is_some() || f.repo_path.is_some()`), and the artifacts of the
+   approval asked again leave them out (`.filter(|a| a.sha256.is_some())`).
+   `changed` still names them, and `outdated_by` records `sha256: null`, which the
+   UI shows as "removed" (§5.3).
+
+When it runs: at every result and every resume of a run whose root task has a
+`ready` copy. That costs one hash per approved file that has a `repo_path`. It does
+not run when separate copies are off, because tasks then share one folder and
+would cause false alarms (Phase 1 Q3). It also does not run after the copy is
+removed, which happens only once the run has finished. Snapshots that nothing ends
+up referencing are reclaimed by §3.7. Because a run's last result also passes
+check 5, a run still never finishes on a stale approval.
+
+### 3.7 Evidence ownership and cleanup (E5)
+
+**Who owns a snapshot.** A snapshot folder, `result-evidence/<ulid>`
+(`engine/evidence.rs:42`) or `task-inputs/<project>/<work_item_id>`
+(`engine/work_items.rs:265`), belongs to the records that name a path inside it.
+One constant, `EVIDENCE_DOCUMENTS`, lists every JSON column that can hold such a
+path:
+
+| Column | Holds |
+|---|---|
+| `messages.attachments`, `messages.receipts` | results, approval requests, receipt bindings |
+| `work_item_pending_results.files`, `.receipts` | held results |
+| `orchestrations.data` | task specs, task results (after §3.8), final files |
+| `work_items.execution` | task input files |
+| `workflow_runs.request_files` | run inputs |
+| `workflow_approvals.artifacts` | what the user approved |
+
+`result_evidence_referenced` (`store/work_items.rs:333-351`) uses the same list.
+Today it misses `orchestrations.data`, which §3.8 needs.
+
+**Sweep** (`Engine::sweep_evidence`, new). `build_engine` calls it before it
+returns (`app/src-tauri/src/main.rs:1045-1093`), so it runs before the bridge
+starts serving (`:1209-1212`) and before `recover`. No bot can be handing in a
+result at that moment. This is the race that `receipt-contract.md:99-100` deferred
+garbage collection for.
+
+- **Candidates:** folders under `result-evidence/` whose name is a ULID older than
+  this engine's `instance_id` (`engine.rs:324`); and `task-inputs/<project>/<id>`
+  folders whose `work_items` row no longer exists.
+- **Referenced:** every ULID that follows `/result-evidence/` in any text value of
+  any column in `EVIDENCE_DOCUMENTS`, across all projects, read with `json_tree` in
+  one read transaction. A `task-inputs` folder counts as referenced if its path
+  segment `/task-inputs/<project>/<id>/` appears anywhere. Matching on the segment,
+  not the full prefix, keeps everything when the data folder has moved or is
+  reached through `/private/var` on macOS.
+- Unreferenced candidates are removed with `remove_dir_all`, which does not follow
+  links. The engine logs how many folders and bytes it removed. On any database
+  error it deletes nothing.
+
+**What makes a snapshot unreferenced.** Removing a chat (`store.rs:2072-2124`,
+`DELETE FROM messages` at `:2103`), deleting a bot (`store.rs:2046-2070`), deleting
+a temporary task (`store/work_items.rs:709`), replacing waiting orchestration tasks
+(`store/orchestration.rs:412-426`), a dropped held result, and the replay race
+below. Sonata has no deletion of projects or tasks, only archiving
+(`store/projects.rs:176-190`, `store/work_items.rs:391-446`). Archived records still
+reference their snapshots, so the sweep keeps them.
+
+**Replay orphans.** `start_orchestration` and `update_orchestration` check for a
+replay before they prepare snapshots (`engine/orchestration.rs:65-71`, `:125-128`).
+Orphans therefore come only from two identical calls racing past that check. The
+store then returns the existing run (`store/orchestration.rs:362-364`, `:407-409`),
+and the engine still marks the new snapshots as kept (`:99-101`, `:135-137`). The
+fix: `create_orchestration` and `update_orchestration` also return whether they
+created anything, and the engine keeps the snapshots only then. Otherwise
+`PreparedEvidence::drop` removes them (`engine/evidence.rs:11-17`).
+
+**Never deleted:**
+- the user's repository and checkout, except the writes listed in §3.3;
+- branches with commits beyond their base, and `refs/sonata/leftovers/*`;
+- any snapshot that a record in `EVIDENCE_DOCUMENTS` names, which covers every
+  approval's artifacts, every receipt's bound files and archived history;
+- bots' inbox copies (removed with their chat, `engine/deleting.rs:114-165`);
+- anything outside `result-evidence/`, `task-inputs/` and `deliveries/`.
+
+Receipts carried forward into later messages (`store.rs:2273-2278`) grow only the
+database's JSON. No files are copied. This is out of scope.
+
+### 3.8 Prerequisite handoff from engine snapshots (E6)
+
+How a result reaches the next task today:
+
+1. A child task's result is snapshotted (`engine/asking.rs:97`) and posted to the
+   parent bot (`:264-273`).
+2. `post_from_bot` copies the files into the parent bot's inbox and stores those
+   *inbox copies* on the message (`engine/messaging.rs:370-392`).
+3. `collect` sets `task.attachments` from that message (`store/orchestration.rs:207`).
+4. `task_brief` hands those paths to the dependent task
+   (`engine/orchestration.rs:172`).
+
+The parent bot can edit its inbox copy. Worse, when the result carries no receipt,
+nothing references the engine snapshot and it is deleted after posting
+(`engine/evidence.rs:19-26` with `store/work_items.rs:333-351`). That breaks
+`receipt-contract.md:86-89`: "A later edit or deletion of the source file must not
+affect a held result, parent review, prerequisite handoff…".
+
+The fix:
+
+- `PostKind::Result` (`engine/messaging.rs:51`) gains `evidence: Vec<Attachment>`,
+  the snapshot attachments. `bridge_result_inner` passes its `files`
+  (`engine/asking.rs:271`). `Store::insert_result` (`store.rs:2263`) and
+  `result_conn` (`store/orchestration.rs:184`) pass them through. `collect` sets
+  `task.attachments` to them when they are not empty, and to the message's
+  attachments otherwise.
+- With `orchestrations.data` added to `EVIDENCE_DOCUMENTS` (§3.7),
+  `retain_referenced` (`engine/asking.rs:109`) now keeps the snapshot.
+- The parent still reviews its inbox copy, as today. The dependent task gets the
+  engine's copy.
+- **Tasks collected before this change** still hold inbox paths. `task_brief`
+  returns a `Result` and checks each prerequisite file's current hash against
+  `sha256`. On a mismatch or a missing file, dispatch fails through
+  `fail_orchestration_dispatch` (`store/orchestration.rs:548-567`): "A file from
+  prerequisite {key} changed after it was accepted: {name}."
+
+### 3.9 No unwrap under the database lock (E7)
+
+`finish_orchestration` takes the connection lock (`store/orchestration.rs:579`) and
+then calls `run.final_message_id.as_deref().unwrap()` (`:585`). A completed run
+with no final message would panic and poison the lock for the whole app. The
+replay branch becomes
+`if let (Status::Completed, Some(id)) = (&run.status, run.final_message_id.as_deref())`.
+Without an id it falls through to `require_active` (`:593`), which refuses as for
+any finished run. Phase 2 deals with no other E7 item (§7).
+
+### 3.10 Risks and how to test them
+
+| Risk | Mitigation | Test |
+|---|---|---|
+| Engine Git writes to the user's repository | the writes in §3.3 only; compare-and-delete; no prune | real temp repos: main checkout's `HEAD`, `git status --porcelain=v2`, index hash and file hashes are identical before and after a full delivery |
+| Lost uncommitted work | leftovers ref before `remove --force` | dirty copy → `git show refs/sonata/leftovers/<id>:file` has the bytes |
+| Deleting outside our folders | `folder_inside` + registered rows | a tampered row path → refused, folder intact |
+| Blocking a tokio worker on a big checkout | 120 s cap; it only happens once per delivery start | measured in the manual run; switch to an async prepare if trials show it is slow |
+| macOS GUI PATH; Git missing; Xcode's `/usr/bin/git` stub opening an install dialog | `set_command_path`; Git runs only for projects with saved settings; the check reports `deliveryGitMissing` | unit test of path handling; manual run with an empty PATH |
+| Spaces in `~/Library/Application Support` | the check's test run would expose tools that break | manual run on macOS (§9, Q1) |
+| `/var` vs `/private/var`, symlinked repos | canonical paths stored; segment matching in the sweep | tests under the temp dir on macOS CI |
+| Git LFS, submodules, ignored files (`.env`, `node_modules`) missing in the copy | `GIT_TERMINAL_PROMPT=0` fails fast; the test environment text tells bots what to set up; Sonata never copies secrets | check task in a repo with a submodule (manual) |
+| Hooks in `worktree add` | `core.hooksPath=/dev/null` for engine commands | repo with a failing post-checkout hook still gets a copy |
+| Migration | additive, `IF NOT EXISTS`, no backup | "no backup file" test; rewound DB already has the tables |
+| Sweep deletes something needed | candidates must be older than the instance; ULID names only; segment match; nothing deleted on a DB error | one test per `EVIDENCE_DOCUMENTS` column; moved data folder keeps all |
+
+CI runs the Rust tests on macOS and Linux (`.github/workflows/checks.yml`), and
+the Git tests use the system `git` on both.
+
+## 4. Validation rules and messages
+
+### 4.1 Save (`Refusal`, `refusal.rs`; UI key `errors.<code>`)
+
+| Code | Rule | English text |
+|---|---|---|
+| `deliveryGitMissing` | `git --version` fails or is older than 2.17 | Sonata can't run Git. Install Git 2.17 or newer, then try again. |
+| `deliveryRepositoryNotGit` {path} | not absolute, missing, or not `git rev-parse --show-toplevel` | {{path}} is not the top folder of a Git repository. Choose the folder that holds the project's code. |
+| `deliveryRepositoryInsideSonata` | the folder is inside the data folder or the bots folder | Choose the project's own folder, not one inside Sonata's folders. |
+| `deliveryBaseBranchUnknown` {branch} | `refs/heads/<branch>` missing or name invalid | The repository has no branch {{branch}}. Choose the branch new work starts from. |
+| `deliveryWorkflowOwnCopy` {workflow} | a step bot of the workflow has the `dev-delivery` skill (§6) | {{workflow}} prepares its own copy of the code. Leave it unticked. |
+| `deliveryTestCommandLines` | the test command has a line break | Write the test command on one line. |
+| `deliveryRoleMissing` | a role names a bot that is not in this project | A bot chosen in Delivery setup is no longer in this project. Choose another. |
+| `deliveryRoleVendorUnknown` {bot} | `gates::vendor` (`workflow/gates.rs:51-61`) is None for a bot in a pair | Sonata can't tell which AI company @{{bot}} uses. Use a Claude, Codex or Grok bot, or write its model as company/model, for example anthropic/claude-sonnet-4-5. |
+| `deliveryReviewerSameVendor` {vendor} | writer and reviewer at one company | The bot that reviews the code must use a different AI company than the bot that writes it, but both use {{vendor}}. |
+| `deliveryTesterSameVendor` {vendor} | writer and tester at one company | The bot that tests the result must use a different AI company than the bot that writes the code, but both use {{vendor}}. |
+| `deliveryRemoteUnknown` {remote} | `git remote get-url <remote>` fails | The repository has no remote {{remote}}. |
+| `deliveryRemoteUnsupported` {remote} | not exactly one https/ssh push URL | Sonata can't tell where {{remote}} sends changes. It needs one https or ssh address. |
+| `deliveryTargetRequired` | publication on, target empty or not a valid branch name | Name the branch pull requests go into. |
+
+Unknown workflow ids reuse `workflowNotFound`. Saving an archived project reuses
+`projectArchived`. Pairs are checked only when both of their roles are set. Roles
+are optional in Phase 2, and the reviewer and tester may share a company.
+`deliveryRoleMissing`, `deliveryRoleVendorUnknown`, the two same-company codes and
+`deliveryWorkflowOwnCopy` also appear in `DeliveryView.problems` when a later edit
+breaks them.
+
+### 4.2 Starting tasks and checking
+
+- `deliveryCopyFailed` {error}: "Sonata could not prepare a copy of the code for
+  this task: {{error}}". The task fails with this text
+  (`engine/work_items.rs:132-136`).
+- `deliveryNotSet`: "Save the Delivery setup before checking it."
+- `deliveryCheckRunning`: "The setup check is still running."
+- `deliveryCheckNoBot`: "Choose a bot that writes or tests the code before
+  checking the tests or the browser."
+- Orchestration dispatch, English only (§3.8): "A file from prerequisite {key}
+  changed after it was accepted: {name}."
+
+### 4.3 Check results
+
+These are not refusals. Each `CheckItem` has a fixed name with a UI label (§5.4).
+Its `detail` is Git's or the bot's own text, shown as is under the label.
+
+## 5. UI
+
+PM language throughout: "copy of the code", "branch", "test", "AI company". "Branch"
+appears only on the Delivery setup screen.
+
+### 5.1 Delivery setup screen (new `app/src/components/DeliverySetup.tsx`)
+
+The way in is a **Delivery setup** button on each project row in *Manage projects*
+(`app/src/components/ProjectsView.tsx:42-44`), next to Edit and Archive. Sonata has
+no user roles. Putting the screen there, away from the board, task form and
+Overview, is the closest thing to "admin only". The screen says who it is for:
+"For whoever looks after the project's code. Set it up once."
+
+Sections, top to bottom:
+
+1. **Code**: the folder (a directory picker with `@tauri-apps/plugin-dialog`, as
+   `ConnectDelivery.tsx` does; it starts at the project folder), **Start new work
+   from branch**, and **Give each task its own copy of the code** (on by default)
+   with its hint.
+2. **Workflows that change code**: a checkbox per project workflow.
+3. **Tests**: test command, test environment (textarea), and **Tasks may need
+   browser testing**.
+4. **Bots**: three selects (writes the code, reviews the code, tests the result).
+   Each option shows the bot's AI company (`vendorOf`/`vendorName`,
+   `app/src/workflows.ts:65-89`). Same-company and unknown-company problems show
+   inline as you choose, mirroring §4.1. The engine has the final say.
+5. **Pull requests**: **Allow Sonata to open draft pull requests**. When ticked:
+   service (GitHub/GitLab), remote (default `origin`), and into branch (default:
+   the start branch). The note says Sonata only opens drafts, never merges, and
+   uses this permission once publishing is available.
+6. **Check**: the **Check setup** button, the status, and one line per item with
+   passed/failed/skipped and its detail. A link opens the check task on the board.
+   While the status is `checking`, the screen refetches on `WorkItemsChanged`
+   (`engine/work_items.rs:147`).
+
+Save shows engine refusals through `errorMessage`. Below the Save button: "Tasks
+already running keep their current copy."
+
+### 5.2 Bot editor warning (Phase 1 Q4)
+
+A new pure function in `app/src/workflows.ts`:
+`companyRuleWarnings(bot, draft, workflows, bots, delivery)`.
+
+- For each project workflow it builds the roster with the draft's provider and
+  model in place of the bot (`rosterOf`, `:94`), runs `companyProblems` (`:366-393`)
+  for every step, and keeps only the problems the saved bot does not already
+  cause. A rule that was already broken is not blamed on this edit.
+- It does the same for the Delivery roles pairs.
+- It returns `{key, params}` entries.
+
+`BotForm.tsx` loads the project's workflows and Delivery settings when it edits an
+existing bot, and shows the warnings above the notes (`:210-218`), in the warning
+style, `role="status"`. **Save stays enabled.** `submit` (`:67-86`) does not change.
+At runtime, Phase 1 already pauses affected runs with Check again.
+
+### 5.3 Board and task
+
+There are no new controls. A task whose copy could not be made shows the
+`deliveryCopyFailed` text, as task failures already do. When a re-approval is
+caused by a removed file (`outdated_by.sha256` is null), the approval shows
+"{{file}} was removed from the code." in place of the changed-file line. The check
+task is an ordinary task.
+
+### 5.4 New locale keys (en, es, de, fr; `app/src/locales.test.ts` lists codes)
+
+- `projects.deliverySetup`.
+- `deliverySetup.`: `title`, `intro`, `code`, `repository`, `repositoryHint`,
+  `chooseFolder`, `baseBranch`, `separateCopies`, `separateCopiesHint`, `workflows`,
+  `workflowsHint`, `workflowsNone`, `tests`, `testCommand`, `testEnvironment`,
+  `testEnvironmentHint`, `browserQa`, `bots`, `writer`, `reviewer`, `qa`,
+  `roleNone`, `rolesHint`, `companyOf`, `companyUnknown`, `publication`,
+  `publicationAllow`, `forge`, `forge_github`, `forge_gitlab`, `remote`, `target`,
+  `draftsOnly`, `publicationLater`, `check`, `checking`, `checkTaskTitle`,
+  `checkOpenTask`, `status_{not_checked,checking,passed,problems,outdated}`,
+  `item_{repository,copy,roles,publication,tests,browser}`,
+  `result_{passed,failed,skipped}`, `notReported`, `running`, `save`, `saved`.
+- `botForm.`: `companyRuleBreaks` ("{{workflow}}: {{step}} and {{other}} would both
+  use {{vendor}}. Runs stop at that step until you change one of the bots."),
+  `companyRuleUnknown`, `deliveryRoleBreaks`.
+- `board.workflowApprovalRemoved`.
+- `errors.` (add to `ERROR_CODES`): the 13 codes of §4.1 and the 4 of §4.2.
+
+## 6. Coordinator and pack changes before Phase 3
+
+These are kept small. The Development pack keeps its coordinator, its own worktree
+and its per-batch QA probe until Phase 3 rebuilds it.
+
+- **`coordinator.py`**: remove `snapshot()` (`:90-106`), the
+  `"baseline": snapshot(repo)` entry in `init` (`:310`) and the freeze check in
+  `identity()` (`:330`). The worktree checks stay (`:331-343`). Existing
+  `state.json` files keep a `baseline` key that nothing reads. Nothing else in the
+  repository reads `baseline`.
+- **Test**: replace `test_original_checkout_changes_block_without_repair`
+  (`workflow-packs/development/tests/test_coordinator.py:256-262`) with a test that
+  `identity()` passes, and never lists the original checkout's files, when that
+  checkout has a new HEAD and new files.
+- **Docs** that state the baseline policy: `workflow-packs/development/README.md:105-109`,
+  `skills/dev-delivery/references/coordinator.md:11`, `:19`, `:101-104`, `:196`,
+  `skills/dev-delivery/references/receipts.md:119`, `stages/deliver_batch.md:51`;
+  and `docs/development/receipt-contract.md:119` (baseline) and `:35-36`. The core
+  now runs Git to manage delivery copies, not only to read the Overview.
+  `docs/development/implementation-validation.md` is a dated record of a past
+  validation and is left as it is.
+- **Regenerate** `development.sonata.yaml`. It embeds the skill files, and
+  `tests/development_pack.rs:17-30` fails until it is rebuilt.
+  `engine/config_transfer/builtin.rs:7` compiles it into the app. Projects that
+  already installed the pack see `coordinator.py` as a changed file in the built-in
+  pack update preview.
+- **Not changed**: the coordinator still makes its own worktree (`:294`, `:316`)
+  and still requires an accepted QA probe when `qa_required` is set (`:450-452`).
+  Delivery setup refuses to tick the pack's workflows (`deliveryWorkflowOwnCopy`),
+  so a Dev pack batch never gets two copies with conflicting instructions.
+
+## 7. Out of scope and later phases
+
+- **Phase 3:** built-in routes (Quick fix, Feature, Large) that fill their steps
+  from the Delivery roles; retiring `coordinator.py`, `state.json` and the
+  Overview's delivery tracking (`engine/development.rs`); retiring the per-batch QA
+  probe; parallel writers in one delivery.
+- **Phase 4:** acting on the publication permission: pushing and opening draft
+  pull requests.
+- Fetching from the remote before a delivery, and any network access by the engine.
+- Copies for plain tasks assigned to a bot (§9, Q8), and getting a copy back for a
+  follow-up on a finished task.
+- The rest of E7: the protocol version bump for Catalog, Lookup and Track, and the
+  Overview's Git reads.
+- E5's receipts carried forward in database JSON (§3.7).
+- User roles and permissions; Windows.
+
+## 8. Implementation tasks
+
+Land them in order; T9 may land at any point. Each one keeps
+`cargo test --workspace`, `npm --prefix app test` and `npm --prefix app run build`
+green. Ship no release until T7 has landed. If Phase 1 ships first, nothing here
+changes a format, so no format bump is needed.
+
+**T1. Evidence custody: E7, replay orphans, E6.**
+*Files:* `store/orchestration.rs` (`:585`; `create_orchestration` and
+`update_orchestration` return a created flag; `result_conn` and `collect` take the
+evidence), `store.rs` (`insert_result`), `engine/messaging.rs` (`PostKind::Result`),
+`engine/asking.rs` (`:271`), `engine/orchestration.rs` (`:99-101`, `:135-137`,
+`task_brief` returns `Result` and checks legacy hashes), `store/work_items.rs`
+(`EVIDENCE_DOCUMENTS` and `result_evidence_referenced`).
+*Tests first* (`tests/orchestration.rs`):
+- a child's result without a receipt keeps its snapshot after posting;
+- the parent edits its inbox copy, and the dependent task still gets the original
+  bytes, matching the recorded hash;
+- a second create or update with the same operation reports nothing created, and
+  its snapshot folders are gone;
+- a legacy task whose inbox file changed fails dispatch with the §3.8 message;
+- `finish_orchestration` on a completed run with a NULL final message returns an
+  error, and the store keeps working.
+
+*Verify:* `cargo test -p sonata-core --test orchestration --test receipts --test asking`,
+then the three suite commands.
+
+**T2. Evidence sweep (E5).**
+*Files:* `store/work_items.rs` (a referenced-ULID query over
+`EVIDENCE_DOCUMENTS`), `engine/evidence.rs` (`sweep_evidence`),
+`app/src-tauri/src/main.rs` (call it in `build_engine`),
+`docs/development/receipt-contract.md:99-100`.
+*Tests first* (new `tests/evidence_sweep.rs`):
+- an old unreferenced folder is removed;
+- a folder referenced from each of the 8 columns is kept (one case each);
+- a folder newer than the engine instance is kept, and so is a name that is not a
+  ULID;
+- references written under another data-folder prefix keep everything;
+- a database error deletes nothing;
+- `task-inputs` of a live task are kept, and those of a deleted temporary task are
+  removed.
+
+*Verify:* `cargo test -p sonata-core --test evidence_sweep`, then the suites.
+
+**T3. Delivery settings: model, migration, store, validation, commands.**
+*Files:* `model.rs` (§2.1, §2.2), `store.rs` (migration 20), new
+`store/delivery.rs`, new `engine/git.rs`, new `engine/delivery.rs` (validate, save,
+view, `set_command_path`), `refusal.rs` (§4.1 codes), `app/src-tauri/src/main.rs`
+(three commands and the PATH hook), `app/src/api.ts`, `errors.*` in four locales,
+`app/src/locales.test.ts`.
+*Tests first* (new `tests/delivery.rs`, with a `git_repo()` helper in
+`tests/support/mod.rs` that builds real temp repositories):
+- one case per §4.1 code;
+- a valid save round-trips, and two projects keep separate settings;
+- `problems` appear after a role bot is switched to the writer's company;
+- the migration takes no backup file;
+- a rewound database that already has the tables still opens.
+
+*Verify:* `cargo test -p sonata-core --test delivery`,
+`cargo test -p sonata-core --lib store`, `npm --prefix app test -- locales`.
+
+**T4. Delivery copies: create, tell bots, remove.**
+*Files:* `engine/delivery.rs` (`ensure_copy`, `tidy_copies`, recovery),
+`store/delivery.rs` (rows, root lookup by recursive CTE), `engine/work_items.rs`
+(`start_work_item`, the end of `reconcile_work_items`, archive and cancel),
+`engine/approvals.rs` (`Ledger.workspace`, `ledger()`), `engine/workflows.rs`
+(`visit_open`), `workflow/prompts.rs` (`code_section`, `visit_body`),
+`engine/orchestration.rs` (`task_brief`), `store/work_items.rs`
+(`start_pending_work_item`), `engine.rs` (`recover`).
+*Tests first* (new `tests/delivery_copies.rs`, real Git):
+- a task in a code workflow gets a copy on `sonata/<slug>-<suffix>` from the base,
+  and its first step's request names the copy;
+- a task in a workflow that is not ticked gets no copy and no section;
+- a subtask's brief and a child workflow run name the same copy, exactly once;
+- Done with committed work removes the copy and keeps the branch;
+- uncommitted work is saved under `refs/sonata/leftovers/<id>`;
+- a branch with no commits is deleted;
+- the main checkout is byte-identical before and after;
+- a `creating` row left by a crash is cleaned up at recovery;
+- a failed creation fails the task with `deliveryCopyFailed` and leaves no folder;
+- with separate copies off, the section names the repository;
+- unicode titles and name collisions produce valid branch names;
+- a tampered row path is never deleted;
+- a failing post-checkout hook does not block the copy.
+
+*Verify:* `cargo test -p sonata-core --test delivery_copies --test workflows --test orchestration`,
+the suites, and a manual run with an isolated `SONATA_DATA_DIR` on macOS.
+
+**T5. Setup check.**
+*Files:* `engine/delivery.rs` (`check_delivery_setup`, results worked out at read),
+`workflow/prompts.rs` (check task instructions), `store/delivery.rs` (`probe`),
+`app/src-tauri/src/main.rs`, `app/src/api.ts`.
+*Tests first* (`tests/delivery.rs`):
+- engine items pass and fail on temp repositories;
+- the check task goes to the tester, or to the writer when there is none, starts
+  only after `probe.task_id` is saved, and runs in its own copy;
+- a receipt with `tests`/`browser` checks gives the item results;
+- a missing check reports "not reported";
+- the status is `outdated` after a settings change;
+- `deliveryCheckRunning` and `deliveryCheckNoBot`.
+
+*Verify:* `cargo test -p sonata-core --test delivery`, then the suites.
+
+**T6. Approved files on disk (Q3).**
+*Files:* `model.rs` (`Attachment.repo_path` and the 18 literals),
+`engine/evidence.rs` (`repo_path`), `workflow/gates.rs` (`same_file`, tombstones in
+`stale`), `engine/approvals.rs` (`on_disk`, `:166`), `engine/workflows.rs` (`:414`),
+`engine/gates.rs` (`:77`), `app/src/api.ts`, the approval view, and the
+`board.workflowApprovalRemoved` key.
+*Tests first:*
+- `workflow::gates` unit tests: a `repo_path` match beats the name; a tombstone is
+  stale; tombstones are left out of the re-approval's artifacts;
+- in `tests/workflows.rs` with a copy: a later step edits the approved spec in the
+  copy without handing it in, and the run asks again with the version on disk;
+- deleting the approved file asks again with the file named as removed;
+- an unchanged file does not pause the run;
+- with separate copies off, the disk is not checked;
+- a same-named file in another folder does not trigger a re-approval.
+
+*Verify:* `cargo test -p sonata-core --lib workflow::gates`,
+`cargo test -p sonata-core --test workflows --test gates`, `npm --prefix app test`.
+
+**T7. Delivery setup screen.**
+*Files:* new `app/src/components/DeliverySetup.tsx`, new `app/src/delivery.ts`
+(draft, client-side company check), `ProjectsView.tsx`, app routing, the four
+locales, `locales.test.ts`.
+*Tests first* (`DeliverySetup.test.tsx`):
+- the screen loads and saves;
+- an engine refusal is shown;
+- the same-company warning appears as you choose;
+- each check status renders;
+- the pull request fields stay hidden until allowed;
+- the locales test passes.
+
+*Verify:* `npm --prefix app test`, `npm --prefix app run build`.
+
+**T8. Bot editor warning (Q4).**
+*Files:* `app/src/workflows.ts` (`companyRuleWarnings`), `BotForm.tsx`, locales.
+*Tests first* (`workflows.test.ts`):
+- moving a reviewer's bot to the writer's company names the workflow and the steps;
+- an unrelated edit names nothing;
+- a pair that was already broken is not repeated;
+- Delivery roles are covered.
+
+In the BotForm test: the warning is shown, Save is enabled, and `updateBot` is
+called.
+*Verify:* `npm --prefix app test`, `npm --prefix app run build`.
+
+**T9. Pack and docs: drop the checkout freeze.**
+*Files:* everything in §6.
+*Tests first:* the replacement test in `test_coordinator.py`.
+*Verify:* `python3 -m unittest discover -s workflow-packs/development/tests -v`,
+`python3 workflow-packs/development/build.py --output workflow-packs/development/development.sonata.yaml`,
+`cargo test -p sonata-core --test development_pack --test builtin_pack`, then the
+suites.
+
+## 9. Open questions for the product owner
+
+Implementation proceeds with each recommendation below as a provisional decision.
+
+1. **Where should the copies live?** *Recommend
+   `<data folder>/deliveries`, as the roadmap says.* `SONATA_DATA_DIR` then isolates
+   test runs, and Sonata cleans up its own folder. On macOS the path contains a
+   space ("Application Support"), which a few build tools mishandle. The setup
+   check's test run shows this before any real task runs. Revisit only if trials
+   hit it.
+2. **Should Sonata fetch the start branch from the remote before each delivery?**
+   *Recommend no.* Work starts from the local branch, and the engine needs no
+   network or credentials. Whoever looks after the code keeps the local branch
+   current.
+3. **Should a task's copy be removed when the task finishes?** *Recommend yes.*
+   The branch keeps the committed work, and uncommitted work is saved in Git
+   first. A follow-up question about a finished task does not get the copy back in
+   Phase 2.
+4. **Should a delivery branch with no commits be deleted?** *Recommend yes,* and
+   only when it still points at its base.
+5. **Should deleting an approved file require approving again?** *Recommend yes.*
+   A deletion changes what you approved as much as an edit does.
+6. **Should code tasks wait until the setup check has passed?** *Recommend no.*
+   The check gives advice and shows problems in plain words. A flaky test run
+   would otherwise block all work. Phase 3 routes can read the browser result to
+   decide whether to ask for browser QA.
+7. **Should the setup check be a visible task on the board?** *Recommend yes.* If
+   its bot has a question, it reaches you like any other task. It needs no special
+   screen.
+8. **Should plain tasks assigned directly to a bot also get their own copy?**
+   *Recommend no in Phase 2.* Code work goes through workflows, which Phase 3's
+   built-in routes make the norm.
+9. **Is it enough that disk space from removed chats and bots comes back the next
+   time Sonata starts?** *Recommend yes.* A sweep at startup can't race with a
+   result being handed in.
+
+## 10. Where the code differs from the roadmap
+
+- **E7:** the `unwrap` is at `store/orchestration.rs:585` (lock at `:579`), not `:562`.
+- **E6:** the custody rule is at `receipt-contract.md:86-89`, not `:60-61`. Also,
+  the handoff reads the *parent bot's* inbox copies, through
+  `store/orchestration.rs:207` and `engine/messaging.rs:384`. Without a receipt,
+  no engine snapshot survives posting at all.
+- **E5 replay:** the engine checks for a replay before it snapshots
+  (`engine/orchestration.rs:65-71`, `:125-128`). Orphans need two identical calls
+  racing, and the store then returns the existing run
+  (`store/orchestration.rs:362-364`, `:407-409`).
+- **E5 "deleted tasks or projects":** Sonata cannot delete projects or tasks, only
+  archive them. Chats, bots and temporary tasks are what get deleted (§3.7).
+- **E7 "core never runs git":** `receipt-contract.md:35-36` already says the core
+  reads Git for the Overview. Phase 2 makes it write as well (§3.3), and T9 updates
+  that line.
+- **P5:** `identity()` is at `coordinator.py:328-344`, with the freeze at `:330`,
+  not `:270`.
+- **Phase 1 design doc** line references have moved since it was written: `Step`
+  is now at `model.rs:743-767`, migrations at `store.rs:32-198`, and `Store::init`
+  at `store.rs:1255-1304`. Its migration number (19, index 18) is still right.

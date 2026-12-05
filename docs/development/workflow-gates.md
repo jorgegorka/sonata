@@ -770,8 +770,9 @@ an isolated `SONATA_DATA_DIR`.
 
 ## 9. Open questions for the product owner
 
-Implementation proceeds with each recommendation below as a provisional decision.
-The product owner confirms or changes them at the Phase 1 review.
+The product owner confirmed all five recommendations below at the Phase 1 review;
+they are decisions, no longer provisional. Q3 and Q4 continue in Phase 2
+(`delivery-settings.md`).
 
 1. **May you override a reviewer when rounds run out ("Continue anyway", with a
    required note)?** *Recommend yes, for Changes needed only.* Never for
