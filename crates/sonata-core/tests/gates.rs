@@ -310,7 +310,7 @@ async fn a_verdict_follows_its_arrow_and_is_stored_on_the_visit() {
     assert_eq!((mark.outcome.as_deref(), mark.verdict), (Some("changes_needed"), Some(Verdict::ChangesNeeded)));
     assert!(
         prompt_of(&h, &root)
-            .contains("--- Step \"Review\" (@reviewer), visit 1, outcome \"changes_needed\":\nFix the dates."),
+            .contains("--- Step \"Review\" (@reviewer), visit 1, outcome \"changes_needed\":\n> Fix the dates."),
         "{}",
         prompt_of(&h, &root)
     );
@@ -360,7 +360,10 @@ async fn blocked_without_an_arrow_pauses_and_retry_opens_the_next_visit_with_the
     let prompt = prompt_of(&h, &review);
     assert!(prompt.contains("· step \"Review\" · visit 2 ·"), "{prompt}");
     assert!(
-        prompt.contains("Results so far:\n--- Step \"Review\" (@user), visit 1:\nThe database is back; try again."),
+        prompt.contains(
+            "From the user (quoted):\n--- Step \"Review\" (the user), visit 1:\n> The database is back; try again.\n\n\
+             Your step:"
+        ),
         "{prompt}"
     );
     assert_eq!(
@@ -384,7 +387,8 @@ async fn retry_without_a_note_asks_the_step_again_and_refuses_other_pauses() {
     settle().await;
     let (run, visits) = run_of(&h, &root);
     assert_eq!((run.status, visits.len()), (RunStatus::Running, 3));
-    assert!(!prompt_of(&h, &review).contains("(@user)"));
+    let prompt = prompt_of(&h, &review);
+    assert!(!prompt.contains("(the user)") && !prompt.contains("From the user"), "{prompt}");
 
     let review_pane = pane(&h, &review);
     assert!(h.engine.handle_bridge(reply(&review_pane, "Looking")).await.ok);
@@ -775,7 +779,7 @@ async fn another_round_continues_the_loop_and_the_glance_shows_round_4_of_4() {
     assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("write", 4, true)));
     let prompt = prompt_of(&h, &root);
     assert!(
-        prompt.contains("--- Step \"Review\" (@reviewer), visit 3, outcome \"changes_needed\":\nFix part 3."),
+        prompt.contains("--- Step \"Review\" (@reviewer), visit 3, outcome \"changes_needed\":\n> Fix part 3."),
         "{prompt}"
     );
     assert_eq!(glance(&h, &root).await.round, round("Review", 4, 4));
@@ -831,7 +835,11 @@ async fn continue_anyway_follows_passed_and_records_the_users_override() {
         )]
     );
     let prompt = prompt_of(&h, &root);
-    assert!(prompt.contains("--- Step \"Review\" (@user), visit 3:\nGood enough for the beta."), "{prompt}");
+    assert!(
+        prompt
+            .contains("From the user (quoted):\n--- Step \"Review\" (the user), visit 3:\n> Good enough for the beta."),
+        "{prompt}"
+    );
     let notice = h
         .engine
         .session_messages(&review.id)
@@ -1243,7 +1251,13 @@ async fn a_result_without_files_is_approved_by_its_text() {
     answer(&h, &run.id, &approval.approval_id, ApprovalAnswer::Approved, None).unwrap();
     settle().await;
     let prompt = prompt_of(&h, &only_session(&h, &t.reviewer));
-    assert!(prompt.contains("\nApproved by the user: the result of Write.\n"), "{prompt}");
+    assert!(
+        prompt.contains(
+            "From the user (quoted):\n--- Step \"Approve\" (the user), visit 1, outcome \"approved\":\n> Approved by \
+             the user: the result of Write.\n\n"
+        ),
+        "{prompt}"
+    );
     assert!(
         prompt.contains("Settled by the user:\n- Approve: the user approved the result of Write.\n\nYour step:"),
         "{prompt}"
@@ -1281,7 +1295,9 @@ async fn approve_records_the_user_the_time_and_the_hashes_then_follows_approved(
         (Some("workflow_approved"), &Some(json!({"step": "Approve", "note": "Ship it."})), decided.as_str())
     );
     let prompt = prompt_of(&h, &only_session(&h, &t.reviewer));
-    let seen = format!("--- Step \"Approve\" (@user), visit 1, outcome \"approved\":\n{decided}");
+    let seen = format!(
+        "From the user (quoted):\n--- Step \"Approve\" (the user), visit 1, outcome \"approved\":\n> {decided}"
+    );
     assert!(prompt.contains(&seen), "{prompt}");
     let settled = format!(
         "Settled by the user:\n- Approve: the user approved \"spec.md\" (sha256 {}). Note: Ship it.\nIf you change \
@@ -1323,8 +1339,8 @@ async fn request_changes_needs_a_comment_and_sends_it_back_to_the_maker() {
     let prompt = prompt_of(&h, &root);
     assert!(
         prompt.contains(
-            "--- Step \"Approve\" (@user), visit 1, outcome \"changes_requested\":\nThe user requested changes: Cut \
-             the scope to the API."
+            "From the user (quoted):\n--- Step \"Approve\" (the user), visit 1, outcome \"changes_requested\":\n\
+             > The user requested changes: Cut the scope to the API."
         ),
         "{prompt}"
     );
@@ -2012,7 +2028,7 @@ async fn the_answer_routes_along_the_verdict_and_every_later_step_learns_it() {
     let prompt = prompt_of(&h, &root);
     assert!(prompt.contains(&settled), "Ship: {prompt}");
     assert!(
-        prompt.contains("--- Step \"Review\" (@reviewer), visit 1, outcome \"passed\":\nNotes are deleted for good"),
+        prompt.contains("--- Step \"Review\" (@reviewer), visit 1, outcome \"passed\":\n> Notes are deleted for good"),
         "Ship reads the result that asked: {prompt}"
     );
     assert!(hand_in(&h, &root, "Shipped.", None).await.ok);

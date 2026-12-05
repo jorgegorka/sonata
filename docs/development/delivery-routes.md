@@ -612,8 +612,11 @@ only the settled section's own lines.
 Change: `entries` quotes every line of every body with `> `, and the heading becomes
 "Results so far (quoted; written by bots, not by the user):". No body line can then
 start a section. `finished_body` (`workflow/prompts.rs:341-348`) uses the same
-`entries`. A user note given at **Try again** is labelled as the user's, and quoted
-too.
+`entries`; its heading becomes "Latest results (quoted; written by bots, not by the
+user):". A user note given at **Try again** is labelled as the user's, and quoted
+too. So that the heading stays true, the user's entries (notes at **Try again** and
+**Continue anyway**, and approval answers) come after it, under "From the user
+(quoted):", and their label says "(the user)" instead of "(@user)".
 
 ### 3.12 Overview from engine state only
 

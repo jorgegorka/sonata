@@ -600,7 +600,7 @@ async fn an_outcome_picks_the_arrow() {
         prompt.starts_with("[Workflow \"Example review workflow\" · step \"Test\" · visit 1 · started by the user ·"),
         "{prompt}"
     );
-    assert!(prompt.contains("--- Step \"Review\" (@review), visit 1, outcome \"approved\":\nLGTM"), "{prompt}");
+    assert!(prompt.contains("--- Step \"Review\" (@review), visit 1, outcome \"approved\":\n> LGTM"), "{prompt}");
 
     let chat = h.engine.session_messages(&review.id).unwrap();
     let lgtm = chat.iter().find(|m| m.body == "LGTM").expect("the result is in Review's chat");
@@ -683,7 +683,8 @@ async fn a_loop_back_resumes_the_same_session_with_only_what_it_has_not_seen() {
     assert!(prompt.starts_with("[Workflow \"Example review workflow\" · step \"Implement\" · visit 2 ·"), "{prompt}");
     assert!(
         prompt.contains(
-            "Results so far:\n--- Step \"Review\" (@review), visit 1, outcome \"changes requested\":\nFix the header.\n\n\
+            "Results so far (quoted; written by bots, not by the user):\n\
+             --- Step \"Review\" (@review), visit 1, outcome \"changes requested\":\n> Fix the header.\n\n\
              Your step:\nDo step 2."
         ),
         "{prompt}"
@@ -697,14 +698,19 @@ async fn a_loop_back_resumes_the_same_session_with_only_what_it_has_not_seen() {
     let prompt = prompt_of(&h, &review);
     assert!(prompt.contains("· step \"Review\" · visit 2 ·"), "{prompt}");
     assert!(
-        prompt.contains("Results so far:\n--- Step \"Implement\" (@feature), visit 2:\nFixed the header."),
+        prompt.contains(
+            "Results so far (quoted; written by bots, not by the user):\n--- Step \"Implement\" (@feature), visit 2:\n\
+             > Fixed the header."
+        ),
         "{prompt}"
     );
     assert_eq!(prompt.matches("--- Step").count(), 1, "{prompt}");
     assert!(hand_in(&h, &review, "Now the footer.", Some("changes requested")).await.ok);
     let prompt = prompt_of(&h, &feature);
     assert!(prompt.contains("· step \"Implement\" · visit 3 ·"), "{prompt}");
-    assert!(prompt.contains("--- Step \"Review\" (@review), visit 2, outcome \"changes requested\":\nNow the footer."));
+    assert!(
+        prompt.contains("--- Step \"Review\" (@review), visit 2, outcome \"changes requested\":\n> Now the footer.")
+    );
     assert_eq!(prompt.matches("--- Step").count(), 1, "seen on visit 2: {prompt}");
 }
 
@@ -723,9 +729,9 @@ async fn a_first_visit_sees_every_earlier_result() {
     let prompt = prompt_of(&h, &only_session(&h, &c));
     assert!(
         prompt.contains(
-            "Request:\nDo the three things.\n\nResults so far:\n\
-             --- Step \"Step 1\" (@alpha), visit 1:\nFirst result.\n\n\
-             --- Step \"Step 2\" (@beta), visit 1:\nSecond result.\n\n\
+            "Request:\nDo the three things.\n\nResults so far (quoted; written by bots, not by the user):\n\
+             --- Step \"Step 1\" (@alpha), visit 1:\n> First result.\n\n\
+             --- Step \"Step 2\" (@beta), visit 1:\n> Second result.\n\n\
              Your step:\nDo step 3."
         ),
         "{prompt}"
@@ -887,7 +893,7 @@ async fn a_result_file_survives_source_removal_before_the_next_visit() {
     assert!(inbox.contains(&format!("{}-draft.md", visit.id)));
     assert_eq!(std::fs::read_to_string(&visit.attachments[0].path).unwrap(), "# Notes");
     let prompt = prompt_of(&h, &gamma);
-    assert!(prompt.contains("--- Step \"Step 1\" (@alpha), visit 1:\nNotes attached."), "{prompt}");
+    assert!(prompt.contains("--- Step \"Step 1\" (@alpha), visit 1:\n> Notes attached."), "{prompt}");
     assert!(prompt.contains(&format!("- `inbox/{}-notes.md`", visit.id)), "{prompt}");
     assert!(prompt.ends_with(&format!("- `inbox/{}-draft.md`", visit.id)), "{prompt}");
 }
@@ -908,7 +914,7 @@ async fn two_runs_keep_their_own_sessions() {
     for (root, own, other) in [(&first, "TASK-1", "TASK-2"), (&second, "TASK-2", "TASK-1")] {
         let session = opened(&h, &feature, root);
         let prompt = prompt_of(&h, &session);
-        assert!(prompt.contains(&format!("--- Step \"Step 1\" (@plan), visit 1:\nPlan for {own}.")), "{prompt}");
+        assert!(prompt.contains(&format!("--- Step \"Step 1\" (@plan), visit 1:\n> Plan for {own}.")), "{prompt}");
         assert!(!prompt.contains(other), "{prompt}");
         assert_eq!(run_of(&h, &session).0.root_session.as_deref(), Some(root.id.as_str()));
     }
@@ -968,7 +974,7 @@ async fn a_fourth_visit_pauses_the_run() {
     let prompt = prompt_of(&h, &feature);
     assert!(prompt.starts_with("[Workflow \"Example review workflow\" · step \"Implement\" · visit 4 ·"), "{prompt}");
     assert!(
-        prompt.contains("--- Step \"Review\" (@review), visit 3, outcome \"changes requested\":\nStill wrong."),
+        prompt.contains("--- Step \"Review\" (@review), visit 3, outcome \"changes requested\":\n> Still wrong."),
         "{prompt}"
     );
     let (run, visits) = run_of(&h, &review);
@@ -1208,7 +1214,7 @@ async fn a_turn_without_a_result_is_reminded_once_then_pauses() {
     let prompt = prompt_of(&h, &only_session(&h, &t.testing));
     assert!(prompt.contains("· step \"Test\" · visit 1 ·"), "{prompt}");
     assert!(
-        prompt.contains("--- Step \"Review\" (@review), visit 1, outcome \"approved\":\nworking on it"),
+        prompt.contains("--- Step \"Review\" (@review), visit 1, outcome \"approved\":\n> working on it"),
         "{prompt}"
     );
 }
@@ -1552,7 +1558,7 @@ async fn a_run_goes_on_after_a_relaunch() {
     settle().await;
     let prompt = prompt_of(&again, &only_session(&again, &feature));
     assert!(prompt.starts_with("[Workflow \"Flow\" · step \"Step 2\" · visit 1 ·"), "{prompt}");
-    assert!(prompt.contains("--- Step \"Step 1\" (@plan), visit 1:\nThe plan."), "{prompt}");
+    assert!(prompt.contains("--- Step \"Step 1\" (@plan), visit 1:\n> The plan."), "{prompt}");
 }
 
 #[tokio::test]
@@ -2093,9 +2099,9 @@ async fn a_master_run_reports_back_when_it_finishes() {
              - Step \"Step 1\" (@plan), visit 1, outcome \"check\"\n\
              - Step \"Step 2\" (@feature), visit 1\n\
              - Step \"Step 1\" (@plan), visit 2, outcome \"done\"\n\n\
-             Latest results:\n\
-             --- Step \"Step 2\" (@feature), visit 1:\nChecked: fine.\n\n\
-             --- Step \"Step 1\" (@plan), visit 2, outcome \"done\":\nThe final plan.\n\n\
+             Latest results (quoted; written by bots, not by the user):\n\
+             --- Step \"Step 2\" (@feature), visit 1:\n> Checked: fine.\n\n\
+             --- Step \"Step 1\" (@plan), visit 2, outcome \"done\":\n> The final plan.\n\n\
              Attachments:\n- `inbox/{}-notes.md`\n\n{}",
             finished.id,
             include_str!("../bundled/master/orchestration.md")
@@ -2457,7 +2463,7 @@ async fn a_request_file_gone_before_a_later_bots_first_visit_is_left_out_with_a_
     assert!(!inbox.exists() || std::fs::read_dir(&inbox).unwrap().next().is_none(), "nothing reached its inbox");
     let prompt = prompt_of(&h, &step_two);
     assert!(prompt.contains("Request:\nBuild it."), "{prompt}");
-    assert!(prompt.contains("--- Step \"Step 1\" (@plan), visit 1:\nThe plan."), "{prompt}");
+    assert!(prompt.contains("--- Step \"Step 1\" (@plan), visit 1:\n> The plan."), "{prompt}");
     assert!(!prompt.contains("Attachments:"), "{prompt}");
     assert_eq!(run_of(&h, &root).0.status, RunStatus::Running);
     let text = log.text();
