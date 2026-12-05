@@ -15,6 +15,9 @@ pub struct Seen<'a> {
 const ON_YOUR_OWN: &str =
     "Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in this chat.";
 
+const DECISION: &str = "If only the user can settle a product question, add `--decision \"<question>\"` with up to 4 \
+                        `--option` choices; the run waits for their answer.";
+
 /// How a step is finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
@@ -50,8 +53,13 @@ impl<const N: usize> From<&[String; N]> for Finish {
     }
 }
 
+/// How to send a step's result, and how it may ask the user a decision.
 pub fn finish_line(finish: impl Into<Finish>) -> String {
-    let outcomes = match finish.into() {
+    format!("{} {DECISION}", send_line(finish.into()))
+}
+
+fn send_line(finish: Finish) -> String {
+    let outcomes = match finish {
         Finish::Outcomes(outcomes) => outcomes,
         Finish::Verdict { arrows, evidence, round } => return verdict_line(&arrows, evidence, round),
     };
@@ -252,12 +260,26 @@ mod tests {
 
     #[test]
     fn the_finish_line_names_the_outcomes_when_there_are_some() {
-        assert_eq!(finish_line(&[]), "When the step is done, send its result with `sbot result`.");
+        assert_eq!(finish_line(&[]), format!("When the step is done, send its result with `sbot result`. {DECISION}"));
         assert_eq!(
             finish_line(&outcomes()),
-            "When the step is done, send its result with `sbot result --outcome \"<outcome>\"`, where <outcome> is \
-             one of: \"approved\", \"changes requested\". The next step depends on it."
+            format!(
+                "When the step is done, send its result with `sbot result --outcome \"<outcome>\"`, where <outcome> \
+                 is one of: \"approved\", \"changes requested\". The next step depends on it. {DECISION}"
+            )
         );
+    }
+
+    #[test]
+    fn every_finish_line_ends_with_how_to_ask_the_user_a_decision() {
+        let decision = "If only the user can settle a product question, add `--decision \"<question>\"` with up to \
+                        4 `--option` choices; the run waits for their answer.";
+        for finish in [Finish::from(&[]), Finish::from(&outcomes()), review(Evidence::None), review(Evidence::Receipt)]
+        {
+            let line = finish_line(finish);
+            assert!(line.ends_with(&format!(". {decision}")), "{line}");
+            assert_eq!(line.matches("--decision").count(), 1, "{line}");
+        }
     }
 
     #[test]
@@ -268,8 +290,10 @@ mod tests {
         );
         assert_eq!(
             reminder_body("Plan", &[]),
-            "Step \"Plan\" is still open: your turn ended without its result. When the step is done, send its \
-             result with `sbot result`."
+            format!(
+                "Step \"Plan\" is still open: your turn ended without its result. When the step is done, send its \
+                 result with `sbot result`. {DECISION}"
+            )
         );
     }
 
@@ -284,8 +308,10 @@ mod tests {
         );
         assert_eq!(
             open_step_line("Flow", "Step 1", &[]),
-            "You are still working on step \"Step 1\" of the workflow \"Flow\". When the step is done, send its \
-             result with `sbot result`."
+            format!(
+                "You are still working on step \"Step 1\" of the workflow \"Flow\". When the step is done, send \
+                 its result with `sbot result`. {DECISION}"
+            )
         );
     }
 
@@ -352,7 +378,7 @@ mod tests {
             finish_line(review(Evidence::None)),
             format!(
                 "When the step is done, send its result with `sbot result --verdict <verdict>`, where <verdict> is \
-                 one of: passed, changes_needed, blocked, failed. {REVIEW_EFFECTS}"
+                 one of: passed, changes_needed, blocked, failed. {REVIEW_EFFECTS} {DECISION}"
             )
         );
         let last = Finish::Verdict {
@@ -362,7 +388,7 @@ mod tests {
         };
         let line = finish_line(last);
         assert!(
-            line.ends_with(
+            line.contains(
                 "passed finishes the workflow; blocked goes to Plan; changes_needed or failed stops the run for the user."
             ),
             "{line}"
@@ -378,7 +404,7 @@ mod tests {
             round: None,
         };
         assert!(
-            finish_line(all).ends_with(
+            finish_line(all).contains(
                 "passed finishes the workflow; changes_needed sends the work back to Write; blocked goes to Ask; \
                  failed finishes the workflow."
             ),
@@ -393,7 +419,7 @@ mod tests {
             format!(
                 "When the step is done, send its result with its evidence receipt: `sbot result --receipt <file> \
                  --file <evidence>`; the receipt's verdict is the step's verdict. {REVIEW_EFFECTS} A verdict that \
-                 stops the run may come with `--verdict` alone."
+                 stops the run may come with `--verdict` alone. {DECISION}"
             )
         );
     }
@@ -425,7 +451,7 @@ mod tests {
     fn a_review_round_says_where_changes_needed_sends_the_work_until_the_last_round() {
         let line = finish_line(reviewing(2, 3));
         assert!(
-            line.ends_with(
+            line.contains(
                 "The verdict decides what happens next: passed moves on to Approve spec; changes_needed sends the \
                  work back to Write spec (round 2 of 3); blocked or failed stops the run for the user."
             ),
@@ -433,7 +459,7 @@ mod tests {
         );
         let last = finish_line(reviewing(3, 3));
         assert!(
-            last.ends_with(
+            last.contains(
                 "passed moves on to Approve spec; changes_needed stops the run for the user in this last round (3 \
                  of 3); blocked or failed stops the run for the user."
             ),
@@ -522,9 +548,11 @@ mod tests {
     fn a_section_with_nothing_in_it_is_left_out() {
         assert_eq!(
             visit_body(None, &[], &Settled::default(), "Do step 1.", &[]),
-            "Your step:\nDo step 1.\n\n\
-             Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in this \
-             chat.\nWhen the step is done, send its result with `sbot result`."
+            format!(
+                "Your step:\nDo step 1.\n\n\
+                 Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in \
+                 this chat.\nWhen the step is done, send its result with `sbot result`. {DECISION}"
+            )
         );
         assert_eq!(
             visit_body(Some("  \n"), &[], &Settled::default(), "Do step 1.", &[]),

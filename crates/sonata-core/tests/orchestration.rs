@@ -400,6 +400,7 @@ async fn result_artifacts_reach_bot_and_workflow_dependents() {
                 files: vec![artifact.to_string_lossy().into_owned()],
                 outcome: None,
                 verdict: None,
+                decision: None,
             },
         ))
         .await;

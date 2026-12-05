@@ -305,6 +305,7 @@ async fn an_open_bot_request_keeps_receipt_provenance_and_cleans_unused_intermed
                     files: vec![log.display().to_string()],
                     outcome: None,
                     verdict: None,
+                    decision: None,
                     receipt,
                 },
             ))

@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 
 use bridge_proto::receipt::Verdict;
+use bridge_proto::DecisionRequest;
 
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
@@ -116,6 +117,8 @@ pub struct StepReport {
     /// The arrow a step without a verdict picked, as the bot wrote it.
     pub outcome: Option<String>,
     pub verdict: Option<Verdict>,
+    /// A question only the user can settle: the run waits for their answer before it routes the result.
+    pub decision: Option<DecisionRequest>,
 }
 
 /// Where the pipeline of `next` starts.
@@ -132,11 +135,12 @@ pub enum Gate<'a> {
     Target(&'a str),
 }
 
-/// What the run does next.
+/// What the run does next. `Decide` waits for the user to answer the question the result asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
     Visit { step_id: String, n: u32 },
     Approve(Ask),
+    Decide(DecisionRequest),
     Pause(PauseReason),
     Finish,
 }
@@ -202,7 +206,8 @@ pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to
 }
 
 /// The pipeline that moves a run on, check by check; each check passes or stops the run:
-/// 1. decision: the report asks the user a question (added with decisions);
+/// 1. decision: the report asks the user a question; once they answer, the pipeline goes on from check 2
+///    (`answered`);
 /// 2. verdict: the step reports a verdict that has no arrow;
 /// 3. arrow: the verdict's arrow, or the outcome's for a step without a verdict;
 /// 4. rounds: a review step asks for changes once its rounds are used up;
@@ -214,6 +219,9 @@ pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to
 pub fn next(run: &WorkflowRun, visits: &[Visit], approvals: &[Approval], roster: &Roster, from: Gate) -> Next {
     let (to, looped, files) = match from {
         Gate::Result { step, report, files } => {
+            if let Some(decision) = &report.decision {
+                return Next::Decide(decision.clone());
+            }
             let to = match arrow(step, report) {
                 Ok(to) => to,
                 Err(reason) => return Next::Pause(reason),
@@ -237,6 +245,41 @@ pub fn next(run: &WorkflowRun, visits: &[Visit], approvals: &[Approval], roster:
         });
     }
     target(run, visits, roster, to, looped)
+}
+
+/// Where the run goes once the user answered the question the result of visit `asked` asked: the pipeline
+/// from check 2, on the result as it was handed in with its deliverables, `files`. The answer is the human
+/// input a stop would wait for, so a verdict without an arrow asks the step again, one visit past its cap, and
+/// a review step that used its rounds gets one more. `run` counts that extra visit; the step it is for comes
+/// back with the move.
+pub fn answered(
+    run: &mut WorkflowRun,
+    visits: &[Visit],
+    approvals: &[Approval],
+    roster: &Roster,
+    asked: &Visit,
+    files: &[Attachment],
+) -> (Next, Option<String>) {
+    let Some(step) = step(&run.def, &asked.step_id).cloned() else {
+        return (Next::Pause(PauseReason::NoResult { step_id: asked.step_id.clone() }), None);
+    };
+    let report = StepReport { outcome: asked.outcome.clone(), verdict: asked.verdict, decision: None };
+    let handing_in: Vec<Visit> = visits
+        .iter()
+        .map(|v| if v.id == asked.id { Visit { result_message: None, ended_at: None, ..v.clone() } } else { v.clone() })
+        .collect();
+    let from = Gate::Result { step: &step, report: &report, files };
+    match next(run, &handing_in, approvals, roster, from) {
+        Next::Pause(PauseReason::Verdict { step_id, .. }) => {
+            *run.extra_visits.entry(step_id.clone()).or_default() += 1;
+            (next(run, visits, approvals, roster, Gate::Target(&step_id)), Some(step_id))
+        }
+        Next::Pause(PauseReason::ReviewRounds { step_id, .. }) => {
+            *run.extra_visits.entry(step_id.clone()).or_default() += 1;
+            (next(run, &handing_in, approvals, roster, from), Some(step_id))
+        }
+        next => (next, None),
+    }
 }
 
 /// The number of the next visit of `step_id`, counted over the whole run.
@@ -355,7 +398,7 @@ pub fn report(
             return Err(format!("Step \"{name}\" does not report a verdict. {finish}"));
         }
         super::follow(step, outcome.as_deref())?;
-        return Ok(StepReport { outcome, verdict: None });
+        return Ok(StepReport { outcome, verdict: None, decision: None });
     }
     if outcome.is_some() {
         return Err(format!(
@@ -379,7 +422,7 @@ pub fn report(
              attachments; its verdict is the step's verdict."
         ));
     }
-    Ok(StepReport { outcome: None, verdict: Some(verdict) })
+    Ok(StepReport { outcome: None, verdict: Some(verdict), decision: None })
 }
 
 /// The outcome a visit of `step` records for `report`: the verdict word when a labeled arrow takes the
@@ -698,7 +741,7 @@ mod tests {
     }
 
     fn verdict(v: Verdict) -> StepReport {
-        StepReport { outcome: None, verdict: Some(v) }
+        StepReport { outcome: None, verdict: Some(v), decision: None }
     }
 
     const ALL: [&str; 3] = ["b-write", "b-review", "b-ship"];
@@ -755,7 +798,7 @@ mod tests {
     fn a_step_without_a_verdict_follows_its_outcome_as_before() {
         let mut run = gated_run();
         run.def.steps[1].verdict = None;
-        let picked = |outcome: &str| StepReport { outcome: Some(outcome.into()), verdict: None };
+        let picked = |outcome: &str| StepReport { outcome: Some(outcome.into()), verdict: None, decision: None };
         assert_eq!(after(&run, "review", picked(" Passed "), &["write", "review"], &ALL), visit("ship", 1));
         assert_eq!(after(&run, "write", StepReport::default(), &["write"], &ALL), visit("review", 1));
     }
@@ -851,7 +894,7 @@ mod tests {
         plan.arrows = vec![arrow("write", Some("ready")), arrow("ask", Some("unclear"))];
         assert_eq!(
             report(&plan, Some("ready".into()), None, None),
-            Ok(StepReport { outcome: Some("ready".into()), verdict: None })
+            Ok(StepReport { outcome: Some("ready".into()), verdict: None, decision: None })
         );
         assert_eq!(
             report(&plan, Some("maybe".into()), None, None),
@@ -879,7 +922,7 @@ mod tests {
 
         let mut plan = Step::bot("plan", "Plan", "b");
         plan.arrows = vec![arrow("write", Some(" Ready ")), arrow("ask", Some("unclear"))];
-        let picked = |o: &str| StepReport { outcome: Some(o.into()), verdict: None };
+        let picked = |o: &str| StepReport { outcome: Some(o.into()), verdict: None, decision: None };
         assert_eq!(visit_outcome(&plan, &picked("ready")), Ok(Some("Ready".into())));
         assert!(visit_outcome(&plan, &picked("maybe")).is_err());
         plan.arrows.pop();
@@ -1340,6 +1383,96 @@ mod tests {
         approvals[1].status = ApprovalStatus::Outdated;
         approvals.push(approval("api-2", "approve_api", ApprovalStatus::Approved, &[("api.md", "a9")]));
         assert_eq!(fresh(&approvals), visit("last", 1));
+    }
+
+    fn recoverable() -> DecisionRequest {
+        DecisionRequest { question: "Should deleted notes be recoverable?".into(), options: vec!["Yes".into()] }
+    }
+
+    #[test]
+    fn a_question_stops_the_run_before_any_other_check() {
+        let run = loop_run();
+        let approvals = [approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")])];
+        let changed = [file("spec.md", "s9", "/e/spec.md")];
+        let review = step(&run.def, "review").unwrap();
+        let cases = [
+            (verdict(Verdict::Passed), handing_in(&["write", "review"])),
+            (verdict(Verdict::Blocked), handing_in(&["write", "review"])),
+            (changes(), handing_in(&THREE_ROUNDS)),
+        ];
+        for (report, visits) in cases {
+            let report = StepReport { decision: Some(recoverable()), ..report };
+            let from = Gate::Result { step: review, report: &report, files: &changed };
+            assert_eq!(
+                next(&run, &visits, &approvals, &roster_of(&ALL), from),
+                Next::Decide(recoverable()),
+                "{:?}",
+                report.verdict
+            );
+        }
+    }
+
+    /// Visits of `steps` that each handed in a result; the last reported `v` and asked the user.
+    fn asked(run: &WorkflowRun, steps: &[&str], v: Verdict) -> (Vec<Visit>, Visit) {
+        let mut visits = history(steps);
+        let last = visits.last_mut().unwrap();
+        last.verdict = Some(v);
+        last.outcome = visit_outcome(step(&run.def, &last.step_id).unwrap(), &verdict(v)).unwrap();
+        let last = last.clone();
+        (visits, last)
+    }
+
+    fn answer(run: &mut WorkflowRun, asked: (Vec<Visit>, Visit), approvals: &[Approval]) -> (Next, Option<String>) {
+        answered(run, &asked.0, approvals, &roster_of(&ALL), &asked.1, &[file("spec.md", "s9", "/e/spec.md")])
+    }
+
+    #[test]
+    fn an_answer_routes_the_result_along_its_verdict() {
+        let mut run = loop_run();
+        let passed = asked(&run, &["write", "review"], Verdict::Passed);
+        assert_eq!(answer(&mut run, passed, &[]), (visit("ship", 1), None));
+        let second = asked(&run, &["write", "review", "write", "review"], Verdict::ChangesNeeded);
+        assert_eq!(answer(&mut run, second, &[]), (visit("write", 3), None), "round 2 of 3 needs no other round");
+        assert!(run.extra_visits.is_empty(), "{:?}", run.extra_visits);
+    }
+
+    #[test]
+    fn an_answer_to_a_verdict_without_an_arrow_asks_the_step_again() {
+        let mut run = loop_run();
+        let blocked = asked(&run, &["write", "review"], Verdict::Blocked);
+        assert_eq!(answer(&mut run, blocked, &[]), (visit("review", 2), Some("review".into())));
+        assert_eq!(run.extra_visits.get("review"), Some(&1));
+        let mut capped = loop_run();
+        let thrice = asked(&capped, &["write", "review", "write", "review", "write", "review"], Verdict::Failed);
+        assert_eq!(answer(&mut capped, thrice, &[]), (visit("review", 4), Some("review".into())), "past its cap");
+    }
+
+    #[test]
+    fn an_answer_at_the_last_round_allows_one_more() {
+        let mut run = loop_run();
+        let third = asked(&run, &THREE_ROUNDS, Verdict::ChangesNeeded);
+        assert_eq!(answer(&mut run, third, &[]), (visit("write", 4), Some("review".into())));
+        assert_eq!(run.extra_visits.get("review"), Some(&1));
+    }
+
+    #[test]
+    fn an_answered_result_still_meets_the_approvals_it_outdates() {
+        let mut run = loop_run();
+        let approvals = [approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")])];
+        let changed = [file("spec.md", "s9", "/e/spec.md")];
+        let passed = asked(&run, &["write", "review"], Verdict::Passed);
+        assert_eq!(
+            answer(&mut run, passed, &approvals),
+            (
+                Next::Approve(Ask {
+                    step_id: "approve".into(),
+                    n: 1,
+                    resume_to: Some("ship".into()),
+                    stale: stale(&run, &approvals, &changed, Some("ship")),
+                }),
+                None
+            )
+        );
     }
 
     fn shown(run: &WorkflowRun, visits: &[Visit]) -> Option<(String, u32, u32)> {

@@ -32,6 +32,7 @@ mod board;
 mod changing;
 mod config_transfer;
 mod controls;
+mod decisions;
 mod defaults;
 mod deleting;
 mod development;
@@ -129,6 +130,9 @@ pub enum UiEvent {
         pause: Option<PauseReason>,
         step: Option<String>,
         session_ids: Vec<String>,
+        /// The question the run waits for the user to answer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        question: Option<String>,
     },
     BotAdded {
         bot: BotView,

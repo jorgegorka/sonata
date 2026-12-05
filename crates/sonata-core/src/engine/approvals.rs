@@ -6,11 +6,13 @@ use crate::workflow;
 use crate::workflow::gates::{self, Ask, Gate, Next, StepReport};
 use crate::workflow::prompts::{approved_body, changes_requested_body, Approved, Seen, Settled};
 
-/// A run's record as its next move reads it: its visits, its approvals and the user's overrides.
+/// A run's record as its next move reads it: its visits, its approvals, the questions its steps asked the
+/// user and the user's overrides.
 #[derive(Default)]
 pub(super) struct Ledger {
     pub visits: Vec<Visit>,
     pub approvals: Vec<Approval>,
+    pub decisions: Vec<Decision>,
     pub overrides: Vec<(String, String)>,
 }
 
@@ -26,6 +28,7 @@ impl Engine {
         Ok(Ledger {
             visits: store.run_visits(run_id)?,
             approvals: store.run_approvals(run_id)?,
+            decisions: store.run_decisions(run_id)?,
             overrides: store.run_overrides(run_id)?,
         })
     }
@@ -157,7 +160,7 @@ impl Engine {
             .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, decided.step_id)))?;
         let source = decided.source_visit_id.as_ref().and_then(|id| ledger.visits.iter().find(|v| v.id == *id));
         let files = self.deliverables_of(source)?;
-        let report = StepReport { outcome: Some(decided.status.as_str().into()), verdict: None };
+        let report = StepReport { outcome: Some(decided.status.as_str().into()), verdict: None, decision: None };
         let from = match decided.resume_to.as_deref() {
             Some(to) if decided.status == ApprovalStatus::Approved => Gate::Fresh { to, files: &files },
             _ => Gate::Result { step, report: &report, files: &[] },
@@ -166,6 +169,7 @@ impl Engine {
             Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, ledger, &step_id, n, Some(seen), &[])?),
             Next::Approve(ask) => self.approve_about(run, ask, source)?,
             Next::Pause(reason) => RunThen::Pause(reason),
+            Next::Decide(_) => return Err(CoreError::Internal(format!("approval {} asks no question", decided.id))),
             Next::Finish => self.finish_then(run, ledger, visit, seen, &[], None)?,
         })
     }
@@ -199,13 +203,24 @@ impl Engine {
     }
 }
 
-/// What the user settled in the run, for every later step: each standing approval, then each override.
+/// What the user settled in the run, for every later step: each standing approval, then each question the
+/// steps asked with its answer, then each override.
 pub(super) fn settled(run: &WorkflowRun, ledger: &Ledger) -> Settled {
     let standing = gates::standing(run, &ledger.approvals);
+    let asked = ledger.decisions.iter().filter(|d| d.status == DecisionStatus::Answered);
     Settled {
         approved: standing.into_iter().map(|a| approved(run, &ledger.visits, a)).collect(),
-        answered: ledger.overrides.clone(),
+        answered: asked
+            .map(|d| (asked_by(run, &ledger.visits, d), d.answer.clone().unwrap_or_default()))
+            .chain(ledger.overrides.iter().cloned())
+            .collect(),
     }
+}
+
+/// A question as later steps read it: the step whose result asked it, and the question.
+fn asked_by(run: &WorkflowRun, visits: &[Visit], d: &Decision) -> String {
+    let step = visits.iter().find(|v| v.id == d.visit_id).map(|v| step_name(run, &v.step_id));
+    format!("{} asked: {}", step.unwrap_or_default(), d.question)
 }
 
 /// An approval as later steps read it: the files with their hashes, else the result it approved.

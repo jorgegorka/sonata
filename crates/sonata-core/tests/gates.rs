@@ -1,9 +1,10 @@
 mod support;
 
 use bridge_proto::receipt::{Receipt, SpecReference, Verdict};
-use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode};
+use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest, ErrorCode};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use sonata_core::engine::UiEvent;
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, Plan, Review, TaskSpec, TaskState, Update};
 use sonata_core::refusal::Refusal;
@@ -92,6 +93,7 @@ fn result_of(pane: &str, body: &str, outcome: Option<&str>, verdict: Option<Verd
             files: vec![],
             outcome: outcome.map(Into::into),
             verdict,
+            decision: None,
         },
     )
 }
@@ -151,6 +153,7 @@ fn with_receipt(pane: &str, body: &str, log: &str, report: Receipt, verdict: Opt
             files: vec![log.into()],
             outcome: None,
             verdict,
+            decision: None,
         },
     )
 }
@@ -1069,8 +1072,14 @@ async fn hand_in_command(h: &Harness, session: &Session, command: BridgeCommand)
 }
 
 async fn hand_in_files(h: &Harness, session: &Session, body: &str, files: &[String]) -> BridgeResponse {
-    let command =
-        BridgeCommand::Result { receipt: None, body: body.into(), files: files.to_vec(), outcome: None, verdict: None };
+    let command = BridgeCommand::Result {
+        receipt: None,
+        body: body.into(),
+        files: files.to_vec(),
+        outcome: None,
+        verdict: None,
+        decision: None,
+    };
     hand_in_command(h, session, command).await
 }
 
@@ -1085,6 +1094,7 @@ fn cited(body: &str, files: &[String], spec: Option<&str>, log: &str) -> BridgeC
         files: files.to_vec(),
         outcome: None,
         verdict: None,
+        decision: None,
     }
 }
 
@@ -1721,6 +1731,7 @@ async fn continue_anyway_asks_again_for_an_approved_file_the_review_changed() {
         files: vec![draft(&h, "review", "spec.md", "Spec v2")],
         outcome: None,
         verdict: Some(Verdict::ChangesNeeded),
+        decision: None,
     };
     assert!(hand_in_command(&h, &review, fixed).await.ok);
     assert_eq!(run_of(&h, &root).0.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 1 }));
@@ -1740,4 +1751,570 @@ async fn continue_anyway_asks_again_for_an_approved_file_the_review_changed() {
     answer(&h, &run.id, &again.id, ApprovalAnswer::Approved, None).unwrap();
     settle().await;
     assert_eq!(run_of(&h, &root).1.last().map(|v| v.step_id.clone()), Some("ship".into()));
+}
+
+const RECOVERABLE: &str = "Should deleted notes be recoverable?";
+
+fn deciding(question: &str, options: &[&str]) -> Option<DecisionRequest> {
+    Some(DecisionRequest { question: question.into(), options: options.iter().map(|o| o.to_string()).collect() })
+}
+
+fn asking(body: &str, verdict: Option<Verdict>, decision: Option<DecisionRequest>) -> BridgeCommand {
+    BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: None, verdict, decision }
+}
+
+/// The result of `session`'s step: `verdict`, asking the user whether deleted notes should be recoverable.
+async fn asks(h: &Harness, session: &Session, verdict: Option<Verdict>) -> BridgeResponse {
+    let body = "Notes are deleted for good today, and the spec does not say whether they should be.";
+    hand_in_command(h, session, asking(body, verdict, deciding(RECOVERABLE, &["Yes, for 30 days", "No"]))).await
+}
+
+/// A row of the run's decisions.
+#[derive(Debug, PartialEq)]
+struct Question {
+    id: String,
+    visit_id: String,
+    kind: String,
+    question: String,
+    options: Vec<String>,
+    status: String,
+    answer: Option<String>,
+    answered_by: Option<String>,
+    answered: bool,
+    created: bool,
+}
+
+fn decisions(h: &Harness, run_id: &str) -> Vec<Question> {
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, visit_id, kind, question, options, status, answer, answered_by, answered_at IS NOT NULL, \
+             created_at IS NOT NULL FROM workflow_decisions WHERE run_id = ?1 ORDER BY created_at, rowid",
+        )
+        .unwrap();
+    stmt.query_map([run_id], |r| {
+        Ok(Question {
+            id: r.get(0)?,
+            visit_id: r.get(1)?,
+            kind: r.get(2)?,
+            question: r.get(3)?,
+            options: serde_json::from_str(&r.get::<_, String>(4)?).unwrap(),
+            status: r.get(5)?,
+            answer: r.get(6)?,
+            answered_by: r.get(7)?,
+            answered: r.get(8)?,
+            created: r.get(9)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn waits_for(decision: &Question) -> Option<PauseReason> {
+    Some(PauseReason::Decision { step_id: "review".into(), decision_id: decision.id.clone() })
+}
+
+#[tokio::test]
+async fn a_decision_pauses_the_run_and_the_glance_shows_the_question() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    let response = asks(&h, &review, Some(Verdict::Passed)).await;
+    assert_eq!(
+        response.output.as_deref(),
+        Some(
+            "Result recorded for step \"Review\" (verdict \"passed\"). The workflow is paused for the user. End your \
+             turn."
+        )
+    );
+    let (run, visits) = run_of(&h, &root);
+    let [_, reviewed] = &visits[..] else { panic!("nothing routes yet: {visits:?}") };
+    assert_eq!(
+        (reviewed.verdict, reviewed.outcome.as_deref(), reviewed.ended_at.is_some()),
+        (Some(Verdict::Passed), Some("passed"), true),
+        "the result is recorded as usual"
+    );
+    let asked = decisions(&h, &run.id);
+    let [asked] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!(
+        asked,
+        &Question {
+            id: asked.id.clone(),
+            visit_id: reviewed.id.clone(),
+            kind: "question".into(),
+            question: RECOVERABLE.into(),
+            options: vec!["Yes, for 30 days".into(), "No".into()],
+            status: "open".into(),
+            answer: None,
+            answered_by: None,
+            answered: false,
+            created: true,
+        }
+    );
+    assert_eq!((run.status, run.pause.clone()), (RunStatus::Paused, waits_for(asked)));
+    let paused = glance(&h, &root).await;
+    assert_eq!((paused.step.as_deref(), paused.holder.as_deref()), (Some("Review"), Some(review.id.as_str())));
+    assert_eq!(
+        paused.decision,
+        Some(DecisionView {
+            decision_id: asked.id.clone(),
+            step: "Review".into(),
+            handle: "reviewer".into(),
+            question: RECOVERABLE.into(),
+            options: vec!["Yes, for 30 days".into(), "No".into()],
+            result_message_id: reviewed.result_message.clone().unwrap(),
+        })
+    );
+    assert_eq!(glance(&h, &review).await.decision, paused.decision);
+}
+
+#[tokio::test]
+async fn a_decision_needs_protocol_3() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (_, review) = at_review(&h, &t, &wf).await;
+    let mut old = request(&pane(&h, &review), asking("LGTM", Some(Verdict::Passed), deciding(RECOVERABLE, &[])));
+    old.v = bridge_proto::RECEIPT_PROTOCOL_VERSION;
+    let refused = h.engine.handle_bridge(old).await;
+    assert_eq!(refused.error.map(|e| e.code), Some(ErrorCode::UnsupportedVersion));
+}
+
+#[tokio::test]
+async fn a_decision_outside_a_workflow_step_is_refused() {
+    let h = harness();
+    let (bot, _) = bot_with_delivered(&h, "Check the notes.").await;
+    let session = only_session(&h, &bot);
+    let command = asking("Checked", None, deciding(RECOVERABLE, &["Yes", "No"]));
+    let response = h.engine.handle_bridge(request(&pane(&h, &session), command)).await;
+    assert_eq!(
+        refused(response),
+        (ErrorCode::BadRequest, "--decision is only for a workflow step. Ask the user with sbot ask instead.".into())
+    );
+}
+
+#[tokio::test]
+async fn a_decision_needs_a_question_and_options_the_user_can_pick() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (_, review) = at_review(&h, &t, &wf).await;
+    let review_pane = pane(&h, &review);
+    let submit = |decision| {
+        let command = asking("Which one?", Some(Verdict::Passed), decision);
+        h.engine.handle_bridge(request(&review_pane, command))
+    };
+    let five = submit(deciding(RECOVERABLE, &["1 day", "7 days", "30 days", "Forever", "Never"])).await;
+    assert_eq!(refused(five), (ErrorCode::BadRequest, "A question takes at most 4 options; you gave 5.".into()));
+    let twice = submit(deciding(RECOVERABLE, &["No", " no "])).await;
+    assert_eq!(refused(twice), (ErrorCode::BadRequest, "The option \"no\" is given twice.".into()));
+    let blank = submit(deciding(" \n ", &["Yes", "No"])).await;
+    assert_eq!(
+        refused(blank),
+        (
+            ErrorCode::BadRequest,
+            "The --decision question is empty. Write the question only the user can answer.".into()
+        )
+    );
+    unmoved(&h, &review, 2, "Which one?");
+    assert!(decisions(&h, &run_of(&h, &review).0.id).is_empty());
+    let fixed = submit(deciding(&format!("  {RECOVERABLE} "), &[" Yes ", "No"])).await;
+    assert!(fixed.ok, "the bot fixes the refusal in its turn: {fixed:?}");
+    let asked = decisions(&h, &run_of(&h, &review).0.id);
+    assert_eq!(
+        asked.iter().map(|d| (d.question.as_str(), d.options.clone())).collect::<Vec<_>>(),
+        [(RECOVERABLE, vec!["Yes".to_string(), "No".to_string()])],
+        "trimmed"
+    );
+}
+
+fn answered(asked: &Question) -> (&str, Option<&str>, Option<&str>, bool) {
+    (asked.status.as_str(), asked.answer.as_deref(), asked.answered_by.as_deref(), asked.answered)
+}
+
+/// Write → Review (a verdict: passed → Ship, changes_needed → Write) → Ship → Check → Done.
+fn reviewed_then_checked(h: &Harness, t: &Team) -> Workflow {
+    save(
+        h,
+        "Reviewed then checked",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            verdict_step(
+                "review",
+                "Review",
+                &t.reviewer,
+                vec![to("ship", Some("passed")), to("write", Some("changes_needed"))],
+                Evidence::None,
+            ),
+            bot_step("ship", "Ship", &t.writer, vec![to("check", None)]),
+            bot_step("check", "Check", &t.reviewer, vec![to(DONE, None)]),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn the_answer_routes_along_the_verdict_and_every_later_step_learns_it() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed_then_checked(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    assert!(asks(&h, &review, Some(Verdict::Passed)).await.ok);
+    let run_id = run_of(&h, &root).0.id;
+    let asked = decisions(&h, &run_id).remove(0);
+    h.engine.answer_decision(&run_id, &asked.id, " Yes, for 30 days ").unwrap();
+    settle().await;
+
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None));
+    assert!(run.extra_visits.is_empty(), "{:?}", run.extra_visits);
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("ship", 1, true)));
+    assert_eq!(answered(&decisions(&h, &run_id)[0]), ("answered", Some("Yes, for 30 days"), Some("user"), true));
+    let notice = h
+        .engine
+        .session_messages(&review.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.system_code.as_deref() == Some("workflow_decision_answered"))
+        .expect("the answer in Review's chat");
+    assert_eq!(notice.system_params, Some(json!({"question": RECOVERABLE, "answer": "Yes, for 30 days"})));
+    assert_eq!(glance(&h, &root).await.decision, None);
+
+    let settled = format!("Settled by the user:\n- Review asked: {RECOVERABLE} → Yes, for 30 days\n\nYour step:");
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains(&settled), "Ship: {prompt}");
+    assert!(
+        prompt.contains("--- Step \"Review\" (@reviewer), visit 1, outcome \"passed\":\nNotes are deleted for good"),
+        "Ship reads the result that asked: {prompt}"
+    );
+    assert!(hand_in(&h, &root, "Shipped.", None).await.ok);
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains("· step \"Check\" ·"), "{prompt}");
+    assert!(prompt.contains(&settled), "Check: {prompt}");
+}
+
+#[tokio::test]
+async fn an_answer_to_a_blocked_step_asks_the_step_again_with_the_answer() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    assert!(asks(&h, &review, Some(Verdict::Blocked)).await.ok);
+    let (run, visits) = run_of(&h, &root);
+    let asked = decisions(&h, &run.id).remove(0);
+    assert_eq!(run.pause, waits_for(&asked), "the question comes before the verdict's stop");
+    assert_eq!((visits[1].verdict, visits[1].outcome.as_deref()), (Some(Verdict::Blocked), None));
+
+    h.engine.answer_decision(&run.id, &asked.id, "No").unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None), "it does not stop a second time");
+    assert_eq!(run.extra_visits.get("review"), Some(&1));
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("review", 2, true)));
+    assert_eq!(only_session(&h, &t.reviewer).id, review.id, "the same conversation");
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains("· step \"Review\" · visit 2 ·"), "{prompt}");
+    assert!(prompt.contains(&format!("Settled by the user:\n- Review asked: {RECOVERABLE} → No")), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_answer_at_the_last_round_continues_with_one_more_round() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = looped(&h, &t, false);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    for round in 1..=2 {
+        assert!(hand_in(&h, &review, &format!("Fix part {round}."), Some(Verdict::ChangesNeeded)).await.ok);
+        assert!(hand_in(&h, &root, &format!("Draft {}.", round + 1), None).await.ok);
+    }
+    assert!(asks(&h, &review, Some(Verdict::ChangesNeeded)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let asked = decisions(&h, &run.id).remove(0);
+    assert_eq!(run.pause, waits_for(&asked));
+
+    h.engine.answer_decision(&run.id, &asked.id, "Yes, for 30 days").unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None));
+    assert_eq!(run.extra_visits.get("review"), Some(&1));
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("write", 4, true)));
+    assert_eq!(glance(&h, &root).await.round, round("Review", 4, 4));
+}
+
+#[tokio::test]
+async fn an_answer_before_the_last_round_takes_no_extra_round() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = looped(&h, &t, false);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &review, "Fix part 1.", Some(Verdict::ChangesNeeded)).await.ok);
+    assert!(hand_in(&h, &root, "Draft 2.", None).await.ok);
+    assert!(asks(&h, &review, Some(Verdict::ChangesNeeded)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let asked = decisions(&h, &run.id).remove(0);
+    h.engine.answer_decision(&run.id, &asked.id, "No").unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert!(run.extra_visits.is_empty(), "{:?}", run.extra_visits);
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n)), Some(("write", 3)));
+    assert_eq!(glance(&h, &root).await.round, round("Review", 3, 3));
+}
+
+#[tokio::test]
+async fn an_empty_answer_a_run_not_waiting_or_another_question_is_refused() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    let run_id = run_of(&h, &root).0.id;
+    let refused = |id: &str, answer: &str| refusal(h.engine.answer_decision(&run_id, id, answer).unwrap_err());
+    assert_eq!(refused("decision", "Yes"), Refusal::WorkflowNoDecision, "Review is still working");
+    assert!(asks(&h, &review, Some(Verdict::Passed)).await.ok);
+    let asked = decisions(&h, &run_id).remove(0);
+    for blank in ["", " \n "] {
+        assert_eq!(refused(&asked.id, blank), Refusal::WorkflowAnswerRequired, "{blank:?}");
+    }
+    assert_eq!(refused("another", "Yes"), Refusal::WorkflowNoDecision, "a question the run does not wait for");
+    assert_eq!(run_of(&h, &root).0.pause, waits_for(&asked), "still waiting");
+    assert_eq!(answered(&decisions(&h, &run_id)[0]), ("open", None, None, false));
+
+    h.engine.answer_decision(&run_id, &asked.id, "Yes").unwrap();
+    assert_eq!(refused(&asked.id, "No"), Refusal::WorkflowNoDecision, "answered once");
+    assert_eq!(answered(&decisions(&h, &run_id)[0]), ("answered", Some("Yes"), Some("user"), true));
+}
+
+#[tokio::test]
+async fn stopping_the_run_withdraws_the_question_it_waits_for() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    assert!(asks(&h, &review, Some(Verdict::Passed)).await.ok);
+    let run_id = run_of(&h, &root).0.id;
+    let asked = decisions(&h, &run_id).remove(0);
+    h.engine.stop_run(&run_id).await.unwrap();
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Stopped);
+    assert_eq!(answered(&decisions(&h, &run_id)[0]), ("withdrawn", None, None, false));
+    assert_eq!(refusal(h.engine.answer_decision(&run_id, &asked.id, "Yes").unwrap_err()), Refusal::WorkflowNoDecision);
+}
+
+#[tokio::test]
+async fn a_question_survives_a_relaunch_and_a_deleted_bot() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    assert!(asks(&h, &review, Some(Verdict::Passed)).await.ok);
+    let other = h.engine.create_bot(claude_bot("Other")).unwrap();
+    let next = relaunch(&h);
+    next.engine.recover().await.unwrap();
+    next.engine.delete_bot(&other.id).await.unwrap();
+    let (run, _) = run_of(&next, &root);
+    let asked = decisions(&next, &run.id).remove(0);
+    assert_eq!(run.pause, waits_for(&asked));
+    let id = glance(&next, &root).await.decision.expect("still waits for the user").decision_id;
+    next.engine.answer_decision(&run.id, &id, "Yes").unwrap();
+    assert_eq!(run_of(&next, &root).1.last().map(|v| v.step_id.clone()), Some("ship".into()));
+}
+
+#[tokio::test]
+async fn a_held_result_keeps_its_question_and_waits_for_the_answer_on_release() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let plan = Step {
+        automatic_child_review: true,
+        ..verdict_step(
+            "plan",
+            "Plan",
+            &t.writer,
+            vec![to("check", Some("changes_needed")), to(DONE, Some("passed"))],
+            Evidence::None,
+        )
+    };
+    let wf = save(&h, "Planned", vec![plan, bot_step("check", "Check", &t.reviewer, vec![to(DONE, None)])]);
+    let session = h.engine.start_workflow(&wf.id, "Plan the export", &[]).unwrap();
+    h.engine.pump_session(&session.id).await;
+    let opened = h
+        .engine
+        .session_messages(&session.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.workflow_mark.as_ref().is_some_and(|m| m.role == MarkRole::Request))
+        .unwrap();
+    let process = h
+        .engine
+        .start_orchestration(
+            &session.id,
+            &opened.id,
+            "children",
+            Plan {
+                title: "Children".into(),
+                goal: "Implement".into(),
+                tasks: vec![spec("part", Executor::Bot { handle: worker.handle.clone() })],
+            },
+        )
+        .unwrap();
+    let asked = asking("Plan needs a check", Some(Verdict::ChangesNeeded), deciding(RECOVERABLE, &["Yes", "No"]));
+    let held = h.engine.handle_bridge(request(&pane(&h, &session), asked)).await;
+    assert_eq!(
+        held.output.as_deref(),
+        Some("Final result saved. Waiting for subtasks and required reviews. End your turn.")
+    );
+
+    let part = h.engine.orchestration_view(&process.id).unwrap().run.tasks[0].session_id.clone().unwrap();
+    let part = h.engine.find_session_view(&part).await.unwrap().session;
+    h.engine.pump_session(&part.id).await;
+    assert!(h.engine.handle_bridge(result(&pane(&h, &part), "Part done")).await.ok);
+
+    let (run, visits) = run_of(&h, &session);
+    let asked = decisions(&h, &run.id);
+    let [question] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!(
+        (question.visit_id.as_str(), question.question.as_str(), question.options.clone()),
+        (visits[0].id.as_str(), RECOVERABLE, vec!["Yes".to_string(), "No".to_string()])
+    );
+    let waiting = PauseReason::Decision { step_id: "plan".into(), decision_id: question.id.clone() };
+    assert_eq!(run.pause, Some(waiting), "the held question waits for the user");
+    assert_eq!(visits[0].verdict, Some(Verdict::ChangesNeeded));
+    assert!(h.engine.sessions_of(&t.reviewer.id).unwrap().is_empty(), "nothing routes before the answer");
+
+    h.engine.answer_decision(&run.id, &question.id, "Yes").unwrap();
+    assert_eq!(h.engine.sessions_of(&t.reviewer.id).unwrap().len(), 1, "the answer takes the verdict's arrow");
+}
+
+#[tokio::test]
+async fn an_answered_result_that_changed_an_approved_file_asks_for_approval_again() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = save(
+        &h,
+        "Approved then reviewed",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("approve", None)]),
+            approval_step(
+                "approve",
+                "Approve",
+                vec![to("review", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))],
+            ),
+            verdict_step(
+                "review",
+                "Review",
+                &t.reviewer,
+                vec![to("ship", Some("passed")), to("write", Some("changes_needed"))],
+                Evidence::None,
+            ),
+            bot_step("ship", "Ship", &t.writer, vec![to(DONE, None)]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in_files(&h, &root, "The spec.", &[draft(&h, "write", "spec.md", "Spec v1")]).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let first = approvals(&h, &run.id).remove(0).id;
+    answer(&h, &run.id, &first, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let review = only_session(&h, &t.reviewer);
+    let fixed = BridgeCommand::Result {
+        receipt: None,
+        body: "I fixed the dates in the spec.".into(),
+        files: vec![draft(&h, "review", "spec.md", "Spec v2")],
+        outcome: None,
+        verdict: Some(Verdict::Passed),
+        decision: deciding(RECOVERABLE, &[]),
+    };
+    assert!(hand_in_command(&h, &review, fixed).await.ok);
+    let asked = decisions(&h, &run.id).remove(0);
+    assert_eq!(run_of(&h, &root).0.pause, waits_for(&asked), "the question comes first");
+
+    h.engine.answer_decision(&run.id, &asked.id, "Keep them 30 days.").unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!(run.pause, waits_for_approval(), "{visits:?}");
+    let reviewed = visits.iter().find(|v| v.step_id == "review").unwrap();
+    let approved = approvals(&h, &run.id);
+    let [old, again] = &approved[..] else { panic!("{approved:?}") };
+    assert_eq!((old.status.as_str(), again.replaces.as_deref()), ("outdated", Some(old.id.as_str())));
+    assert_eq!(
+        (again.resume_to.as_deref(), again.source_visit_id.as_deref()),
+        (Some("ship"), Some(reviewed.id.as_str()))
+    );
+    answer(&h, &run.id, &again.id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains(&format!("- Review asked: {RECOVERABLE} → Keep them 30 days.")), "Ship: {prompt}");
+}
+
+#[tokio::test]
+async fn a_coordinated_run_waiting_for_a_decision_needs_the_user_and_no_bot_can_answer_it() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let process = coordinate(&h, vec![spec("child", Executor::Workflow { name: wf.name.clone() })]);
+    let child = h.engine.orchestration_view(&process.id).unwrap().run.tasks[0].session_id.clone().unwrap();
+    let child = h.engine.find_session_view(&child).await.unwrap().session;
+    h.engine.pump_session(&child.id).await;
+    assert!(hand_in(&h, &child, "Draft.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(asks(&h, &review, Some(Verdict::Passed)).await.ok);
+    let (run, _) = run_of(&h, &child);
+    let asked = decisions(&h, &run.id).remove(0);
+    assert_eq!(run.pause, waits_for(&asked));
+    let items = h.engine.list_work_items().await.unwrap();
+    let item = items.iter().find(|w| w.session_ids.contains(&child.id)).expect("the child's task");
+    let parent = items.iter().find(|w| item.parent_id.as_ref() == Some(&w.id)).expect("the coordinator's task");
+    assert_eq!((item.state.as_str(), parent.state.as_str()), ("needs_you", "needs_you"));
+
+    let again = hand_in(&h, &review, "Yes, keep them 30 days.", Some(Verdict::Passed)).await;
+    assert!(!again.ok, "{again:?}");
+    let revision = h.engine.orchestration_view(&process.id).unwrap().run.revision;
+    let verdict = Review { task: "child".into(), succeeded: true, explanation: "Looks done".into() };
+    let update = Update { reviews: vec![verdict], ..Update::default() };
+    assert!(h.engine.update_orchestration(&process.id, revision, "review-child", update, None).is_err());
+    assert_eq!(run_of(&h, &child).0.pause, waits_for(&asked));
+
+    h.engine.answer_decision(&run.id, &asked.id, "Yes, for 30 days").unwrap();
+    settle().await;
+    assert!(hand_in(&h, &child, "Shipped.", None).await.ok);
+    assert_eq!(run_of(&h, &child).0.status, RunStatus::Finished);
+    let finished = h
+        .engine
+        .session_messages(&process.session_id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.workflow_mark.as_ref().is_some_and(|mark| mark.role == MarkRole::Finished))
+        .expect("the coordinator hears that the run finished");
+    let settled = format!("Settled by the user:\n- Review asked: {RECOVERABLE} → Yes, for 30 days");
+    assert!(finished.body.contains(&settled), "{}", finished.body);
+}
+
+#[tokio::test]
+async fn the_run_event_carries_the_question_while_the_run_waits_for_it() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    let mut ui = h.engine.subscribe_ui();
+    let questions = |ui: &mut _| -> Vec<(RunStatus, Option<String>)> {
+        events(ui)
+            .into_iter()
+            .filter_map(|e| match e {
+                UiEvent::WorkflowRunChanged { status, question, .. } => Some((status, question)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(asks(&h, &review, Some(Verdict::Passed)).await.ok);
+    assert_eq!(questions(&mut ui).last(), Some(&(RunStatus::Paused, Some(RECOVERABLE.to_string()))));
+    let (run, _) = run_of(&h, &root);
+    let id = decisions(&h, &run.id).remove(0).id;
+    h.engine.answer_decision(&run.id, &id, "Yes").unwrap();
+    assert_eq!(questions(&mut ui).last(), Some(&(RunStatus::Running, None)));
 }

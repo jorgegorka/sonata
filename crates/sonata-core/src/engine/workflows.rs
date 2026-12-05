@@ -8,7 +8,7 @@ use super::messaging::{file_error_code, internal, not_a_bot, refuse, Caller};
 use super::tasks::bad_request;
 use super::*;
 use crate::ids::now;
-use crate::store::{CreationKind, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
+use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{finished_body, latest_results, reminder_body, visit_body, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
@@ -529,6 +529,13 @@ impl Engine {
                 RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, Some(seen), files)?)
             }
             Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit, files: snapshots }))?,
+            Next::Decide(asked) => RunThen::AwaitDecision(DecisionOpen {
+                id: new_id(),
+                visit_id: visit.id.clone(),
+                step_id: visit.step_id.clone(),
+                question: asked.question,
+                options: asked.options,
+            }),
             Next::Pause(reason) => RunThen::Pause(reason),
             Next::Finish => self.finish_then(run, &ledger, visit, seen, files, verdict)?,
         })
@@ -799,7 +806,9 @@ impl Engine {
                 self.approve_about(run, ask, last)?
             }
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => return Err(CoreError::Internal(format!("run {} would finish at step {to}", run.id))),
+            Next::Decide(_) | Next::Finish => {
+                return Err(CoreError::Internal(format!("run {} would not go to step {to}", run.id)))
+            }
         })
     }
 
@@ -833,7 +842,7 @@ impl Engine {
             .filter(|body| !body.trim().is_empty())
             .unwrap_or_else(|| NO_REPLY.to_string());
         tracing::info!(bot = %sender.handle, session = session.number, workflow = %run.name, step = %step_name(&run, &visit.step_id), outcome = ?outcome, "the user picks a workflow step's outcome");
-        let report = StepReport { outcome, verdict: None };
+        let report = StepReport { outcome, verdict: None, decision: None };
         self.move_on(&run, &visit, &sender, &session.id, body, Vec::new(), report, None, vec![]).map_err(
             |e| match e {
                 CoreError::Refused(Refusal::WorkflowRunNotFound(_)) => Refusal::WorkflowRunNotPaused.into(),
@@ -872,10 +881,11 @@ impl Engine {
         }
         let read = self.store.run_visits(&run.id).and_then(|visits| {
             let ids = self.store.run_session_ids(&run.id)?;
-            Ok((visits, ids))
+            let question = self.decision_view(run, &visits)?.map(|d| d.question);
+            Ok((visits, ids, question))
         });
         match read {
-            Ok((visits, session_ids)) => {
+            Ok((visits, session_ids, question)) => {
                 let step = run_step(run, &visits).map(|s| s.name.trim().to_string());
                 self.emit(UiEvent::WorkflowRunChanged {
                     run_id: run.id.clone(),
@@ -884,6 +894,7 @@ impl Engine {
                     pause: run.pause.clone(),
                     step,
                     session_ids,
+                    question,
                 });
             }
             Err(e) => {
@@ -904,7 +915,8 @@ impl Engine {
                 PauseReason::VisitCap { .. }
                 | PauseReason::Verdict { .. }
                 | PauseReason::ReviewRounds { .. }
-                | PauseReason::NotIndependent { .. },
+                | PauseReason::NotIndependent { .. }
+                | PauseReason::Decision { .. },
             ) => visits.last().and_then(|v| v.session_id.clone()),
             Some(PauseReason::NoResult { .. } | PauseReason::BotMissing { .. }) => {
                 open.and_then(|v| v.session_id.clone()).or_else(last_with_session)
@@ -940,6 +952,7 @@ impl Engine {
             }),
             independence: self.independence_of(&run)?,
             approval,
+            decision: self.decision_view(&run, &visits)?,
         }))
     }
 
@@ -1074,7 +1087,8 @@ fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
                 | PauseReason::Verdict { step_id, .. }
                 | PauseReason::ReviewRounds { step_id, .. }
                 | PauseReason::NotIndependent { step_id, .. }
-                | PauseReason::Approval { step_id },
+                | PauseReason::Approval { step_id }
+                | PauseReason::Decision { step_id, .. },
             ),
         ) => step_id.as_str(),
         (RunStatus::Running, _) => visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id.as_str(),

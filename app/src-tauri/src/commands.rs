@@ -491,6 +491,10 @@ pub fn answer_approval(
     Ok(engine.answer_approval(run_id, approval_id, answer, comment)?)
 }
 
+pub fn answer_decision(engine: &Engine, run_id: &str, decision_id: &str, answer: &str) -> Result<(), CommandError> {
+    Ok(engine.answer_decision(run_id, decision_id, answer)?)
+}
+
 pub fn remind_step(engine: &Engine, run_id: &str) -> Result<(), CommandError> {
     Ok(engine.remind_step(run_id)?)
 }

@@ -382,7 +382,8 @@
     "workflowPaused_verdict": "{{step}} informó el veredicto {{verdict}}.",
     "workflowPaused_review_rounds": "{{step}} agotó sus {{rounds}} rondas de revisión.",
     "workflowPaused_not_independent": "{{step}} debe usar otra empresa de IA antes de poder empezar.",
-    "workflowPaused_approval": "{{step}} espera tu aprobación."
+    "workflowPaused_approval": "{{step}} espera tu aprobación.",
+    "workflowPaused_decision": "{{step}} te pregunta: {{question}}"
   },
   "system": {
     "provider_unsupported": "Los bots de {{provider}} aún no están disponibles.",
@@ -417,6 +418,7 @@
     "workflow_approval_requested": "{{step}} espera tu aprobación.",
     "workflow_approved": "Aprobado en {{step}}. {{note}}",
     "workflow_changes_requested": "Cambios solicitados en {{step}}: {{note}}",
+    "workflow_decision_answered": "{{question}} Respondiste: {{answer}}",
     "onboarding_ready": "Las sugerencias de flujos están listas para revisar en la configuración inicial."
   },
   "about": {
@@ -742,6 +744,8 @@
     "workflowNoteRequired": "Explica por qué el trabajo puede seguir.",
     "workflowNoApproval": "Esta ejecución del flujo de trabajo no espera tu aprobación.",
     "workflowCommentRequired": "Explica qué debe cambiar.",
+    "workflowNoDecision": "Esta ejecución del flujo de trabajo no espera tu decisión.",
+    "workflowAnswerRequired": "Escribe o elige una respuesta.",
     "workflowOutcomeUnknown": "{{outcome}} no es uno de los resultados de este paso.",
     "masterMissing": "Master ya no está, así que ningún bot puede diseñar un flujo de trabajo a partir de tu descripción. Usa Nuevo flujo de trabajo manual para dibujarlo.",
     "configFileTooLarge": "El archivo ocupa más de {{mb}} MB, más de lo que Sonata importa.",

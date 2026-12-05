@@ -806,6 +806,7 @@ async fn a_results_files_reach_the_next_bot() {
         files: vec![report.clone()],
         outcome: Some("approved".into()),
         verdict: None,
+        decision: None,
     };
     assert!(h.engine.handle_bridge(request(&pane(&h, &review), command)).await.ok);
     settle().await;
@@ -845,7 +846,17 @@ async fn a_result_file_survives_source_removal_before_the_next_visit() {
     settle().await;
     let with_file = |pane: &str, body: &str, file: &std::path::Path| {
         let files = vec![file.to_string_lossy().into_owned()];
-        request(pane, BridgeCommand::Result { receipt: None, body: body.into(), files, outcome: None, verdict: None })
+        request(
+            pane,
+            BridgeCommand::Result {
+                receipt: None,
+                body: body.into(),
+                files,
+                outcome: None,
+                verdict: None,
+                decision: None,
+            },
+        )
     };
     let notes = h.paths.bot_dir("alpha").join("notes.md");
     std::fs::write(&notes, "# Notes").unwrap();
@@ -1005,6 +1016,7 @@ async fn a_late_result_clears_its_steps_pause() {
             files,
             outcome: Some("approved".into()),
             verdict: None,
+            decision: None,
         };
         request(&review_pane, command)
     };
@@ -2014,6 +2026,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         files: vec![draft.to_string_lossy().into()],
         outcome: Some("check".into()),
         verdict: None,
+        decision: None,
     };
     assert!(sbot(&h, &pane(&h, &step_one), first).await.ok);
     finish_turn(&h, &pane(&h, &step_one)).await;
@@ -2026,6 +2039,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         files: vec![notes.to_string_lossy().into()],
         outcome: None,
         verdict: None,
+        decision: None,
     };
     assert!(sbot(&h, &pane(&h, &step_two), check).await.ok);
     finish_turn(&h, &pane(&h, &step_two)).await;

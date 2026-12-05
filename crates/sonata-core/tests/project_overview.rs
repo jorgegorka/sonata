@@ -70,6 +70,7 @@ async fn connected_ordinary_specs_and_workflow_assessments_keep_their_actual_res
                     files: vec![spec.display().to_string()],
                     outcome: None,
                     verdict: None,
+                    decision: None,
                     receipt: None,
                 },
             ))
@@ -126,6 +127,7 @@ async fn discovers_saved_stage_runs_and_keeps_each_delivery_separate_after_archi
                     files: vec![spec.clone()],
                     outcome: None,
                     verdict: None,
+                    decision: None,
                     receipt: Some(report),
                 },
             ))
@@ -387,8 +389,14 @@ async fn a_completed_delivery_keeps_its_recorded_result_after_its_worktree_is_re
     assert!(h.engine.handle_bridge(request(&pane(&h, &session), command)).await.ok);
     let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
     h.engine.pump_session(&child.id).await;
-    let result =
-        BridgeCommand::Result { body: "Drafted".into(), files: vec![], outcome: None, verdict: None, receipt: None };
+    let result = BridgeCommand::Result {
+        body: "Drafted".into(),
+        files: vec![],
+        outcome: None,
+        verdict: None,
+        decision: None,
+        receipt: None,
+    };
     assert!(h.engine.handle_bridge(request(&pane(&h, &child), result)).await.ok);
     let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
     let review =

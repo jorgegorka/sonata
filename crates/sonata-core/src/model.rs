@@ -460,6 +460,18 @@ mod tests {
     }
 
     #[test]
+    fn a_decision_pause_names_the_step_and_the_question_it_waits_for() {
+        let reason = PauseReason::Decision { step_id: "review".into(), decision_id: "d1".into() };
+        let json = json!({"kind": "decision", "step_id": "review", "decision_id": "d1"});
+        assert_eq!(serde_json::to_value(&reason).unwrap(), json);
+        assert_eq!(serde_json::from_value::<PauseReason>(json).unwrap(), reason);
+        for status in [DecisionStatus::Open, DecisionStatus::Answered, DecisionStatus::Withdrawn] {
+            assert_eq!(DecisionStatus::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(DecisionStatus::parse("waiting"), None);
+    }
+
+    #[test]
     fn a_mark_names_its_verdict_only_when_it_has_one() {
         let mark = WorkflowMark {
             run_id: "r".into(),
@@ -872,6 +884,12 @@ pub enum PauseReason {
     Approval {
         step_id: String,
     },
+    /// The result of `step_id` asked the user a question only they can settle, `decision_id`; nothing routes
+    /// until they answer.
+    Decision {
+        step_id: String,
+        decision_id: String,
+    },
     /// The step reported a verdict that has no arrow.
     Verdict {
         step_id: String,
@@ -926,6 +944,20 @@ pub struct RunGlance {
     pub independence: Option<IndependenceView>,
     /// What the user approves while the run waits for their approval.
     pub approval: Option<ApprovalView>,
+    /// The question a step's result asked while the run waits for the user's answer.
+    pub decision: Option<DecisionView>,
+}
+
+/// A question the run waits for the user to answer: the step that asked it and its bot's handle, the
+/// choices it offered, and its result, whose text explains the question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DecisionView {
+    pub decision_id: String,
+    pub step: String,
+    pub handle: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub result_message_id: String,
 }
 
 /// An approval the run waits for: the approval step's name and what to check, the request message whose
@@ -1012,6 +1044,40 @@ pub struct Approval {
     pub resume_to: Option<String>,
     pub status: ApprovalStatus,
     pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionStatus {
+    Open,
+    Answered,
+    Withdrawn,
+}
+
+impl DecisionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DecisionStatus::Open => "open",
+            DecisionStatus::Answered => "answered",
+            DecisionStatus::Withdrawn => "withdrawn",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Open, Self::Answered, Self::Withdrawn].into_iter().find(|status| status.as_str() == s)
+    }
+}
+
+/// A question the result of visit `visit_id` asked the user, with the choices it offered; `answer` is the
+/// user's once they answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub id: String,
+    pub visit_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub status: DecisionStatus,
+    pub answer: Option<String>,
 }
 
 /// A review loop's round: `step` is the review step's name; `max` counts the rounds the user allowed.

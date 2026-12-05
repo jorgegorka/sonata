@@ -382,7 +382,8 @@
     "workflowPaused_verdict": "{{step}} a rendu le verdict {{verdict}}.",
     "workflowPaused_review_rounds": "{{step}} a épuisé ses {{rounds}} tours de revue.",
     "workflowPaused_not_independent": "{{step}} doit utiliser une autre entreprise d'IA avant de pouvoir démarrer.",
-    "workflowPaused_approval": "{{step}} attend votre approbation."
+    "workflowPaused_approval": "{{step}} attend votre approbation.",
+    "workflowPaused_decision": "{{step}} vous demande : {{question}}"
   },
   "system": {
     "provider_unsupported": "Les bots {{provider}} ne sont pas encore disponibles.",
@@ -417,6 +418,7 @@
     "workflow_approval_requested": "{{step}} attend votre approbation.",
     "workflow_approved": "Approuvé à l'étape {{step}}. {{note}}",
     "workflow_changes_requested": "Modifications demandées à l'étape {{step}} : {{note}}",
+    "workflow_decision_answered": "{{question}} Vous avez répondu : {{answer}}",
     "onboarding_ready": "Vos suggestions de workflows sont prêtes à être consultées dans l’assistant."
   },
   "about": {
@@ -742,6 +744,8 @@
     "workflowNoteRequired": "Dites pourquoi le travail peut continuer.",
     "workflowNoApproval": "Cette exécution du workflow n'attend pas votre approbation.",
     "workflowCommentRequired": "Dites ce qui doit changer.",
+    "workflowNoDecision": "Cette exécution du workflow n'attend pas votre décision.",
+    "workflowAnswerRequired": "Écrivez ou choisissez une réponse.",
     "workflowOutcomeUnknown": "{{outcome}} n'est pas un des résultats de cette étape.",
     "masterMissing": "Master n'est plus là : aucun bot ne peut concevoir un workflow à partir de votre description. Utilisez Nouveau workflow manuel pour le dessiner.",
     "configFileTooLarge": "Le fichier dépasse {{mb}} Mo, plus que ce que Sonata importe.",

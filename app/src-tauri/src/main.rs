@@ -628,6 +628,18 @@ async fn answer_approval(
 }
 
 #[tauri::command]
+async fn answer_decision(
+    engine: State<'_, Engine>,
+    run_id: String,
+    decision_id: String,
+    answer: String,
+    project_id: Option<String>,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("workflow_runs", run_id.as_str())])?;
+    commands::answer_decision(&engine, &run_id, &decision_id, &answer)
+}
+
+#[tauri::command]
 async fn remind_step(
     engine: State<'_, Engine>,
     run_id: String,
@@ -1252,6 +1264,7 @@ fn main() {
             another_round,
             pick_outcome,
             answer_approval,
+            answer_decision,
             remind_step,
             stop_run,
             list_sessions,

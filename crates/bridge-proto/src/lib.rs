@@ -4,13 +4,14 @@ pub mod receipt;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
-/// A result that reports a workflow step's verdict. An older app must refuse it rather than drop the verdict.
+/// A result that reports a workflow step's verdict or asks the user a decision. An older app must refuse it
+/// rather than drop either.
 pub const GATES_PROTOCOL_VERSION: u32 = 3;
 
 impl BridgeCommand {
     pub fn protocol_version(&self) -> u32 {
         match self {
-            Self::Result { verdict: Some(_), .. } => GATES_PROTOCOL_VERSION,
+            Self::Result { verdict: Some(_), .. } | Self::Result { decision: Some(_), .. } => GATES_PROTOCOL_VERSION,
             Self::OrchestrationCatalog
             | Self::OrchestrationTrack { .. }
             | Self::OrchestrationLookup { .. }
@@ -101,6 +102,8 @@ pub enum BridgeCommand {
         outcome: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         verdict: Option<receipt::Verdict>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<DecisionRequest>,
     },
     BotShow {
         handle: String,
@@ -209,6 +212,15 @@ pub enum BridgeCommand {
     WorkflowDelete {
         name: String,
     },
+}
+
+/// A product question only the user can settle, asked with a workflow step's result: the run waits for the
+/// answer, one of `options` or the user's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionRequest {
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

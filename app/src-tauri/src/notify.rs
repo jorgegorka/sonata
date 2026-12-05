@@ -55,7 +55,7 @@ pub fn notice_for(
                 return None;
             }
             let title = session_name(message.sender_session.as_deref()?)?;
-            let text = message.body.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = one_line(&message.body);
             let body = if text.is_empty() { t("notifications.files", &[]) } else { cut(&text, BODY_CHARS) };
             Some(Notice { title, body })
         }
@@ -69,7 +69,7 @@ pub fn notice_for(
                 body: t("notifications.attentionBody", &[]),
             })
         }
-        UiEvent::WorkflowRunChanged { name, status: RunStatus::Paused, pause: Some(pause), step, .. } => {
+        UiEvent::WorkflowRunChanged { name, status: RunStatus::Paused, pause: Some(pause), step, question, .. } => {
             if window_in_front() {
                 return None;
             }
@@ -81,6 +81,7 @@ pub fn notice_for(
                 PauseReason::ReviewRounds { .. } => "review_rounds",
                 PauseReason::NotIndependent { .. } => "not_independent",
                 PauseReason::Approval { .. } => "approval",
+                PauseReason::Decision { .. } => "decision",
             };
             let verdict = match pause {
                 PauseReason::Verdict { verdict, .. } => t(&format!("receipt.status.{}", verdict_word(*verdict)), &[]),
@@ -90,8 +91,9 @@ pub fn notice_for(
                 PauseReason::ReviewRounds { rounds, .. } => rounds.to_string(),
                 _ => String::new(),
             };
+            let question = question.as_deref().map_or_else(String::new, |q| cut(&one_line(q), BODY_CHARS));
             let step = step.as_deref().unwrap_or(name);
-            let params = [("step", step), ("verdict", &verdict), ("rounds", &rounds)];
+            let params = [("step", step), ("verdict", &verdict), ("rounds", &rounds), ("question", &question)];
             Some(Notice {
                 title: t("notifications.workflowPausedTitle", &[("name", name)]),
                 body: t(&format!("notifications.workflowPaused_{kind}"), &params),
@@ -99,6 +101,10 @@ pub fn notice_for(
         }
         _ => None,
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -342,6 +348,7 @@ mod tests {
             pause,
             step: step.map(String::from),
             session_ids: vec![],
+            question: None,
         }
     }
 
@@ -379,6 +386,24 @@ mod tests {
         let approval = PauseReason::Approval { step_id: "approve".into() };
         let approval = run_changed(RunStatus::Paused, Some(approval), Some("Approve spec"));
         assert_eq!(notice_for(&approval, || false, names).unwrap().body, "Approve spec is waiting for your approval.");
+    }
+
+    #[test]
+    fn a_question_from_a_step_shows_in_the_notification() {
+        let asking = |text: &str| {
+            let decision = PauseReason::Decision { step_id: "review".into(), decision_id: "d1".into() };
+            let mut event = run_changed(RunStatus::Paused, Some(decision), Some("Review spec"));
+            if let UiEvent::WorkflowRunChanged { question, .. } = &mut event {
+                *question = Some(text.into());
+            }
+            event
+        };
+        assert_eq!(
+            notice_for(&asking("Should deleted notes be recoverable?"), || false, names).unwrap().body,
+            "Review spec asks you: Should deleted notes be recoverable?"
+        );
+        let long = notice_for(&asking(&"é".repeat(130)), || false, names).unwrap().body;
+        assert_eq!(long, format!("Review spec asks you: {}…", "é".repeat(BODY_CHARS)));
     }
 
     #[test]

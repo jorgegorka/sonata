@@ -1,5 +1,5 @@
 use bridge_proto::receipt::Verdict;
-use bridge_proto::{BridgeResponse, ErrorCode};
+use bridge_proto::{BridgeResponse, DecisionRequest, ErrorCode};
 
 use super::messaging::{conversation_removed, file_error_code, internal, not_a_bot, refuse, Caller, PostKind, Target};
 use super::*;
@@ -7,6 +7,8 @@ use crate::store::Question;
 use crate::workflow::gates::{self, StepReport};
 
 const NO_STEP_FOR_OUTCOME: &str = "--outcome is only for a workflow step, and this conversation has no open step.";
+
+const NO_STEP_FOR_DECISION: &str = "--decision is only for a workflow step. Ask the user with sbot ask instead.";
 
 pub(super) fn result_answers(
     request: &str,
@@ -45,6 +47,15 @@ pub(super) fn ask_options(options: Vec<String>) -> std::result::Result<Vec<Strin
     Ok(options)
 }
 
+/// The question a step's result asks the user, trimmed, with options as `sbot ask` takes them.
+fn decision_of(request: DecisionRequest) -> std::result::Result<DecisionRequest, String> {
+    let question = request.question.trim();
+    if question.is_empty() {
+        return Err("The --decision question is empty. Write the question only the user can answer.".into());
+    }
+    Ok(DecisionRequest { question: question.to_string(), options: ask_options(request.options)? })
+}
+
 impl Engine {
     pub(super) async fn bridge_ask(
         &self,
@@ -61,6 +72,7 @@ impl Engine {
         self.post_from_bot(&from, Target::User, body, files, flight, PostKind::Ask { options }).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn bridge_result(
         &self,
         pane_id: &str,
@@ -68,6 +80,7 @@ impl Engine {
         files: Vec<String>,
         outcome: Option<String>,
         verdict: Option<Verdict>,
+        decision: Option<DecisionRequest>,
         receipt: Option<bridge_proto::receipt::Receipt>,
     ) -> BridgeResponse {
         let Some((from, _)) = self.caller(pane_id).await else { return not_a_bot() };
@@ -79,8 +92,9 @@ impl Engine {
             }
             Err(e) => return internal(e),
         };
-        let response =
-            self.bridge_result_inner(pane_id, body, &evidence.files, outcome, verdict, &evidence.receipts).await;
+        let response = self
+            .bridge_result_inner(pane_id, body, &evidence.files, outcome, verdict, decision, &evidence.receipts)
+            .await;
         if response.ok {
             evidence.retain_referenced(&self.store, response.message_id.as_deref(), &from.session_id);
             if let Err(error) = self.reconcile_work_items() {
@@ -90,6 +104,7 @@ impl Engine {
         response
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn bridge_result_inner(
         &self,
         pane_id: &str,
@@ -97,6 +112,7 @@ impl Engine {
         files: &[Attachment],
         outcome: Option<String>,
         verdict: Option<Verdict>,
+        decision: Option<DecisionRequest>,
         receipts: &[crate::receipts::RecordedReceipt],
     ) -> BridgeResponse {
         let Some((from, flight)) = self.caller(pane_id).await else { return not_a_bot() };
@@ -104,16 +120,21 @@ impl Engine {
             return refuse(ErrorCode::EmptyBody, "A final result is required.");
         }
         let report = match self.store.open_visit_of_session(&from.session_id) {
-            Ok(Some((run, visit))) => match crate::workflow::step(&run.def, &visit.step_id) {
-                Some(step) => {
-                    let own = receipts.iter().rev().find(|r| r.session_id == from.session_id);
-                    match gates::report(step, outcome, verdict, own.map(|r| r.report.verdict)) {
-                        Ok(report) => report,
-                        Err(error) => return refuse(ErrorCode::BadRequest, error),
+            Ok(Some((run, visit))) => {
+                let checked = match crate::workflow::step(&run.def, &visit.step_id) {
+                    Some(step) => {
+                        let own = receipts.iter().rev().find(|r| r.session_id == from.session_id);
+                        gates::report(step, outcome, verdict, own.map(|r| r.report.verdict))
                     }
+                    None => Ok(StepReport { outcome, verdict, decision: None }),
+                };
+                let asked = decision.map(decision_of).transpose();
+                match checked.and_then(|report| Ok(StepReport { decision: asked?, ..report })) {
+                    Ok(report) => report,
+                    Err(error) => return refuse(ErrorCode::BadRequest, error),
                 }
-                None => StepReport { outcome, verdict },
-            },
+            }
+            _ if decision.is_some() => return refuse(ErrorCode::BadRequest, NO_STEP_FOR_DECISION),
             _ if outcome.is_some() => return refuse(ErrorCode::BadRequest, NO_STEP_FOR_OUTCOME),
             _ if verdict.is_some() => {
                 return refuse(

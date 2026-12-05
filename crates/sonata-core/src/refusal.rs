@@ -162,6 +162,10 @@ pub enum Refusal {
     WorkflowNoApproval,
     #[error("say what should change")]
     WorkflowCommentRequired,
+    #[error("this run is not waiting for your decision")]
+    WorkflowNoDecision,
+    #[error("write or pick an answer")]
+    WorkflowAnswerRequired,
     #[error("{0} is not an outcome of the step")]
     WorkflowOutcomeUnknown(String),
     #[error("Master is gone, so no bot can design a workflow from a description")]
@@ -301,6 +305,8 @@ impl Refusal {
             Refusal::WorkflowNoteRequired => "workflowNoteRequired",
             Refusal::WorkflowNoApproval => "workflowNoApproval",
             Refusal::WorkflowCommentRequired => "workflowCommentRequired",
+            Refusal::WorkflowNoDecision => "workflowNoDecision",
+            Refusal::WorkflowAnswerRequired => "workflowAnswerRequired",
             Refusal::WorkflowOutcomeUnknown(_) => "workflowOutcomeUnknown",
             Refusal::MasterMissing => "masterMissing",
             Refusal::ConfigFileTooLarge { .. } => "configFileTooLarge",
@@ -499,6 +505,8 @@ impl Refusal {
             Refusal::WorkflowNoteRequired,
             Refusal::WorkflowNoApproval,
             Refusal::WorkflowCommentRequired,
+            Refusal::WorkflowNoDecision,
+            Refusal::WorkflowAnswerRequired,
             Refusal::WorkflowOutcomeUnknown("maybe".into()),
             Refusal::MasterMissing,
             Refusal::ConfigFileTooLarge { mb: 256 },

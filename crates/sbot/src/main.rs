@@ -429,6 +429,7 @@ fn run(cli: Cli) -> Result<String, CliError> {
             body: read_body()?,
             outcome,
             verdict: None,
+            decision: None,
         },
         Command::Bot { command } => bot_command(command, read_body)?,
         Command::Tasks => BridgeCommand::Tasks,

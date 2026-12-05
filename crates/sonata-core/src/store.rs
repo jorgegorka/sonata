@@ -6,7 +6,7 @@ mod gates;
 mod orchestration;
 mod projects;
 mod work_items;
-pub use gates::{Answered, ApprovalOpen, Override};
+pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
 pub use projects::DEFAULT_PROJECT;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -730,6 +730,10 @@ fn run_then_conn(
             (Some(open_visit_conn(conn, run_id, next_ord_conn(conn, run_id)?, &open)?), None)
         }
         RunThen::AwaitApproval(open) => (None, Some(gates::await_approval_conn(conn, run_id, open, at)?)),
+        RunThen::AwaitDecision(open) => {
+            gates::await_decision_conn(conn, run_id, open, at)?;
+            (None, None)
+        }
         RunThen::Pause(reason) => {
             conn.execute(
                 "UPDATE workflow_runs SET status = ?2, pause = ?3 WHERE id = ?1",
@@ -831,6 +835,7 @@ fn stop_run_conn(conn: &Connection, run_id: &str, at: &str) -> Result<Option<Wor
         "UPDATE workflow_approvals SET status = 'withdrawn' WHERE run_id = ?1 AND status = 'waiting'",
         [run_id],
     )?;
+    conn.execute("UPDATE workflow_decisions SET status = 'withdrawn' WHERE run_id = ?1 AND status = 'open'", [run_id])?;
     orchestration::workflow_stopped_conn(conn, run_id)?;
     Ok(get_run_conn(conn, run_id)?)
 }
@@ -1203,6 +1208,7 @@ pub struct VisitClose {
 pub enum RunThen {
     Visit(VisitOpen),
     AwaitApproval(ApprovalOpen),
+    AwaitDecision(DecisionOpen),
     Pause(PauseReason),
     Finish { to_opener: Option<(String, NewMessage, WorkflowMark)>, notice: Option<NewMessage> },
     Remind { id: String, message: NewMessage, mark: WorkflowMark },

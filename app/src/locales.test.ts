@@ -38,6 +38,7 @@ const SYSTEM_CODES = [
   "workflow_approval_requested",
   "workflow_approved",
   "workflow_changes_requested",
+  "workflow_decision_answered",
 ];
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",
@@ -60,7 +61,8 @@ const ERROR_CODES = [
   "workflowReviewTarget", "workflowReviewArrows", "workflowReviewRounds", "workflowIndependentTarget",
   "workflowVendorUnknown", "workflowSameVendor",
   "workflowNotFound", "workflowRunNotFound", "workflowRunNotPaused", "workflowOwnVerdict", "workflowNoteRequired",
-  "workflowNoApproval", "workflowCommentRequired", "workflowOutcomeUnknown",
+  "workflowNoApproval", "workflowCommentRequired", "workflowOutcomeUnknown", "workflowNoDecision",
+  "workflowAnswerRequired",
   "masterMissing",
   "configFileTooLarge", "configFileNotYaml", "configFileWrongFormat", "configFileTooNew", "configFileTwoMasters", "configFileRepeats",
   "configExportTooLarge", "configBackupTooLarge", "skillSlugInvalid", "skillPathInvalid", "skillPathRepeated", "skillPathConflict", "skillFileContent",

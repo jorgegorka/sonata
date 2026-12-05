@@ -90,6 +90,7 @@ async fn receipt_results_retry_by_content_and_refuse_changed_evidence_or_reports
                 files: files.clone(),
                 outcome: None,
                 verdict: None,
+                decision: None,
                 receipt: Some(report),
             },
         };
@@ -129,6 +130,7 @@ async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_
         files: vec![],
         outcome: None,
         verdict: None,
+        decision: None,
         receipt: Some(receipt("/missing", "/missing")),
     };
     let mut old = request(&pane(&h, &parent), command);
@@ -150,6 +152,7 @@ async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_
                     files: vec![path.display().to_string()],
                     outcome: None,
                     verdict: None,
+                    decision: None,
                     receipt: None,
                 },
             ))
@@ -187,6 +190,7 @@ async fn held_receipt_preserves_copied_bytes_and_submitter_across_restart_and_ar
                 files: files.clone(),
                 outcome: None,
                 verdict: None,
+                decision: None,
                 receipt: Some(receipt(&files[0], &files[1])),
             },
         ))
@@ -276,6 +280,7 @@ async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
                     files,
                     outcome: None,
                     verdict: None,
+                    decision: None,
                     receipt: Some(report),
                 },
             ))
@@ -294,6 +299,7 @@ async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
                 files: vec![spec.clone(), evidence.clone()],
                 outcome: None,
                 verdict: None,
+                decision: None,
                 receipt: Some(receipt(&spec, &evidence)),
             },
         ))
@@ -384,6 +390,7 @@ async fn a_single_review_stage_exposes_its_receipt_to_the_parent_review() {
                 files,
                 outcome: None,
                 verdict: None,
+                decision: None,
                 receipt: Some(report),
             },
         ))
@@ -424,6 +431,7 @@ async fn submit(
                 files: files.to_vec(),
                 outcome: None,
                 verdict: None,
+                decision: None,
                 receipt: Some(report.clone()),
             },
         ))

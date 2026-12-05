@@ -578,7 +578,7 @@ impl Engine {
                         };
                     }
                     Ok(run) if run.revision == revision => {
-                        return self.bridge_result(pane, body, files, None, None, receipt).await
+                        return self.bridge_result(pane, body, files, None, None, None, receipt).await
                     }
                     Ok(_) => {
                         return refuse(ErrorCode::BadRequest, "The task changed. Read its current revision and retry.")

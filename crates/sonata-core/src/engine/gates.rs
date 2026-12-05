@@ -82,6 +82,7 @@ impl Engine {
             }
             Next::Approve(ask) => self.approve_about(&run, ask, Some(last))?,
             Next::Pause(reason) => RunThen::Pause(reason),
+            Next::Decide(_) => return Err(internal("a question without a result")),
             Next::Finish => self.finish_after(&run, &ledger, last, &name, &review.bot_id)?,
         };
         let notice = match &last.session_id {
@@ -101,8 +102,8 @@ impl Engine {
         Ok(())
     }
 
-    /// How a run finishes after the review step's `last` visit, whose own result stands as the last one.
-    fn finish_after(
+    /// How a run finishes after the step's `last` visit, whose own result stands as the last one.
+    pub(super) fn finish_after(
         &self,
         run: &WorkflowRun,
         ledger: &Ledger,

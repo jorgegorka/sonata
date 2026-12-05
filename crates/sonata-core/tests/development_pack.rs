@@ -117,6 +117,7 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
                     files: vec![],
                     outcome: None,
                     verdict: None,
+                    decision: None,
                     receipt: Some(report),
                 },
             ))

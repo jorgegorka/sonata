@@ -382,7 +382,8 @@
     "workflowPaused_verdict": "{{step}} meldete das Urteil {{verdict}}.",
     "workflowPaused_review_rounds": "{{step}} hat alle {{rounds}} Prüfrunden aufgebraucht.",
     "workflowPaused_not_independent": "{{step}} muss ein anderes KI-Unternehmen nutzen, bevor der Schritt starten kann.",
-    "workflowPaused_approval": "{{step}} wartet auf deine Freigabe."
+    "workflowPaused_approval": "{{step}} wartet auf deine Freigabe.",
+    "workflowPaused_decision": "{{step}} fragt dich: {{question}}"
   },
   "system": {
     "provider_unsupported": "{{provider}}-Bots sind noch nicht verfügbar.",
@@ -417,6 +418,7 @@
     "workflow_approval_requested": "{{step}} wartet auf deine Freigabe.",
     "workflow_approved": "Freigegeben in {{step}}. {{note}}",
     "workflow_changes_requested": "Änderungen angefordert in {{step}}: {{note}}",
+    "workflow_decision_answered": "{{question}} Du hast geantwortet: {{answer}}",
     "onboarding_ready": "Ihre Workflow-Vorschläge sind zur Prüfung im Einrichtungsassistenten bereit."
   },
   "about": {
@@ -742,6 +744,8 @@
     "workflowNoteRequired": "Sag, warum die Arbeit weitergehen kann.",
     "workflowNoApproval": "Dieser Workflow-Lauf wartet nicht auf deine Freigabe.",
     "workflowCommentRequired": "Sag, was sich ändern soll.",
+    "workflowNoDecision": "Dieser Workflow-Lauf wartet nicht auf deine Entscheidung.",
+    "workflowAnswerRequired": "Schreib oder wähle eine Antwort.",
     "workflowOutcomeUnknown": "{{outcome}} ist keines der Ergebnisse dieses Schritts.",
     "masterMissing": "Master gibt es nicht mehr, daher kann kein Bot einen Workflow aus deiner Beschreibung entwerfen. Zeichne ihn mit Neuer manueller Workflow.",
     "configFileTooLarge": "Die Datei ist größer als {{mb}} MB, mehr als Sonata importiert.",

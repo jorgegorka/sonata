@@ -148,7 +148,14 @@ fn new_commands_round_trip_and_default_their_fields() {
     );
     for (cmd, json) in [
         (
-            BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None, verdict: None },
+            BridgeCommand::Result {
+                receipt: None,
+                body: "Done.".into(),
+                files: vec![],
+                outcome: None,
+                verdict: None,
+                decision: None,
+            },
             r#""cmd":"result""#,
         ),
         (BridgeCommand::BotShow { handle: "@plan".into() }, r#""cmd":"bot_show""#),
@@ -308,7 +315,14 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
     let old: BridgeRequest = serde_json::from_str(r#"{"v":1,"pane_id":"p","cmd":"result","body":"Done."}"#).unwrap();
     assert_eq!(
         old.command,
-        BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None, verdict: None }
+        BridgeCommand::Result {
+            receipt: None,
+            body: "Done.".into(),
+            files: vec![],
+            outcome: None,
+            verdict: None,
+            decision: None
+        }
     );
     assert!(!serde_json::to_string(&old).unwrap().contains("outcome"));
     let req = BridgeRequest {
@@ -321,6 +335,7 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
             files: vec![],
             outcome: Some("approved".into()),
             verdict: None,
+            decision: None,
         },
     };
     let text = serde_json::to_string(&req).unwrap();
@@ -329,7 +344,14 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
 }
 
 fn plain_result(verdict: Option<receipt::Verdict>) -> BridgeCommand {
-    BridgeCommand::Result { receipt: None, body: "Blocked.".into(), files: vec![], outcome: None, verdict }
+    BridgeCommand::Result {
+        receipt: None,
+        body: "Blocked.".into(),
+        files: vec![],
+        outcome: None,
+        verdict,
+        decision: None,
+    }
 }
 
 #[test]
@@ -351,7 +373,14 @@ fn with_receipt(verdict: Option<receipt::Verdict>) -> BridgeCommand {
         "specs": [], "checks": [], "coverage": []
     }))
     .unwrap();
-    BridgeCommand::Result { receipt: Some(report), body: "Blocked.".into(), files: vec![], outcome: None, verdict }
+    BridgeCommand::Result {
+        receipt: Some(report),
+        body: "Blocked.".into(),
+        files: vec![],
+        outcome: None,
+        verdict,
+        decision: None,
+    }
 }
 
 #[test]
@@ -363,6 +392,55 @@ fn only_a_result_with_a_verdict_needs_protocol_3() {
     assert_eq!(with_receipt(None).protocol_version(), RECEIPT_PROTOCOL_VERSION);
     assert_eq!(BridgeCommand::Bots.protocol_version(), PROTOCOL_VERSION);
     assert_eq!(BridgeCommand::OrchestrationCatalog.protocol_version(), RECEIPT_PROTOCOL_VERSION);
+}
+
+fn asking(decision: Option<DecisionRequest>) -> BridgeCommand {
+    BridgeCommand::Result {
+        receipt: None,
+        body: "The spec is ready.".into(),
+        files: vec![],
+        outcome: None,
+        verdict: None,
+        decision,
+    }
+}
+
+fn recoverable() -> DecisionRequest {
+    DecisionRequest {
+        question: "Should deleted notes be recoverable?".into(),
+        options: vec!["Yes, for 30 days".into(), "No".into()],
+    }
+}
+
+#[test]
+fn a_result_carries_its_decision_and_one_without_leaves_it_out() {
+    let asked = asking(Some(recoverable()));
+    let text = serde_json::to_string(&asked).unwrap();
+    assert!(
+        text.contains(
+            r#""decision":{"question":"Should deleted notes be recoverable?","options":["Yes, for 30 days","No"]}"#
+        ),
+        "{text}"
+    );
+    assert_eq!(serde_json::from_str::<BridgeCommand>(&text).unwrap(), asked);
+    assert!(!serde_json::to_string(&asking(None)).unwrap().contains("decision"));
+    let bare: BridgeCommand =
+        serde_json::from_str(r#"{"cmd":"result","body":"Done.","decision":{"question":"Ship it?"}}"#).unwrap();
+    let expected = DecisionRequest { question: "Ship it?".into(), options: vec![] };
+    assert!(matches!(bare, BridgeCommand::Result { decision: Some(d), .. } if d == expected), "options default");
+}
+
+#[test]
+fn a_result_with_a_decision_needs_protocol_3() {
+    assert_eq!(asking(Some(recoverable())).protocol_version(), GATES_PROTOCOL_VERSION);
+    assert_eq!(asking(None).protocol_version(), PROTOCOL_VERSION);
+    let both = match asking(Some(recoverable())) {
+        BridgeCommand::Result { verdict: None, decision, receipt, body, files, outcome } => {
+            BridgeCommand::Result { verdict: Some(receipt::Verdict::Blocked), decision, receipt, body, files, outcome }
+        }
+        other => other,
+    };
+    assert_eq!(both.protocol_version(), GATES_PROTOCOL_VERSION);
 }
 
 #[test]

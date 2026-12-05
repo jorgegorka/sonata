@@ -4,6 +4,8 @@ use super::*;
 const APPROVAL_COLUMNS: &str =
     "id, visit_id, step_id, source_visit_id, artifacts, replaces, resume_to, status, comment";
 
+const DECISION_COLUMNS: &str = "id, visit_id, question, options, status, answer";
+
 fn approval_from_row(r: &Row) -> rusqlite::Result<Approval> {
     let status: String = r.get(7)?;
     Ok(Approval {
@@ -16,6 +18,18 @@ fn approval_from_row(r: &Row) -> rusqlite::Result<Approval> {
         resume_to: r.get(6)?,
         status: ApprovalStatus::parse(&status).ok_or_else(|| bad_value("status", &status))?,
         comment: r.get(8)?,
+    })
+}
+
+fn decision_from_row(r: &Row) -> rusqlite::Result<Decision> {
+    let status: String = r.get(4)?;
+    Ok(Decision {
+        id: r.get(0)?,
+        visit_id: r.get(1)?,
+        question: r.get(2)?,
+        options: from_json("options", &r.get::<_, String>(3)?)?,
+        status: DecisionStatus::parse(&status).ok_or_else(|| bad_value("status", &status))?,
+        answer: r.get(5)?,
     })
 }
 
@@ -40,6 +54,17 @@ pub struct ApprovalOpen {
     pub message: NewMessage,
 }
 
+/// The question the result of visit `visit_id`, of step `step_id`, asked the user: recorded open, with the run
+/// waiting for the answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionOpen {
+    pub id: String,
+    pub visit_id: String,
+    pub step_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+}
+
 /// The user's answer to the approval a run waits for; `result` closes its visit.
 pub struct Answered<'a> {
     pub run_id: &'a str,
@@ -48,6 +73,16 @@ pub struct Answered<'a> {
     pub comment: Option<&'a str>,
     pub result_id: &'a str,
     pub result: &'a NewMessage,
+}
+
+/// The user's answer to the question a run waits for. `notice` tells the chat that asked; `extra_for` is the
+/// step the answer gives one more visit.
+pub struct DecisionAnswer<'a> {
+    pub run_id: &'a str,
+    pub decision_id: &'a str,
+    pub answer: &'a str,
+    pub notice: Option<&'a NewMessage>,
+    pub extra_for: Option<&'a str>,
 }
 
 /// Opens the approval visit, without a session, and pauses the run on it. Returns the request as stored.
@@ -89,6 +124,29 @@ pub(super) fn await_approval_conn(conn: &Connection, run_id: &str, open: &Approv
         params![run_id, RunStatus::Paused.as_str(), serde_json::to_string(&reason)?],
     )?;
     Ok(request)
+}
+
+/// Records the question open and pauses the run on it.
+pub(super) fn await_decision_conn(conn: &Connection, run_id: &str, open: &DecisionOpen, at: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO workflow_decisions (id, run_id, visit_id, kind, question, options, status, created_at) \
+         VALUES (?1, ?2, ?3, 'question', ?4, ?5, ?6, ?7)",
+        params![
+            open.id,
+            run_id,
+            open.visit_id,
+            open.question,
+            serde_json::to_string(&open.options)?,
+            DecisionStatus::Open.as_str(),
+            at
+        ],
+    )?;
+    let reason = PauseReason::Decision { step_id: open.step_id.clone(), decision_id: open.id.clone() };
+    conn.execute(
+        "UPDATE workflow_runs SET status = ?2, pause = ?3 WHERE id = ?1",
+        params![run_id, RunStatus::Paused.as_str(), serde_json::to_string(&reason)?],
+    )?;
+    Ok(())
 }
 
 /// The open visit of approval `approval_id` while run `run_id` waits for it.
@@ -151,6 +209,38 @@ impl Store {
         Ok((moved, notice))
     }
 
+    /// Records the user's answer to the question a run waits for and moves the run on with `then`, in one
+    /// transaction with the notice. Refused unless the run waits for that question. Returns the notice as stored.
+    pub fn answer_decision(&self, a: &DecisionAnswer, then: &RunThen) -> Result<(RunMoved, Option<Message>)> {
+        self.check_owner("workflow_runs", a.run_id)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let at = now();
+        let answered = tx.execute(
+            "UPDATE workflow_decisions SET status = ?3, answer = ?4, answered_by = ?5, answered_at = ?6 \
+             WHERE id = ?1 AND run_id = ?2 AND kind = 'question' AND status = ?7 AND EXISTS (SELECT 1 FROM \
+             workflow_runs r WHERE r.id = ?2 AND r.status = ?8 AND json_extract(r.pause, '$.kind') = 'decision' \
+             AND json_extract(r.pause, '$.decision_id') = ?1)",
+            params![
+                a.decision_id,
+                a.run_id,
+                DecisionStatus::Answered.as_str(),
+                a.answer,
+                USER,
+                at,
+                DecisionStatus::Open.as_str(),
+                RunStatus::Paused.as_str()
+            ],
+        )?;
+        if answered == 0 {
+            return Err(crate::Refusal::WorkflowNoDecision.into());
+        }
+        let notice = a.notice.map(|notice| insert_message_conn(&tx, &new_id(), notice)).transpose()?;
+        let moved = resume_conn(&tx, a.run_id, a.extra_for, then)?;
+        tx.commit()?;
+        Ok((moved, notice))
+    }
+
     /// The user's overrides in a run, oldest first: each question with the user's note.
     pub fn run_overrides(&self, run_id: &str) -> Result<Vec<(String, String)>> {
         self.check_owner("workflow_runs", run_id)?;
@@ -162,6 +252,18 @@ impl Store {
         let overrides =
             stmt.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(overrides)
+    }
+
+    /// The questions the steps of a run asked the user, oldest first.
+    pub fn run_decisions(&self, run_id: &str) -> Result<Vec<Decision>> {
+        self.check_owner("workflow_runs", run_id)?;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {DECISION_COLUMNS} FROM workflow_decisions WHERE run_id = ?1 AND kind = 'question' \
+             ORDER BY created_at, rowid"
+        ))?;
+        let decisions = stmt.query_map(params![run_id], decision_from_row)?.collect::<rusqlite::Result<_>>()?;
+        Ok(decisions)
     }
 
     /// The approvals a run asked for, oldest first.
