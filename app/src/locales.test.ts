@@ -242,6 +242,15 @@ describe("en.json", () => {
     expect(en.deliverySetup.saveFirst).toBe("Save your changes to check them.");
   });
 
+  it("has the bot editor's warnings about the AI company rules", () => {
+    for (const key of ["companyRuleBreaks", "companyRuleUnknown", "deliveryRoleBreaks"]) {
+      expect(en.botForm).toHaveProperty(key);
+    }
+    expect(en.botForm.companyRuleBreaks).toBe(
+      "{{workflow}}: {{step}} and {{other}} would both use {{vendor}}. Runs stop at that step until you change one of the bots.",
+    );
+  });
+
   it("has the strings of picking an element", () => {
     for (const key of ["pick", "stopPick", "pickUnavailable", "pickNoChat", "pickRefused"]) expect(en.browser).toHaveProperty(key);
     for (const key of ["to", "hint", "placeholder", "keys", "send", "sending", "failed", "noTarget", "tooLong"]) {
@@ -272,6 +281,8 @@ describe("the Delivery setup's name", () => {
       expect(file.projects.deliverySetup).toBe(file.deliverySetup.title);
       expect(file.errors.deliveryRoleMissing.toLocaleLowerCase(code)).toContain(name);
       expect(file.errors.deliveryNotSet.toLocaleLowerCase(code)).toContain(name);
+      expect(file.botForm.companyRuleUnknown.toLocaleLowerCase(code)).toContain(name);
+      expect(file.botForm.deliveryRoleBreaks.toLocaleLowerCase(code)).toContain(name);
     });
   }
 });

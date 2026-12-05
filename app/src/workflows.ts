@@ -2,16 +2,20 @@ import dagre from "@dagrejs/dagre";
 import type { Edge, Node } from "@xyflow/react";
 import type {
   BotView,
+  DeliverySettings,
   NewWorkflow,
   Provider,
   RunGlance,
   Verdict,
   Visit,
+  Workflow,
   WorkflowArrow,
   WorkflowDef,
   WorkflowPos,
   WorkflowStep,
 } from "./api";
+import type { BotDraft } from "./botForm";
+import { draftOf, roleProblems, type Role } from "./delivery";
 import type { Translate } from "./state";
 
 export const LIMITS = {
@@ -390,6 +394,105 @@ export function companyProblems(
     const params = { step, other: other.name.trim(), vendor };
     return [{ code: "workflowSameVendor", params, stepId: s.id }];
   });
+}
+
+type RuleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
+
+/** A warning of the bot editor: a `botForm.` text and its params. */
+export interface CompanyWarning {
+  key: string;
+  params: Record<string, string>;
+}
+
+/** Each "different AI company" rule of `def` on its own: a step that names
+ * one step it must not share a company with. */
+const workflowRules = (def: WorkflowDef): WorkflowStep[] =>
+  def.steps.flatMap((s) =>
+    (s.independent_of ?? []).map((id) => ({ ...s, independent_of: [id] })),
+  );
+
+/** Each company rule of the Delivery roles on its own: the writer with the
+ * reviewer, and the writer with the tester. */
+const rolePairs = (roles: Record<Role, string>): Record<Role, string>[] => [
+  { ...roles, qa: "" },
+  { ...roles, reviewer: "" },
+];
+
+/** What a rule breaks with the edited bots, unless it was broken already
+ * with the saved ones. */
+const newlyBroken = <B, T>(broken: (bots: B) => T[], saved: B, edited: B) =>
+  broken(saved).length > 0 ? [] : broken(edited);
+
+const warning = (
+  key: string,
+  params: Record<string, string>,
+): CompanyWarning => ({ key: `botForm.${key}`, params });
+
+/** The rules of the project's `workflows` that the `edited` bots newly
+ * break. */
+function workflowWarnings(
+  workflows: Pick<Workflow, "name" | "def">[],
+  saved: RuleBot[],
+  edited: RuleBot[],
+): CompanyWarning[] {
+  const [was, now] = [rosterOf(saved), rosterOf(edited)];
+  return workflows.flatMap(({ name, def }) =>
+    workflowRules(def).flatMap((rule) =>
+      newlyBroken((r: Roster) => companyProblems(def, r, rule), was, now).map(
+        ({ code, params }) =>
+          code === "workflowSameVendor"
+            ? warning("companyRuleBreaks", { workflow: name.trim(), ...params })
+            : warning("companyRuleUnknown", { bot: params.bot }),
+      ),
+    ),
+  );
+}
+
+/** The rules of the Delivery roles (`roleProblems`) that the `edited` bots
+ * newly break. */
+function deliveryWarnings(
+  delivery: DeliverySettings | null,
+  saved: RuleBot[],
+  edited: RuleBot[],
+): CompanyWarning[] {
+  const handle = (id: string) => saved.find((b) => b.id === id)?.handle ?? "";
+  return rolePairs(draftOf(delivery, saved).roles).flatMap((pair) =>
+    newlyBroken((b: RuleBot[]) => roleProblems(pair, b), saved, edited).map(
+      ({ code, params }) =>
+        code === "deliveryRoleVendorUnknown"
+          ? warning("companyRuleUnknown", { bot: params.bot })
+          : warning("deliveryRoleBreaks", {
+              bot: handle(pair.writer),
+              other: handle(pair.reviewer || pair.qa),
+              vendor: params.vendor,
+            }),
+    ),
+  );
+}
+
+/** The "different AI company" rules that saving `draft` as `bot` would break:
+ * in the project's `workflows`, and between the Delivery setup's bots. A
+ * rule the saved bot breaks already is not blamed on the edit, and an
+ * unknown company is told once. The warnings only advise: the edit may be
+ * saved anyway, and a workflow run then pauses at the step with Check
+ * again. */
+export function companyRuleWarnings(
+  bot: RuleBot,
+  draft: Pick<BotDraft, "provider" | "model">,
+  workflows: Pick<Workflow, "name" | "def">[],
+  bots: RuleBot[],
+  delivery: DeliverySettings | null,
+): CompanyWarning[] {
+  const others = bots.filter((b) => b.id !== bot.id);
+  const model = draft.model.trim() || null;
+  const saved = [...others, bot];
+  const edited = [...others, { ...bot, provider: draft.provider, model }];
+  const all = [
+    ...workflowWarnings(workflows, saved, edited),
+    ...deliveryWarnings(delivery, saved, edited),
+  ];
+  const text = (w: CompanyWarning) => JSON.stringify([w.key, w.params]);
+  return all.filter((w, i) => all.findIndex((o) => text(o) === text(w)) === i);
 }
 
 export function newStepId(def: WorkflowDef): string {

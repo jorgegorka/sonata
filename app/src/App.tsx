@@ -671,6 +671,7 @@ export default function App() {
               onError={fail}
               key={editing.id}
               bot={editing}
+              bots={state.bots}
               providers={providers}
               skills={state.skills}
               taskCount={tasks.filter((task) => task.bot_id === editing.id).length}

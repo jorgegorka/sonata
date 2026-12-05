@@ -4,11 +4,12 @@ import { useProjectApi } from "../projectContext";
 import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { type Bot, type BotView, type Provider, type ProviderStatus, type SkillView } from "../api";
+import { type Bot, type BotView, type DeliverySettings, type Provider, type ProviderStatus, type SkillView, type Workflow } from "../api";
 import { PROVIDERS, deletedAnyway, draftOf, editNotes, modelPlaceholderKey, type BotDraft } from "../botForm";
 import { errorMessage } from "../errors";
 import { availableProviders } from "../setup";
 import { toggleId } from "../skills";
+import { companyRuleWarnings } from "../workflows";
 
 const COLORS = [
   "#2563eb",
@@ -23,8 +24,16 @@ const COLORS = [
   "#475569",
 ];
 
+/** What the "different AI company" rules of the project name: its workflows and its Delivery setup. */
+interface CompanyRules {
+  workflows: Workflow[];
+  delivery: DeliverySettings | null;
+}
+
 interface Props {
   bot?: BotView;
+  /** The project's bots, which the company rules compare `bot` with. */
+  bots?: BotView[];
   providers: ProviderStatus[] | null;
   skills: SkillView[];
   taskCount?: number;
@@ -34,7 +43,7 @@ interface Props {
   onError: (error: unknown) => void;
 }
 
-export default function BotForm({ bot, providers, skills, taskCount = 0, onSaved, onDeleted, onCancel, onError }: Props) {
+export default function BotForm({ bot, bots = [], providers, skills, taskCount = 0, onSaved, onDeleted, onCancel, onError }: Props) {
   const api = useProjectApi();
   const project = useProject();
   const [inheritProvider, setInheritProvider] = useState(!bot);
@@ -63,6 +72,18 @@ export default function BotForm({ bot, providers, skills, taskCount = 0, onSaved
     const found = availableProviders(providers, PROVIDERS);
     if (found.length > 0 && !found.includes(draft.provider)) setDraft((d) => ({ ...d, provider: found[0] }));
   }, [bot, providers, draft.provider]);
+
+  // Only a saved bot can be named by a rule. The warnings only advise: if either read fails, the form shows none.
+  const [rules, setRules] = useState<CompanyRules | null>(null);
+  const botId = bot?.id;
+  useEffect(() => {
+    if (!botId) return;
+    let live = true;
+    Promise.all([api.listWorkflows(), api.getDeliverySettings()])
+      .then(([workflows, view]) => { if (live) setRules({ workflows, delivery: view.settings }); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [api, botId]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -113,6 +134,7 @@ export default function BotForm({ bot, providers, skills, taskCount = 0, onSaved
   }
 
   const notes = bot ? editNotes(bot, draft) : [];
+  const warnings = bot && rules ? companyRuleWarnings(bot, draft, rules.workflows, bots, rules.delivery) : [];
   return (
     <form className="editor-page" onSubmit={submit}>
       <PageHeader title={bot ? t("botForm.editTitle", { name: bot.display_name }) : t("createBot.title")} />
@@ -207,6 +229,11 @@ export default function BotForm({ bot, providers, skills, taskCount = 0, onSaved
           ))}
         </ul>
       </fieldset>
+      {warnings.map((w) => (
+        <p key={JSON.stringify([w.key, w.params])} className="error-text" role="status">
+          {t(w.key, w.params)}
+        </p>
+      ))}
       {notes.length > 0 && (
         <ul className="notes">
           {notes.map((key) => (

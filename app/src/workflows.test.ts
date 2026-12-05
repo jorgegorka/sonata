@@ -7,6 +7,8 @@ import fr from "../locales/fr.json";
 import vendors from "../../crates/sonata-core/tests/fixtures/vendors.json";
 import type {
   BotView,
+  DeliveryRoles,
+  DeliverySettings,
   NewWorkflow,
   Provider,
   RunGlance,
@@ -18,6 +20,7 @@ import {
   addStep,
   applyReview,
   companyProblems,
+  companyRuleWarnings,
   connect,
   glanceLine,
   LIMITS,
@@ -575,6 +578,171 @@ describe("AI companies", () => {
       ["b1", { handle: "writer", vendor: "anthropic" }],
       ["b2", { handle: "any", vendor: null }],
     ]);
+  });
+});
+
+describe("companyRuleWarnings", () => {
+  /** The bots of BOTS as the bot editor has them. */
+  const bots = (
+    [
+      ["b-plan", "claude", null],
+      ["b-feature", "claude", "sonnet"],
+      ["b-review", "codex", null],
+      ["b-testing", "grok", null],
+      ["b-cursor", "opencode", "llama-3"],
+    ] as const
+  ).map(([id, provider, model]) => ({
+    id,
+    handle: id.slice(2),
+    provider,
+    model,
+  })) as BotView[];
+  const bot = (id: string) => bots.find((b) => b.id === id)!;
+  const as = (provider: Provider, model = "") => ({ provider, model });
+  const flow = (w: NewWorkflow) => ({ name: w.name, def: w.def });
+  const settings = (roles: Partial<DeliveryRoles>): DeliverySettings => ({
+    repository: "/code/shop",
+    base_branch: "main",
+    separate_copies: true,
+    workflows: [],
+    test_command: "",
+    test_environment: "",
+    browser_qa: false,
+    roles: { writer: null, reviewer: null, qa: null, ...roles },
+  });
+  const warn = (
+    id: string,
+    draft: { provider: Provider; model: string },
+    workflows: NewWorkflow[],
+    delivery: DeliverySettings | null = null,
+  ) =>
+    companyRuleWarnings(bot(id), draft, workflows.map(flow), bots, delivery);
+  const texts = (warnings: ReturnType<typeof warn>) =>
+    warnings.map((w) => t(w.key, w.params));
+
+  it("names the workflow and both steps when a bot moves to the other one's company", () => {
+    const warnings = warn("b-review", as("claude"), [gatedTicket()]);
+    expect(warnings).toEqual([
+      {
+        key: "botForm.companyRuleBreaks",
+        params: {
+          workflow: "Ticket to merge request",
+          step: "Review",
+          other: "Implement",
+          vendor: "Anthropic",
+        },
+      },
+    ]);
+    expect(texts(warnings)).toEqual([
+      "Ticket to merge request: Review and Implement would both use Anthropic. Runs stop at that step until you change one of the bots.",
+    ]);
+    expect(
+      warn("b-feature", as("codex"), [gatedTicket()]).map((w) => w.params),
+      "the maker's bot moving to the checker's company",
+    ).toEqual([
+      {
+        workflow: "Ticket to merge request",
+        step: "Review",
+        other: "Implement",
+        vendor: "OpenAI",
+      },
+    ]);
+  });
+
+  it("names nothing for an edit that keeps every company", () => {
+    const workflows = [gatedTicket()];
+    expect(warn("b-review", as("codex"), workflows), "name or notes").toEqual(
+      [],
+    );
+    expect(warn("b-review", as("codex", "gpt-5"), workflows)).toEqual([]);
+    expect(warn("b-feature", as("claude", "opus"), workflows)).toEqual([]);
+    expect(
+      warn("b-review", as("opencode", "openai/gpt-5"), workflows),
+      "another tool, same company",
+    ).toEqual([]);
+    expect(
+      warn("b-plan", as("codex"), workflows),
+      "a bot no rule names",
+    ).toEqual([]);
+    expect(
+      warn("b-review", as("grok"), workflows),
+      "still another company",
+    ).toEqual([]);
+  });
+
+  it("does not repeat a rule that was already broken", () => {
+    const w = gatedTicket();
+    review(w).bot_id = "b-plan";
+    w.def.steps[3].independent_of = ["implement"];
+    expect(warn("b-feature", as("claude", "opus"), [w])).toEqual([]);
+    expect(warn("b-plan", as("claude", "opus"), [w])).toEqual([]);
+    expect(texts(warn("b-testing", as("claude"), [w]))).toEqual([
+      "Ticket to merge request: Test and Implement would both use Anthropic. Runs stop at that step until you change one of the bots.",
+    ]);
+    expect(
+      texts(warn("b-feature", as("grok"), [w])),
+      "Review is fixed, Test breaks",
+    ).toEqual([
+      "Ticket to merge request: Test and Implement would both use xAI. Runs stop at that step until you change one of the bots.",
+    ]);
+    const unknown = gatedTicket();
+    review(unknown).bot_id = "b-cursor";
+    expect(
+      warn("b-feature", as("codex"), [unknown]),
+      "a company that could not be told before",
+    ).toEqual([]);
+  });
+
+  it("says once when Sonata could not tell the new company", () => {
+    const other = { ...gatedTicket(), name: "Fix a bug" };
+    const delivery = settings({ writer: "b-feature", reviewer: "b-review" });
+    const warnings = warn(
+      "b-review",
+      as("opencode", "llama-3"),
+      [gatedTicket(), other],
+      delivery,
+    );
+    expect(warnings).toEqual([
+      { key: "botForm.companyRuleUnknown", params: { bot: "review" } },
+    ]);
+    expect(texts(warnings)[0]).toContain("@review");
+    expect(texts(warnings)[0]).toContain("Delivery setup");
+    expect(warn("b-review", as("opencode"), [gatedTicket()])).toEqual(
+      warnings,
+    );
+  });
+
+  it("covers the bots of the Delivery setup", () => {
+    const delivery = settings({
+      writer: "b-feature",
+      reviewer: "b-review",
+      qa: "b-testing",
+    });
+    const warnings = warn("b-testing", as("claude"), [], delivery);
+    expect(warnings).toEqual([
+      {
+        key: "botForm.deliveryRoleBreaks",
+        params: { bot: "feature", other: "testing", vendor: "Anthropic" },
+      },
+    ]);
+    expect(texts(warnings)[0]).toContain("Delivery setup");
+    expect(
+      warn("b-feature", as("codex"), [], delivery).map((w) => w.params),
+      "the writer moving to the reviewer's company",
+    ).toEqual([{ bot: "feature", other: "review", vendor: "OpenAI" }]);
+    expect(
+      warn("b-testing", as("claude"), [], null),
+      "no Delivery settings",
+    ).toEqual([]);
+    expect(
+      warn("b-testing", as("claude"), [], settings({ qa: "b-testing" })),
+      "no bot writes the code",
+    ).toEqual([]);
+    const broken = settings({ ...delivery.roles, reviewer: "b-plan" });
+    expect(
+      warn("b-testing", as("claude"), [], broken).map((w) => w.params.other),
+      "the reviewer shared the writer's company already",
+    ).toEqual(["testing"]);
   });
 });
 

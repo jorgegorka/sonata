@@ -821,7 +821,7 @@ Sections, top to bottom:
    browser testing**.
 4. **Bots**: three selects (writes the code, reviews the code, tests the result).
    Each option shows the bot's AI company (`vendorOf`/`vendorName`,
-   `app/src/workflows.ts:65-89`). Same-company and unknown-company problems show
+   `app/src/workflows.ts:69-92`). Same-company and unknown-company problems show
    inline as you choose, mirroring §4.1. The engine has the final say.
 5. **Pull requests**: **Allow Sonata to open draft pull requests**. When ticked:
    service (GitHub/GitLab), remote (default `origin`), and into branch (default:
@@ -852,16 +852,31 @@ current copy."
 A new pure function in `app/src/workflows.ts`:
 `companyRuleWarnings(bot, draft, workflows, bots, delivery)`.
 
-- For each project workflow it builds the roster with the draft's provider and
-  model in place of the bot (`rosterOf`, `:94`), runs `companyProblems` (`:366-393`)
-  for every step, and keeps only the problems the saved bot does not already
-  cause. A rule that was already broken is not blamed on this edit.
-- It does the same for the Delivery roles pairs.
-- It returns `{key, params}` entries.
+- It builds the roster twice (`rosterOf`, `:98`): with the saved bot, and with the
+  draft's provider and model in place of the bot.
+- It checks each rule on its own. In a workflow, a rule is a step with one of
+  the steps in its `independent_of`, checked with `companyProblems` (`:370-397`).
+  In the Delivery roles (`delivery.ts` `roleProblems`), the rules are writer with
+  reviewer, and writer with tester.
+- A rule that the saved bot already breaks is not blamed on this edit, whatever
+  it would break afterwards. So an edit names only rules it newly breaks, and
+  those always involve the edited bot.
+- It returns `{key, params}` entries, each once:
+  - `botForm.companyRuleBreaks` {workflow, step, other, vendor} for a workflow
+    step;
+  - `botForm.deliveryRoleBreaks` {bot, other, vendor}: the writer's handle and
+    the reviewer's or tester's;
+  - `botForm.companyRuleUnknown` {bot} when the edited bot's company can't be
+    told. It appears once, however many workflow steps or Delivery roles it
+    affects, because the fix is the same: the model field of this form.
 
-`BotForm.tsx` loads the project's workflows and Delivery settings when it edits an
-existing bot, and shows the warnings above the notes (`:210-218`), in the warning
-style, `role="status"`. **Save stays enabled.** `submit` (`:67-86`) does not change.
+`BotForm.tsx` gets the project's bots from `App.tsx`. When it edits an existing
+bot, it loads the project's workflows and Delivery settings. It shows the warnings
+above the notes (`:237-245`) in the warning style (`error-text`, `role="status"`).
+- If either load fails, it shows no warnings and the form works as before.
+- A new bot loads nothing, because no rule can name it yet.
+- **Save stays enabled.** `submit` (`:88-107`) does not change.
+
 At runtime, Phase 1 already pauses affected runs with Check again.
 
 ### 5.3 Board and task
@@ -888,9 +903,19 @@ the changed-file line. The check task is an ordinary task.
   `result_{passed,failed,skipped}`, `notReported`, `running`, `save`, `saved`,
   `saveNote`, `saveFirst`. The screen also reuses `setup.projectNone` (no folder
   chosen yet) and `botForm.saving`.
-- `botForm.`: `companyRuleBreaks` ("{{workflow}}: {{step}} and {{other}} would both
-  use {{vendor}}. Runs stop at that step until you change one of the bots."),
-  `companyRuleUnknown`, `deliveryRoleBreaks`.
+- `botForm.`:
+  - `companyRuleBreaks`: "{{workflow}}: {{step}} and {{other}} would both use
+    {{vendor}}. Runs stop at that step until you change one of the bots."
+  - `companyRuleUnknown`: "Sonata can't tell which AI company @{{bot}} would use,
+    but a workflow or Delivery setup needs it to use a different one than another
+    bot. Write the model as company/model, for example
+    anthropic/claude-sonnet-4-5."
+  - `deliveryRoleBreaks`: "Delivery setup: @{{bot}} writes the code and @{{other}}
+    checks it, but both would use {{vendor}}. They must use different AI
+    companies."
+
+  The last two name the screen as `deliverySetup.title` does in each language.
+  `locales.test.ts` checks this.
 - `board.workflowApprovalRemoved`.
 - `errors.` (add to `ERROR_CODES`): the 13 codes of §4.1 and the 4 of §4.2.
 
@@ -1095,10 +1120,13 @@ locales, `locales.test.ts`.
 - moving a reviewer's bot to the writer's company names the workflow and the steps;
 - an unrelated edit names nothing;
 - a pair that was already broken is not repeated;
+- a change to an unknown company gives the unknown warning, once;
 - Delivery roles are covered.
 
-In the BotForm test: the warning is shown, Save is enabled, and `updateBot` is
-called.
+In the BotForm test (`BotForm.test.tsx`):
+- the warning is shown, Save is enabled, and `updateBot` is called;
+- with workflows failing to load, the form shows no warning and still saves;
+- a new bot loads nothing.
 *Verify:* `npm --prefix app test`, `npm --prefix app run build`.
 
 **T9. Pack and docs: drop the checkout freeze.**
