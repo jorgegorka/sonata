@@ -1,8 +1,9 @@
 mod support;
 
-use bridge_proto::receipt::{Receipt, Verdict};
+use bridge_proto::receipt::{Receipt, SpecReference, Verdict};
 use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, Plan, Review, TaskSpec, TaskState, Update};
 use sonata_core::refusal::Refusal;
@@ -1020,4 +1021,723 @@ async fn continue_anyway_past_the_last_review_finishes_the_task() {
         finished.and_then(|m| m.system_params),
         Some(json!({"name": "Reviewed once", "step": "Review", "outcome": "changes_needed"}))
     );
+}
+
+fn approval_step(id: &str, name: &str, arrows: Vec<Arrow>) -> Step {
+    Step { kind: StepKind::Approval, instructions: "Check the scope.".into(), arrows, ..Step::bot(id, name, "") }
+}
+
+/// Write → Approve (the user checks the scope: approved → Ship, changes_requested → Write) → Ship → Done.
+fn approved(h: &Harness, t: &Team) -> Workflow {
+    save(
+        h,
+        "Approved",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("approve", None)]),
+            approval_step("approve", "Approve", vec![to("ship", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))]),
+            bot_step("ship", "Ship", &t.reviewer, vec![to(DONE, None)]),
+        ],
+    )
+}
+
+/// `text` saved as `name` in a folder of its own, for a bot to hand in.
+fn draft(h: &Harness, folder: &str, name: &str, text: &str) -> String {
+    let dir = h.paths.data_dir.join("drafts").join(folder);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn sha(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn short(text: &str) -> String {
+    format!("{}…", &sha(text)[..12])
+}
+
+fn file(name: &str, text: &str) -> ApprovedFile {
+    ApprovedFile { name: name.into(), sha256: sha(text) }
+}
+
+async fn hand_in_command(h: &Harness, session: &Session, command: BridgeCommand) -> BridgeResponse {
+    let pane = pane(h, session);
+    let response = h.engine.handle_bridge(request(&pane, command)).await;
+    finish_turn(h, &pane).await;
+    response
+}
+
+async fn hand_in_files(h: &Harness, session: &Session, body: &str, files: &[String]) -> BridgeResponse {
+    let command =
+        BridgeCommand::Result { receipt: None, body: body.into(), files: files.to_vec(), outcome: None, verdict: None };
+    hand_in_command(h, session, command).await
+}
+
+/// A result with `files` whose receipt names `spec` as its spec, when given, and cites `log` as its check's
+/// evidence.
+fn cited(body: &str, files: &[String], spec: Option<&str>, log: &str) -> BridgeCommand {
+    let mut report = receipt("passed", log);
+    report.specs = spec.map(|file| SpecReference { id: "spec".into(), file: file.into() }).into_iter().collect();
+    BridgeCommand::Result {
+        receipt: Some(report),
+        body: body.into(),
+        files: files.to_vec(),
+        outcome: None,
+        verdict: None,
+    }
+}
+
+/// Starts the approved workflow; Write hands in spec.md saying `text`, and the run waits for the user.
+async fn at_approval(h: &Harness, t: &Team, text: &str) -> (Session, WorkflowRun) {
+    let wf = approved(h, t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    let handed = hand_in_files(h, &root, "The spec.", &[draft(h, "write", "spec.md", text)]).await;
+    assert!(handed.ok, "{handed:?}");
+    let run = run_of(h, &root).0;
+    (root, run)
+}
+
+/// A row of the run's approvals.
+#[derive(Debug)]
+struct Asked {
+    id: String,
+    visit_id: String,
+    step_id: String,
+    source_visit_id: Option<String>,
+    artifacts: Vec<Attachment>,
+    replaces: Option<String>,
+    resume_to: Option<String>,
+    status: String,
+    decided_by: Option<String>,
+    decided: bool,
+    comment: Option<String>,
+    outdated_by: Option<serde_json::Value>,
+    outdated: bool,
+}
+
+fn approvals(h: &Harness, run_id: &str) -> Vec<Asked> {
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, visit_id, step_id, source_visit_id, artifacts, replaces, resume_to, status, decided_by, \
+             decided_at IS NOT NULL, comment, outdated_by, outdated_at IS NOT NULL \
+             FROM workflow_approvals WHERE run_id = ?1 ORDER BY created_at, rowid",
+        )
+        .unwrap();
+    stmt.query_map([run_id], |r| {
+        Ok(Asked {
+            id: r.get(0)?,
+            visit_id: r.get(1)?,
+            step_id: r.get(2)?,
+            source_visit_id: r.get(3)?,
+            artifacts: serde_json::from_str(&r.get::<_, String>(4)?).unwrap(),
+            replaces: r.get(5)?,
+            resume_to: r.get(6)?,
+            status: r.get(7)?,
+            decided_by: r.get(8)?,
+            decided: r.get(9)?,
+            comment: r.get(10)?,
+            outdated_by: r.get::<_, Option<String>>(11)?.map(|by| serde_json::from_str(&by).unwrap()),
+            outdated: r.get(12)?,
+        })
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn answer(h: &Harness, run_id: &str, id: &str, answer: ApprovalAnswer, comment: Option<&str>) -> Result<(), CoreError> {
+    h.engine.answer_approval(run_id, id, answer, comment.map(Into::into))
+}
+
+fn waits_for_approval() -> Option<PauseReason> {
+    Some(PauseReason::Approval { step_id: "approve".into() })
+}
+
+#[tokio::test]
+async fn an_approval_step_pauses_the_run_on_snapshots_of_the_results_files() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = approved(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    let files = [draft(&h, "write", "spec.md", "Spec v1"), draft(&h, "write", "scope.md", "Scope v1")];
+    let handed = hand_in_files(&h, &root, "The spec.", &files).await;
+    assert_eq!(
+        handed.output.as_deref(),
+        Some("Result recorded for step \"Write\". The workflow is paused for the user. End your turn."),
+        "{handed:?}"
+    );
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, run.pause), (RunStatus::Paused, waits_for_approval()));
+    let [write, open] = &visits[..] else { panic!("{visits:?}") };
+    assert_eq!(
+        (open.step_id.as_str(), open.n, open.session_id.as_deref(), open.ended_at.as_deref()),
+        ("approve", 1, None, None)
+    );
+    let asked = approvals(&h, &run.id);
+    let [asked] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!(
+        (asked.step_id.as_str(), asked.visit_id.as_str(), asked.source_visit_id.as_deref(), asked.status.as_str()),
+        ("approve", open.id.as_str(), Some(write.id.as_str()), "waiting")
+    );
+    assert_eq!((asked.replaces.as_deref(), asked.resume_to.as_deref(), asked.decided), (None, None, false));
+    let hashes: Vec<(&str, Option<String>)> =
+        asked.artifacts.iter().map(|a| (a.name.as_str(), a.sha256.clone())).collect();
+    assert_eq!(hashes, [("spec.md", Some(sha("Spec v1"))), ("scope.md", Some(sha("Scope v1")))]);
+    for (snapshot, file) in asked.artifacts.iter().zip(&files) {
+        assert_ne!(&snapshot.path, file, "the engine's snapshot, not the bot's file");
+        assert_eq!(std::fs::read_to_string(&snapshot.path).unwrap(), std::fs::read_to_string(file).unwrap());
+    }
+    let request = h
+        .engine
+        .session_messages(&root.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.system_code.as_deref() == Some("workflow_approval_requested"))
+        .expect("the request in Write's chat");
+    assert_eq!(open.request_message, request.id);
+    assert_eq!((&request.system_params, &request.attachments), (&Some(json!({"step": "Approve"})), &asked.artifacts));
+    let paused = glance(&h, &root).await;
+    assert_eq!((paused.step.as_deref(), paused.holder.as_deref()), (Some("Approve"), Some(root.id.as_str())));
+    assert_eq!(
+        paused.approval,
+        Some(ApprovalView {
+            approval_id: asked.id.clone(),
+            step: "Approve".into(),
+            instructions: "Check the scope.".into(),
+            request_message_id: request.id.clone(),
+            artifacts: vec![file("spec.md", "Spec v1"), file("scope.md", "Scope v1")],
+            changed: vec![],
+            source_step: Some("Write".into()),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_result_without_files_is_approved_by_its_text() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = approved(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Scope: the API only.", None).await.ok);
+    let (run, _) = run_of(&h, &root);
+    assert_eq!(run.pause, waits_for_approval());
+    assert_eq!(approvals(&h, &run.id).iter().map(|a| a.artifacts.len()).collect::<Vec<_>>(), [0]);
+    let approval = glance(&h, &root).await.approval.expect("the approval");
+    assert_eq!((&approval.artifacts[..], approval.source_step.as_deref()), (&[][..], Some("Write")));
+    answer(&h, &run.id, &approval.approval_id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &only_session(&h, &t.reviewer));
+    assert!(prompt.contains("\nApproved by the user: the result of Write.\n"), "{prompt}");
+    assert!(
+        prompt.contains("Settled by the user:\n- Approve: the user approved the result of Write.\n\nYour step:"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn approve_records_the_user_the_time_and_the_hashes_then_follows_approved() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, Some(" Ship it. ")).unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None));
+    let [_, approve, ship] = &visits[..] else { panic!("{visits:?}") };
+    assert_eq!((approve.outcome.as_deref(), approve.ended_at.is_some()), (Some(APPROVED), true));
+    assert_eq!((ship.step_id.as_str(), ship.ended_at.as_deref()), ("ship", None));
+    let asked = approvals(&h, &run.id).remove(0);
+    assert_eq!(
+        (asked.status.as_str(), asked.decided_by.as_deref(), asked.decided, asked.comment.as_deref()),
+        ("approved", Some("user"), true, Some("Ship it."))
+    );
+    let decided = format!("Approved by the user: spec.md (sha256 {}). Note: Ship it.", short("Spec v1"));
+    let result = h
+        .engine
+        .session_messages(&root.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| approve.result_message.as_ref() == Some(&m.id))
+        .expect("the answer in Write's chat");
+    assert_eq!(
+        (result.system_code.as_deref(), &result.system_params, result.body.as_str()),
+        (Some("workflow_approved"), &Some(json!({"step": "Approve", "note": "Ship it."})), decided.as_str())
+    );
+    let prompt = prompt_of(&h, &only_session(&h, &t.reviewer));
+    let seen = format!("--- Step \"Approve\" (@user), visit 1, outcome \"approved\":\n{decided}");
+    assert!(prompt.contains(&seen), "{prompt}");
+    let settled = format!(
+        "Settled by the user:\n- Approve: the user approved spec.md (sha256 {}). Note: Ship it.\nIf you change \
+         spec.md, attach the new version to your result; the user will approve it again.",
+        short("Spec v1")
+    );
+    assert!(prompt.contains(&settled), "{prompt}");
+    assert_eq!(glance(&h, &root).await.approval, None);
+    assert_eq!(
+        refusal(answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap_err()),
+        Refusal::WorkflowNoApproval,
+        "answered once"
+    );
+}
+
+#[tokio::test]
+async fn request_changes_needs_a_comment_and_sends_it_back_to_the_maker() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let id = approvals(&h, &run.id)[0].id.clone();
+    for comment in [None, Some("  ")] {
+        let refused = answer(&h, &run.id, &id, ApprovalAnswer::ChangesRequested, comment).unwrap_err();
+        assert_eq!(refusal(refused), Refusal::WorkflowCommentRequired, "{comment:?}");
+    }
+    assert_eq!(run_of(&h, &root).0.pause, waits_for_approval(), "still waiting");
+    assert_eq!(approvals(&h, &run.id)[0].status, "waiting");
+
+    answer(&h, &run.id, &id, ApprovalAnswer::ChangesRequested, Some("Cut the scope to the API.")).unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    let open = visits.last().map(|v| (v.step_id.as_str(), v.n));
+    assert_eq!((run.status, open), (RunStatus::Running, Some(("write", 2))));
+    let asked = approvals(&h, &run.id).remove(0);
+    assert_eq!(
+        (asked.status.as_str(), asked.decided_by.as_deref(), asked.comment.as_deref()),
+        ("changes_requested", Some("user"), Some("Cut the scope to the API."))
+    );
+    let prompt = prompt_of(&h, &root);
+    assert!(
+        prompt.contains(
+            "--- Step \"Approve\" (@user), visit 1, outcome \"changes_requested\":\nThe user requested changes: Cut \
+             the scope to the API."
+        ),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Settled by the user"), "nothing stands approved: {prompt}");
+}
+
+/// Write → Review (one round: passed → Approve, changes_needed → Write) → Approve (approved → Ship,
+/// changes_requested → Write) → Ship → Done.
+fn reviewed_then_approved(h: &Harness, t: &Team) -> Workflow {
+    let review = Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        ..verdict_step(
+            "review",
+            "Review",
+            &t.reviewer,
+            vec![to("approve", Some("passed")), to("write", Some("changes_needed"))],
+            Evidence::None,
+        )
+    };
+    save(
+        h,
+        "Reviewed and approved",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            review,
+            approval_step("approve", "Approve", vec![to("ship", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))]),
+            bot_step("ship", "Ship", &t.writer, vec![to(DONE, None)]),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn the_users_answer_gives_the_bots_fresh_rounds() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed_then_approved(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &review, "Fix the dates.", Some(Verdict::ChangesNeeded)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    h.engine.another_round(&run.id).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 2.", None).await.ok);
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains("This is review round 2 of 2."), "{prompt}");
+    assert!(hand_in(&h, &review, "Good.", Some(Verdict::Passed)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    assert_eq!((run.pause, run.extra_visits.get("review")), (waits_for_approval(), Some(&1)));
+
+    let id = glance(&h, &root).await.approval.expect("waits for the user").approval_id;
+    answer(&h, &run.id, &id, ApprovalAnswer::ChangesRequested, Some("Cut the scope.")).unwrap();
+    settle().await;
+    let (run, _) = run_of(&h, &root);
+    assert!(run.extra_visits.is_empty(), "{:?}", run.extra_visits);
+    assert_eq!(glance(&h, &root).await.round, None, "Write starts a new pass");
+    assert!(hand_in(&h, &root, "Draft 3.", None).await.ok);
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains("This is review round 1 of 1."), "{prompt}");
+}
+
+#[tokio::test]
+async fn the_step_a_request_for_changes_goes_to_starts_a_new_pass() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let review = Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        ..verdict_step(
+            "review",
+            "Review",
+            &t.reviewer,
+            vec![to("approve", Some("passed")), to("write", Some("changes_needed"))],
+            Evidence::None,
+        )
+    };
+    let wf = save(
+        &h,
+        "Reviewed again",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            review,
+            approval_step("approve", "Approve", vec![to(DONE, Some(APPROVED)), to("review", Some(CHANGES_REQUESTED))]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &review, "Good.", Some(Verdict::Passed)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let id = approvals(&h, &run.id).remove(0).id;
+    answer(&h, &run.id, &id, ApprovalAnswer::ChangesRequested, Some("Check the dates.")).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains("The user requested changes: Check the dates."), "{prompt}");
+    assert!(prompt.contains("This is review round 1 of 1."), "{prompt}");
+}
+
+/// The user approved Write's spec.md v1, then Ship handed in spec.md v2: the run waits for the user again.
+async fn spec_changed_after_approval(h: &Harness, t: &Team) -> (Session, Session, WorkflowRun) {
+    let (root, run) = at_approval(h, t, "Spec v1").await;
+    let id = approvals(h, &run.id)[0].id.clone();
+    answer(h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let ship = only_session(h, &t.reviewer);
+    let handed = hand_in_files(h, &ship, "Shipped with a fix.", &[draft(h, "ship", "spec.md", "Spec v2")]).await;
+    assert!(handed.ok, "{handed:?}");
+    (root, ship, run)
+}
+
+#[tokio::test]
+async fn a_new_version_of_an_approved_file_waits_for_the_user_before_the_run_finishes() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, ship, _) = spec_changed_after_approval(&h, &t).await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!(
+        (run.status, run.pause.clone()),
+        (RunStatus::Paused, waits_for_approval()),
+        "the run does not finish on a stale approval"
+    );
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n)), Some(("approve", 2)));
+    let shipped = visits.iter().find(|v| v.step_id == "ship").unwrap();
+    let asked = approvals(&h, &run.id);
+    let [old, again] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!((old.status.as_str(), old.outdated), ("outdated", true));
+    assert_eq!(old.outdated_by, Some(json!({"name": "spec.md", "sha256": sha("Spec v2"), "visit_id": shipped.id})));
+    assert_eq!(
+        (again.status.as_str(), again.replaces.as_deref(), again.resume_to.as_deref()),
+        ("waiting", Some(old.id.as_str()), Some(DONE))
+    );
+    assert_eq!(again.source_visit_id.as_deref(), Some(shipped.id.as_str()));
+    let paused = glance(&h, &ship).await;
+    assert_eq!(paused.holder.as_deref(), Some(ship.id.as_str()), "the request is in Ship's chat");
+    let approval = paused.approval.expect("asks again");
+    assert_eq!(
+        (approval.approval_id.as_str(), &approval.artifacts, &approval.changed, approval.source_step.as_deref()),
+        (again.id.as_str(), &vec![file("spec.md", "Spec v2")], &vec!["spec.md".to_string()], Some("Ship"))
+    );
+    assert_eq!(
+        refusal(answer(&h, &run.id, &old.id, ApprovalAnswer::Approved, None).unwrap_err()),
+        Refusal::WorkflowNoApproval,
+        "the outdated approval"
+    );
+
+    answer(&h, &run.id, &again.id, ApprovalAnswer::Approved, None).unwrap();
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished, "approved again, the run goes on to Done");
+}
+
+#[tokio::test]
+async fn request_changes_on_a_new_version_takes_the_changes_requested_arrow() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, _, run) = spec_changed_after_approval(&h, &t).await;
+    let again = approvals(&h, &run.id).remove(1);
+    answer(&h, &run.id, &again.id, ApprovalAnswer::ChangesRequested, Some("Keep v1.")).unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    let open = visits.last().map(|v| (v.step_id.as_str(), v.n));
+    assert_eq!((run.status, open), (RunStatus::Running, Some(("write", 2))));
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains("The user requested changes: Keep v1."), "{prompt}");
+    assert!(!prompt.contains("Settled by the user"), "the approval of v1 is outdated: {prompt}");
+}
+
+#[tokio::test]
+async fn the_same_file_back_unchanged_keeps_its_approval() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let ship = only_session(&h, &t.reviewer);
+    assert!(hand_in_files(&h, &ship, "Shipped.", &[draft(&h, "ship", "spec.md", "Spec v1")]).await.ok);
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+    assert_eq!(approvals(&h, &run.id).iter().map(|a| a.status.as_str()).collect::<Vec<_>>(), ["approved"]);
+}
+
+#[tokio::test]
+async fn stopping_the_run_withdraws_the_approval_it_waits_for() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let id = approvals(&h, &run.id)[0].id.clone();
+    h.engine.stop_run(&run.id).await.unwrap();
+    let (stopped, visits) = run_of(&h, &root);
+    assert_eq!((stopped.status, visits.last().map(|v| v.ended_at.is_some())), (RunStatus::Stopped, Some(true)));
+    assert_eq!(approvals(&h, &run.id)[0].status, "withdrawn");
+    assert_eq!(
+        refusal(answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap_err()),
+        Refusal::WorkflowNoApproval
+    );
+}
+
+#[tokio::test]
+async fn an_approval_survives_a_relaunch_and_a_deleted_bot() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let other = h.engine.create_bot(claude_bot("Other")).unwrap();
+    let next = relaunch(&h);
+    next.engine.recover().await.unwrap();
+    next.engine.delete_bot(&other.id).await.unwrap();
+    assert_eq!(run_of(&next, &root).0.pause, waits_for_approval());
+    let id = glance(&next, &root).await.approval.expect("still waits for the user").approval_id;
+    next.engine.answer_approval(&run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    assert_eq!(run_of(&next, &root).1.last().map(|v| v.step_id.clone()), Some("ship".into()));
+}
+
+#[tokio::test]
+async fn answering_a_run_that_does_not_wait_for_that_approval_is_refused() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = approved(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    let (run, _) = run_of(&h, &root);
+    let refused = |id: &str| refusal(answer(&h, &run.id, id, ApprovalAnswer::Approved, None).unwrap_err());
+    assert_eq!(refused("approval"), Refusal::WorkflowNoApproval, "Write is still working");
+    assert!(hand_in(&h, &root, "The spec.", None).await.ok);
+    assert_eq!(refused("another"), Refusal::WorkflowNoApproval, "the run waits for another approval");
+    assert_eq!(run_of(&h, &root).0.pause, waits_for_approval());
+    assert_eq!(approvals(&h, &run.id)[0].status, "waiting");
+}
+
+#[tokio::test]
+async fn a_coordinated_run_waiting_for_approval_needs_the_user_and_no_bot_can_answer_it() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = approved(&h, &t);
+    let process = coordinate(&h, vec![spec("child", Executor::Workflow { name: wf.name.clone() })]);
+    let child = h.engine.orchestration_view(&process.id).unwrap().run.tasks[0].session_id.clone().unwrap();
+    let child = h.engine.find_session_view(&child).await.unwrap().session;
+    h.engine.pump_session(&child.id).await;
+    assert!(hand_in_files(&h, &child, "The spec.", &[draft(&h, "write", "spec.md", "Spec v1")]).await.ok);
+    let (run, _) = run_of(&h, &child);
+    assert_eq!(run.pause, waits_for_approval());
+    let items = h.engine.list_work_items().await.unwrap();
+    let item = items.iter().find(|w| w.session_ids.contains(&child.id)).expect("the child's task");
+    let parent = items.iter().find(|w| item.parent_id.as_ref() == Some(&w.id)).expect("the coordinator's task");
+    assert_eq!((item.state.as_str(), parent.state.as_str()), ("needs_you", "needs_you"));
+
+    let again = hand_in(&h, &child, "Approved, go on.", None).await;
+    assert!(!again.ok, "{again:?}");
+    let revision = h.engine.orchestration_view(&process.id).unwrap().run.revision;
+    let review = Review { task: "child".into(), succeeded: true, explanation: "Looks done".into() };
+    let update = Update { reviews: vec![review], ..Update::default() };
+    assert!(h.engine.update_orchestration(&process.id, revision, "review-child", update, None).is_err());
+    assert_eq!(run_of(&h, &child).0.pause, waits_for_approval());
+    let id = approvals(&h, &run.id).remove(0).id;
+
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &only_session(&h, &t.reviewer), "Shipped.", None).await.ok);
+    assert_eq!(run_of(&h, &child).0.status, RunStatus::Finished);
+    let finished = h
+        .engine
+        .session_messages(&process.session_id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.workflow_mark.as_ref().is_some_and(|mark| mark.role == MarkRole::Finished))
+        .expect("the coordinator hears that the run finished");
+    let settled = format!("Settled by the user:\n- Approve: the user approved spec.md (sha256 {}).", short("Spec v1"));
+    assert!(finished.body.contains(&settled), "{}", finished.body);
+}
+
+#[tokio::test]
+async fn the_users_override_is_settled_for_every_later_step() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let review = Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        ..verdict_step(
+            "review",
+            "Review",
+            &t.reviewer,
+            vec![to("ship", Some("passed")), to("write", Some("changes_needed"))],
+            Evidence::None,
+        )
+    };
+    let wf = save(
+        &h,
+        "Overridden",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            review,
+            bot_step("ship", "Ship", &t.writer, vec![to("check", None)]),
+            bot_step("check", "Check", &t.reviewer, vec![to(DONE, None)]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &review, "Tighten the intro.", Some(Verdict::ChangesNeeded)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    h.engine.continue_anyway(&run.id, "The intro is fine.").unwrap();
+    settle().await;
+    let settled = "Settled by the user:\n- Review still asked for changes in round 1 of 1. Continue anyway? → The \
+                   intro is fine.";
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains(settled), "Ship: {prompt}");
+    assert!(hand_in(&h, &root, "Shipped.", None).await.ok);
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains(settled), "Check: {prompt}");
+}
+
+#[tokio::test]
+async fn an_approval_leaves_out_the_logs_the_results_receipt_cites_as_evidence() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = approved(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    let spec = draft(&h, "write", "spec.md", "Spec v1");
+    let log = draft(&h, "write", "checks.log", "All checks passed");
+    let handed = hand_in_command(&h, &root, cited("The spec.", &[spec.clone(), log.clone()], Some(&spec), &log)).await;
+    assert!(handed.ok, "{handed:?}");
+    let (run, _) = run_of(&h, &root);
+    let names: Vec<String> = approvals(&h, &run.id)[0].artifacts.iter().map(|a| a.name.clone()).collect();
+    assert_eq!(names, ["spec.md"]);
+    let approval = glance(&h, &root).await.approval.expect("the approval");
+    assert_eq!(approval.artifacts, [file("spec.md", "Spec v1")]);
+    let request =
+        h.engine.session_messages(&root.id).unwrap().into_iter().find(|m| m.id == approval.request_message_id);
+    let attached: Vec<String> = request.expect("the request").attachments.into_iter().map(|a| a.name).collect();
+    assert_eq!(attached, ["spec.md"]);
+}
+
+#[tokio::test]
+async fn a_later_evidence_log_named_like_an_approved_file_outdates_nothing() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let ship = only_session(&h, &t.reviewer);
+    let log = draft(&h, "ship-log", "spec.md", "cargo test: 12 passed");
+    let handed = hand_in_command(&h, &ship, cited("Shipped.", std::slice::from_ref(&log), None, &log)).await;
+    assert!(handed.ok, "{handed:?}");
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+    assert_eq!(approvals(&h, &run.id).iter().map(|a| a.status.as_str()).collect::<Vec<_>>(), ["approved"]);
+}
+
+#[tokio::test]
+async fn a_new_spec_beside_an_evidence_log_still_outdates_its_approval() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let ship = only_session(&h, &t.reviewer);
+    let spec = draft(&h, "ship", "spec.md", "Spec v2");
+    let log = draft(&h, "ship", "checks.log", "cargo test: 12 passed");
+    let handed = hand_in_command(&h, &ship, cited("Shipped.", &[spec.clone(), log.clone()], Some(&spec), &log)).await;
+    assert!(handed.ok, "{handed:?}");
+    assert_eq!(run_of(&h, &root).0.pause, waits_for_approval());
+    let approval = glance(&h, &ship).await.approval.expect("asks again");
+    assert_eq!((approval.artifacts, approval.changed), (vec![file("spec.md", "Spec v2")], vec!["spec.md".to_string()]));
+}
+
+#[tokio::test]
+async fn continue_anyway_asks_again_for_an_approved_file_the_review_changed() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let review = Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        ..verdict_step(
+            "review",
+            "Review",
+            &t.reviewer,
+            vec![to("ship", Some("passed")), to("write", Some("changes_needed"))],
+            Evidence::None,
+        )
+    };
+    let wf = save(
+        &h,
+        "Approved then reviewed",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("approve", None)]),
+            approval_step(
+                "approve",
+                "Approve",
+                vec![to("review", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))],
+            ),
+            review,
+            bot_step("ship", "Ship", &t.writer, vec![to(DONE, None)]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in_files(&h, &root, "The spec.", &[draft(&h, "write", "spec.md", "Spec v1")]).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let first = approvals(&h, &run.id).remove(0).id;
+    answer(&h, &run.id, &first, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let review = only_session(&h, &t.reviewer);
+    let fixed = BridgeCommand::Result {
+        receipt: None,
+        body: "I fixed the dates in the spec; check them.".into(),
+        files: vec![draft(&h, "review", "spec.md", "Spec v2")],
+        outcome: None,
+        verdict: Some(Verdict::ChangesNeeded),
+    };
+    assert!(hand_in_command(&h, &review, fixed).await.ok);
+    assert_eq!(run_of(&h, &root).0.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 1 }));
+
+    h.engine.continue_anyway(&run.id, "The dates are fine.").unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!(run.pause, waits_for_approval(), "{visits:?}");
+    let reviewed = visits.iter().find(|v| v.step_id == "review").unwrap();
+    let asked = approvals(&h, &run.id);
+    let [old, again] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!((old.status.as_str(), again.replaces.as_deref()), ("outdated", Some(old.id.as_str())));
+    assert_eq!(
+        (again.resume_to.as_deref(), again.source_visit_id.as_deref()),
+        (Some("ship"), Some(reviewed.id.as_str()))
+    );
+    answer(&h, &run.id, &again.id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    assert_eq!(run_of(&h, &root).1.last().map(|v| v.step_id.clone()), Some("ship".into()));
 }

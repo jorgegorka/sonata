@@ -434,6 +434,32 @@ mod tests {
     }
 
     #[test]
+    fn an_approval_pause_and_its_answers_keep_the_engines_words() {
+        let reason = PauseReason::Approval { step_id: "approve".into() };
+        let json = json!({"kind": "approval", "step_id": "approve"});
+        assert_eq!(serde_json::to_value(&reason).unwrap(), json);
+        assert_eq!(serde_json::from_value::<PauseReason>(json).unwrap(), reason);
+        let statuses = [
+            ApprovalStatus::Waiting,
+            ApprovalStatus::Approved,
+            ApprovalStatus::ChangesRequested,
+            ApprovalStatus::Outdated,
+            ApprovalStatus::Withdrawn,
+        ];
+        for status in statuses {
+            assert_eq!(ApprovalStatus::parse(status.as_str()), Some(status));
+            assert_eq!(serde_json::to_value(status).unwrap(), status.as_str());
+        }
+        for answer in [ApprovalAnswer::Approved, ApprovalAnswer::ChangesRequested] {
+            assert_eq!(serde_json::to_value(answer).unwrap(), answer.word());
+        }
+        assert_eq!(
+            (ApprovalAnswer::Approved.word(), ApprovalAnswer::ChangesRequested.word()),
+            (APPROVED, CHANGES_REQUESTED)
+        );
+    }
+
+    #[test]
     fn a_mark_names_its_verdict_only_when_it_has_one() {
         let mark = WorkflowMark {
             run_id: "r".into(),
@@ -841,6 +867,11 @@ pub enum PauseReason {
     BotMissing {
         step_id: String,
     },
+    /// The approval step waits for the user to approve or request changes, also when a later result changed a
+    /// file they approved.
+    Approval {
+        step_id: String,
+    },
     /// The step reported a verdict that has no arrow.
     Verdict {
         step_id: String,
@@ -893,6 +924,94 @@ pub struct RunGlance {
     pub round: Option<RoundView>,
     /// The two steps that must use different AI companies while the run waits on them.
     pub independence: Option<IndependenceView>,
+    /// What the user approves while the run waits for their approval.
+    pub approval: Option<ApprovalView>,
+}
+
+/// An approval the run waits for: the approval step's name and what to check, the request message whose
+/// attachments are `artifacts` in the same order, the files that changed since the user last approved them,
+/// and the step whose result is approved. No artifacts: the user approves the result's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalView {
+    pub approval_id: String,
+    pub step: String,
+    pub instructions: String,
+    pub request_message_id: String,
+    pub artifacts: Vec<ApprovedFile>,
+    pub changed: Vec<String>,
+    pub source_step: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovedFile {
+    pub name: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Waiting,
+    Approved,
+    ChangesRequested,
+    Outdated,
+    Withdrawn,
+}
+
+impl ApprovalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalStatus::Waiting => "waiting",
+            ApprovalStatus::Approved => APPROVED,
+            ApprovalStatus::ChangesRequested => CHANGES_REQUESTED,
+            ApprovalStatus::Outdated => "outdated",
+            ApprovalStatus::Withdrawn => "withdrawn",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Waiting, Self::Approved, Self::ChangesRequested, Self::Outdated, Self::Withdrawn]
+            .into_iter()
+            .find(|status| status.as_str() == s)
+    }
+}
+
+/// The user's answer at an approval step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalAnswer {
+    Approved,
+    ChangesRequested,
+}
+
+impl ApprovalAnswer {
+    /// The arrow the answer takes, and the outcome and status it records.
+    pub fn word(self) -> &'static str {
+        self.status().as_str()
+    }
+
+    pub fn status(self) -> ApprovalStatus {
+        match self {
+            ApprovalAnswer::Approved => ApprovalStatus::Approved,
+            ApprovalAnswer::ChangesRequested => ApprovalStatus::ChangesRequested,
+        }
+    }
+}
+
+/// An approval a run asked the user for. `artifacts` are the engine's snapshots of the approved files, never
+/// the bots' own copies. A re-approval `replaces` the approval a later result outdated and, approved, resumes
+/// the run at `resume_to`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: String,
+    pub visit_id: String,
+    pub step_id: String,
+    pub source_visit_id: Option<String>,
+    pub artifacts: Vec<Attachment>,
+    pub replaces: Option<String>,
+    pub resume_to: Option<String>,
+    pub status: ApprovalStatus,
+    pub comment: Option<String>,
 }
 
 /// A review loop's round: `step` is the review step's name; `max` counts the rounds the user allowed.

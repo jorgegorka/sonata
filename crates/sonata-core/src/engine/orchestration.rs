@@ -243,7 +243,7 @@ impl Engine {
                 result
             }
             Assignment::Workflow { workflow_id, name, definition } => {
-                for step in &definition.steps {
+                for step in definition.steps.iter().filter(|s| s.kind.is_bot()) {
                     if self.store.get_bot(&step.bot_id)?.is_none() {
                         return Err(invalid(format!("The bot for workflow step {} was deleted.", step.name)));
                     }
@@ -266,6 +266,7 @@ impl Engine {
                 };
                 let mut first = self.visit_open(
                     &workflow,
+                    &super::approvals::Ledger::default(),
                     definition.start.as_deref().ok_or_else(|| invalid("Workflow has no first step."))?,
                     1,
                     None,

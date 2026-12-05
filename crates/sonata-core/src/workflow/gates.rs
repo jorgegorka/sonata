@@ -6,9 +6,10 @@ use bridge_proto::receipt::Verdict;
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
 use crate::model::{
-    Arrow, Bot, Evidence, PauseReason, Provider, ReviewLoop, RunStatus, Step, Visit, WorkflowDef, WorkflowRun,
-    APPROVED, CHANGES_REQUESTED, DONE,
+    Approval, ApprovalStatus, Arrow, Attachment, Bot, Evidence, PauseReason, Provider, ReviewLoop, RunStatus, Step,
+    Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
 };
+use crate::receipts::RecordedReceipt;
 use crate::Refusal;
 
 /// The AI companies Sonata recognizes, with the names the user sees.
@@ -120,8 +121,13 @@ pub struct StepReport {
 /// Where the pipeline of `next` starts.
 #[derive(Debug, Clone, Copy)]
 pub enum Gate<'a> {
-    /// A visit of `step` closed with `report`: every check runs.
-    Result { step: &'a Step, report: &'a StepReport },
+    /// A visit of `step` closed with `report` and the engine's snapshots of its deliverables, `files`: every
+    /// check runs.
+    Result { step: &'a Step, report: &'a StepReport, files: &'a [Attachment] },
+    /// The user sends the run on to `to` after a result whose deliverables, `files`, still meet check 5: a
+    /// re-approval checks them for other approvals they outdate, and continue anyway for those the review
+    /// changed. Then check 6 runs.
+    Fresh { to: &'a str, files: &'a [Attachment] },
     /// A user's action chose the step to go to: only the target check runs.
     Target(&'a str),
 }
@@ -130,8 +136,69 @@ pub enum Gate<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
     Visit { step_id: String, n: u32 },
+    Approve(Ask),
     Pause(PauseReason),
     Finish,
+}
+
+/// The user approves at approval step `step_id`, in its visit `n`. A re-approval asks again about the files of
+/// a `stale` approval; approved, the run goes on to `resume_to`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub step_id: String,
+    pub n: u32,
+    pub resume_to: Option<String>,
+    pub stale: Option<Stale>,
+}
+
+/// A standing approval a result outdated: its file `by` came back with a hash the user never approved.
+/// `artifacts` are the newest version of each approved file; `changed` names those that changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stale {
+    pub approval_id: String,
+    pub step_id: String,
+    pub by: Attachment,
+    pub artifacts: Vec<Attachment>,
+    pub changed: Vec<String>,
+}
+
+/// A result's deliverables: its files with a hash, less those its receipts cite only as evidence of a check or
+/// of coverage. A file a receipt names as a spec is a deliverable, and so is one no receipt cites.
+pub fn deliverables(files: &[Attachment], receipts: &[RecordedReceipt]) -> Vec<Attachment> {
+    let bindings: Vec<_> = receipts.iter().flat_map(|r| r.artifacts.iter().map(move |b| (&r.report, b))).collect();
+    let evidence = |f: &Attachment| {
+        let mut citing = bindings.iter().filter(|(_, b)| b.attachment.path == f.path).peekable();
+        citing.peek().is_some() && !citing.any(|(report, b)| report.specs.iter().any(|s| s.file == b.reference))
+    };
+    files.iter().filter(|f| f.sha256.is_some() && !evidence(f)).cloned().collect()
+}
+
+/// The approvals that stand: each approval step's latest approved one, in step order.
+pub fn standing<'a>(run: &WorkflowRun, approvals: &'a [Approval]) -> Vec<&'a Approval> {
+    let latest = |s: &Step| approvals.iter().rev().find(|a| a.step_id == s.id && a.status == ApprovalStatus::Approved);
+    run.def.steps.iter().filter(|s| !s.kind.is_bot()).filter_map(latest).collect()
+}
+
+/// Check 5: the first standing approval, in step order, that `files` outdate. One of its files comes back,
+/// by name, with a hash no standing approval has for that name. An approval at `to`, where the result goes
+/// next, is not asked twice: the run is on its way to it.
+pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to: Option<&str>) -> Option<Stale> {
+    let standing = standing(run, approvals);
+    let approved =
+        |f: &Attachment| standing.iter().flat_map(|a| &a.artifacts).any(|a| a.name == f.name && a.sha256 == f.sha256);
+    let newer = |old: &Attachment| {
+        files.iter().rev().find(|f| f.name == old.name).filter(|f| f.sha256.is_some() && !approved(f))
+    };
+    standing.iter().filter(|a| Some(a.step_id.as_str()) != to).find_map(|a| {
+        let changed: Vec<&Attachment> = a.artifacts.iter().filter_map(newer).collect();
+        Some(Stale {
+            approval_id: a.id.clone(),
+            step_id: a.step_id.clone(),
+            by: (*changed.first()?).clone(),
+            artifacts: a.artifacts.iter().map(|old| newer(old).unwrap_or(old).clone()).collect(),
+            changed: changed.iter().map(|f| f.name.clone()).collect(),
+        })
+    })
 }
 
 /// The pipeline that moves a run on, check by check; each check passes or stops the run:
@@ -139,12 +206,14 @@ pub enum Next {
 /// 2. verdict: the step reports a verdict that has no arrow;
 /// 3. arrow: the verdict's arrow, or the outcome's for a step without a verdict;
 /// 4. rounds: a review step asks for changes once its rounds are used up;
-/// 5. freshness: the result changes an approved file (added with approvals);
-/// 6. target: `decide` (Done, the visit cap, the bot), then the AI companies the step must differ from;
-///    approvals join later. The loop arrow, a review step's changes_needed back to its maker, has no cap.
-pub fn next(run: &WorkflowRun, visits: &[Visit], roster: &Roster, from: Gate) -> Next {
-    let (to, looped) = match from {
-        Gate::Result { step, report } => {
+/// 5. freshness: the result hands in a new version of a file the user approved, who approves it again before
+///    the run goes on; so a run never finishes on a stale approval;
+/// 6. target: an approval step asks the user; else `decide` (Done, the visit cap, the bot), then the AI
+///    companies the step must differ from. The loop arrow, a review step's changes_needed back to its maker,
+///    has no cap.
+pub fn next(run: &WorkflowRun, visits: &[Visit], approvals: &[Approval], roster: &Roster, from: Gate) -> Next {
+    let (to, looped, files) = match from {
+        Gate::Result { step, report, files } => {
             let to = match arrow(step, report) {
                 Ok(to) => to,
                 Err(reason) => return Next::Pause(reason),
@@ -153,15 +222,34 @@ pub fn next(run: &WorkflowRun, visits: &[Visit], roster: &Roster, from: Gate) ->
             if let Some(reason) = looped.then(|| rounds_used(run, visits, step)).flatten() {
                 return Next::Pause(reason);
             }
-            (to, looped)
+            (to, looped, files)
         }
-        Gate::Target(to) => (Some(to), follows_loop(run, visits, to)),
+        Gate::Fresh { to, files } => (Some(to), follows_loop(run, visits, to), files),
+        Gate::Target(to) => (Some(to), follows_loop(run, visits, to), &[][..]),
     };
+    if let Some(stale) = stale(run, approvals, files, to) {
+        let resume_to = Some(to.unwrap_or(DONE).to_string());
+        return Next::Approve(Ask {
+            n: next_n(visits, &stale.step_id),
+            step_id: stale.step_id.clone(),
+            resume_to,
+            stale: Some(stale),
+        });
+    }
     target(run, visits, roster, to, looped)
+}
+
+/// The number of the next visit of `step_id`, counted over the whole run.
+fn next_n(visits: &[Visit], step_id: &str) -> u32 {
+    visits.iter().filter(|v| v.step_id == step_id).count() as u32 + 1
 }
 
 /// Check 6: where `to` leads; a target reached by the loop arrow skips the visit cap.
 fn target(run: &WorkflowRun, visits: &[Visit], roster: &Roster, to: Option<&str>, looped: bool) -> Next {
+    if let Some(approval) = to.and_then(|to| step(&run.def, to)).filter(|s| !s.kind.is_bot()) {
+        let step_id = approval.id.clone();
+        return Next::Approve(Ask { n: next_n(visits, &step_id), step_id, resume_to: None, stale: None });
+    }
     let has_bot = |id: &str| roster.contains_key(id);
     let next = match to {
         Some(to) if looped => super::open(run, visits, to, has_bot),
@@ -606,7 +694,7 @@ mod tests {
 
     fn after(run: &WorkflowRun, step_id: &str, report: StepReport, visits: &[&str], bots: &[&str]) -> Next {
         let step = step(&run.def, step_id).unwrap();
-        next(run, &visits_of(visits), &roster_of(bots), Gate::Result { step, report: &report })
+        next(run, &visits_of(visits), &[], &roster_of(bots), Gate::Result { step, report: &report, files: &[] })
     }
 
     fn verdict(v: Verdict) -> StepReport {
@@ -822,11 +910,11 @@ mod tests {
     fn a_users_target_runs_only_the_target_check() {
         let mut run = gated_run();
         let so_far = visits_of(&["write", "review"]);
-        assert_eq!(next(&run, &so_far, &roster_of(&ALL), Gate::Target("review")), visit("review", 2));
-        assert_eq!(next(&run, &so_far, &roster_of(&ALL), Gate::Target(DONE)), Next::Finish);
+        assert_eq!(next(&run, &so_far, &[], &roster_of(&ALL), Gate::Target("review")), visit("review", 2));
+        assert_eq!(next(&run, &so_far, &[], &roster_of(&ALL), Gate::Target(DONE)), Next::Finish);
         run.extra_visits.insert("review".into(), 1);
         let thrice = visits_of(&["write", "review", "write", "review", "write", "review"]);
-        assert_eq!(next(&run, &thrice, &roster_of(&ALL), Gate::Target("review")), visit("review", 4));
+        assert_eq!(next(&run, &thrice, &[], &roster_of(&ALL), Gate::Target("review")), visit("review", 4));
     }
 
     /// The gated run where Review reviews Write for up to 3 rounds, with Approve, an approval step:
@@ -863,7 +951,7 @@ mod tests {
 
     fn reported(run: &WorkflowRun, step_id: &str, report: StepReport, visits: &[Visit]) -> Next {
         let step = step(&run.def, step_id).unwrap();
-        next(run, visits, &roster_of(&ALL), Gate::Result { step, report: &report })
+        next(run, visits, &[], &roster_of(&ALL), Gate::Result { step, report: &report, files: &[] })
     }
 
     fn changes() -> StepReport {
@@ -901,11 +989,11 @@ mod tests {
         assert_eq!(reported(&run, "review", changes(), &handing_in(&steps)), rounds_used(3));
 
         let mut approved = history(&[&THREE_ROUNDS[..], &["approve"]].concat());
-        assert_eq!(next(&run, &approved, &roster_of(&ALL), Gate::Target("write")), visit("write", 4));
-        assert_eq!(next(&run, &approved[..6], &roster_of(&ALL), Gate::Target("write")), capped("write"));
+        assert_eq!(next(&run, &approved, &[], &roster_of(&ALL), Gate::Target("write")), visit("write", 4));
+        assert_eq!(next(&run, &approved[..6], &[], &roster_of(&ALL), Gate::Target("write")), capped("write"));
         approved.last_mut().unwrap().ended_at = None;
         assert_eq!(
-            next(&run, &approved, &roster_of(&ALL), Gate::Target("write")),
+            next(&run, &approved, &[], &roster_of(&ALL), Gate::Target("write")),
             capped("write"),
             "an approval still waiting has not ended its pass"
         );
@@ -943,7 +1031,7 @@ mod tests {
 
         let mut asked = history(&THREE_ROUNDS);
         asked.last_mut().unwrap().verdict = Some(Verdict::ChangesNeeded);
-        let target = |visits: &[Visit]| next(&run, visits, &roster_of(&ALL), Gate::Target("write"));
+        let target = |visits: &[Visit]| next(&run, visits, &[], &roster_of(&ALL), Gate::Target("write"));
         assert_eq!(target(&asked), visit("write", 4), "the user's another round takes the loop arrow");
         asked.last_mut().unwrap().verdict = Some(Verdict::Passed);
         assert_eq!(target(&asked), capped("write"), "after passed, Write is no longer looped back to");
@@ -962,7 +1050,9 @@ mod tests {
         let written = handing_in(&["write"]);
         let write = step(&run.def, "write").unwrap();
         let report = StepReport::default();
-        let from_write = |roster: &Roster| next(&run, &written, roster, Gate::Result { step: write, report: &report });
+        let from_write = |roster: &Roster| {
+            next(&run, &written, &[], roster, Gate::Result { step: write, report: &report, files: &[] })
+        };
         let refused =
             Next::Pause(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() });
         assert_eq!(from_write(&roster_of(&ALL)), refused, "both bots use Anthropic");
@@ -974,7 +1064,7 @@ mod tests {
             Next::Pause(PauseReason::BotMissing { step_id: "review".into() }),
             "a missing bot comes first"
         );
-        let target = |roster: &Roster| next(&run, &written, roster, Gate::Target("review"));
+        let target = |roster: &Roster| next(&run, &written, &[], roster, Gate::Target("review"));
         assert_eq!(target(&roster_of(&ALL)), refused, "the user's target too");
         assert_eq!(target(&roster_with("b-review", Some("xai"))), visit("review", 1));
     }
@@ -996,6 +1086,260 @@ mod tests {
         let more = history(&[&THREE_ROUNDS[..], &["write"]].concat());
         assert_eq!(round_of(&run, &more, "review"), Some(Round { round: 4, max: 4 }));
         assert_eq!(round_of(&run, &more, "last"), None, "a verdict step that reviews nothing");
+    }
+
+    fn file(name: &str, sha256: &str, path: &str) -> Attachment {
+        Attachment { sha256: Some(sha256.into()), name: name.into(), path: path.into() }
+    }
+
+    /// An approval of `files` (name, hash) at `step_id`, its snapshots under /approved/<id>/.
+    /// A receipt handed in with its files: it names `specs` as its specs and cites `logs` as its check's evidence.
+    fn citing(specs: &[&Attachment], logs: &[&Attachment]) -> RecordedReceipt {
+        let names = |files: &[&Attachment]| files.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let report = serde_json::from_value(serde_json::json!({
+            "version": 1, "stage": "implement_change", "verdict": "passed",
+            "candidate": { "repository": "/repo", "worktree": "/repo/worktree", "branch": "feature",
+                "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+            "specs": names(specs).into_iter().map(|file| serde_json::json!({"id": file, "file": file})).collect::<Vec<_>>(),
+            "checks": [{"name": "Tests", "command": "cargo test", "exit_code": 0, "status": "passed", "evidence": names(logs)}],
+            "coverage": []
+        }))
+        .unwrap();
+        let bound = specs.iter().chain(logs);
+        RecordedReceipt {
+            id: "receipt".into(),
+            submitted_at: "2026-01-01T00:00:00Z".into(),
+            bot_id: "bot".into(),
+            session_id: "session".into(),
+            provider: Provider::Claude,
+            model: None,
+            report,
+            artifacts: bound
+                .map(|f| crate::receipts::EvidenceBinding { reference: f.name.clone(), attachment: (*f).clone() })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_results_deliverables_leave_out_the_files_its_receipt_cites_only_as_evidence() {
+        let spec = file("spec.md", "s1", "/e/0/spec.md");
+        let log = file("checks.log", "l1", "/e/1/checks.log");
+        let notes = file("notes.md", "n1", "/e/2/notes.md");
+        let bare = Attachment { sha256: None, name: "old.md".into(), path: "/inbox/old.md".into() };
+        let files = [spec.clone(), log.clone(), notes.clone(), bare];
+        assert_eq!(deliverables(&files, &[citing(&[&spec], &[&log])]), [spec.clone(), notes.clone()]);
+        assert_eq!(
+            deliverables(&files, &[citing(&[&spec], &[&spec, &log])]),
+            [spec.clone(), notes.clone()],
+            "a spec stays"
+        );
+        assert_eq!(deliverables(&files, &[]), [spec, log, notes], "no receipt cites anything");
+    }
+
+    fn approval(id: &str, step_id: &str, status: ApprovalStatus, files: &[(&str, &str)]) -> Approval {
+        Approval {
+            id: id.into(),
+            visit_id: format!("visit-{id}"),
+            step_id: step_id.into(),
+            source_visit_id: None,
+            artifacts: files.iter().map(|(name, sha)| file(name, sha, &format!("/approved/{id}/{name}"))).collect(),
+            replaces: None,
+            resume_to: None,
+            status,
+            comment: None,
+        }
+    }
+
+    /// The loop run with a second approval step, Approve API, after Approve in step order.
+    fn approving_run() -> WorkflowRun {
+        let mut run = loop_run();
+        run.def.steps.push(Step {
+            kind: StepKind::Approval,
+            arrows: vec![arrow("ship", Some(APPROVED)), arrow("write", Some(CHANGES_REQUESTED))],
+            ..Step::bot("approve_api", "Approve API", "")
+        });
+        run
+    }
+
+    fn ids(approvals: Vec<&Approval>) -> Vec<&str> {
+        approvals.into_iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn each_approval_steps_latest_approved_one_stands_in_step_order() {
+        let run = approving_run();
+        let approvals = [
+            approval("api-1", "approve_api", ApprovalStatus::Approved, &[("api.md", "a1")]),
+            approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")]),
+            approval("api-2", "approve_api", ApprovalStatus::Approved, &[("api.md", "a2")]),
+            approval("spec-2", "approve", ApprovalStatus::ChangesRequested, &[("spec.md", "s2")]),
+            approval("spec-3", "approve", ApprovalStatus::Waiting, &[("spec.md", "s3")]),
+        ];
+        assert_eq!(ids(standing(&run, &approvals)), vec!["spec-1", "api-2"]);
+        let outdated = [
+            approval("spec-1", "approve", ApprovalStatus::Outdated, &[("spec.md", "s1")]),
+            approval("api-1", "approve_api", ApprovalStatus::Withdrawn, &[("api.md", "a1")]),
+        ];
+        assert!(standing(&run, &outdated).is_empty());
+    }
+
+    #[test]
+    fn a_file_back_with_another_hash_outdates_its_approval_with_the_newest_version_of_each_file() {
+        let run = approving_run();
+        let approvals =
+            [approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1"), ("api.md", "a1")])];
+        let changed = file("spec.md", "s9", "/evidence/9/spec.md");
+        let files = [file("notes.md", "n1", "/evidence/9/notes.md"), changed.clone()];
+        assert_eq!(
+            stale(&run, &approvals, &files, Some("last")),
+            Some(Stale {
+                approval_id: "spec-1".into(),
+                step_id: "approve".into(),
+                by: changed.clone(),
+                artifacts: vec![changed, approvals[0].artifacts[1].clone()],
+                changed: vec!["spec.md".into()],
+            })
+        );
+    }
+
+    #[test]
+    fn the_same_hash_another_name_or_no_hash_outdates_nothing() {
+        let run = approving_run();
+        let approvals = [approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")])];
+        let none = |files: &[Attachment]| stale(&run, &approvals, files, Some("last"));
+        assert_eq!(none(&[file("spec.md", "s1", "/evidence/2/spec.md")]), None, "the same version, copied again");
+        assert_eq!(none(&[file("SPEC.md", "s9", "/evidence/2/SPEC.md")]), None, "another name");
+        assert_eq!(none(&[Attachment { sha256: None, name: "spec.md".into(), path: "/spec.md".into() }]), None);
+        assert_eq!(none(&[]), None);
+        let unapproved = [approval("spec-1", "approve", ApprovalStatus::ChangesRequested, &[("spec.md", "s1")])];
+        assert_eq!(stale(&run, &unapproved, &[file("spec.md", "s9", "/e/spec.md")], None), None, "nothing stands");
+    }
+
+    #[test]
+    fn a_version_any_standing_approval_has_is_approved() {
+        let run = approving_run();
+        let approvals = [
+            approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")]),
+            approval("api-1", "approve_api", ApprovalStatus::Approved, &[("spec.md", "s5")]),
+        ];
+        assert_eq!(stale(&run, &approvals, &[file("spec.md", "s5", "/e/spec.md")], None), None);
+        let other = stale(&run, &approvals, &[file("spec.md", "s7", "/e/spec.md")], None);
+        assert_eq!(other.map(|s| s.approval_id), Some("spec-1".into()), "both are stale; Approve comes first");
+    }
+
+    #[test]
+    fn stale_approvals_come_one_at_a_time_in_step_order_and_one_at_the_target_is_not_asked_twice() {
+        let run = approving_run();
+        let mut approvals = vec![
+            approval("api-1", "approve_api", ApprovalStatus::Approved, &[("api.md", "a1")]),
+            approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")]),
+        ];
+        let files = [file("api.md", "a9", "/e/api.md"), file("spec.md", "s9", "/e/spec.md")];
+        let first = |approvals: &[Approval], to| stale(&run, approvals, &files, to).map(|s| s.approval_id);
+        assert_eq!(first(&approvals, None), Some("spec-1".into()));
+        assert_eq!(first(&approvals, Some("approve")), Some("api-1".into()), "the run goes on to Approve anyway");
+        approvals[1].status = ApprovalStatus::Outdated;
+        approvals.push(approval("spec-2", "approve", ApprovalStatus::Approved, &[("spec.md", "s9")]));
+        assert_eq!(first(&approvals, None), Some("api-1".into()), "the user approved the new spec.md");
+    }
+
+    fn checked(
+        run: &WorkflowRun,
+        step_id: &str,
+        report: StepReport,
+        approvals: &[Approval],
+        files: &[Attachment],
+    ) -> Next {
+        let step = step(&run.def, step_id).unwrap();
+        let visits = handing_in(
+            &["write", "approve", "ship"][..=["write", "approve", "ship"].iter().position(|s| *s == step_id).unwrap()],
+        );
+        next(run, &visits, approvals, &roster_of(&ALL), Gate::Result { step, report: &report, files })
+    }
+
+    fn approve_at(step_id: &str, n: u32) -> Next {
+        Next::Approve(Ask { step_id: step_id.into(), n, resume_to: None, stale: None })
+    }
+
+    #[test]
+    fn a_route_to_an_approval_step_asks_the_user_whatever_the_bots() {
+        let mut run = loop_run();
+        run.def.steps[0].arrows = vec![arrow("approve", None)];
+        assert_eq!(checked(&run, "write", StepReport::default(), &[], &[]), approve_at("approve", 1));
+        let again = history(&["write", "approve", "write"]);
+        assert_eq!(next(&run, &again, &[], &Roster::new(), Gate::Target("approve")), approve_at("approve", 2));
+    }
+
+    #[test]
+    fn a_result_that_changes_an_approved_file_asks_again_before_the_run_goes_on() {
+        let run = loop_run();
+        let approvals = [approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")])];
+        let changed = [file("spec.md", "s9", "/e/spec.md")];
+        let expected = |resume_to: &str| {
+            Next::Approve(Ask {
+                step_id: "approve".into(),
+                n: 2,
+                resume_to: Some(resume_to.into()),
+                stale: stale(&run, &approvals, &changed, None),
+            })
+        };
+        assert!(stale(&run, &approvals, &changed, None).is_some());
+        assert_eq!(checked(&run, "ship", StepReport::default(), &approvals, &changed), expected("last"));
+        let mut last = run.clone();
+        last.def.steps[2].arrows.clear();
+        assert_eq!(
+            checked(&last, "ship", StepReport::default(), &approvals, &changed),
+            expected(DONE),
+            "never finishes"
+        );
+        let same = [file("spec.md", "s1", "/e/spec.md")];
+        assert_eq!(checked(&run, "ship", StepReport::default(), &approvals, &same), visit("last", 1));
+    }
+
+    #[test]
+    fn freshness_comes_after_the_verdict_and_the_rounds() {
+        let run = loop_run();
+        let approvals = [approval("spec-1", "approve", ApprovalStatus::Approved, &[("spec.md", "s1")])];
+        let changed = [file("spec.md", "s9", "/e/spec.md")];
+        let review = step(&run.def, "review").unwrap();
+        let blocked = verdict(Verdict::Blocked);
+        let from = Gate::Result { step: review, report: &blocked, files: &changed };
+        let visits = handing_in(&["write", "review"]);
+        assert_eq!(
+            next(&run, &visits, &approvals, &roster_of(&ALL), from),
+            Next::Pause(PauseReason::Verdict { step_id: "review".into(), verdict: Verdict::Blocked })
+        );
+        let asked = changes();
+        let third = handing_in(&THREE_ROUNDS);
+        let from = Gate::Result { step: review, report: &asked, files: &changed };
+        assert_eq!(next(&run, &third, &approvals, &roster_of(&ALL), from), rounds_used(3));
+    }
+
+    #[test]
+    fn an_approved_change_checks_the_results_files_again_then_goes_on() {
+        let run = approving_run();
+        let files = [file("spec.md", "s9", "/e/spec.md"), file("api.md", "a9", "/e/api.md")];
+        let mut approvals = vec![
+            approval("spec-1", "approve", ApprovalStatus::Outdated, &[("spec.md", "s1")]),
+            approval("api-1", "approve_api", ApprovalStatus::Approved, &[("api.md", "a1")]),
+            approval("spec-2", "approve", ApprovalStatus::Approved, &[("spec.md", "s9")]),
+        ];
+        let visits = history(&["write", "approve", "ship", "approve"]);
+        let fresh = |approvals: &[Approval]| {
+            next(&run, &visits, approvals, &roster_of(&ALL), Gate::Fresh { to: "last", files: &files })
+        };
+        assert_eq!(
+            fresh(&approvals),
+            Next::Approve(Ask {
+                step_id: "approve_api".into(),
+                n: 1,
+                resume_to: Some("last".into()),
+                stale: stale(&run, &approvals, &files, Some("last")),
+            })
+        );
+        approvals[1].status = ApprovalStatus::Outdated;
+        approvals.push(approval("api-2", "approve_api", ApprovalStatus::Approved, &[("api.md", "a9")]));
+        assert_eq!(fresh(&approvals), visit("last", 1));
     }
 
     fn shown(run: &WorkflowRun, visits: &[Visit]) -> Option<(String, u32, u32)> {

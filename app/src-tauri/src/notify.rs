@@ -80,6 +80,7 @@ pub fn notice_for(
                 PauseReason::Verdict { .. } => "verdict",
                 PauseReason::ReviewRounds { .. } => "review_rounds",
                 PauseReason::NotIndependent { .. } => "not_independent",
+                PauseReason::Approval { .. } => "approval",
             };
             let verdict = match pause {
                 PauseReason::Verdict { verdict, .. } => t(&format!("receipt.status.{}", verdict_word(*verdict)), &[]),
@@ -371,6 +372,13 @@ mod tests {
             notice_for(&pair, || false, names).unwrap().body,
             "Review spec must use a different AI company before it can start."
         );
+    }
+
+    #[test]
+    fn an_approval_step_tells_the_user_it_waits_for_them() {
+        let approval = PauseReason::Approval { step_id: "approve".into() };
+        let approval = run_changed(RunStatus::Paused, Some(approval), Some("Approve spec"));
+        assert_eq!(notice_for(&approval, || false, names).unwrap().body, "Approve spec is waiting for your approval.");
     }
 
     #[test]

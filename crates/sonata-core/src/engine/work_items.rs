@@ -396,6 +396,7 @@ impl Engine {
                     };
                     let first = self.visit_open(
                         &run,
+                        &super::approvals::Ledger::default(),
                         definition.start.as_deref().ok_or_else(|| invalid("Workflow has no start."))?,
                         1,
                         None,

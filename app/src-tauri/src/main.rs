@@ -29,8 +29,8 @@ use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, Impor
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
-    Bot, BotView, Glance, Message, NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider, RunView,
-    SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
+    ApprovalAnswer, Bot, BotView, Glance, Message, NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider,
+    RunView, SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -612,6 +612,19 @@ async fn pick_outcome(
 ) -> Result<(), CommandError> {
     let engine = engine.request_project(project_id.as_deref(), &[("workflow_runs", run_id.as_str())])?;
     commands::pick_outcome(&engine, &run_id, outcome)
+}
+
+#[tauri::command]
+async fn answer_approval(
+    engine: State<'_, Engine>,
+    run_id: String,
+    approval_id: String,
+    answer: ApprovalAnswer,
+    comment: Option<String>,
+    project_id: Option<String>,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("workflow_runs", run_id.as_str())])?;
+    commands::answer_approval(&engine, &run_id, &approval_id, answer, comment)
 }
 
 #[tauri::command]
@@ -1238,6 +1251,7 @@ fn main() {
             get_workflow_run,
             another_round,
             pick_outcome,
+            answer_approval,
             remind_step,
             stop_run,
             list_sessions,

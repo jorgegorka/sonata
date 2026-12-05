@@ -2,6 +2,7 @@ use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeResponse, ErrorCode};
 use sha2::{Digest, Sha256};
 
+use super::approvals::{settled, Ledger, Source};
 use super::master::on_users_turn;
 use super::messaging::{file_error_code, internal, not_a_bot, refuse, Caller};
 use super::tasks::bad_request;
@@ -159,7 +160,7 @@ impl Engine {
             created_at: now(),
             ended_at: None,
         };
-        let open = self.visit_open(&run, &first, 1, None, &[])?;
+        let open = self.visit_open(&run, &Ledger::default(), &first, 1, None, &[])?;
         let new = NewRun {
             id: run.id.clone(),
             workflow_id: workflow.id.clone(),
@@ -195,6 +196,7 @@ impl Engine {
     pub(super) fn visit_open(
         &self,
         run: &WorkflowRun,
+        ledger: &Ledger,
         step_id: &str,
         n: u32,
         extra: Option<Seen>,
@@ -214,7 +216,7 @@ impl Engine {
             None => (None, 0),
         };
 
-        let visits = self.store.run_visits(&run.id)?;
+        let visits = &ledger.visits;
         let mut earlier: Vec<Earlier> = Vec::new();
         let mut seen_ord = seen_before;
         for visit in visits.iter().filter(|v| v.ord > seen_before && v.ended_at.is_some()) {
@@ -226,7 +228,7 @@ impl Engine {
             };
             let Some(result) = result? else { continue };
             let (step, handle) = match workflow::step(&run.def, &visit.step_id) {
-                Some(s) => (s.name.trim().to_string(), self.handle_of(&s.bot_id)),
+                Some(s) => (s.name.trim().to_string(), self.step_handle(s)),
                 None => (visit.step_id.clone(), self.handle_of(&result.sender)),
             };
             seen_ord = seen_ord.max(visit.ord);
@@ -261,7 +263,8 @@ impl Engine {
             .chain(extra)
             .collect();
         let request = first_visit.then_some(run.request.as_str());
-        let body = visit_body(request, &results, &step.instructions, gates::finish(run, &visits, step));
+        let finish = gates::finish(run, visits, step);
+        let body = visit_body(request, &results, &settled(run, ledger), &step.instructions, finish);
         let title = match run.request.trim() {
             "" => run.name.clone(),
             text => first_line(&format!("{} · {text}", run.name), TITLE_MAX).unwrap_or_else(|| run.name.clone()),
@@ -407,7 +410,8 @@ impl Engine {
         let seen =
             Seen { step: &step_name, handle: &sender.handle, visit: visit.n, outcome: outcome.as_deref(), body: &body };
         let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
-        let from = Gate::Result { step, report: &report };
+        let deliverables = gates::deliverables(&files, &receipts);
+        let from = Gate::Result { step, report: &report, files: &deliverables };
         let then = self.run_then(run, visit, from, seen, &paths).inspect_err(|e| {
             tracing::error!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not prepare a workflow run's next move");
         })?;
@@ -499,31 +503,34 @@ impl Engine {
                 "The workflow is paused for the user.".to_string()
             }
         };
-        self.deliver_finished(moved.finished);
+        self.deliver_left(moved.left);
         self.emit_run(&moved.run);
         Ok(Moved { result_id: moved.result.map(|m| m.id), said: format!("{recorded} {next}") })
     }
 
-    /// Shows the message a finished run left, and hands one meant for its opener over.
-    fn deliver_finished(&self, finished: Option<Message>) {
-        let Some(finished) = finished else { return };
-        let deliver = finished.recipient_session.clone().filter(|_| finished.status == MessageStatus::Queued);
-        self.emit_message(finished);
+    /// Shows the message a move left, and hands one meant for the run's opener over.
+    fn deliver_left(&self, left: Option<Message>) {
+        let Some(left) = left else { return };
+        let deliver = left.recipient_session.clone().filter(|_| left.status == MessageStatus::Queued);
+        self.emit_message(left);
         if let Some(opener) = deliver {
             tokio::spawn(self.pump_session(&opener));
         }
     }
 
     fn run_then(&self, run: &WorkflowRun, visit: &Visit, from: Gate, seen: Seen, files: &[String]) -> Result<RunThen> {
-        let visits = self.store.run_visits(&run.id)?;
-        let verdict = match from {
-            Gate::Result { report, .. } => report.verdict,
-            Gate::Target(_) => None,
+        let ledger = self.ledger(&run.id)?;
+        let (verdict, snapshots) = match from {
+            Gate::Result { report, files, .. } => (report.verdict, files),
+            Gate::Fresh { .. } | Gate::Target(_) => (None, &[][..]),
         };
-        Ok(match gates::next(run, &visits, &self.roster(&run.def)?, from) {
-            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &step_id, n, Some(seen), files)?),
+        Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
+            Next::Visit { step_id, n } => {
+                RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, Some(seen), files)?)
+            }
+            Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit, files: snapshots }))?,
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => self.finish_then(run, &visits, visit, seen, files, verdict)?,
+            Next::Finish => self.finish_then(run, &ledger, visit, seen, files, verdict)?,
         })
     }
 
@@ -532,7 +539,7 @@ impl Engine {
     pub(super) fn finish_then(
         &self,
         run: &WorkflowRun,
-        visits: &[Visit],
+        ledger: &Ledger,
         last: &Visit,
         seen: Seen,
         files: &[String],
@@ -541,7 +548,7 @@ impl Engine {
         if let Some(opener) = &run.opener_session {
             return Ok(RunThen::Finish {
                 to_opener: self
-                    .finished_message(run, opener, visits, last, seen, files)?
+                    .finished_message(run, opener, ledger, last, seen, files)?
                     .map(|(id, message, mark)| (id, message, WorkflowMark { verdict, ..mark })),
                 notice: None,
             });
@@ -565,7 +572,7 @@ impl Engine {
         &self,
         run: &WorkflowRun,
         opener_id: &str,
-        visits: &[Visit],
+        ledger: &Ledger,
         last: &Visit,
         seen: Seen,
         files: &[String],
@@ -580,7 +587,7 @@ impl Engine {
             return Ok(None);
         };
         let mut path = Vec::new();
-        for v in visits {
+        for v in &ledger.visits {
             if v.id == last.id {
                 path.push(Visited {
                     step: seen.step.to_string(),
@@ -597,7 +604,7 @@ impl Engine {
                 None => None,
             };
             let (step, handle) = match (workflow::step(&run.def, &v.step_id), &result) {
-                (Some(s), _) => (s.name.trim().to_string(), self.handle_of(&s.bot_id)),
+                (Some(s), _) => (s.name.trim().to_string(), self.step_handle(s)),
                 (None, Some(m)) => (v.step_id.clone(), self.handle_of(&m.sender)),
                 (None, None) => (v.step_id.clone(), String::new()),
             };
@@ -635,7 +642,7 @@ impl Engine {
             sender_session: None,
             recipient_session: Some(opener.id.clone()),
             kind: MessageKind::Text,
-            body: finished_body(&seen_path, &latest),
+            body: finished_body(&seen_path, &latest, &settled(run, ledger)),
             attachments,
             system_code: None,
             system_params: None,
@@ -655,6 +662,15 @@ impl Engine {
             verdict: None,
         };
         Ok(Some((id, message, mark)))
+    }
+
+    /// Who works on `step`: its bot, or the user at an approval step.
+    fn step_handle(&self, step: &Step) -> String {
+        if step.kind.is_bot() {
+            self.handle_of(&step.bot_id)
+        } else {
+            USER.to_string()
+        }
     }
 
     pub(super) fn run_starter(&self, run_id: &str) -> Result<Option<String>> {
@@ -775,9 +791,13 @@ impl Engine {
 
     /// Where a paused run goes when the user's action sends it to step `to`: only the target check runs.
     pub(super) fn target_then(&self, run: &WorkflowRun, to: &str, extra: Option<Seen>) -> Result<RunThen> {
-        let visits = self.store.run_visits(&run.id)?;
-        Ok(match gates::next(run, &visits, &self.roster(&run.def)?, Gate::Target(to)) {
-            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &step_id, n, extra, &[])?),
+        let ledger = self.ledger(&run.id)?;
+        Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, Gate::Target(to)) {
+            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, extra, &[])?),
+            Next::Approve(ask) => {
+                let last = ledger.visits.iter().rev().find(|v| v.result_message.is_some());
+                self.approve_about(run, ask, last)?
+            }
             Next::Pause(reason) => RunThen::Pause(reason),
             Next::Finish => return Err(CoreError::Internal(format!("run {} would finish at step {to}", run.id))),
         })
@@ -795,7 +815,7 @@ impl Engine {
         if let Some(routed) = &moved.opened {
             self.post_to_step(routed);
         }
-        self.deliver_finished(moved.finished.clone());
+        self.deliver_left(moved.left.clone());
         self.emit_run(&moved.run);
     }
 
@@ -878,6 +898,7 @@ impl Engine {
         let step = run_step(&run, &visits);
         let open = visits.iter().rev().find(|v| v.ended_at.is_none());
         let last_with_session = || visits.iter().rev().find_map(|v| v.session_id.clone());
+        let approval = self.approval_view(&run, &visits)?;
         let holder = match &run.pause {
             Some(
                 PauseReason::VisitCap { .. }
@@ -888,6 +909,10 @@ impl Engine {
             Some(PauseReason::NoResult { .. } | PauseReason::BotMissing { .. }) => {
                 open.and_then(|v| v.session_id.clone()).or_else(last_with_session)
             }
+            Some(PauseReason::Approval { .. }) => match &approval {
+                Some(asked) => self.store.get_message(&asked.request_message_id)?.and_then(|m| m.sender_session),
+                None => None,
+            },
             None => None,
         };
         let handle = match step {
@@ -914,6 +939,7 @@ impl Engine {
                 max: round.max,
             }),
             independence: self.independence_of(&run)?,
+            approval,
         }))
     }
 
@@ -1047,7 +1073,8 @@ fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
                 | PauseReason::BotMissing { step_id }
                 | PauseReason::Verdict { step_id, .. }
                 | PauseReason::ReviewRounds { step_id, .. }
-                | PauseReason::NotIndependent { step_id, .. },
+                | PauseReason::NotIndependent { step_id, .. }
+                | PauseReason::Approval { step_id },
             ),
         ) => step_id.as_str(),
         (RunStatus::Running, _) => visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id.as_str(),

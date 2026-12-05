@@ -113,6 +113,76 @@ fn or_list(words: &[&str]) -> String {
     }
 }
 
+/// An approval that stands, as the steps after it learn it: the approval step, the files the user approved with
+/// their hashes, else the step whose result's text they approved, and the user's note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approved {
+    pub step: String,
+    pub files: Vec<(String, String)>,
+    pub source: Option<String>,
+    pub note: Option<String>,
+}
+
+/// What the user settled in a run, which every later step learns: the approvals that stand, then each question
+/// the user answered with the answer, such as an override's note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settled {
+    pub approved: Vec<Approved>,
+    pub answered: Vec<(String, String)>,
+}
+
+/// The section of a prompt that lists what the user settled; None when there is nothing.
+pub fn settled_section(settled: &Settled) -> Option<String> {
+    let approved = settled.approved.iter().map(|a| format!("- {}: the user approved {}", a.step, approval(a)));
+    let answered = settled.answered.iter().map(|(question, answer)| format!("- {question} → {answer}"));
+    let mut lines: Vec<String> = approved.chain(answered).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in settled.approved.iter().flat_map(|a| &a.files) {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    if !names.is_empty() {
+        lines.push(format!(
+            "If you change {}, attach the new version to your result; the user will approve it again.",
+            or_list(&names)
+        ));
+    }
+    Some(format!("Settled by the user:\n{}", lines.join("\n")))
+}
+
+/// The text later steps read for the user's approval.
+pub fn approved_body(approved: &Approved) -> String {
+    format!("Approved by the user: {}", approval(approved))
+}
+
+/// What the user approved: the files with their short hashes, else the result's text, then the note.
+fn approval(a: &Approved) -> String {
+    let what = match (&a.files[..], &a.source) {
+        ([], Some(source)) => format!("the result of {source}"),
+        ([], None) => "the result".to_string(),
+        (files, _) => {
+            files.iter().map(|(name, sha)| format!("{name} (sha256 {})", short(sha))).collect::<Vec<_>>().join(", ")
+        }
+    };
+    match a.note.as_deref() {
+        Some(note) => format!("{what}. Note: {note}"),
+        None => format!("{what}."),
+    }
+}
+
+fn short(sha256: &str) -> String {
+    format!("{}…", sha256.chars().take(12).collect::<String>())
+}
+
+/// The text later steps read for the user's request for changes.
+pub fn changes_requested_body(comment: &str) -> String {
+    format!("The user requested changes: {comment}")
+}
+
 pub fn reminder_body(step: &str, finish: impl Into<Finish>) -> String {
     format!("Step \"{step}\" is still open: your turn ended without its result. {}", finish_line(finish))
 }
@@ -121,7 +191,13 @@ pub fn open_step_line(workflow: &str, step: &str, finish: impl Into<Finish>) -> 
     format!("You are still working on step \"{step}\" of the workflow \"{workflow}\". {}", finish_line(finish))
 }
 
-pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, finish: impl Into<Finish>) -> String {
+pub fn visit_body(
+    request: Option<&str>,
+    results: &[Seen],
+    settled: &Settled,
+    instructions: &str,
+    finish: impl Into<Finish>,
+) -> String {
     let finish = finish.into();
     let mut sections: Vec<String> = Vec::new();
     if let Some(request) = request.map(str::trim).filter(|r| !r.is_empty()) {
@@ -130,6 +206,7 @@ pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, f
     if !results.is_empty() {
         sections.push(format!("Results so far:\n{}", entries(results)));
     }
+    sections.extend(settled_section(settled));
     let round = match &finish {
         Finish::Verdict { round: Some(Round { round, max }), .. } => format!("This is review round {round} of {max}."),
         _ => String::new(),
@@ -142,9 +219,13 @@ pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, f
     sections.join("\n\n")
 }
 
-pub fn finished_body(path: &[Seen], latest: &[Seen]) -> String {
+pub fn finished_body(path: &[Seen], latest: &[Seen], settled: &Settled) -> String {
     let path: Vec<String> = path.iter().map(|v| format!("- {}", label(v))).collect();
-    format!("Path:\n{}\n\nLatest results:\n{}", path.join("\n"), entries(latest))
+    let body = format!("Path:\n{}\n\nLatest results:\n{}", path.join("\n"), entries(latest));
+    match settled_section(settled) {
+        Some(section) => format!("{body}\n\n{section}"),
+        None => body,
+    }
 }
 
 pub fn latest_results<'a>(path: &[Seen<'a>]) -> Vec<Seen<'a>> {
@@ -215,7 +296,7 @@ mod tests {
             Seen { step: "Review", handle: "review", visit: 2, outcome: Some("changes requested"), body: "Fix x." },
         ];
         assert_eq!(
-            visit_body(Some("TASK-1 build the export"), &results, "Implement it.", &outcomes()),
+            visit_body(Some("TASK-1 build the export"), &results, &Settled::default(), "Implement it.", &outcomes()),
             format!(
                 "Request:\nTASK-1 build the export\n\n\
                  Results so far:\n\
@@ -239,7 +320,7 @@ mod tests {
         let latest = latest_results(&path);
         assert_eq!(latest, vec![path[1], path[2]], "in the order the steps were last visited");
         assert_eq!(
-            finished_body(&path, &latest),
+            finished_body(&path, &latest, &Settled::default()),
             "Path:\n\
              - Step \"Plan\" (@plan), visit 1, outcome \"check\"\n\
              - Step \"Check\" (@review), visit 1\n\
@@ -250,7 +331,7 @@ mod tests {
         );
         let one = [Seen { step: "Step 1", handle: "solo", visit: 1, outcome: None, body: "Done." }];
         assert_eq!(
-            finished_body(&one, &latest_results(&one)),
+            finished_body(&one, &latest_results(&one), &Settled::default()),
             "Path:\n- Step \"Step 1\" (@solo), visit 1\n\nLatest results:\n--- Step \"Step 1\" (@solo), visit 1:\nDone."
         );
     }
@@ -328,7 +409,7 @@ mod tests {
             open_step_line("Spec", "Review", review(Evidence::None)),
             format!("You are still working on step \"Review\" of the workflow \"Spec\". {line}")
         );
-        assert!(visit_body(None, &[], "Review it.", review(Evidence::None)).ends_with(&line));
+        assert!(visit_body(None, &[], &Settled::default(), "Review it.", review(Evidence::None)).ends_with(&line));
     }
 
     fn reviewing(round: u32, max: u32) -> Finish {
@@ -362,20 +443,92 @@ mod tests {
 
     #[test]
     fn a_review_steps_visit_says_which_round_it_is() {
-        let body = visit_body(None, &[], "Review the spec.", reviewing(2, 3));
+        let body = visit_body(None, &[], &Settled::default(), "Review the spec.", reviewing(2, 3));
         assert!(body.starts_with("Your step:\nReview the spec.\nThis is review round 2 of 3.\n\n"), "{body}");
         assert!(body.ends_with(&finish_line(reviewing(2, 3))), "{body}");
-        assert!(!visit_body(None, &[], "Review it.", review(Evidence::None)).contains("round"));
+        assert!(!visit_body(None, &[], &Settled::default(), "Review it.", review(Evidence::None)).contains("round"));
+    }
+
+    const SPEC: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
+    const API: &str = "0f9e8d7c6b5a4938271605f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a";
+
+    fn spec_approved(note: Option<&str>) -> Approved {
+        Approved {
+            step: "Approve spec".into(),
+            files: vec![("spec.md".into(), SPEC.into()), ("api.md".into(), API.into())],
+            source: Some("Review spec".into()),
+            note: note.map(Into::into),
+        }
+    }
+
+    fn text_approved() -> Approved {
+        Approved { step: "Approve copy".into(), files: vec![], source: Some("Write copy".into()), note: None }
+    }
+
+    #[test]
+    fn the_users_approval_names_each_file_with_its_short_hash_and_the_note() {
+        assert_eq!(
+            approved_body(&spec_approved(Some("Keep the dates."))),
+            "Approved by the user: spec.md (sha256 1a2b3c4d5e6f…), api.md (sha256 0f9e8d7c6b5a…). Note: Keep the dates."
+        );
+        assert_eq!(approved_body(&text_approved()), "Approved by the user: the result of Write copy.");
+        assert_eq!(changes_requested_body("Add the error cases."), "The user requested changes: Add the error cases.");
+    }
+
+    #[test]
+    fn what_the_user_settled_reaches_every_later_step() {
+        let settled = Settled {
+            approved: vec![spec_approved(Some("Keep the dates.")), text_approved()],
+            answered: vec![(
+                "Review still asked for changes in round 3 of 3. Continue anyway?".into(),
+                "Good enough for the beta.".into(),
+            )],
+        };
+        let section = "Settled by the user:\n\
+             - Approve spec: the user approved spec.md (sha256 1a2b3c4d5e6f…), api.md (sha256 0f9e8d7c6b5a…). Note: \
+             Keep the dates.\n\
+             - Approve copy: the user approved the result of Write copy.\n\
+             - Review still asked for changes in round 3 of 3. Continue anyway? → Good enough for the beta.\n\
+             If you change spec.md or api.md, attach the new version to your result; the user will approve it again.";
+        assert_eq!(settled_section(&settled).as_deref(), Some(section));
+        let body = visit_body(Some("Build it."), &[], &settled, "Implement the spec.", &[]);
+        assert!(
+            body.starts_with(&format!("Request:\nBuild it.\n\n{section}\n\nYour step:\nImplement the spec.")),
+            "{body}"
+        );
+        let one = [Seen { step: "Ship", handle: "ship", visit: 1, outcome: None, body: "Shipped." }];
+        assert!(finished_body(&one, &one, &settled).ends_with(&format!("Shipped.\n\n{section}")));
+    }
+
+    #[test]
+    fn only_approved_files_ask_to_be_attached_again() {
+        let text = Settled { approved: vec![text_approved()], answered: vec![] };
+        assert_eq!(
+            settled_section(&text).as_deref(),
+            Some("Settled by the user:\n- Approve copy: the user approved the result of Write copy.")
+        );
+        let one = Settled {
+            approved: vec![Approved { files: vec![("spec.md".into(), SPEC.into())], ..text_approved() }],
+            answered: vec![],
+        };
+        assert!(settled_section(&one).unwrap().ends_with(
+            "\nIf you change spec.md, attach the new version to your result; the user will approve it again."
+        ));
+        assert_eq!(settled_section(&Settled::default()), None);
+        assert!(!visit_body(None, &[], &Settled::default(), "Do it.", &[]).contains("Settled"));
     }
 
     #[test]
     fn a_section_with_nothing_in_it_is_left_out() {
         assert_eq!(
-            visit_body(None, &[], "Do step 1.", &[]),
+            visit_body(None, &[], &Settled::default(), "Do step 1.", &[]),
             "Your step:\nDo step 1.\n\n\
              Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in this \
              chat.\nWhen the step is done, send its result with `sbot result`."
         );
-        assert_eq!(visit_body(Some("  \n"), &[], "Do step 1.", &[]), visit_body(None, &[], "Do step 1.", &[]));
+        assert_eq!(
+            visit_body(Some("  \n"), &[], &Settled::default(), "Do step 1.", &[]),
+            visit_body(None, &[], &Settled::default(), "Do step 1.", &[])
+        );
     }
 }

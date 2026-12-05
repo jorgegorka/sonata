@@ -6,7 +6,7 @@ mod gates;
 mod orchestration;
 mod projects;
 mod work_items;
-pub use gates::Override;
+pub use gates::{Answered, ApprovalOpen, Override};
 pub use projects::DEFAULT_PROJECT;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -708,6 +708,15 @@ fn workflow_receipts_conn(conn: &Connection, run: &str) -> Result<Vec<crate::rec
     Ok(receipts)
 }
 
+/// The order of a run's next visit.
+fn next_ord_conn(conn: &Connection, run_id: &str) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT COALESCE(MAX(ord), 0) + 1 FROM workflow_visits WHERE run_id = ?1", params![run_id], |r| {
+        r.get(0)
+    })
+}
+
+/// Records `then`. Returns the visit it opened and the message it left: a finished run's last message, or the
+/// request of the approval the run waits for.
 fn run_then_conn(
     conn: &Connection,
     run_id: &str,
@@ -716,15 +725,11 @@ fn run_then_conn(
 ) -> Result<(Option<Routed>, Option<Message>)> {
     Ok(match then {
         RunThen::Visit(open) => {
-            let ord: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(ord), 0) + 1 FROM workflow_visits WHERE run_id = ?1",
-                params![run_id],
-                |r| r.get(0),
-            )?;
             let mut open = open.clone();
             crate::receipts::extend_unique(&mut open.message.receipts, &workflow_receipts_conn(conn, run_id)?);
-            (Some(open_visit_conn(conn, run_id, ord, &open)?), None)
+            (Some(open_visit_conn(conn, run_id, next_ord_conn(conn, run_id)?, &open)?), None)
         }
+        RunThen::AwaitApproval(open) => (None, Some(gates::await_approval_conn(conn, run_id, open, at)?)),
         RunThen::Pause(reason) => {
             conn.execute(
                 "UPDATE workflow_runs SET status = ?2, pause = ?3 WHERE id = ?1",
@@ -792,9 +797,9 @@ fn resume_conn(conn: &Connection, run_id: &str, extra_for: Option<&str>, then: &
         "UPDATE workflow_runs SET status = ?2, pause = NULL, extra_visits = ?3 WHERE id = ?1",
         params![run_id, RunStatus::Running.as_str(), serde_json::to_string(&run.extra_visits)?],
     )?;
-    let (opened, finished) = run_then_conn(conn, run_id, then, &now())?;
+    let (opened, left) = run_then_conn(conn, run_id, then, &now())?;
     let run = get_run_conn(conn, run_id)?.expect("run just resumed");
-    Ok(RunMoved { run, result: None, opened, finished })
+    Ok(RunMoved { run, result: None, opened, left })
 }
 
 /// The verdict the run's last closed visit reported.
@@ -821,6 +826,10 @@ fn stop_run_conn(conn: &Connection, run_id: &str, at: &str) -> Result<Option<Wor
     conn.execute(
         "UPDATE workflow_visits SET ended_at = ?2 WHERE run_id = ?1 AND ended_at IS NULL",
         params![run_id, at],
+    )?;
+    conn.execute(
+        "UPDATE workflow_approvals SET status = 'withdrawn' WHERE run_id = ?1 AND status = 'waiting'",
+        [run_id],
     )?;
     orchestration::workflow_stopped_conn(conn, run_id)?;
     Ok(get_run_conn(conn, run_id)?)
@@ -1174,7 +1183,9 @@ pub struct RunMoved {
     pub run: WorkflowRun,
     pub result: Option<Message>,
     pub opened: Option<Routed>,
-    pub finished: Option<Message>,
+    /// The message the move left: a finished run's last message, or the request of the approval the run
+    /// waits for.
+    pub left: Option<Message>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1191,6 +1202,7 @@ pub struct VisitClose {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RunThen {
     Visit(VisitOpen),
+    AwaitApproval(ApprovalOpen),
     Pause(PauseReason),
     Finish { to_opener: Option<(String, NewMessage, WorkflowMark)>, notice: Option<NewMessage> },
     Remind { id: String, message: NewMessage, mark: WorkflowMark },
@@ -1506,7 +1518,7 @@ impl Store {
         let opened = open_visit_conn(&tx, &run.id, 1, first)?;
         let stored = get_run_conn(&tx, &run.id)?.expect("run just inserted");
         tx.commit()?;
-        Ok(RunMoved { run: stored, result: None, opened: Some(opened), finished: None })
+        Ok(RunMoved { run: stored, result: None, opened: Some(opened), left: None })
     }
 
     pub fn get_run(&self, id: &str) -> Result<Option<WorkflowRun>> {
@@ -1605,11 +1617,11 @@ impl Store {
             ],
         )?;
         tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [&visit.session_id])?;
-        let (opened, finished) = run_then_conn(&tx, run_id, then, &ended)?;
+        let (opened, left) = run_then_conn(&tx, run_id, then, &ended)?;
         let result = get_message_conn(&tx, &close.result_id)?;
         let run = get_run_conn(&tx, run_id)?.expect("run just moved");
         tx.commit()?;
-        Ok(RunMoved { run, result, opened, finished })
+        Ok(RunMoved { run, result, opened, left })
     }
 
     pub fn resume_workflow_run(&self, run_id: &str, extra_for: Option<&str>, then: &RunThen) -> Result<RunMoved> {
@@ -1709,7 +1721,8 @@ impl Store {
             .prepare(
                 "SELECT r.id, v.step_id FROM workflow_runs r JOIN workflow_visits v ON v.run_id = r.id \
                  WHERE r.status IN (?1, ?2) AND v.ended_at IS NULL AND v.session_id IS NULL \
-                 AND COALESCE(json_extract(r.pause, '$.kind'), '') != 'bot_missing' ORDER BY r.created_at, r.id",
+                 AND COALESCE(json_extract(r.pause, '$.kind'), '') NOT IN ('bot_missing', 'approval') \
+                 ORDER BY r.created_at, r.id",
             )?
             .query_map(params![RunStatus::Running.as_str(), RunStatus::Paused.as_str()], |r| {
                 Ok((r.get(0)?, r.get(1)?))

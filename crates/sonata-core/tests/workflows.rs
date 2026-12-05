@@ -501,7 +501,7 @@ async fn a_run_a_bot_started_sits_under_its_session_and_names_it() {
         assert_eq!(opened.session.opened_by.as_deref(), Some(asker.id.as_str()));
         assert_eq!(opened.message.id, "01JREQUEST");
         assert_eq!(opened.message.recipient_session.as_deref(), Some(opened.session.id.as_str()));
-        assert_eq!((moved.result, moved.finished), (None, None));
+        assert_eq!((moved.result, moved.left), (None, None));
         assert_eq!(moved.run.opener_session.as_deref(), Some(asker.id.as_str()));
         assert_eq!(moved.run.root_session.as_deref(), Some(opened.session.id.as_str()));
         assert_eq!(store.run_session_of("01JRUN", &plan.id).unwrap(), Some((opened.session.id.clone(), 0)));

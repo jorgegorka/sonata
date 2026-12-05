@@ -25,6 +25,7 @@ use crate::store::{Route, Routed, Store};
 use crate::workflow::prompts::open_step_line;
 use crate::{CoreError, Refusal, Result};
 
+mod approvals;
 mod archiving;
 mod asking;
 mod board;

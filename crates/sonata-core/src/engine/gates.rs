@@ -1,5 +1,6 @@
 use bridge_proto::receipt::Verdict;
 
+use super::approvals::Ledger;
 use super::workflows::{forget_copies, step_name};
 use super::*;
 use crate::store::{Override, RunThen};
@@ -47,8 +48,9 @@ impl Engine {
     }
 
     /// Moves a run that used its review rounds on past the reviewer, along the review step's passed arrow.
-    /// The user's note says why: it reaches the next step, stays on record as the user's override, and shows
-    /// in the review step's chat. Refused unless the run waits on its rounds, and without a note.
+    /// The review's last result still meets check 5: a file the user approved that it changed is approved
+    /// again first. The user's note says why: it reaches the next step, stays on record as the user's
+    /// override, and shows in the review step's chat. Refused unless the run waits on its rounds, and without a note.
     pub fn continue_anyway(&self, run_id: &str, note: &str) -> Result<()> {
         let run = self.run_by_id(run_id)?;
         let Some(PauseReason::ReviewRounds { step_id, .. }) =
@@ -60,20 +62,27 @@ impl Engine {
         if note.is_empty() {
             return Err(Refusal::WorkflowNoteRequired.into());
         }
-        let visits = self.store.run_visits(run_id)?;
+        let mut ledger = self.ledger(run_id)?;
         let internal =
             |what: &str| CoreError::Internal(format!("run {run_id} waits on the rounds of {step_id}: {what}"));
-        let (review, Round { round, max }) = gates::loop_round(&run, &visits).ok_or_else(|| internal("no loop"))?;
+        let (review, Round { round, max }) =
+            gates::loop_round(&run, &ledger.visits).ok_or_else(|| internal("no loop"))?;
         let to = gates::follow_verdict(review, Verdict::Passed).ok_or_else(|| internal("no passed arrow"))?;
-        let last = visits.iter().rev().find(|v| v.step_id == step_id).ok_or_else(|| internal("no visit"))?;
         let name = review.name.trim().to_string();
-        let then = match gates::next(&run, &visits, &self.roster(&run.def)?, Gate::Target(to)) {
+        let question = format!("{name} still asked for changes in round {round} of {max}. Continue anyway?");
+        ledger.overrides.push((question.clone(), note.to_string()));
+        let visits = &ledger.visits;
+        let last = visits.iter().rev().find(|v| v.step_id == step_id).ok_or_else(|| internal("no visit"))?;
+        let files = self.deliverables_of(Some(last))?;
+        let from = Gate::Fresh { to, files: &files };
+        let then = match gates::next(&run, visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => {
                 let seen = Seen { step: &name, handle: USER, visit: last.n, outcome: None, body: note };
-                RunThen::Visit(self.visit_open(&run, &step_id, n, Some(seen), &[])?)
+                RunThen::Visit(self.visit_open(&run, &ledger, &step_id, n, Some(seen), &[])?)
             }
+            Next::Approve(ask) => self.approve_about(&run, ask, Some(last))?,
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => self.finish_after(&run, &visits, last, &name, &review.bot_id)?,
+            Next::Finish => self.finish_after(&run, &ledger, last, &name, &review.bot_id)?,
         };
         let notice = match &last.session_id {
             Some(id) => self.store.get_session(id)?.map(|session| {
@@ -82,7 +91,6 @@ impl Engine {
             }),
             None => None,
         };
-        let question = format!("{name} still asked for changes in round {round} of {max}. Continue anyway?");
         let record = Override { run_id, visit_id: &last.id, question: &question, note, notice: notice.as_ref() };
         let (moved, notice) = self.store.continue_anyway(&record, &then).inspect_err(|_| forget_copies(&then))?;
         if let Some(notice) = notice {
@@ -97,7 +105,7 @@ impl Engine {
     fn finish_after(
         &self,
         run: &WorkflowRun,
-        visits: &[Visit],
+        ledger: &Ledger,
         last: &Visit,
         name: &str,
         bot_id: &str,
@@ -111,6 +119,6 @@ impl Engine {
         let seen =
             Seen { step: name, handle: &handle, visit: last.n, outcome: last.outcome.as_deref(), body: &result.body };
         let files: Vec<String> = result.attachments.iter().map(|a| a.path.clone()).collect();
-        self.finish_then(run, visits, last, seen, &files, last.verdict)
+        self.finish_then(run, ledger, last, seen, &files, last.verdict)
     }
 }

@@ -381,7 +381,8 @@
     "workflowPaused_bot_missing": "Step {{step}} has no bot.",
     "workflowPaused_verdict": "{{step}} reported {{verdict}}.",
     "workflowPaused_review_rounds": "{{step}} used all {{rounds}} review rounds.",
-    "workflowPaused_not_independent": "{{step}} must use a different AI company before it can start."
+    "workflowPaused_not_independent": "{{step}} must use a different AI company before it can start.",
+    "workflowPaused_approval": "{{step}} is waiting for your approval."
   },
   "system": {
     "provider_unsupported": "{{provider}} bots are not available yet.",
@@ -413,6 +414,9 @@
     "usage_limit_retry": "@{{handle}} hit the {{provider}} usage limit. It will try again in {{minutes}} minutes.",
     "workflow_finished": "{{name}} finished at step {{step}}",
     "workflow_continued_anyway": "{{step}} still asked for changes in round {{round}} of {{max}}. You let the work go on: {{note}}",
+    "workflow_approval_requested": "{{step}} is waiting for your approval.",
+    "workflow_approved": "Approved in {{step}}. {{note}}",
+    "workflow_changes_requested": "Changes requested in {{step}}: {{note}}",
     "onboarding_ready": "Your workflow suggestions are ready to review in onboarding."
   },
   "about": {
@@ -736,6 +740,8 @@
     "workflowRunNotPaused": "This workflow run is not waiting for a decision.",
     "workflowOwnVerdict": "This step must report its own verdict. Remind the bot or stop the run.",
     "workflowNoteRequired": "Say why the work can go on.",
+    "workflowNoApproval": "This run is not waiting for your approval.",
+    "workflowCommentRequired": "Say what should change.",
     "workflowOutcomeUnknown": "{{outcome}} is not one of this step's outcomes.",
     "masterMissing": "Master is no longer here, so no bot can design a workflow from your description. Use New manual workflow to draw one.",
     "configFileTooLarge": "The file is over {{mb}} MB, more than Sonata imports.",
