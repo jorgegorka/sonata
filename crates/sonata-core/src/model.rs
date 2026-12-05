@@ -1121,3 +1121,106 @@ pub struct Visit {
     pub started_at: String,
     pub ended_at: Option<String>,
 }
+
+fn yes() -> bool {
+    true
+}
+
+/// How a project delivers code, set up once by whoever looks after the project's code. Bots are told the
+/// repository and branch; the engine makes each task's copy of the code from them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliverySettings {
+    /// The canonical absolute path of the checkout's top folder.
+    pub repository: String,
+    /// The local branch new work starts from.
+    pub base_branch: String,
+    /// Each task gets its own copy of the code.
+    #[serde(default = "yes")]
+    pub separate_copies: bool,
+    /// The ids of this project's workflows that change code.
+    #[serde(default)]
+    pub workflows: Vec<String>,
+    /// One line; empty when the project has no test command.
+    #[serde(default)]
+    pub test_command: String,
+    /// What the tests need, for bots: services, settings, setup steps.
+    #[serde(default)]
+    pub test_environment: String,
+    #[serde(default)]
+    pub browser_qa: bool,
+    #[serde(default)]
+    pub roles: DeliveryRoles,
+    /// Sonata may open draft pull requests, and where. None: it may not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Publication>,
+}
+
+/// The bots of this project that write, review and test the code; each is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryRoles {
+    pub writer: Option<String>,
+    pub reviewer: Option<String>,
+    pub qa: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Forge {
+    Github,
+    Gitlab,
+}
+
+/// Permission to open draft pull requests; Sonata opens nothing else. The engine records where the remote
+/// pushes, `remote_url`, and the forge's `host/owner/repo` it names, `repository`, when the settings are saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Publication {
+    pub forge: Forge,
+    pub remote: String,
+    /// The branch pull requests go into.
+    pub target: String,
+    pub remote_url: String,
+    pub repository: String,
+    pub allowed_at: String,
+}
+
+/// The delivery settings as the UI sends them: the engine records the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DeliverySettingsInput {
+    pub repository: String,
+    pub base_branch: String,
+    #[serde(default = "yes")]
+    pub separate_copies: bool,
+    #[serde(default)]
+    pub workflows: Vec<String>,
+    #[serde(default)]
+    pub test_command: String,
+    #[serde(default)]
+    pub test_environment: String,
+    #[serde(default)]
+    pub browser_qa: bool,
+    #[serde(default)]
+    pub roles: DeliveryRoles,
+    #[serde(default)]
+    pub publication: Option<PublicationInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PublicationInput {
+    pub forge: Forge,
+    pub remote: String,
+    pub target: String,
+}
+
+/// A rule of the saved settings that a later edit broke, as a refusal's code and params.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Problem {
+    pub code: String,
+    pub params: Value,
+}
+
+/// A project's delivery settings, None until they are saved, and the rules a bot or workflow edit broke since.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DeliveryView {
+    pub settings: Option<DeliverySettings>,
+    pub problems: Vec<Problem>,
+}

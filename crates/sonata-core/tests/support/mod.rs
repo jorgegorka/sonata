@@ -399,6 +399,57 @@ pub const TICKET_WORKFLOW: &str = "Workflow: Example review workflow\nWhen: A re
 ## Test\nBot: @testing\npassed -> Open MR\nfailed -> Implement\n\nCheck the acceptance criteria.\n\n\
 ## Open MR\nBot: @feature\n-> Done\n\nReport the result.\n";
 
+/// The system `git` in `dir`, without the user's or the system's Git configuration and with a fixed identity.
+/// Panics when Git fails; returns its output, trimmed.
+pub fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = isolated_git(std::process::Command::new("git").arg("-C").arg(dir).args(args)).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Keeps a Git command off the user's and the system's Git configuration, and gives it a fixed identity.
+pub fn isolated_git(command: &mut std::process::Command) -> &mut std::process::Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Delivery test")
+        .env("GIT_AUTHOR_EMAIL", "delivery@example.test")
+        .env("GIT_COMMITTER_NAME", "Delivery test")
+        .env("GIT_COMMITTER_EMAIL", "delivery@example.test")
+}
+
+/// A real Git repository in its own temporary folder: branch `main` with one commit of `README.md`.
+pub struct GitRepo {
+    dir: tempfile::TempDir,
+}
+
+impl GitRepo {
+    pub fn path(&self) -> &std::path::Path {
+        self.dir.path()
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
+        git_in(self.path(), args)
+    }
+}
+
+pub fn git_repo() -> GitRepo {
+    let repo = GitRepo { dir: tempfile::tempdir().unwrap() };
+    repo.git(&["init", "-q"]);
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    std::fs::write(repo.path().join("README.md"), "# Shop\n").unwrap();
+    repo.git(&["add", "README.md"]);
+    repo.git(&["commit", "-q", "-m", "First"]);
+    repo
+}
+
+/// Writes an executable shell script at `path`.
+pub fn script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// Writes one row in which only `table.column` names `path`, shaped as the engine stores that column.
 /// Every column of `sonata_core::store::EVIDENCE_DOCUMENTS` has a case; the rows skip foreign keys.
 pub fn name_only_in(db: &rusqlite::Connection, (table, column): (&str, &str), path: &str) {

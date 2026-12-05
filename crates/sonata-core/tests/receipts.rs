@@ -326,7 +326,7 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
-            if blocked { 16 } else { 19 }
+            if blocked { 16 } else { 20 }
         );
         if !blocked {
             let old = rusqlite::Connection::open(&backup).unwrap();

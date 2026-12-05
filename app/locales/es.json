@@ -838,7 +838,20 @@
     "importProviderSource": "La selección del proveedor debe usar un identificador del archivo de origen: @{{handle}}.",
     "importTemplateConflicts": "Selecciona los proveedores y resuelve los conflictos de la plantilla antes de importar. Elige reemplazar explícitamente cuando haya conflictos.",
     "configProviderMissing": "La versión 1 requiere un proveedor para @{{handle}}. Usa la versión 2 para plantillas con proveedores seleccionables.",
-    "receiptChanged": "La evidencia en {{path}} ha cambiado desde su envío. Muestra el archivo para inspeccionarlo."
+    "receiptChanged": "La evidencia en {{path}} ha cambiado desde su envío. Muestra el archivo para inspeccionarlo.",
+    "deliveryGitMissing": "Sonata no puede ejecutar Git. Instala Git 2.17 o posterior y vuelve a intentarlo.",
+    "deliveryRepositoryNotGit": "{{path}} no es la carpeta principal de un repositorio Git. Elige la carpeta que contiene el código del proyecto.",
+    "deliveryRepositoryInsideSonata": "Elige la carpeta del propio proyecto, no una que esté dentro de las carpetas de Sonata.",
+    "deliveryBaseBranchUnknown": "El repositorio no tiene la rama {{branch}}. Elige la rama de la que parte el trabajo nuevo.",
+    "deliveryWorkflowOwnCopy": "{{workflow}} prepara su propia copia del código. Déjalo sin marcar.",
+    "deliveryTestCommandLines": "Escribe el comando de pruebas en una sola línea.",
+    "deliveryRoleMissing": "Un bot elegido en la configuración de entrega ya no está en este proyecto. Elige otro.",
+    "deliveryRoleVendorUnknown": "Sonata no sabe qué empresa de IA usa @{{bot}}. Usa un bot de Claude, Codex o Grok, o escribe su modelo como empresa/modelo, por ejemplo anthropic/claude-sonnet-4-5.",
+    "deliveryReviewerSameVendor": "El bot que revisa el código debe usar una empresa de IA distinta de la del bot que lo escribe, pero los dos usan {{vendor}}.",
+    "deliveryTesterSameVendor": "El bot que prueba el resultado debe usar una empresa de IA distinta de la del bot que escribe el código, pero los dos usan {{vendor}}.",
+    "deliveryRemoteUnknown": "El repositorio no tiene el remoto {{remote}}.",
+    "deliveryRemoteUnsupported": "Sonata no sabe adónde envía los cambios {{remote}}. Necesita una sola dirección https o ssh.",
+    "deliveryTargetRequired": "Indica la rama a la que van las pull requests."
   },
   "linux": {
     "skills": {

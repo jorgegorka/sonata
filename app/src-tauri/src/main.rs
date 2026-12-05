@@ -29,8 +29,9 @@ use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, Impor
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
-    ApprovalAnswer, Bot, BotView, Glance, Message, NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider,
-    RunView, SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
+    ApprovalAnswer, Bot, BotView, DeliverySettingsInput, DeliveryView, Glance, Message, NewSkill, NewTask, NewWorkflow,
+    Project, ProjectInput, Provider, RunView, SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary,
+    UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -130,6 +131,25 @@ fn connect_delivery(
     link: sonata_core::development::DeliveryLink,
 ) -> Result<(), CommandError> {
     Ok(engine.request_project(project_id.as_deref(), &[])?.connect_delivery(link)?)
+}
+#[tauri::command]
+async fn get_delivery_settings(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+) -> Result<DeliveryView, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[])?.delivery_settings()?)
+}
+#[tauri::command]
+async fn save_delivery_settings(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    input: DeliverySettingsInput,
+) -> Result<DeliveryView, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[])?;
+    // Saving runs Git, which may take seconds, so it stays off the async workers.
+    Ok(tokio::task::spawn_blocking(move || engine.save_delivery_settings(input))
+        .await
+        .map_err(CommandError::internal)??)
 }
 
 #[tauri::command]
@@ -1252,6 +1272,8 @@ fn main() {
             list_orchestrations,
             project_overview,
             connect_delivery,
+            get_delivery_settings,
+            save_delivery_settings,
             list_work_items,
             create_work_item,
             start_work_item,
@@ -1386,9 +1408,10 @@ fn main() {
                 tracing::warn!(error = %e, "could not add the menu-bar item; the Dock icon still opens the window");
             }
             let env = app.state::<AppEnv>();
-            let (cell, shell) = (env.user.clone(), env.shell.clone());
+            let (cell, shell, for_git) = (env.user.clone(), env.shell.clone(), for_setup.clone());
             tauri::async_runtime::spawn(async move {
-                cell.get_or_init(|| user_env(shell)).await;
+                let user = cell.get_or_init(|| user_env(shell)).await;
+                for_git.set_command_path(user.search_path.clone());
             });
             let signalled = Arc::new(AtomicBool::new(false));
             for kind in [SignalKind::terminate(), SignalKind::interrupt(), SignalKind::hangup()] {
@@ -1489,5 +1512,13 @@ mod startup_order_tests {
         let built = main.find("build_engine(").expect("main builds the engine");
         assert!(built < main.find("bridge::serve(").expect("main serves the bridge"));
         assert!(built < main.find(".recover()").expect("main recovers the previous run"));
+    }
+
+    #[test]
+    fn the_engines_git_gets_the_login_shells_path_once_it_is_read() {
+        let main = body(include_str!("main.rs"), "main");
+        let read = main.find("cell.get_or_init(|| user_env(shell)).await").expect("main reads the login shell");
+        let handed = main.find(".set_command_path(").expect("main hands the login shell's PATH to the engine");
+        assert!(read < handed);
     }
 }

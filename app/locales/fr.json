@@ -838,7 +838,20 @@
     "importProviderSource": "Le choix du fournisseur doit utiliser un identifiant du fichier source : @{{handle}}.",
     "importTemplateConflicts": "Choisissez les fournisseurs et résolvez les conflits du modèle avant l’importation. Choisissez explicitement le remplacement en cas de conflit.",
     "configProviderMissing": "La version 1 exige un fournisseur pour @{{handle}}. Utilisez la version 2 pour les modèles avec choix du fournisseur.",
-    "receiptChanged": "La preuve à {{path}} a changé depuis l’envoi. Affichez le fichier pour l’inspecter."
+    "receiptChanged": "La preuve à {{path}} a changé depuis l’envoi. Affichez le fichier pour l’inspecter.",
+    "deliveryGitMissing": "Sonata ne peut pas exécuter Git. Installez Git 2.17 ou une version plus récente, puis réessayez.",
+    "deliveryRepositoryNotGit": "{{path}} n'est pas le dossier principal d'un dépôt Git. Choisissez le dossier qui contient le code du projet.",
+    "deliveryRepositoryInsideSonata": "Choisissez le dossier du projet lui-même, pas un dossier situé dans ceux de Sonata.",
+    "deliveryBaseBranchUnknown": "Le dépôt n'a pas de branche {{branch}}. Choisissez la branche à partir de laquelle commence le nouveau travail.",
+    "deliveryWorkflowOwnCopy": "{{workflow}} prépare sa propre copie du code. Laissez-le décoché.",
+    "deliveryTestCommandLines": "Écrivez la commande de test sur une seule ligne.",
+    "deliveryRoleMissing": "Un bot choisi dans la configuration de la livraison ne fait plus partie de ce projet. Choisissez-en un autre.",
+    "deliveryRoleVendorUnknown": "Sonata ne sait pas quelle entreprise d'IA utilise @{{bot}}. Utilisez un bot Claude, Codex ou Grok, ou écrivez son modèle sous la forme entreprise/modèle, par exemple anthropic/claude-sonnet-4-5.",
+    "deliveryReviewerSameVendor": "Le bot qui relit le code doit utiliser une autre entreprise d'IA que le bot qui l'écrit, mais les deux utilisent {{vendor}}.",
+    "deliveryTesterSameVendor": "Le bot qui teste le résultat doit utiliser une autre entreprise d'IA que le bot qui écrit le code, mais les deux utilisent {{vendor}}.",
+    "deliveryRemoteUnknown": "Le dépôt n'a pas de dépôt distant {{remote}}.",
+    "deliveryRemoteUnsupported": "Sonata ne sait pas où {{remote}} envoie les modifications. Il lui faut une seule adresse https ou ssh.",
+    "deliveryTargetRequired": "Indiquez la branche dans laquelle vont les pull requests."
   },
   "linux": {
     "skills": {

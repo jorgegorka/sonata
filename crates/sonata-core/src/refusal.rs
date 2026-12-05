@@ -218,6 +218,32 @@ pub enum Refusal {
     ImportDependsOn(String),
     #[error("language {0} is not available")]
     LanguageUnknown(String),
+    #[error("Git 2.17 or newer is not on the PATH")]
+    DeliveryGitMissing,
+    #[error("{path} is not the top folder of a Git repository")]
+    DeliveryRepositoryNotGit { path: String },
+    #[error("the repository is inside one of Sonata's folders")]
+    DeliveryRepositoryInsideSonata,
+    #[error("the repository has no branch {branch}")]
+    DeliveryBaseBranchUnknown { branch: String },
+    #[error("{workflow} prepares its own copy of the code")]
+    DeliveryWorkflowOwnCopy { workflow: String },
+    #[error("the test command has more than one line")]
+    DeliveryTestCommandLines,
+    #[error("a delivery role names a bot that is not in this project")]
+    DeliveryRoleMissing,
+    #[error("the AI company of @{bot} is unknown")]
+    DeliveryRoleVendorUnknown { bot: String },
+    #[error("the bots that write and review the code both use {vendor}")]
+    DeliveryReviewerSameVendor { vendor: String },
+    #[error("the bots that write and test the code both use {vendor}")]
+    DeliveryTesterSameVendor { vendor: String },
+    #[error("the repository has no remote {remote}")]
+    DeliveryRemoteUnknown { remote: String },
+    #[error("remote {remote} has no single https or ssh push address")]
+    DeliveryRemoteUnsupported { remote: String },
+    #[error("the branch pull requests go into is missing or invalid")]
+    DeliveryTargetRequired,
 }
 
 impl Refusal {
@@ -333,6 +359,19 @@ impl Refusal {
             Refusal::SkillUnknown(_) => "skillUnknown",
             Refusal::ImportDependsOn(_) => "importDependsOn",
             Refusal::LanguageUnknown(_) => "languageUnknown",
+            Refusal::DeliveryGitMissing => "deliveryGitMissing",
+            Refusal::DeliveryRepositoryNotGit { .. } => "deliveryRepositoryNotGit",
+            Refusal::DeliveryRepositoryInsideSonata => "deliveryRepositoryInsideSonata",
+            Refusal::DeliveryBaseBranchUnknown { .. } => "deliveryBaseBranchUnknown",
+            Refusal::DeliveryWorkflowOwnCopy { .. } => "deliveryWorkflowOwnCopy",
+            Refusal::DeliveryTestCommandLines => "deliveryTestCommandLines",
+            Refusal::DeliveryRoleMissing => "deliveryRoleMissing",
+            Refusal::DeliveryRoleVendorUnknown { .. } => "deliveryRoleVendorUnknown",
+            Refusal::DeliveryReviewerSameVendor { .. } => "deliveryReviewerSameVendor",
+            Refusal::DeliveryTesterSameVendor { .. } => "deliveryTesterSameVendor",
+            Refusal::DeliveryRemoteUnknown { .. } => "deliveryRemoteUnknown",
+            Refusal::DeliveryRemoteUnsupported { .. } => "deliveryRemoteUnsupported",
+            Refusal::DeliveryTargetRequired => "deliveryTargetRequired",
         }
     }
 
@@ -415,6 +454,16 @@ impl Refusal {
             }
             Refusal::SkillUnknown(slug) => json!({ "slug": slug }),
             Refusal::ImportDependsOn(name) => json!({ "name": name }),
+            Refusal::DeliveryRepositoryNotGit { path } => json!({ "path": path }),
+            Refusal::DeliveryBaseBranchUnknown { branch } => json!({ "branch": branch }),
+            Refusal::DeliveryWorkflowOwnCopy { workflow } => json!({ "workflow": workflow }),
+            Refusal::DeliveryRoleVendorUnknown { bot } => json!({ "bot": bot }),
+            Refusal::DeliveryReviewerSameVendor { vendor } | Refusal::DeliveryTesterSameVendor { vendor } => {
+                json!({ "vendor": vendor })
+            }
+            Refusal::DeliveryRemoteUnknown { remote } | Refusal::DeliveryRemoteUnsupported { remote } => {
+                json!({ "remote": remote })
+            }
             _ => json!({}),
         }
     }
@@ -532,6 +581,19 @@ impl Refusal {
             Refusal::ProviderUnknown("gemini".into()),
             Refusal::SkillUnknown("review".into()),
             Refusal::ImportDependsOn("@research".into()),
+            Refusal::DeliveryGitMissing,
+            Refusal::DeliveryRepositoryNotGit { path: "/code/shop/src".into() },
+            Refusal::DeliveryRepositoryInsideSonata,
+            Refusal::DeliveryBaseBranchUnknown { branch: "develop".into() },
+            Refusal::DeliveryWorkflowOwnCopy { workflow: "Dev: Deliver batch".into() },
+            Refusal::DeliveryTestCommandLines,
+            Refusal::DeliveryRoleMissing,
+            Refusal::DeliveryRoleVendorUnknown { bot: "local".into() },
+            Refusal::DeliveryReviewerSameVendor { vendor: "Anthropic".into() },
+            Refusal::DeliveryTesterSameVendor { vendor: "Anthropic".into() },
+            Refusal::DeliveryRemoteUnknown { remote: "upstream".into() },
+            Refusal::DeliveryRemoteUnsupported { remote: "origin".into() },
+            Refusal::DeliveryTargetRequired,
         ]
     }
 }

@@ -67,6 +67,10 @@ const ERROR_CODES = [
   "configFileTooLarge", "configFileNotYaml", "configFileWrongFormat", "configFileTooNew", "configFileTwoMasters", "configFileRepeats",
   "configExportTooLarge", "configBackupTooLarge", "skillSlugInvalid", "skillPathInvalid", "skillPathRepeated", "skillPathConflict", "skillFileContent",
   "skillNameNotSlug", "skillFolderTaken", "botColorInvalid", "providerUnknown", "skillUnknown", "importDependsOn",
+  "deliveryGitMissing", "deliveryRepositoryNotGit", "deliveryRepositoryInsideSonata", "deliveryBaseBranchUnknown",
+  "deliveryWorkflowOwnCopy", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
+  "deliveryReviewerSameVendor", "deliveryTesterSameVendor", "deliveryRemoteUnknown", "deliveryRemoteUnsupported",
+  "deliveryTargetRequired",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 

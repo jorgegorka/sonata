@@ -236,6 +236,26 @@ export interface DeliveryProgress {
 }
 export interface ProjectOverview { items: WorkItem[]; tasks: DevelopmentTask[]; deliveries: DeliveryProgress[] }
 
+/** How a project delivers code, set up once per project. Role values are bot ids of the project. */
+export interface DeliveryRoles { writer: string | null; reviewer: string | null; qa: string | null }
+export type Forge = "github" | "gitlab";
+/** Permission to open draft pull requests. The engine records `remote_url`, `repository` and `allowed_at`. */
+export interface Publication {
+  forge: Forge; remote: string; target: string; remote_url: string; repository: string; allowed_at: string;
+}
+export interface DeliverySettings {
+  repository: string; base_branch: string; separate_copies: boolean; workflows: string[];
+  test_command: string; test_environment: string; browser_qa: boolean; roles: DeliveryRoles;
+  publication?: Publication;
+}
+export interface PublicationInput { forge: Forge; remote: string; target: string }
+export interface DeliverySettingsInput extends Omit<DeliverySettings, "publication"> {
+  publication: PublicationInput | null;
+}
+/** A rule of the saved settings that a later bot or workflow edit broke: an `errors.<code>` text. */
+export interface DeliveryProblem { code: string; params: Record<string, string> }
+export interface DeliveryView { settings: DeliverySettings | null; problems: DeliveryProblem[] }
+
 export type UiEvent = { project_id?: string } & (
   | { type: "message_added"; message: Message }
   | { type: "message_updated"; message: Message }
@@ -752,6 +772,8 @@ export function projectApi(projectId?: string) {
   listWorkItems: () => invoke<WorkItem[]>("list_work_items"),
   projectOverview: () => invoke<ProjectOverview>("project_overview"),
   connectDelivery: (link: DeliveryLink) => invoke<void>("connect_delivery", { link }),
+  getDeliverySettings: () => invoke<DeliveryView>("get_delivery_settings"),
+  saveDeliverySettings: (input: DeliverySettingsInput) => invoke<DeliveryView>("save_delivery_settings", { input }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),

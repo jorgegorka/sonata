@@ -35,12 +35,14 @@ mod controls;
 mod decisions;
 mod defaults;
 mod deleting;
+mod delivery;
 mod development;
 mod drafts;
 mod editing;
 mod evidence;
 mod follow_up;
 mod gates;
+pub mod git;
 mod limits;
 mod master;
 mod messaging;
@@ -233,6 +235,8 @@ struct Inner {
     system_language: std::sync::RwLock<String>,
     clock: std::sync::RwLock<Clock>,
     trash: std::sync::RwLock<Option<Trash>>,
+    /// The PATH of the engine's own commands, once the login shell's is read; the inherited one until then.
+    command_path: std::sync::RwLock<Option<std::ffi::OsString>>,
     last_limit_read: std::sync::Mutex<Option<tokio::time::Instant>>,
     importing: std::sync::Mutex<()>,
 }
@@ -336,6 +340,7 @@ impl Engine {
                 system_language: std::sync::RwLock::new("en".into()),
                 clock: std::sync::RwLock::new(Arc::new(chrono::Utc::now)),
                 trash: std::sync::RwLock::new(None),
+                command_path: std::sync::RwLock::new(None),
                 last_limit_read: std::sync::Mutex::new(None),
                 importing: std::sync::Mutex::new(()),
             }),

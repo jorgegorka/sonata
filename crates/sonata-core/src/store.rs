@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod delivery;
 mod development;
 mod gates;
 mod orchestration;
@@ -196,6 +197,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     "#),
     Migration::Sql(development::SCHEMA),
     Migration::Code(workflow_gates),
+    Migration::Sql(delivery::SCHEMA),
 ];
 
 const GATES_SCHEMA: &str = "
