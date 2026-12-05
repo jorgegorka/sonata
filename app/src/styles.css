@@ -159,8 +159,10 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .checks { display: flex; flex-direction: column; gap: var(--space-2); }
 .checks ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .check-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-.check-row.ready strong::before, .check-row.unchecked strong::before { content: "✓ "; color: var(--ok); }
-.check-row.missing strong::before, .check-row.notLoggedIn strong::before { content: "! "; color: var(--error); }
+.check-row.ready strong::before, .check-row.unchecked strong::before, .check-row.passed strong::before { content: "✓ "; color: var(--ok); }
+.check-row.missing strong::before, .check-row.notLoggedIn strong::before, .check-row.failed strong::before { content: "! "; color: var(--error); }
+.check-row.skipped strong::before { content: "– "; color: var(--muted); }
+.check-row.running strong::before { content: "… "; color: var(--busy); }
 .error-text { color: var(--error); }
 .inline-form { display: flex; gap: var(--space-2); align-items: flex-end; }
 .inline-form label { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
@@ -759,3 +761,23 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .overview-summary, .overview-layout { flex: none; }
 .connect-delivery form { max-height: calc(100dvh - 130px); overflow-y: auto; }
 .project-roadmap summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+/* Delivery setup: one editor page, its sections in a fieldset that saving locks, and the setup check below. */
+.delivery-setup .delivery-fields { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
+.delivery-setup .delivery-fields > .editor-section:last-child { border-bottom: 1px solid var(--border); }
+.delivery-setup .delivery-problems { font-size: 13px; }
+.delivery-setup .delivery-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-3); }
+.delivery-setup .delivery-toggle { display: flex; flex-direction: column; gap: 4px; }
+.delivery-setup .delivery-toggle .check { flex-direction: row; }
+.delivery-setup .delivery-toggle .field-hint { padding-left: calc(13px + var(--space-2)); }
+.delivery-setup .delivery-roles-problems { font-size: 13px; }
+.delivery-setup .delivery-roles-problems:empty { display: none; }
+.delivery-setup .delivery-check-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.delivery-setup .delivery-check-status { font-size: 13px; }
+.delivery-setup .delivery-check-status.passed { color: var(--ok); }
+.delivery-setup .delivery-check-status.problems { color: var(--error); }
+.delivery-setup .delivery-check .check-row { font-size: 13px; }
+.delivery-setup .delivery-detail { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.delivery-setup > .editor-section:nth-last-child(2) { border-bottom: none; padding-bottom: 0; }
+.delivery-setup .delivery-footer { display: flex; flex-direction: column; gap: var(--space-2); }
+.delivery-setup .delivery-footer > p { text-align: right; }

@@ -11,8 +11,10 @@ interface Props {
   onChanged: (selected?: string) => void;
   onClose: () => void;
   onError: (e: unknown) => void;
+  /** Opens the project's Delivery setup. */
+  onDeliverySetup: (project: Project) => void;
 }
-export default function ProjectsView({ projects, adding, onChanged, onClose, onError }: Props) {
+export default function ProjectsView({ projects, adding, onChanged, onClose, onError, onDeliverySetup }: Props) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState<Project | "new" | null>(adding ? "new" : null);
   const [busy, setBusy] = useState(false);
@@ -41,6 +43,7 @@ export default function ProjectsView({ projects, adding, onChanged, onClose, onE
         <p className="path">{p.default_directory ?? t("setup.projectNone")}</p><span className="muted">{t(`providers.${p.default_provider}`)}</span></div>
       <div className="actions">{p.archived_at ? <button disabled={busy} onClick={() => void restore(p)}>{t("projects.restore")}</button> : <>
         <button disabled={busy} onClick={() => setEditing(p)}>{t("projects.edit")}</button>
+        <button disabled={busy} onClick={() => onDeliverySetup(p)}>{t("projects.deliverySetup")}</button>
         <button disabled={busy} onClick={() => void archive(p)}>{t("projects.archive")}</button>
       </>}</div>
     </li>)}</ul>

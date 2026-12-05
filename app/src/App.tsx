@@ -2,6 +2,7 @@ import { Button, Icon } from "./components/ui";
 import UpdatePrompt from "./components/UpdatePrompt";
 import { useUpdates, updateIsVisible } from "./updates";
 import ProjectsView from "./components/ProjectsView";
+import DeliverySetup from "./components/DeliverySetup";
 import ProjectOverview from "./components/ProjectOverview";
 import { deliveryHandoff, type DeliveryView, type PhaseProgress } from "./projectProgress";
 import { ProjectApiContext, ProjectContext } from "./projectContext";
@@ -73,6 +74,7 @@ type Page =
   | { kind: "board" }
   | { kind: "overview" }
   | { kind: "projects"; adding: boolean; creationId?: number }
+  | { kind: "delivery"; projectId: string }
   | Selection
   | { kind: "new" }
   | { kind: "settings"; tab: SettingsTab }
@@ -108,10 +110,14 @@ export default function App() {
   }, [allState, projectId]);
   const [browser, dispatchBrowser] = useReducer(browserReducer, panelStorage(), initialBrowser);
   const [page, setPage] = useState<Page | null>(null);
+  const deliveryProjectId = page?.kind === "delivery" ? page.projectId : null;
+  const deliveryApi = useMemo(() => projectApi(deliveryProjectId ?? undefined), [deliveryProjectId]);
   const [boardItemId, setBoardItemId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<DrawerView | null>(null);
   const [creation, setCreation] = useState<TaskCreation | null>(null);
   const creationSequence = useRef(0);
+  /** A task to open on the board once the project it belongs to is shown. */
+  const pendingBoardItem = useRef<string | null>(null);
   const projectCreationSequence = useRef(0);
   const [archiving, setArchiving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -192,8 +198,10 @@ export default function App() {
   }, [fail]);
   useEffect(() => {
     try { localStorage.setItem("sonata.project", projectId); } catch { /* storage can be unavailable */ }
-    setPage({ kind: "overview" });
-    setBoardItemId(null);
+    const opening = pendingBoardItem.current;
+    pendingBoardItem.current = null;
+    setPage(opening ? { kind: "board" } : { kind: "overview" });
+    setBoardItemId(opening);
     setDrawer(null);
     setCreation(null);
     setFollowed(null);
@@ -371,6 +379,13 @@ export default function App() {
   }
 
   const navigate: typeof setPage = (next) => { if (projectRef.current === projectId) setPage(next); };
+  const deliveryProject = page?.kind === "delivery" ? (projects?.find((p) => p.id === page.projectId && !p.archived_at) ?? null) : null;
+  /** Opens a task on the board of its project, showing that project first when another one is shown. */
+  const openBoardItem = (owner: string, itemId: string) => {
+    if (owner === projectRef.current) { navigate({ kind: "board" }); setBoardItemId(itemId); return; }
+    pendingBoardItem.current = itemId;
+    setProjectId(owner);
+  };
   const session = page?.kind === "session" ? (state.sessions.find((s) => s.id === page.id) ?? null) : null;
   const chatBotId = session?.bot_id ?? null;
   const bot = chatBotId ? (state.bots.find((b) => b.id === chatBotId) ?? null) : null;
@@ -600,10 +615,19 @@ export default function App() {
             </div>
           </header>
           {banner}
-          {page?.kind === "projects" || (projects !== null && !project) ? (
+          {page?.kind === "projects" || (page?.kind === "delivery" && !deliveryProject) || (projects !== null && !project) ? (
             <ProjectsView key={page?.kind === "projects" ? `${page.adding}-${page.creationId ?? 0}` : "empty"} projects={projects ?? []} adding={page?.kind === "projects" && page.adding}
               onError={fail} onClose={() => navigate({ kind: "overview" })}
+              onDeliverySetup={(p) => navigate({ kind: "delivery", projectId: p.id })}
               onChanged={(selected) => { void refreshProjects(projectRef.current === projectId ? selected : undefined); void loadBots(true); refreshTasks(); refreshWorkflows(); refreshSkills(); }} />
+          ) : page?.kind === "delivery" && deliveryProject ? (
+            <ProjectApiContext.Provider value={deliveryApi}>
+              <DeliverySetup key={deliveryProject.id} project={deliveryProject}
+                bots={allState.bots.filter((b) => b.project_id === deliveryProject.id)}
+                workflows={allWorkflows.filter((w) => w.project_id === deliveryProject.id)}
+                onBack={() => navigate({ kind: "projects", adding: false })}
+                onOpenTask={(taskId) => openBoardItem(deliveryProject.id, taskId)} />
+            </ProjectApiContext.Provider>
           ) : page?.kind === "onboarding" ? (
             <OnboardingView firstRun={false} providers={providers} onCheckProviders={checkProviders}
               onDone={(showWorkflows) => {

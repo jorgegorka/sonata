@@ -1,0 +1,125 @@
+import type {
+  BotView,
+  CheckItem,
+  CheckItemName,
+  DeliveryProblem,
+  DeliverySettings,
+  DeliverySettingsInput,
+  Forge,
+  SetupCheck,
+  Workflow,
+} from "./api";
+import { vendorName, vendorOf } from "./workflows";
+
+/** The Delivery bots: the one that writes the code, the one that reviews it and the one that tests the result. */
+export type Role = "writer" | "reviewer" | "qa";
+export const ROLES: Role[] = ["writer", "reviewer", "qa"];
+
+/** The setup check's items, in the order the engine gives them. */
+export const CHECK_ITEMS: CheckItemName[] = ["repository", "copy", "roles", "publication", "tests", "browser"];
+/** The checks a bot makes in the check task; the engine makes the others at once. */
+const BOT_CHECKS: CheckItemName[] = ["tests", "browser"];
+
+/** The Delivery setup as the admin edits it. */
+export interface DeliveryDraft {
+  repository: string;
+  base_branch: string;
+  separate_copies: boolean;
+  workflows: string[];
+  test_command: string;
+  test_environment: string;
+  browser_qa: boolean;
+  /** Bot ids of the project; "" when no bot is chosen. */
+  roles: Record<Role, string>;
+  /** Sonata may open draft pull requests. */
+  publish: boolean;
+  forge: Forge;
+  remote: string;
+  /** The branch pull requests go into; null follows the start branch. */
+  target: string | null;
+}
+
+/** A line of the setup check: an item, or a bot's check its task has still to make. */
+export type CheckLine = Omit<CheckItem, "result"> & { result: CheckItem["result"] | "running" };
+
+type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
+
+/** The draft of the saved `settings`, or of a new setup. A role whose bot is no longer among `bots` starts unset,
+ * so that the admin chooses another. */
+export function draftOf(settings: DeliverySettings | null, bots: Pick<BotView, "id">[]): DeliveryDraft {
+  const role = (id: string | null | undefined) => (id && bots.some((b) => b.id === id) ? id : "");
+  const publication = settings?.publication;
+  return {
+    repository: settings?.repository ?? "",
+    base_branch: settings?.base_branch ?? "",
+    separate_copies: settings?.separate_copies ?? true,
+    workflows: settings?.workflows ?? [],
+    test_command: settings?.test_command ?? "",
+    test_environment: settings?.test_environment ?? "",
+    browser_qa: settings?.browser_qa ?? false,
+    roles: { writer: role(settings?.roles.writer), reviewer: role(settings?.roles.reviewer), qa: role(settings?.roles.qa) },
+    publish: publication != null,
+    forge: publication?.forge ?? "github",
+    remote: publication?.remote ?? "origin",
+    target: publication?.target ?? null,
+  };
+}
+
+/** The branch pull requests go into: the one the admin named, else the start branch. */
+export const targetOf = (draft: DeliveryDraft) => draft.target ?? draft.base_branch;
+
+/** What Save sends. The engine refuses a workflow that no longer exists, and a deleted workflow has no box to untick,
+ * so only the ticked workflows that are still among `workflows` go. */
+export function inputOf(draft: DeliveryDraft, workflows: Pick<Workflow, "id">[]): DeliverySettingsInput {
+  return {
+    repository: draft.repository,
+    base_branch: draft.base_branch,
+    separate_copies: draft.separate_copies,
+    workflows: draft.workflows.filter((id) => workflows.some((w) => w.id === id)),
+    test_command: draft.test_command,
+    test_environment: draft.test_environment,
+    browser_qa: draft.browser_qa,
+    roles: { writer: draft.roles.writer || null, reviewer: draft.roles.reviewer || null, qa: draft.roles.qa || null },
+    publication: draft.publish ? { forge: draft.forge, remote: draft.remote, target: targetOf(draft) } : null,
+  };
+}
+
+export const sameProblem = (a: DeliveryProblem, b: DeliveryProblem) =>
+  a.code === b.code && JSON.stringify(a.params) === JSON.stringify(b.params);
+
+/** The AI company rule of the chosen bots, as the engine words it when it saves (`delivery.rs` `role_rules`): the
+ * reviewer and the tester each work for another known company than the writer. A pair is checked only when both of
+ * its bots are chosen; the reviewer and the tester may share a company. */
+export function roleProblems(roles: Record<Role, string>, bots: RoleBot[]): DeliveryProblem[] {
+  const chosen = (id: string) => (id ? bots.find((b) => b.id === id) : undefined);
+  const writer = chosen(roles.writer);
+  if (!writer) return [];
+  const pairs: [Role, string][] = [["reviewer", "deliveryReviewerSameVendor"], ["qa", "deliveryTesterSameVendor"]];
+  const out: DeliveryProblem[] = [];
+  for (const [role, same] of pairs) {
+    const other = chosen(roles[role]);
+    const problem = other && pairRule(writer, other, same);
+    if (problem && !out.some((p) => sameProblem(p, problem))) out.push(problem);
+  }
+  return out;
+}
+
+function pairRule(writer: RoleBot, other: RoleBot, same: string): DeliveryProblem | null {
+  const unknown = (bot: RoleBot) => ({ code: "deliveryRoleVendorUnknown", params: { bot: bot.handle } });
+  const mine = vendorOf(writer.provider, writer.model);
+  const theirs = vendorOf(other.provider, other.model);
+  if (mine === null) return unknown(writer);
+  if (theirs === null) return unknown(other);
+  return mine === theirs ? { code: same, params: { vendor: vendorName(mine) } } : null;
+}
+
+/** The lines of the setup check. While its task runs, a bot's check that is not among the items is still to be
+ * made, and shows as running. */
+export function checkLines(check: SetupCheck): CheckLine[] {
+  if (check.status !== "checking") return check.items;
+  const running: CheckLine[] = BOT_CHECKS.filter((name) => !check.items.some((item) => item.name === name)).map(
+    (name) => ({ name, result: "running", detail: null, problems: [], evidence: [] }),
+  );
+  const order = (line: CheckLine) => CHECK_ITEMS.indexOf(line.name);
+  return [...check.items, ...running].sort((a, b) => order(a) - order(b));
+}

@@ -221,6 +221,27 @@ describe("en.json", () => {
     for (const key of ["deleteConfirmTasks_one", "deleteConfirmTasks_other"]) expect(en.botForm).toHaveProperty(key);
   });
 
+  it("has the strings of the Delivery setup", () => {
+    expect(en.projects).toHaveProperty("deliverySetup");
+    for (const key of [
+      "title", "intro", "back", "code", "repository", "repositoryHint", "chooseFolder", "baseBranch", "separateCopies",
+      "separateCopiesHint", "workflows", "workflowsHint", "workflowsNone", "tests", "testCommand", "testEnvironment",
+      "testEnvironmentHint", "browserQa", "bots", "writer", "reviewer", "qa", "roleNone", "rolesHint", "companyOf",
+      "companyUnknown", "publication", "publicationAllow", "forge", "forge_github", "forge_gitlab", "remote", "target",
+      "draftsOnly", "publicationLater", "check", "checking", "checkTaskTitle", "checkOpenTask",
+      ...["not_checked", "checking", "passed", "problems", "outdated"].map((status) => `status_${status}`),
+      ...["repository", "copy", "roles", "publication", "tests", "browser"].map((item) => `item_${item}`),
+      ...["passed", "failed", "skipped"].map((result) => `result_${result}`),
+      "notReported", "running", "save", "saved", "saveNote", "saveFirst",
+    ]) {
+      expect(en).toHaveProperty(["deliverySetup", key]);
+    }
+    expect(en.projects.deliverySetup).toBe("Delivery setup");
+    expect(en.deliverySetup.title).toBe("Delivery setup");
+    expect(en.deliverySetup.checkTaskTitle).toBe("Check delivery setup");
+    expect(en.deliverySetup.saveFirst).toBe("Save your changes to check them.");
+  });
+
   it("has the strings of picking an element", () => {
     for (const key of ["pick", "stopPick", "pickUnavailable", "pickNoChat", "pickRefused"]) expect(en.browser).toHaveProperty(key);
     for (const key of ["to", "hint", "placeholder", "keys", "send", "sending", "failed", "noTarget", "tooLong"]) {
@@ -242,6 +263,17 @@ describe("the project folder hints", () => {
     expect(en.settings.projectHint).toContain("Master and bots it creates");
     expect(en.settings.projectHint).not.toContain("eight");
   });
+});
+
+describe("the Delivery setup's name", () => {
+  for (const [code, file] of [["en", en], ["es", es], ["fr", fr], ["de", de]] as const) {
+    it(`${code}.json gives the screen the name its errors use`, () => {
+      const name = file.deliverySetup.title.toLocaleLowerCase(code);
+      expect(file.projects.deliverySetup).toBe(file.deliverySetup.title);
+      expect(file.errors.deliveryRoleMissing.toLocaleLowerCase(code)).toContain(name);
+      expect(file.errors.deliveryNotSet.toLocaleLowerCase(code)).toContain(name);
+    });
+  }
 });
 
 function keyPaths(value: unknown, prefix = ""): string[] {

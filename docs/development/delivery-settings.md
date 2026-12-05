@@ -805,7 +805,7 @@ appears only on the Delivery setup screen.
 ### 5.1 Delivery setup screen (new `app/src/components/DeliverySetup.tsx`)
 
 The way in is a **Delivery setup** button on each project row in *Manage projects*
-(`app/src/components/ProjectsView.tsx:42-44`), next to Edit and Archive. Sonata has
+(`app/src/components/ProjectsView.tsx:45-47`), next to Edit and Archive. Sonata has
 no user roles. Putting the screen there, away from the board, task form and
 Overview, is the closest thing to "admin only". The screen says who it is for:
 "For whoever looks after the project's code. Set it up once."
@@ -829,8 +829,12 @@ Sections, top to bottom:
    uses this permission once publishing is available.
 6. **Check**: the **Check setup** button, the status, and one line per item with
    passed/failed/skipped and its detail. A link opens the check task on the board.
-   While the status is `checking`, the screen refetches on `WorkItemsChanged`
-   (`engine/work_items.rs:147`).
+   If the screen belongs to another project than the one shown, the link switches
+   to that project first. While the status is `checking`, the screen refetches on
+   `WorkItemsChanged` (`engine/work_items.rs:147`).
+   - The check looks at the saved setup. While the screen has unsaved changes, the
+     button is disabled and a hint next to it says "Save your changes to check
+     them." Saving enables it again.
    - While checking, `items` has no `tests` or `browser` line for a check the bot
      still has to make. The screen shows an absent one as running.
    - An item with `missing: true` shows `notReported`.
@@ -839,8 +843,9 @@ Sections, top to bottom:
    - The call runs Git and a full checkout, up to 120 s, so the button shows a
      busy state. The screen passes the task title in the user's language.
 
-Save shows engine refusals through `errorMessage`. Below the Save button: "Tasks
-already running keep their current copy."
+Save is disabled until a folder and a branch are set. It shows engine refusals
+through `errorMessage`. Below the Save button: "Tasks already running keep their
+current copy."
 
 ### 5.2 Bot editor warning (Phase 1 Q4)
 
@@ -871,7 +876,7 @@ the changed-file line. The check task is an ordinary task.
 ### 5.4 New locale keys (en, es, de, fr; `app/src/locales.test.ts` lists codes)
 
 - `projects.deliverySetup`.
-- `deliverySetup.`: `title`, `intro`, `code`, `repository`, `repositoryHint`,
+- `deliverySetup.`: `title`, `intro`, `back`, `code`, `repository`, `repositoryHint`,
   `chooseFolder`, `baseBranch`, `separateCopies`, `separateCopiesHint`, `workflows`,
   `workflowsHint`, `workflowsNone`, `tests`, `testCommand`, `testEnvironment`,
   `testEnvironmentHint`, `browserQa`, `bots`, `writer`, `reviewer`, `qa`,
@@ -880,7 +885,9 @@ the changed-file line. The check task is an ordinary task.
   `draftsOnly`, `publicationLater`, `check`, `checking`, `checkTaskTitle`,
   `checkOpenTask`, `status_{not_checked,checking,passed,problems,outdated}`,
   `item_{repository,copy,roles,publication,tests,browser}`,
-  `result_{passed,failed,skipped}`, `notReported`, `running`, `save`, `saved`.
+  `result_{passed,failed,skipped}`, `notReported`, `running`, `save`, `saved`,
+  `saveNote`, `saveFirst`. The screen also reuses `setup.projectNone` (no folder
+  chosen yet) and `botForm.saving`.
 - `botForm.`: `companyRuleBreaks` ("{{workflow}}: {{step}} and {{other}} would both
   use {{vendor}}. Runs stop at that step until you change one of the bots."),
   `companyRuleUnknown`, `deliveryRoleBreaks`.
