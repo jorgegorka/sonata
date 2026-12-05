@@ -73,7 +73,8 @@ impl Engine {
         ledger.overrides.push((question.clone(), note.to_string()));
         let visits = &ledger.visits;
         let last = visits.iter().rev().find(|v| v.step_id == step_id).ok_or_else(|| internal("no visit"))?;
-        let files = self.deliverables_of(Some(last))?;
+        let mut files = self.deliverables_of(Some(last))?;
+        files.extend(self.on_disk(&run, &ledger.approvals, &files)?);
         let from = Gate::Fresh { to, files: &files };
         let then = match gates::next(&run, visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => {

@@ -1170,6 +1170,7 @@ describe("pauseText", () => {
     request_message_id: "m1",
     artifacts: [],
     changed: [],
+    removed: [],
     source_step: "Write spec",
   };
   const question = {

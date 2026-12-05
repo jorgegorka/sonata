@@ -70,7 +70,8 @@ impl Engine {
     /// Where the run goes once the user answered the question the result of `visit` asked, and the step the
     /// answer gives one more visit.
     fn after_decision(&self, run: &WorkflowRun, ledger: &Ledger, visit: &Visit) -> Result<(RunThen, Option<String>)> {
-        let files = self.deliverables_of(Some(visit))?;
+        let mut files = self.deliverables_of(Some(visit))?;
+        files.extend(self.on_disk(run, &ledger.approvals, &files)?);
         let roster = self.roster(&run.def)?;
         let mut run = run.clone();
         let (next, extra_for) = gates::answered(&mut run, &ledger.visits, &ledger.approvals, &roster, visit, &files);

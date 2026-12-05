@@ -143,7 +143,8 @@ describe("en.json", () => {
       "workflowPaused_approval", "workflowPaused_decision", "workflowPaused_review_rounds", "workflowPaused_verdict",
       "workflowPaused_not_independent", "workflowPaused_not_independent_unknown", "workflowApprove",
       "workflowRequestChanges", "workflowApprovalNote", "workflowChangesComment", "workflowApprovalFiles",
-      "workflowApprovalText", "workflowApprovalChanged", "workflowAnswer", "workflowOtherAnswer", "workflowWhy",
+      "workflowApprovalText", "workflowApprovalChanged", "workflowApprovalRemoved", "workflowAnswer",
+      "workflowOtherAnswer", "workflowWhy",
       "workflowTryAgain", "workflowTryAgainNote", "workflowCheckAgain", "workflowContinueAnyway", "workflowContinueNote",
       "workflowRound",
     ]) {

@@ -425,7 +425,8 @@ State machine for one approval visit:
   result. Steps after an approval are told in their prompt: "The user approved
   spec.md (sha256 …). If you change it, attach the new version to your result;
   the user will approve it again." Watching repository files needs engine-managed
-  worktrees (Phase 2, Q3).
+  worktrees (Phase 2, Q3). Phase 2 does this in a delivery's copy of the code, and
+  matches files by their place in it: `delivery-settings.md` §3.6.
 - `pause_runs_missing_a_session` (`store.rs:1628-1652`) treats an open visit
   without a session as a deleted bot. It must skip runs paused with `approval`.
   `stopped_visit`/`stop_open_step` already tolerate visits without a session

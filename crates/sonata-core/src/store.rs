@@ -4092,7 +4092,12 @@ mod tests {
         let bot = s.insert_bot(&new_bot("A"), "a").unwrap();
         let one = session(&s, &bot);
         assert!(s.insert_message(&user_msg(&one, "no files")).unwrap().attachments.is_empty());
-        let files = vec![Attachment { sha256: None, name: "a b.md".into(), path: "/x/inbox/01JCHOSEN-a b.md".into() }];
+        let files = vec![Attachment {
+            sha256: None,
+            name: "a b.md".into(),
+            path: "/x/inbox/01JCHOSEN-a b.md".into(),
+            repo_path: None,
+        }];
         let m = s
             .insert_message_with_id(
                 "01JCHOSEN",

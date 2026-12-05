@@ -179,6 +179,11 @@ function ApprovalBlock({ glance, api, busy, act, onError, stop, view }: Acting &
       {view.changed.length > 0 && (
         <p className="workflow-changed">{t("board.workflowApprovalChanged", { files: view.changed.join(", ") })}</p>
       )}
+      {view.removed.map((file) => (
+        <p key={file} className="workflow-changed">
+          {t("board.workflowApprovalRemoved", { file })}
+        </p>
+      ))}
       {files.length > 0 && (
         <>
           <p className="workflow-label">{t("board.workflowApprovalFiles")}</p>

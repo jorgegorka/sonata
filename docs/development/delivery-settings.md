@@ -542,46 +542,69 @@ tracked file at every step (`coordinator.py:90-106`, check at `:330`).
 ### 3.6 Approved files on disk (Phase 1 Q3)
 
 Phase 1's check 5 notices when a step *hands in* a new version of an approved file,
-matched by file name (`workflow/gates.rs:186-206`). Phase 2 also notices changes
-made in the delivery copy that nobody handed in.
+matched by file name (`workflow/gates.rs`, `stale`). Phase 2 also notices changes
+made in the delivery copy that nobody handed in, and files deleted from it.
 
-1. **Recording where a file came from.** `prepare_evidence`
-   (`engine/evidence.rs:29-86`) already canonicalizes the source paths (`:46`).
-   When the session's root task has a `ready` copy and a source lies inside its
-   canonical path (and not under `.git`), the snapshot attachment gets
-   `repo_path` = the relative path with `/` separators. Approvals copy result
-   attachments (`engine/approvals.rs:39-72`, `deliverables_of` at `:81-87`), so
-   `workflow_approvals.artifacts` (`store.rs:207`) keeps `repo_path`.
-2. **Matching.** A new `gates::same_file(a, b)` compares `repo_path` when both
-   attachments have one, and otherwise the name. `stale()` uses it in place of
-   `name ==` (`workflow/gates.rs:192`, `:194`). As a result, two approved
-   `mod.rs` files in different folders no longer stand for each other.
-3. **Reading the disk.** A new `Engine::on_disk(run, approvals) -> Vec<Attachment>`
-   looks at every standing approval's artifact that has a `repo_path` and reads
-   `<copy>/<repo_path>`:
-   - same hash: skipped;
-   - different: snapshotted into a new `result-evidence/<ulid>/<n>/<name>` and
-     returned with its `repo_path`;
-   - missing, or no longer a regular file: returned as a **tombstone**,
+1. **Recording where a file came from.** `prepare_evidence` (`engine/evidence.rs`)
+   already canonicalizes the source paths. When the session's root task has a
+   `ready` copy, separate copies are on, and a source lies inside the copy's
+   canonical path (and not under `.git`), the snapshot attachment gets `repo_path` =
+   the relative path with `/` separators (`delivery::repo_path`). Approvals copy
+   result attachments (`approval_then`, `deliverables_of` in `engine/approvals.rs`),
+   so `workflow_approvals.artifacts` keeps `repo_path`, and so does an approval
+   asked again.
+2. **Matching.** `gates::same_file(a, b)` compares `repo_path` when both attachments
+   have one, and otherwise the name. `stale()` uses it in place of `name ==`, and so
+   does the approval view's `changed`. As a result, two approved `mod.rs` files in
+   different folders no longer stand for each other.
+3. **Reading the disk.** `Engine::on_disk(run, approvals, handed_in) ->
+   Result<Vec<Attachment>>` (`engine/approvals.rs`) reads, once each, every place
+   (`repo_path`) the standing approvals' artifacts name, at `<copy>/<repo_path>`:
+   - a version some standing approval has for that file, or one of `handed_in`
+     has: skipped, so a file a step just handed in is not snapshotted twice;
+   - another version: snapshotted, from the open file, into a new
+     `result-evidence/<ulid>/<n>/<name>` and returned with its `repo_path`;
+   - missing, no longer a regular file, reached through a link, unreadable, or over
+     the 100 MB snapshot limit: returned as a **tombstone**,
      `Attachment { sha256: None, path: "", name, repo_path: Some(..) }`.
+
+   **Bots write freely in the copy, so the engine never follows a link there**
+   (`delivery::in_copy`, `delivery::open_in_copy`):
+   - A `repo_path` must be plain names joined by `/`: no absolute path, `..`, `.`,
+     empty part, or `.git` part (any case). Anything else is ignored: not read, and
+     no tombstone.
+   - Each part of `<copy>/<repo_path>` is checked with `symlink_metadata`; a link
+     anywhere, or a last part that is not a regular file, is a tombstone. The file
+     opened must be the inode checked (device and inode compared after opening), and
+     its canonical path must lie inside the copy's. Otherwise a bot could swap an
+     approved file for a link to, say, `~/.ssh/id_rsa`, and the engine would
+     snapshot the secret, show it and hand it on.
+   - Only the copy `delivery_copy` names for the run's root is read, only while that
+     row is `ready`, only when `copy_folders` (T4b) accepts the row, and only when
+     the copy's folder is a real folder. A tampered row reads nothing.
 4. **Plugging into check 5.** The on-disk list is appended to `files` after the
    handed-in deliverables, so the version on disk wins for the same file. That
    happens wherever the pipeline enters with files: the step result
-   (`Gate::Result`, `engine/workflows.rs:414`), the answer to an approval
-   (`Gate::Fresh`, `engine/approvals.rs:166`) and Check again (`engine/gates.rs:77`).
-   In `stale()`, `newer` also accepts tombstones
-   (`f.sha256.is_some() || f.repo_path.is_some()`), and the artifacts of the
-   approval asked again leave them out (`.filter(|a| a.sha256.is_some())`).
-   `changed` still names them, and `outdated_by` records `sha256: null`, which the
-   UI shows as "removed" (§5.3).
+   (`Gate::Result`, `run_then` in `engine/workflows.rs`), the answer to an approval
+   (`Gate::Fresh`, `after_answer` in `engine/approvals.rs`), Continue anyway
+   (`Gate::Fresh`, `continue_anyway` in `engine/gates.rs`), and the answer to a
+   step's question (`after_decision` in `engine/decisions.rs`, through
+   `gates::answered`). Check again enters with `Gate::Target`, which carries no
+   files and runs only the target check. An approval asked at the step the result
+   goes to asks about the result's own files, as before; the disk feeds check 5
+   only. In `stale()`, `newer` also accepts tombstones, and the artifacts of the
+   approval asked again leave them out. `changed` still names them, and
+   `outdated_by` records `sha256: null`. The approval view lists them in `removed`
+   (§5.3): the files the replaced approval has that the new one lacks.
 
 When it runs: at every result and every resume of a run whose root task has a
-`ready` copy. That costs one hash per approved file that has a `repo_path`. It does
-not run when separate copies are off, because tasks then share one folder and
-would cause false alarms (Phase 1 Q3). It also does not run after the copy is
-removed, which happens only once the run has finished. Snapshots that nothing ends
-up referencing are reclaimed by §3.7. Because a run's last result also passes
-check 5, a run still never finishes on a stale approval.
+`ready` copy. That costs one hash per approved place. It does not run when separate
+copies are off, because tasks then share one folder and would cause false alarms
+(Phase 1 Q3); when the run is not part of a delivery; or when the root has no
+`ready` copy. A removed copy, which happens only once the run has finished, means
+"don't check the disk", never "the file was deleted". Snapshots that nothing ends up
+referencing are reclaimed by §3.7. Because a run's last result also passes check 5,
+a run still never finishes on a stale approval.
 
 ### 3.7 Evidence ownership and cleanup (E5)
 
@@ -839,10 +862,11 @@ At runtime, Phase 1 already pauses affected runs with Check again.
 ### 5.3 Board and task
 
 There are no new controls. A task whose copy could not be made shows the
-`deliveryCopyFailed` text, as task failures already do. When a re-approval is
-caused by a removed file (`outdated_by.sha256` is null), the approval shows
-"{{file}} was removed from the code." in place of the changed-file line. The check
-task is an ordinary task.
+`deliveryCopyFailed` text, as task failures already do. When an approval asked
+again leaves out files removed from the code, `ApprovalView.removed` names them, and
+the approval shows "{{file}} was removed from the code." once for each
+(`board.workflowApprovalRemoved`). Files that changed but are still there stay on
+the changed-file line. The check task is an ordinary task.
 
 ### 5.4 New locale keys (en, es, de, fr; `app/src/locales.test.ts` lists codes)
 
@@ -1014,23 +1038,35 @@ the suites, and a manual run with an isolated `SONATA_DATA_DIR` on macOS.
 *Verify:* `cargo test -p sonata-core --test delivery`, then the suites.
 
 **T6. Approved files on disk (Q3).**
-*Files:* `model.rs` (`Attachment.repo_path` and the 18 literals),
-`engine/evidence.rs` (`repo_path`), `workflow/gates.rs` (`same_file`, tombstones in
-`stale`), `engine/approvals.rs` (`on_disk`, `:166`), `engine/workflows.rs` (`:414`),
-`engine/gates.rs` (`:77`), `app/src/api.ts`, the approval view, and the
-`board.workflowApprovalRemoved` key.
+*Files:* `model.rs` (`Attachment.repo_path` and the 18 literals,
+`ApprovalView.removed`), `attachments.rs` (`hash_of`, `snapshot_open`),
+`engine/evidence.rs` (`repo_path`), `engine/delivery.rs` (`run_copy`,
+`session_copy`, `in_copy`, `repo_path`, `open_in_copy`), `workflow/gates.rs`
+(`same_file`, tombstones in `stale`), `engine/approvals.rs` (`on_disk`,
+`after_answer`, the approval view), `engine/workflows.rs` (`run_then`),
+`engine/gates.rs` (`continue_anyway`), `engine/decisions.rs` (`after_decision`),
+`app/src/api.ts`, `WorkflowPause.tsx`, and the `board.workflowApprovalRemoved` key.
 *Tests first:*
-- `workflow::gates` unit tests: a `repo_path` match beats the name; a tombstone is
-  stale; tombstones are left out of the re-approval's artifacts;
-- in `tests/workflows.rs` with a copy: a later step edits the approved spec in the
-  copy without handing it in, and the run asks again with the version on disk;
+- `workflow::gates` unit tests: a `repo_path` match beats the name; two approved
+  `mod.rs` in different folders don't stand for each other; a tombstone is stale;
+  tombstones are left out of the re-approval's artifacts;
+- in `tests/delivery_copies.rs` with a real copy: a later step edits the approved
+  spec in the copy without handing it in, and the run asks again with the version
+  on disk (and again on approval, if it changed meanwhile);
 - deleting the approved file asks again with the file named as removed;
-- an unchanged file does not pause the run;
+- an unchanged file does not pause the run and makes no snapshot;
 - with separate copies off, the disk is not checked;
-- a same-named file in another folder does not trigger a re-approval.
+- a same-named file in another folder does not trigger a re-approval;
+- an approved file or a folder on its way swapped for a link out of the copy is a
+  tombstone, and nothing outside is snapshotted;
+- after the copy is removed, nothing counts as removed; a tampered row or place
+  reads nothing;
+- the answer to a step's question and Continue anyway meet a file changed on disk;
+- `model` unit test: an attachment without `repo_path` reads and writes as before.
 
 *Verify:* `cargo test -p sonata-core --lib workflow::gates`,
-`cargo test -p sonata-core --test workflows --test gates`, `npm --prefix app test`.
+`cargo test -p sonata-core --test delivery_copies --test workflows --test gates`,
+`npm --prefix app test`.
 
 **T7. Delivery setup screen.**
 *Files:* new `app/src/components/DeliverySetup.tsx`, new `app/src/delivery.ts`

@@ -1221,6 +1221,7 @@ async fn an_approval_step_pauses_the_run_on_snapshots_of_the_results_files() {
             request_message_id: request.id.clone(),
             artifacts: vec![file("spec.md", "Spec v1"), file("scope.md", "Scope v1")],
             changed: vec![],
+            removed: vec![],
             source_step: Some("Write".into()),
         })
     );

@@ -380,7 +380,8 @@ async fn the_requests_files_reach_the_first_bots_inbox() {
         vec![Attachment {
             sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
             name: "spec.md".into(),
-            path: copy.to_string_lossy().into()
+            path: copy.to_string_lossy().into(),
+            repo_path: None,
         }]
     );
     let prompt = prompt_of(&h, &session);
@@ -821,7 +822,8 @@ async fn a_results_files_reach_the_next_bot() {
         vec![Attachment {
             sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
             name: "report.md".into(),
-            path: copy.to_string_lossy().into()
+            path: copy.to_string_lossy().into(),
+            repo_path: None,
         }]
     );
     let prompt = prompt_of(&h, &testing);
@@ -2078,7 +2080,8 @@ async fn a_master_run_reports_back_when_it_finishes() {
         vec![Attachment {
             sha256: Some(sonata_core::attachments::hash_file(&copy).unwrap()),
             name: "notes.md".into(),
-            path: copy.to_string_lossy().into()
+            path: copy.to_string_lossy().into(),
+            repo_path: None,
         }]
     );
 

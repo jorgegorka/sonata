@@ -114,6 +114,8 @@ export interface Attachment {
   name: string;
   path: string;
   sha256?: string | null;
+  /** Where the file is in its delivery's copy of the code, `/`-separated. */
+  repo_path?: string;
 }
 export type ReceiptStage = "define_spec" | "review_spec" | "break_down_spec" | "implement_change" | "review_change" | "verify_completion" | "prepare_pr" | "deliver_batch" | "qa_probe";
 export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked";
@@ -480,7 +482,8 @@ export interface ApprovedFile {
 
 /** What the user approves: `artifacts` are the attachments of
  * `request_message_id`, in order; `changed` names the files that changed
- * since the user last approved them. No artifacts: the result's text. */
+ * since the user last approved them, and `removed` those removed from the
+ * code since. No artifacts: the result's text. */
 export interface ApprovalView {
   approval_id: string;
   step: string;
@@ -488,6 +491,7 @@ export interface ApprovalView {
   request_message_id: string;
   artifacts: ApprovedFile[];
   changed: string[];
+  removed: string[];
   source_step: string | null;
 }
 

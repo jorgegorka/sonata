@@ -1,5 +1,5 @@
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use crate::model::Attachment;
@@ -55,9 +55,12 @@ pub fn copy_to_inbox(files: &[PathBuf], bot_dir: &Path, message_id: &str) -> Res
         let name = file_name(file);
         match copy_new(file, &inbox, message_id, &name) {
             Ok(dest) => match hash_file(&dest) {
-                Ok(hash) => {
-                    copied.push(Attachment { sha256: Some(hash), name, path: dest.to_string_lossy().into_owned() })
-                }
+                Ok(hash) => copied.push(Attachment {
+                    sha256: Some(hash),
+                    name,
+                    path: dest.to_string_lossy().into_owned(),
+                    repo_path: None,
+                }),
                 Err(e) => {
                     let _ = std::fs::remove_file(&dest);
                     for done in &copied {
@@ -103,14 +106,40 @@ fn copy_new(file: &Path, inbox: &Path, message_id: &str, name: &str) -> std::io:
 pub fn in_place(files: &[PathBuf]) -> Vec<Attachment> {
     files
         .iter()
-        .map(|f| Attachment { sha256: None, name: file_name(f), path: f.to_string_lossy().into_owned() })
+        .map(|f| Attachment {
+            sha256: None,
+            name: file_name(f),
+            path: f.to_string_lossy().into_owned(),
+            repo_path: None,
+        })
         .collect()
 }
 
 /// Snapshot task inputs before the task is persisted. Numbered folders preserve
 /// original filenames, including files from different folders with the same name.
 pub fn snapshot_task_inputs(files: &[PathBuf], directory: &Path) -> Result<Vec<String>, AttachmentError> {
-    if files.is_empty() {
+    snapshot_each(directory, files.iter().map(|file| Ok((std::fs::File::open(file)?, file_name(file)))))
+}
+
+/// Snapshots files already open, each from its start, as `snapshot_task_inputs` snapshots files by path: `name` is
+/// the snapshot's file name and must be one plain name.
+pub fn snapshot_open(files: Vec<(std::fs::File, String)>, directory: &Path) -> Result<Vec<String>, AttachmentError> {
+    snapshot_each(
+        directory,
+        files.into_iter().map(|(mut file, name)| {
+            file.rewind()?;
+            Ok((file, name))
+        }),
+    )
+}
+
+/// Copies each source into `<directory>/<index>/<name>`. `directory` must not exist yet, and nothing of it is left
+/// when a copy fails.
+fn snapshot_each(
+    directory: &Path,
+    sources: impl ExactSizeIterator<Item = std::io::Result<(std::fs::File, String)>>,
+) -> Result<Vec<String>, AttachmentError> {
+    if sources.len() == 0 {
         return Ok(vec![]);
     }
     let copy_error = |e: std::io::Error| AttachmentError::Copy {
@@ -122,11 +151,11 @@ pub fn snapshot_task_inputs(files: &[PathBuf], directory: &Path) -> Result<Vec<S
     std::fs::create_dir(directory).map_err(copy_error)?;
     let result = (|| -> std::io::Result<Vec<String>> {
         let mut paths = vec![];
-        for (index, file) in files.iter().enumerate() {
+        for (index, source) in sources.enumerate() {
+            let (mut source, name) = source?;
             let folder = directory.join(index.to_string());
             std::fs::create_dir(&folder)?;
-            let destination = folder.join(file_name(file));
-            let mut source = std::fs::File::open(file)?;
+            let destination = folder.join(name);
             let mut target = std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)?;
             std::io::copy(&mut source, &mut target)?;
             paths.push(destination.to_string_lossy().into_owned());
@@ -140,11 +169,15 @@ pub fn snapshot_task_inputs(files: &[PathBuf], directory: &Path) -> Result<Vec<S
 }
 
 pub fn hash_file(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
+    hash_of(std::fs::File::open(path)?)
+}
+
+/// The SHA-256 of what `reader` reads to its end, in hex.
+pub fn hash_of(mut reader: impl Read) -> std::io::Result<String> {
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
-        let size = file.read(&mut buffer)?;
+        let size = reader.read(&mut buffer)?;
         if size == 0 {
             break;
         }
@@ -159,7 +192,7 @@ pub fn snapshot_metadata(paths: &[String]) -> Result<Vec<Attachment>, Attachment
         .map(|path| {
             let hash = hash_file(Path::new(path))
                 .map_err(|e| AttachmentError::Copy { path: path.clone(), error: e.to_string() })?;
-            Ok(Attachment { name: file_name(Path::new(path)), path: path.clone(), sha256: Some(hash) })
+            Ok(Attachment { name: file_name(Path::new(path)), path: path.clone(), sha256: Some(hash), repo_path: None })
         })
         .collect()
 }
@@ -256,12 +289,14 @@ mod tests {
                 Attachment {
                     sha256: Some(hash_file(&first).unwrap()),
                     name: "notas de reunión.md".into(),
-                    path: s(&first)
+                    path: s(&first),
+                    repo_path: None,
                 },
                 Attachment {
                     sha256: Some(hash_file(&second).unwrap()),
                     name: "notas de reunión.md".into(),
-                    path: s(&second)
+                    path: s(&second),
+                    repo_path: None,
                 },
             ]
         );
@@ -313,7 +348,12 @@ mod tests {
     fn files_for_the_user_stay_where_they_are() {
         assert_eq!(
             in_place(&[PathBuf::from("/Users/x/Bots/writer/report.md")]),
-            vec![Attachment { sha256: None, name: "report.md".into(), path: "/Users/x/Bots/writer/report.md".into() }]
+            vec![Attachment {
+                sha256: None,
+                name: "report.md".into(),
+                path: "/Users/x/Bots/writer/report.md".into(),
+                repo_path: None
+            }]
         );
     }
 }

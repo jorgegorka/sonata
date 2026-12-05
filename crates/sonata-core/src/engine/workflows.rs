@@ -532,6 +532,14 @@ impl Engine {
             Gate::Result { report, files, .. } => (report.verdict, files),
             Gate::Fresh { .. } | Gate::Target(_) => (None, &[][..]),
         };
+        // Check 5 also reads what the copy of the code holds of the approved files; the approval asks about the
+        // result's own files.
+        let mut checked = snapshots.to_vec();
+        checked.extend(self.on_disk(run, &ledger.approvals, snapshots)?);
+        let from = match from {
+            Gate::Result { step, report, .. } => Gate::Result { step, report, files: &checked },
+            gate => gate,
+        };
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => {
                 let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();

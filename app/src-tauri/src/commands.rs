@@ -974,6 +974,7 @@ with tickets",
             name: "evidence.txt".into(),
             path: path.display().to_string(),
             sha256: Some(sonata_core::attachments::hash_file(&path).unwrap()),
+            repo_path: None,
         };
         assert!(receipt_file_command(&artifact, false).is_ok());
         std::fs::write(&path, "changed").unwrap();

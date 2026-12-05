@@ -124,12 +124,12 @@ pub struct StepReport {
 /// Where the pipeline of `next` starts.
 #[derive(Debug, Clone, Copy)]
 pub enum Gate<'a> {
-    /// A visit of `step` closed with `report` and the engine's snapshots of its deliverables, `files`: every
-    /// check runs.
+    /// A visit of `step` closed with `report` and the engine's snapshots of its deliverables, `files`, followed by
+    /// what the delivery's copy of the code holds of the approved files: every check runs.
     Result { step: &'a Step, report: &'a StepReport, files: &'a [Attachment] },
-    /// The user sends the run on to `to` after a result whose deliverables, `files`, still meet check 5: a
-    /// re-approval checks them for other approvals they outdate, and continue anyway for those the review
-    /// changed. Then check 6 runs.
+    /// The user sends the run on to `to` after a result whose deliverables, `files`, followed by what the copy of the
+    /// code holds of the approved files, still meet check 5: a re-approval checks them for other approvals they
+    /// outdate, and continue anyway for those the review changed. Then check 6 runs.
     Fresh { to: &'a str, files: &'a [Attachment] },
     /// A user's action chose the step to go to: only the target check runs.
     Target(&'a str),
@@ -177,21 +177,38 @@ pub fn deliverables(files: &[Attachment], receipts: &[RecordedReceipt]) -> Vec<A
     files.iter().filter(|f| f.sha256.is_some() && !evidence(f)).cloned().collect()
 }
 
+/// `a` and `b` stand for the same file: by their place in the delivery's copy of the code when both have one, else by
+/// name. So two approved `mod.rs` in different folders don't stand for each other.
+pub fn same_file(a: &Attachment, b: &Attachment) -> bool {
+    match (&a.repo_path, &b.repo_path) {
+        (Some(a), Some(b)) => a == b,
+        _ => a.name == b.name,
+    }
+}
+
+/// A tombstone: the copy of the code no longer has the file at `repo_path`, or it is no longer a regular file there.
+fn tombstone(f: &Attachment) -> bool {
+    f.sha256.is_none() && f.repo_path.is_some()
+}
+
 /// The approvals that stand: each approval step's latest approved one, in step order.
 pub fn standing<'a>(run: &WorkflowRun, approvals: &'a [Approval]) -> Vec<&'a Approval> {
     let latest = |s: &Step| approvals.iter().rev().find(|a| a.step_id == s.id && a.status == ApprovalStatus::Approved);
     run.def.steps.iter().filter(|s| !s.kind.is_bot()).filter_map(latest).collect()
 }
 
-/// Check 5: the first standing approval, in step order, that `files` outdate. One of its files comes back,
-/// by name, with a hash no standing approval has for that name. An approval at `to`, where the result goes
-/// next, is not asked twice: the run is on its way to it.
+/// Check 5: the first standing approval, in step order, that `files` outdate. One of its files comes back
+/// (`same_file`) with a hash no standing approval has for that file, or as a tombstone: the last version in
+/// `files` counts, so the copy on disk, listed after the handed-in files, wins. The approval asked again leaves the
+/// removed files out. An approval at `to`, where the result goes next, is not asked twice: the run is on its way to
+/// it.
 pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to: Option<&str>) -> Option<Stale> {
     let standing = standing(run, approvals);
     let approved =
-        |f: &Attachment| standing.iter().flat_map(|a| &a.artifacts).any(|a| a.name == f.name && a.sha256 == f.sha256);
+        |f: &Attachment| standing.iter().flat_map(|a| &a.artifacts).any(|a| same_file(a, f) && a.sha256 == f.sha256);
     let newer = |old: &Attachment| {
-        files.iter().rev().find(|f| f.name == old.name).filter(|f| f.sha256.is_some() && !approved(f))
+        let last = files.iter().rev().find(|f| same_file(f, old));
+        last.filter(|f| (f.sha256.is_some() || tombstone(f)) && !approved(f))
     };
     standing.iter().filter(|a| Some(a.step_id.as_str()) != to).find_map(|a| {
         let changed: Vec<&Attachment> = a.artifacts.iter().filter_map(newer).collect();
@@ -199,7 +216,13 @@ pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to
             approval_id: a.id.clone(),
             step_id: a.step_id.clone(),
             by: (*changed.first()?).clone(),
-            artifacts: a.artifacts.iter().map(|old| newer(old).unwrap_or(old).clone()).collect(),
+            artifacts: a
+                .artifacts
+                .iter()
+                .map(|old| newer(old).unwrap_or(old))
+                .filter(|f| !tombstone(f))
+                .cloned()
+                .collect(),
             changed: changed.iter().map(|f| f.name.clone()).collect(),
         })
     })
@@ -1132,7 +1155,7 @@ mod tests {
     }
 
     fn file(name: &str, sha256: &str, path: &str) -> Attachment {
-        Attachment { sha256: Some(sha256.into()), name: name.into(), path: path.into() }
+        Attachment { sha256: Some(sha256.into()), name: name.into(), path: path.into(), repo_path: None }
     }
 
     /// An approval of `files` (name, hash) at `step_id`, its snapshots under /approved/<id>/.
@@ -1168,7 +1191,7 @@ mod tests {
         let spec = file("spec.md", "s1", "/e/0/spec.md");
         let log = file("checks.log", "l1", "/e/1/checks.log");
         let notes = file("notes.md", "n1", "/e/2/notes.md");
-        let bare = Attachment { sha256: None, name: "old.md".into(), path: "/inbox/old.md".into() };
+        let bare = Attachment { sha256: None, name: "old.md".into(), path: "/inbox/old.md".into(), repo_path: None };
         let files = [spec.clone(), log.clone(), notes.clone(), bare];
         assert_eq!(deliverables(&files, &[citing(&[&spec], &[&log])]), [spec.clone(), notes.clone()]);
         assert_eq!(
@@ -1252,7 +1275,10 @@ mod tests {
         let none = |files: &[Attachment]| stale(&run, &approvals, files, Some("last"));
         assert_eq!(none(&[file("spec.md", "s1", "/evidence/2/spec.md")]), None, "the same version, copied again");
         assert_eq!(none(&[file("SPEC.md", "s9", "/evidence/2/SPEC.md")]), None, "another name");
-        assert_eq!(none(&[Attachment { sha256: None, name: "spec.md".into(), path: "/spec.md".into() }]), None);
+        assert_eq!(
+            none(&[Attachment { sha256: None, name: "spec.md".into(), path: "/spec.md".into(), repo_path: None }]),
+            None
+        );
         assert_eq!(none(&[]), None);
         let unapproved = [approval("spec-1", "approve", ApprovalStatus::ChangesRequested, &[("spec.md", "s1")])];
         assert_eq!(stale(&run, &unapproved, &[file("spec.md", "s9", "/e/spec.md")], None), None, "nothing stands");
@@ -1284,6 +1310,76 @@ mod tests {
         approvals[1].status = ApprovalStatus::Outdated;
         approvals.push(approval("spec-2", "approve", ApprovalStatus::Approved, &[("spec.md", "s9")]));
         assert_eq!(first(&approvals, None), Some("api-1".into()), "the user approved the new spec.md");
+    }
+
+    /// `name` with hash `sha256`, snapshotted from `repo_path` in the delivery's copy of the code.
+    fn placed(name: &str, sha256: &str, repo_path: &str) -> Attachment {
+        Attachment { repo_path: Some(repo_path.into()), ..file(name, sha256, &format!("/e/{repo_path}")) }
+    }
+
+    /// The file at `repo_path` is gone from the copy, or is no longer a plain file there.
+    fn removed(name: &str, repo_path: &str) -> Attachment {
+        Attachment { sha256: None, name: name.into(), path: String::new(), repo_path: Some(repo_path.into()) }
+    }
+
+    /// One standing approval, at Approve, of `files`.
+    fn approved_files(files: Vec<Attachment>) -> [Approval; 1] {
+        [Approval { artifacts: files, ..approval("spec-1", "approve", ApprovalStatus::Approved, &[]) }]
+    }
+
+    fn stale_by(by: &Attachment, artifacts: Vec<Attachment>) -> Option<Stale> {
+        Some(Stale {
+            approval_id: "spec-1".into(),
+            step_id: "approve".into(),
+            by: by.clone(),
+            artifacts,
+            changed: vec![by.name.clone()],
+        })
+    }
+
+    #[test]
+    fn a_files_place_in_the_code_tells_it_apart_before_its_name() {
+        let spec = placed("spec.md", "s1", "docs/spec.md");
+        assert!(same_file(&spec, &placed("Spec.md", "s9", "docs/spec.md")), "the same place");
+        assert!(!same_file(&spec, &placed("spec.md", "s1", "api/spec.md")), "another place");
+        assert!(same_file(&spec, &file("spec.md", "s9", "/bot/spec.md")), "no place: by name");
+        assert!(!same_file(&file("spec.md", "s1", "/a/spec.md"), &file("api.md", "s1", "/a/api.md")));
+        let run = approving_run();
+        let approvals = approved_files(vec![spec]);
+        let elsewhere = [placed("spec.md", "s9", "api/spec.md")];
+        assert_eq!(stale(&run, &approvals, &elsewhere, None), None, "another file of that name");
+        let edited = placed("spec.md", "s9", "docs/spec.md");
+        assert_eq!(stale(&run, &approvals, &[edited.clone()], None), stale_by(&edited, vec![edited.clone()]));
+    }
+
+    #[test]
+    fn two_approved_files_of_one_name_in_different_folders_do_not_stand_for_each_other() {
+        let run = approving_run();
+        let (a, b) = (placed("mod.rs", "m1", "src/a/mod.rs"), placed("mod.rs", "m2", "src/b/mod.rs"));
+        let approvals = approved_files(vec![a.clone(), b.clone()]);
+        let b_as_a = placed("mod.rs", "m1", "src/b/mod.rs");
+        assert_eq!(
+            stale(&run, &approvals, &[b_as_a.clone()], None),
+            stale_by(&b_as_a, vec![a.clone(), b_as_a.clone()]),
+            "src/a's version is not approved for src/b, and src/a is not changed"
+        );
+        assert_eq!(stale(&run, &approvals, &[a, b], None), None);
+    }
+
+    #[test]
+    fn a_removed_file_is_stale_and_left_out_of_what_the_user_approves_again() {
+        let run = approving_run();
+        let (spec, api) = (placed("spec.md", "s1", "docs/spec.md"), placed("api.md", "a1", "docs/api.md"));
+        let approvals = approved_files(vec![spec, api.clone()]);
+        let gone = removed("spec.md", "docs/spec.md");
+        assert_eq!(stale(&run, &approvals, &[gone.clone()], Some("last")), stale_by(&gone, vec![api.clone()]));
+        let handed_in = placed("spec.md", "s2", "docs/spec.md");
+        assert_eq!(
+            stale(&run, &approvals, &[handed_in, gone.clone()], None),
+            stale_by(&gone, vec![api]),
+            "the copy on disk comes last and wins"
+        );
+        assert_eq!(stale(&run, &approvals, &[removed("notes.md", "docs/notes.md")], None), None, "never approved");
     }
 
     fn checked(

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
 use bridge_proto::receipt::Verdict;
-use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse};
+use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest};
+use serde_json::json;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
 use sonata_core::refusal::Refusal;
@@ -30,11 +31,16 @@ fn delivery() -> Delivery {
 }
 
 fn delivery_with(separate_copies: bool) -> Delivery {
+    delivery_of(separate_copies, write_and_review)
+}
+
+/// A delivery whose ticked workflow, `code`, `make` builds with the writer and the reviewer.
+fn delivery_of(separate_copies: bool, make: fn(&str, &Bot, &Bot) -> NewWorkflow) -> Delivery {
     let h = harness_after(|_| {});
     let repo = git_repo();
     let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
     let reviewer = h.engine.create_bot(codex_bot("Reviewer")).unwrap();
-    let code = h.engine.create_workflow(write_and_review("Build", &writer, &reviewer)).unwrap();
+    let code = h.engine.create_workflow(make("Build", &writer, &reviewer)).unwrap();
     let other = h.engine.create_workflow(write_and_review("Notes", &writer, &reviewer)).unwrap();
     let settings = DeliverySettingsInput {
         repository: repo.path().display().to_string(),
@@ -1067,4 +1073,371 @@ async fn a_copy_git_no_longer_knows_is_kept_with_its_work() {
     assert_eq!(row.error, Some(error));
     assert_eq!(std::fs::read_to_string(copy.join("draft.txt")).unwrap(), "not saved anywhere\n");
     assert_eq!(sonata_branches(&d.repo), vec![format!("refs/heads/{}", made.branch)]);
+}
+
+/// Write → Approve by the user (approved → Ship, changes requested → Write) → Ship → Done.
+fn write_approve_ship(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkflow {
+    let to = |to: &str, outcome: Option<&str>| Arrow { to: to.into(), outcome: outcome.map(Into::into) };
+    let write = Step {
+        instructions: "Write the spec.".into(),
+        arrows: vec![to("approve", None)],
+        ..Step::bot("write", "Write", &writer.id)
+    };
+    let approve = Step {
+        kind: StepKind::Approval,
+        instructions: "Check the spec.".into(),
+        arrows: vec![to("ship", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))],
+        ..Step::bot("approve", "Approve", "")
+    };
+    let ship = Step {
+        instructions: "Build it.".into(),
+        arrows: vec![to(DONE, None)],
+        ..Step::bot("ship", "Ship", &reviewer.id)
+    };
+    NewWorkflow {
+        name: name.into(),
+        when_to_use: String::new(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("write".into()),
+            steps: vec![write, approve, ship],
+            start_pos: None,
+            done_pos: None,
+        },
+    }
+}
+
+/// A delivery whose ticked workflow asks the user to approve the spec before Ship.
+fn approving(separate_copies: bool) -> Delivery {
+    delivery_of(separate_copies, write_approve_ship)
+}
+
+/// Writes `text` at `place` under `root`, with the folders on the way.
+fn write_at(root: &Path, place: &str, text: &str) -> PathBuf {
+    let path = root.join(place);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+async fn hand_in_command(h: &Harness, session: &Session, command: BridgeCommand) -> BridgeResponse {
+    let pane = pane(h, session);
+    let response = h.engine.handle_bridge(request(&pane, command)).await;
+    finish_turn(h, &pane).await;
+    response
+}
+
+async fn hand_in_files(h: &Harness, session: &Session, body: &str, files: &[&Path]) -> BridgeResponse {
+    let files = files.iter().map(|f| f.display().to_string()).collect();
+    let command =
+        BridgeCommand::Result { receipt: None, body: body.into(), files, outcome: None, verdict: None, decision: None };
+    hand_in_command(h, session, command).await
+}
+
+fn run_id(task: &WorkItem) -> &str {
+    task.workflow_run_id.as_deref().expect("a workflow task")
+}
+
+fn run_status(d: &Delivery, task: &WorkItem) -> RunStatus {
+    d.h.engine.get_workflow_run(run_id(task)).unwrap().run.status
+}
+
+/// What the task's run asks the user to approve, while it waits for an approval.
+async fn waiting_approval(d: &Delivery, task: &WorkItem) -> Option<ApprovalView> {
+    item(d, &task.id).await.waiting.and_then(|run| run.approval)
+}
+
+fn approve(d: &Delivery, task: &WorkItem, asked: &ApprovalView) {
+    d.h.engine.answer_approval(run_id(task), &asked.approval_id, ApprovalAnswer::Approved, None).unwrap();
+}
+
+/// A row of the task's run's approvals.
+#[derive(Debug)]
+struct Asked {
+    status: String,
+    artifacts: Vec<Attachment>,
+    outdated_by: Option<serde_json::Value>,
+}
+
+fn approvals(d: &Delivery, task: &WorkItem) -> Vec<Asked> {
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    let mut rows = db
+        .prepare(
+            "SELECT status, artifacts, outdated_by FROM workflow_approvals WHERE run_id = ?1 ORDER BY created_at, rowid",
+        )
+        .unwrap();
+    rows.query_map([run_id(task)], |r| {
+        Ok(Asked {
+            status: r.get(0)?,
+            artifacts: serde_json::from_str(&r.get::<_, String>(1)?).unwrap(),
+            outdated_by: r.get::<_, Option<String>>(2)?.map(|by| serde_json::from_str(&by).unwrap()),
+        })
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+fn statuses(d: &Delivery, task: &WorkItem) -> Vec<String> {
+    approvals(d, task).into_iter().map(|a| a.status).collect()
+}
+
+fn approved_file(name: &str, text: &str) -> ApprovedFile {
+    ApprovedFile { name: name.into(), sha256: hash(text.as_bytes()) }
+}
+
+/// The hashes of every snapshot of a result the engine holds.
+fn snapshots(d: &Delivery) -> Vec<String> {
+    files(&d.h.paths.data_dir.join("result-evidence")).into_values().collect()
+}
+
+/// Starts a task that runs the approving workflow. Write hands in `docs/spec.md` and `docs/api.md` from where its bots
+/// work, the user approves them, and Ship opens. Returns the task and where its bots work.
+async fn specs_approved(d: &Delivery) -> (WorkItem, PathBuf) {
+    let started = task(d, &d.code, "Add CSV export");
+    settle().await;
+    let code = copy_row(d, &started.id).map_or_else(|| d.repo.path().to_path_buf(), |row| PathBuf::from(row.path));
+    let (spec, api) = (write_at(&code, "docs/spec.md", "Spec v1"), write_at(&code, "docs/api.md", "API v1"));
+    let handed = hand_in_files(&d.h, &open_step(d, &started), "The spec.", &[&spec, &api]).await;
+    assert!(handed.ok, "{handed:?}");
+    approve(d, &started, &waiting_approval(d, &started).await.expect("Approve asks the user"));
+    settle().await;
+    assert_eq!(open_step(d, &started).bot_id, d.reviewer.id, "Ship is open");
+    (started, code)
+}
+
+/// Ship hands in its result, without files.
+async fn ship(d: &Delivery, task: &WorkItem) {
+    assert!(hand_in(&d.h, &open_step(d, task), "Shipped.", None).await.ok);
+}
+
+#[tokio::test]
+async fn an_approved_file_edited_in_the_copy_but_not_handed_in_is_asked_again_as_it_is_on_disk() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    let [first] = &approvals(&d, &started)[..] else { panic!("one approval") };
+    let places: Vec<Option<&str>> = first.artifacts.iter().map(|a| a.repo_path.as_deref()).collect();
+    assert_eq!(places, [Some("docs/spec.md"), Some("docs/api.md")], "where Write handed them in from");
+
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    ship(&d, &started).await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Paused, "the run does not finish on a stale approval");
+    let asked = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(asked.artifacts, [approved_file("spec.md", "Spec v2"), approved_file("api.md", "API v1")]);
+    assert_eq!((asked.changed.as_slice(), asked.removed.as_slice()), (&["spec.md".to_string()][..], &[][..]));
+    let rows = approvals(&d, &started);
+    let [old, again] = &rows[..] else { panic!("{rows:?}") };
+    let visits = d.h.engine.get_workflow_run(run_id(&started)).unwrap().visits;
+    let shipped = visits.iter().find(|v| v.step_id == "ship").unwrap();
+    let by = json!({"name": "spec.md", "sha256": hash(b"Spec v2"), "visit_id": shipped.id});
+    assert_eq!((old.status.as_str(), old.outdated_by.as_ref()), ("outdated", Some(&by)));
+    let on_disk = &again.artifacts[0];
+    assert_eq!(on_disk.repo_path.as_deref(), Some("docs/spec.md"));
+    assert!(Path::new(&on_disk.path).starts_with(d.h.paths.data_dir.join("result-evidence")), "{}", on_disk.path);
+    assert_eq!(std::fs::read_to_string(&on_disk.path).unwrap(), "Spec v2", "the engine's own snapshot");
+
+    std::fs::write(copy.join("docs/spec.md"), "Spec v3").unwrap();
+    approve(&d, &started, &asked);
+    let asked = waiting_approval(&d, &started).await.expect("approving v2 finds v3 on disk");
+    assert_eq!(asked.artifacts[0], approved_file("spec.md", "Spec v3"));
+    approve(&d, &started, &asked);
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+}
+
+#[tokio::test]
+async fn deleting_an_approved_file_from_the_copy_asks_again_and_names_it_removed() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    std::fs::remove_file(copy.join("docs/spec.md")).unwrap();
+    ship(&d, &started).await;
+
+    let asked = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(asked.artifacts, [approved_file("api.md", "API v1")], "the removed file is left out");
+    assert_eq!((asked.changed.as_slice(), asked.removed.as_slice()), (&[][..], &["spec.md".to_string()][..]));
+    let rows = approvals(&d, &started);
+    let [old, again] = &rows[..] else { panic!("{rows:?}") };
+    let by = old.outdated_by.as_ref().expect("outdated by the removed file");
+    assert_eq!((&by["name"], &by["sha256"]), (&json!("spec.md"), &json!(null)));
+    assert_eq!(again.artifacts.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["api.md"]);
+
+    approve(&d, &started, &asked);
+    assert_eq!(run_status(&d, &started), RunStatus::Finished, "the user approved the code without it");
+}
+
+#[tokio::test]
+async fn an_unchanged_approved_file_lets_the_run_go_on_without_a_new_snapshot() {
+    let d = approving(true);
+    let (started, _) = specs_approved(&d).await;
+    let before = snapshots(&d);
+    ship(&d, &started).await;
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+    assert_eq!(statuses(&d, &started), ["approved"]);
+    assert_eq!(snapshots(&d), before);
+}
+
+#[tokio::test]
+async fn with_separate_copies_off_the_disk_is_not_checked() {
+    let d = approving(false);
+    let (started, checkout) = specs_approved(&d).await;
+    let [first] = &approvals(&d, &started)[..] else { panic!("one approval") };
+    assert!(first.artifacts.iter().all(|a| a.repo_path.is_none()), "{:?}", first.artifacts);
+    std::fs::write(checkout.join("docs/spec.md"), "Spec v2").unwrap();
+    std::fs::remove_file(checkout.join("docs/api.md")).unwrap();
+    ship(&d, &started).await;
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+    assert_eq!(statuses(&d, &started), ["approved"]);
+}
+
+#[tokio::test]
+async fn a_file_of_the_same_name_in_another_folder_is_another_file() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    let other = write_at(&copy, "api/spec.md", "The API's own spec");
+    assert!(hand_in_files(&d.h, &open_step(&d, &started), "Shipped.", &[&other]).await.ok);
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+    assert_eq!(statuses(&d, &started), ["approved"]);
+}
+
+#[tokio::test]
+async fn an_approved_file_swapped_for_a_link_out_of_the_copy_counts_as_removed_and_is_never_read() {
+    let outside = tempfile::tempdir().unwrap();
+    let secret = write_at(outside.path(), "id_rsa", "The user's own secret, not for bots");
+    write_at(outside.path(), "docs/spec.md", "Their spec");
+    write_at(outside.path(), "docs/api.md", "Their API");
+    let unread = [hash(b"The user's own secret, not for bots"), hash(b"Their spec"), hash(b"Their API")];
+    for (swapped, removed) in [("the file", &["spec.md"][..]), ("a folder on the way", &["spec.md", "api.md"][..])] {
+        let d = approving(true);
+        let (started, copy) = specs_approved(&d).await;
+        if swapped == "the file" {
+            std::fs::remove_file(copy.join("docs/spec.md")).unwrap();
+            std::os::unix::fs::symlink(&secret, copy.join("docs/spec.md")).unwrap();
+        } else {
+            std::fs::remove_dir_all(copy.join("docs")).unwrap();
+            std::os::unix::fs::symlink(outside.path().join("docs"), copy.join("docs")).unwrap();
+        }
+        ship(&d, &started).await;
+
+        let asked = waiting_approval(&d, &started).await.unwrap_or_else(|| panic!("{swapped}: asks again"));
+        assert!(asked.changed.is_empty(), "{swapped}: {:?}", asked.changed);
+        assert_eq!(asked.removed, removed, "{swapped}");
+        let snapshots = snapshots(&d);
+        assert!(unread.iter().all(|bytes| !snapshots.contains(bytes)), "{swapped}: nothing outside was read");
+    }
+}
+
+#[tokio::test]
+async fn once_the_copy_is_removed_no_approved_file_counts_as_removed() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute("UPDATE delivery_workspaces SET status = 'removed' WHERE work_item_id = ?1", [&started.id]).unwrap();
+    std::fs::remove_dir_all(copy.join("docs")).unwrap();
+    ship(&d, &started).await;
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+    assert_eq!(statuses(&d, &started), ["approved"]);
+}
+
+#[tokio::test]
+async fn a_tampered_row_or_place_reads_nothing() {
+    let d = approving(true);
+    let (started, _) = specs_approved(&d).await;
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    // The row names the user's checkout, whose spec says something else.
+    write_at(d.repo.path(), "docs/spec.md", "The user's own spec");
+    let checkout = canonical(d.repo.path());
+    db.execute("UPDATE delivery_workspaces SET path = ?2 WHERE work_item_id = ?1", [&started.id, &checkout]).unwrap();
+    ship(&d, &started).await;
+    assert_eq!(run_status(&d, &started), RunStatus::Finished, "the user's checkout is not the copy");
+    assert!(!snapshots(&d).contains(&hash(b"The user's own spec")));
+
+    // Approved files whose places are not plain paths inside the copy, each with a hash the disk can't match.
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    let outside = tempfile::tempdir().unwrap();
+    let secret = write_at(outside.path(), "secret.md", "A secret");
+    write_at(copy.parent().unwrap(), "secret.md", "Beside the copy");
+    let places = [
+        "../secret.md".to_string(),
+        secret.display().to_string(),
+        "docs//spec.md".into(),
+        "docs/./spec.md".into(),
+        "docs/../docs/spec.md".into(),
+        "./docs/spec.md".into(),
+        "docs/spec.md/".into(),
+        ".git".into(),
+        ".GIT".into(),
+        String::new(),
+    ];
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    let mut artifacts = approvals(&d, &started).remove(0).artifacts;
+    artifacts.extend(places.iter().map(|place| Attachment {
+        sha256: Some("0".repeat(64)),
+        name: "spec.md".into(),
+        path: "/nowhere/spec.md".into(),
+        repo_path: Some(place.clone()),
+    }));
+    let artifacts = serde_json::to_string(&artifacts).unwrap();
+    db.execute("UPDATE workflow_approvals SET artifacts = ?2 WHERE run_id = ?1", [run_id(&started), &artifacts])
+        .unwrap();
+    let before = snapshots(&d);
+    ship(&d, &started).await;
+    assert_eq!(run_status(&d, &started), RunStatus::Finished, "no place was read");
+    assert_eq!(snapshots(&d), before);
+}
+
+#[tokio::test]
+async fn the_answer_to_a_question_meets_an_approved_file_changed_on_disk_meanwhile() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    let question = DecisionRequest { question: "CSV or XLSX?".into(), options: vec!["CSV".into(), "XLSX".into()] };
+    let asking = BridgeCommand::Result {
+        receipt: None,
+        body: "Which format should the export use?".into(),
+        files: vec![],
+        outcome: None,
+        verdict: None,
+        decision: Some(question),
+    };
+    assert!(hand_in_command(&d.h, &open_step(&d, &started), asking).await.ok);
+    let decision = item(&d, &started.id).await.waiting.and_then(|run| run.decision).expect("the run asks the user");
+
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    d.h.engine.answer_decision(run_id(&started), &decision.decision_id, "CSV").unwrap();
+
+    let asked = waiting_approval(&d, &started).await.expect("asks again before the run goes on");
+    assert_eq!(asked.artifacts[0], approved_file("spec.md", "Spec v2"));
+    assert_eq!(asked.changed, ["spec.md"]);
+}
+
+/// The approving workflow with Review after Ship: a verdict with one round (passed → Done, changes_needed → Ship).
+fn reviewed_after_approval(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkflow {
+    let to = |to: &str, outcome: Option<&str>| Arrow { to: to.into(), outcome: outcome.map(Into::into) };
+    let mut workflow = write_approve_ship(name, writer, reviewer);
+    workflow.def.steps[2].arrows = vec![to("review", None)];
+    workflow.def.steps.push(Step {
+        instructions: "Review it.".into(),
+        arrows: vec![to(DONE, Some("passed")), to("ship", Some("changes_needed"))],
+        verdict: Some(VerdictRule { evidence: Evidence::None }),
+        review: Some(ReviewLoop { maker: "ship".into(), max_rounds: 1 }),
+        ..Step::bot("review", "Review", &writer.id)
+    });
+    workflow
+}
+
+#[tokio::test]
+async fn continuing_past_the_review_rounds_meets_an_approved_file_changed_on_disk_meanwhile() {
+    let d = delivery_of(true, reviewed_after_approval);
+    let (started, copy) = specs_approved(&d).await;
+    ship(&d, &started).await;
+    assert!(hand_in(&d.h, &open_step(&d, &started), "Not yet.", Some(Verdict::ChangesNeeded)).await.ok);
+    let run = d.h.engine.get_workflow_run(run_id(&started)).unwrap().run;
+    assert_eq!(run.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 1 }));
+
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    d.h.engine.continue_anyway(run_id(&started), "Good enough.").unwrap();
+
+    let asked = waiting_approval(&d, &started).await.expect("asks again before the run goes on");
+    assert_eq!(asked.artifacts[0], approved_file("spec.md", "Spec v2"));
+    assert_eq!(asked.changed, ["spec.md"]);
 }

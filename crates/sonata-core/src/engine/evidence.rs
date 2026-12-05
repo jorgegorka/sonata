@@ -44,6 +44,8 @@ impl Engine {
         // Validate references before copying. Canonical paths accept the same file supplied
         // with an absolute --file and a relative reference in the JSON receipt.
         let canonical = paths.iter().map(std::fs::canonicalize).collect::<std::io::Result<Vec<_>>>()?;
+        // A file handed in from the delivery's copy of the code keeps its place there, for check 5 to read it again.
+        let code = (!paths.is_empty()).then(|| self.session_copy(&session.id)).transpose()?.flatten();
         let mut references = Vec::new();
         if let Some(receipt) = &receipt {
             for reference in receipt.evidence() {
@@ -66,6 +68,11 @@ impl Engine {
         }
         let snapshots = attachments::snapshot_task_inputs(&paths, &result.directory).map_err(Refusal::Attachment)?;
         result.files = attachments::snapshot_metadata(&snapshots).map_err(Refusal::Attachment)?;
+        if let Some(code) = &code {
+            for (file, source) in result.files.iter_mut().zip(&canonical) {
+                file.repo_path = delivery::repo_path(code, source);
+            }
+        }
         if let Some(report) = receipt {
             let artifacts = references
                 .into_iter()

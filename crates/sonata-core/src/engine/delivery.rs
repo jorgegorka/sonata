@@ -435,6 +435,30 @@ impl Engine {
         run.opener_session.as_deref().map(|session| self.session_brief(session)).transpose().map(Option::flatten)
     }
 
+    /// The copy of the code the bots of the run `run_id` work in, while the engine may read it (`ready_copy`).
+    pub(super) fn run_copy(&self, run_id: &str) -> Result<Option<PathBuf>> {
+        self.ready_copy(self.store.root_task_of_run(run_id)?)
+    }
+
+    /// The copy of the code the bots of the work the chat `session` belongs to work in, while the engine may read it.
+    pub(super) fn session_copy(&self, session: &str) -> Result<Option<PathBuf>> {
+        self.ready_copy(self.store.root_task_of_session(session)?)
+    }
+
+    /// The canonical folder of the root's copy of the code, while the engine may read files in it: the project's
+    /// separate copies are on, the row is ready and names Sonata's own copy (`copy_folders`), and its folder is there.
+    /// None otherwise, so a removed copy never makes an approved file count as removed.
+    fn ready_copy(&self, root: Option<RootTask>) -> Result<Option<PathBuf>> {
+        let Some(root) = root else { return Ok(None) };
+        let store = self.store.scoped(&root.project_id);
+        if !store.delivery_settings()?.is_some_and(|settings| settings.separate_copies) {
+            return Ok(None);
+        }
+        let row = store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready);
+        let code = row.and_then(|row| self.copy_folders(&row).ok()).map(|folders| folders.code);
+        Ok(code.filter(|code| real(code) && code.is_dir()))
+    }
+
     /// The root's copy while it is ready, or the repository when the root is a delivery without separate copies.
     fn root_brief(&self, root: Option<RootTask>) -> Result<Option<CodeBrief>> {
         let Some(root) = root else { return Ok(None) };
@@ -970,6 +994,43 @@ struct CopyFolders {
 fn plain(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name)
+}
+
+/// The path inside a copy of the code that `repo_path` names: plain names joined by `/`, none of them `.git`. None for
+/// anything else, such as an absolute path, `..`, `.` or an empty part, which is never read.
+pub(super) fn in_copy(repo_path: &str) -> Option<PathBuf> {
+    let parts: Vec<&str> = repo_path.split('/').collect();
+    parts.iter().all(|part| plain(part) && !part.eq_ignore_ascii_case(".git")).then(|| parts.iter().collect())
+}
+
+/// Where `source`, a canonical path, is in the copy of the code at `code`, `/`-separated: None outside it, and in
+/// Git's own folder.
+pub(super) fn repo_path(code: &Path, source: &Path) -> Option<String> {
+    let parts = source.strip_prefix(code).ok()?.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()?;
+    let joined = parts.join("/");
+    in_copy(&joined).map(|_| joined)
+}
+
+/// Opens the regular file at `relative` inside the copy at `code`, never through a link: None when a part of the way
+/// is a link, the file is missing or not a regular file, or its real path is not inside the copy. The file opened must
+/// be the one checked, so a link swapped in meanwhile opens another file, which is refused.
+pub(super) fn open_in_copy(code: &Path, relative: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    let mut path = code.to_path_buf();
+    let mut checked = None;
+    for part in relative.iter() {
+        path.push(part);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        if metadata.file_type().is_symlink() {
+            return None;
+        }
+        checked = Some(metadata);
+    }
+    let checked = checked.filter(std::fs::Metadata::is_file)?;
+    let file = std::fs::File::open(&path).ok()?;
+    let opened = file.metadata().ok()?;
+    let same = opened.is_file() && opened.dev() == checked.dev() && opened.ino() == checked.ino();
+    (same && folder_inside(&path, code)).then_some(file)
 }
 
 /// Nothing is at `path`, not even a link.

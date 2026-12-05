@@ -579,6 +579,7 @@ describe("a workflow run in the drawer", () => {
         request_message_id: "m1",
         artifacts: [{ name: "fix.diff", sha256: "1a" }],
         changed: [],
+        removed: [],
         source_step: "Implement",
       },
     });

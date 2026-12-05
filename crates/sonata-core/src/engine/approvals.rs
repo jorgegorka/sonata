@@ -88,6 +88,62 @@ impl Engine {
         Ok(result.map_or_else(Vec::new, |m| gates::deliverables(&m.attachments, &m.receipts)))
     }
 
+    /// What the delivery's copy of the code holds now of the files the standing approvals took from it, for check 5
+    /// to read after the files `handed_in`: a new snapshot of each one whose version neither a standing approval nor
+    /// `handed_in` has, and a tombstone for each one that is gone, is no longer a regular file, is reached through a
+    /// link or is too large to snapshot. Each place is read once. Nothing is read unless the run's delivery has a
+    /// ready copy and separate copies are on, and never a place that is not a plain path inside the copy.
+    pub(super) fn on_disk(
+        &self,
+        run: &WorkflowRun,
+        approvals: &[Approval],
+        handed_in: &[Attachment],
+    ) -> Result<Vec<Attachment>> {
+        let approved: Vec<&Attachment> =
+            gates::standing(run, approvals).into_iter().flat_map(|a| &a.artifacts).collect();
+        let mut places: Vec<&str> = Vec::new();
+        for place in approved.iter().filter_map(|a| a.repo_path.as_deref()) {
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+        let code = if places.is_empty() { None } else { self.run_copy(&run.id)? };
+        let Some(code) = code else { return Ok(Vec::new()) };
+        let known = |f: &Attachment| {
+            approved.iter().copied().chain(handed_in).any(|k| gates::same_file(k, f) && k.sha256 == f.sha256)
+        };
+        let (mut changed, mut removed) = (Vec::new(), Vec::new());
+        for place in places {
+            let Some(relative) = delivery::in_copy(place) else { continue };
+            let name = place.rsplit('/').next().unwrap_or(place).to_string();
+            let at = Attachment { sha256: None, name, path: String::new(), repo_path: Some(place.to_string()) };
+            let Some((file, sha256)) = read_in_copy(&code, &relative) else {
+                removed.push(at);
+                continue;
+            };
+            let at = Attachment { sha256: Some(sha256), ..at };
+            if !known(&at) {
+                changed.push((file, at));
+            }
+        }
+        Ok(self.snapshot_from_copy(changed)?.into_iter().chain(removed).collect())
+    }
+
+    /// Snapshots `changed`, files open in a copy of the code, into a new `result-evidence/<id>/<n>/<name>`, each
+    /// keeping its place in the code.
+    fn snapshot_from_copy(&self, changed: Vec<(std::fs::File, Attachment)>) -> Result<Vec<Attachment>> {
+        let directory = self.inner.cfg.paths.data_dir.join("result-evidence").join(new_id());
+        let (files, places): (Vec<_>, Vec<_>) = changed.into_iter().map(|(f, at)| ((f, at.name), at.repo_path)).unzip();
+        let snapshots = attachments::snapshot_open(files, &directory)
+            .and_then(|paths| attachments::snapshot_metadata(&paths))
+            .map_err(Refusal::Attachment)?;
+        Ok(snapshots
+            .into_iter()
+            .zip(places)
+            .map(|(snapshot, repo_path)| Attachment { repo_path, ..snapshot })
+            .collect())
+    }
+
     /// A chat of the run to tell the user in: `session`, else the run's first.
     fn chat_of(&self, run: &WorkflowRun, session: Option<&str>) -> Result<Session> {
         let id = session.or(run.root_session.as_deref());
@@ -162,10 +218,13 @@ impl Engine {
         let step = workflow::step(&run.def, &decided.step_id)
             .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, decided.step_id)))?;
         let source = decided.source_visit_id.as_ref().and_then(|id| ledger.visits.iter().find(|v| v.id == *id));
-        let files = self.deliverables_of(source)?;
+        let mut files = self.deliverables_of(source)?;
         let report = StepReport { outcome: Some(decided.status.as_str().into()), verdict: None, decision: None };
         let from = match decided.resume_to.as_deref() {
-            Some(to) if decided.status == ApprovalStatus::Approved => Gate::Fresh { to, files: &files },
+            Some(to) if decided.status == ApprovalStatus::Approved => {
+                files.extend(self.on_disk(run, &ledger.approvals, &files)?);
+                Gate::Fresh { to, files: &files }
+            }
             _ => Gate::Result { step, report: &report, files: &[] },
         };
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
@@ -187,8 +246,13 @@ impl Engine {
         let Some(visit) = visits.iter().find(|v| v.id == a.visit_id) else { return Ok(None) };
         let replaced = approvals.iter().find(|r| a.replaces.as_ref() == Some(&r.id));
         let changed = |f: &Attachment| {
-            replaced.is_some_and(|r| !r.artifacts.iter().any(|o| o.name == f.name && o.sha256 == f.sha256))
+            replaced.is_some_and(|r| !r.artifacts.iter().any(|o| gates::same_file(o, f) && o.sha256 == f.sha256))
         };
+        // An approval asked again leaves out the files removed from the code (`gates::stale`).
+        let removed = replaced.map_or_else(Vec::new, |r| {
+            let kept = |o: &&Attachment| a.artifacts.iter().any(|f| gates::same_file(o, f));
+            r.artifacts.iter().filter(|o| !kept(o)).map(|o| o.name.clone()).collect()
+        });
         let source = a.source_visit_id.as_ref().and_then(|id| visits.iter().find(|v| v.id == *id));
         Ok(Some(ApprovalView {
             approval_id: a.id.clone(),
@@ -201,6 +265,7 @@ impl Engine {
                 .map(|f| ApprovedFile { name: f.name.clone(), sha256: f.sha256.clone().unwrap_or_default() })
                 .collect(),
             changed: a.artifacts.iter().filter(|f| changed(f)).map(|f| f.name.clone()).collect(),
+            removed,
             source_step: source.map(|v| step_name(run, &v.step_id)),
         }))
     }
@@ -235,6 +300,17 @@ fn approved(run: &WorkflowRun, visits: &[Visit], a: &Approval) -> Approved {
         source: source.map(|v| step_name(run, &v.step_id)),
         note: a.comment.clone(),
     }
+}
+
+/// The regular file at `relative` in the copy of the code at `code`, open, with its hash: None when it can't be read
+/// without following a link (`delivery::open_in_copy`), or is larger than a snapshot may be.
+fn read_in_copy(code: &Path, relative: &Path) -> Option<(std::fs::File, String)> {
+    let file = delivery::open_in_copy(code, relative)?;
+    if file.metadata().ok()?.len() > attachments::MAX_FILE_BYTES {
+        return None;
+    }
+    let sha256 = attachments::hash_of(&file).ok()?;
+    Some((file, sha256))
 }
 
 /// Approval `id`, while the run waits for it.

@@ -392,6 +392,7 @@ const approval = (): RunGlance =>
       request_message_id: "m-request",
       artifacts: [{ name: "spec.md", sha256: "1a2b" }],
       changed: [],
+      removed: [],
       source_step: "Implement",
     },
   });

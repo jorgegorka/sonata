@@ -142,6 +142,7 @@
     "workflowApprovalFiles": "Archivos que revisar",
     "workflowApprovalText": "El resultado por aprobar",
     "workflowApprovalChanged": "Cambió desde que lo aprobaste: {{files}}",
+    "workflowApprovalRemoved": "{{file}} se eliminó del código.",
     "workflowAnswer": "Responder",
     "workflowOtherAnswer": "Otra respuesta…",
     "workflowWhy": "Por qué",

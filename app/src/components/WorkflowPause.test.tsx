@@ -51,6 +51,7 @@ const approvalOf = (extra: Partial<ApprovalView> = {}): ApprovalView => ({
     { name: "scope.md", sha256: "3c4d" },
   ],
   changed: [],
+  removed: [],
   source_step: "Write spec",
   ...extra,
 });
@@ -201,6 +202,25 @@ describe("a paused run's block", () => {
     it("says which approved files changed when it asks again", async () => {
       await mount(approval({ changed: ["spec.md"] }));
       expect(host.textContent).toContain("Changed since you approved it: spec.md");
+    });
+
+    it("names each approved file removed from the code when it asks again", async () => {
+      await mount(approval({ artifacts: [{ name: "scope.md", sha256: "3c4d" }], removed: ["spec.md", "api.md"] }));
+      const lines = Array.from(host.querySelectorAll(".workflow-changed")).map((p) => p.textContent);
+      expect(lines).toEqual(["spec.md was removed from the code.", "api.md was removed from the code."]);
+      expect(host.textContent).not.toContain("Changed since you approved it");
+      expect(buttons().map((b) => b.textContent)).toEqual(["scope.md", "Approve", "Request changes", "Stop the run"]);
+    });
+
+    it("names a removed file beside the changed ones, in the user's language", async () => {
+      await i18n.changeLanguage("es");
+      try {
+        await mount(approval({ changed: ["scope.md"], removed: ["spec.md"] }));
+        expect(host.textContent).toContain("Cambió desde que lo aprobaste: scope.md");
+        expect(host.textContent).toContain("spec.md se eliminó del código.");
+      } finally {
+        await i18n.changeLanguage("en");
+      }
     });
 
     it("shows the result to approve when it has no files", async () => {

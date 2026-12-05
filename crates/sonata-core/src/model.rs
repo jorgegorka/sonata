@@ -228,6 +228,10 @@ pub struct Attachment {
     pub sha256: Option<String>,
     pub name: String,
     pub path: String,
+    /// Where the file is in its delivery's copy of the code, `/`-separated: set only on the engine's snapshot of
+    /// a file a bot handed in from inside that copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -490,6 +494,24 @@ mod tests {
         assert_eq!(old, mark);
         let judged = WorkflowMark { verdict: Some(Verdict::ChangesNeeded), ..mark };
         assert_eq!(serde_json::to_value(&judged).unwrap()["verdict"], "changes_needed");
+    }
+
+    #[test]
+    fn an_attachment_without_a_place_in_the_code_reads_and_writes_as_before() {
+        for old in [r#"{"sha256":"aa","name":"spec.md","path":"/e/0/spec.md"}"#, r#"{"name":"a.md","path":"/a.md"}"#] {
+            let read: Attachment = serde_json::from_str(old).unwrap();
+            assert_eq!(read.repo_path, None);
+            assert_eq!(serde_json::to_string(&read).unwrap(), old);
+        }
+        let placed = Attachment {
+            sha256: Some("aa".into()),
+            name: "spec.md".into(),
+            path: "/e/0/spec.md".into(),
+            repo_path: Some("docs/spec.md".into()),
+        };
+        let json = r#"{"sha256":"aa","name":"spec.md","path":"/e/0/spec.md","repo_path":"docs/spec.md"}"#;
+        assert_eq!(serde_json::to_string(&placed).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Attachment>(json).unwrap(), placed);
     }
 
     #[test]
@@ -961,8 +983,9 @@ pub struct DecisionView {
 }
 
 /// An approval the run waits for: the approval step's name and what to check, the request message whose
-/// attachments are `artifacts` in the same order, the files that changed since the user last approved them,
-/// and the step whose result is approved. No artifacts: the user approves the result's text.
+/// attachments are `artifacts` in the same order, the files that changed since the user last approved them, those
+/// removed from the code since, and the step whose result is approved. No artifacts: the user approves the result's
+/// text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApprovalView {
     pub approval_id: String,
@@ -971,6 +994,7 @@ pub struct ApprovalView {
     pub request_message_id: String,
     pub artifacts: Vec<ApprovedFile>,
     pub changed: Vec<String>,
+    pub removed: Vec<String>,
     pub source_step: Option<String>,
 }
 

@@ -142,6 +142,7 @@
     "workflowApprovalFiles": "Zu prüfende Dateien",
     "workflowApprovalText": "Das freizugebende Ergebnis",
     "workflowApprovalChanged": "Geändert, seit du es freigegeben hast: {{files}}",
+    "workflowApprovalRemoved": "{{file}} wurde aus dem Code entfernt.",
     "workflowAnswer": "Antworten",
     "workflowOtherAnswer": "Andere Antwort…",
     "workflowWhy": "Warum",

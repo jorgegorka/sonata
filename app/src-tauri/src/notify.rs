@@ -142,7 +142,12 @@ mod tests {
             kind,
             body: body.into(),
             attachments: (0..files)
-                .map(|i| Attachment { sha256: None, name: format!("f{i}.md"), path: format!("/f{i}.md") })
+                .map(|i| Attachment {
+                    sha256: None,
+                    name: format!("f{i}.md"),
+                    path: format!("/f{i}.md"),
+                    repo_path: None,
+                })
                 .collect(),
             system_code: None,
             system_params: None,
