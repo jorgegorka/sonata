@@ -33,6 +33,94 @@ impl Store {
         Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
     }
 
+    /// The copy of the code of the delivery `work_item`, in any state.
+    pub fn delivery_copy(&self, work_item: &str) -> Result<Option<DeliveryWorkspace>> {
+        Ok(copy_conn(&self.conn.lock().unwrap(), work_item)?)
+    }
+
+    /// Tasks of this project that have a copy of the code now.
+    pub fn delivery_copies(&self) -> Result<u32> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM delivery_workspaces WHERE project_id = ?1 AND status = 'ready'",
+            [self.project_key()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Claims the making of `copy` for this call, as `creating`: the primary key lets one call claim it. None
+    /// when this call claimed it, else the row another call made first.
+    pub fn claim_delivery_copy(&self, copy: &DeliveryWorkspace) -> Result<Option<DeliveryWorkspace>> {
+        let conn = self.conn.lock().unwrap();
+        let claimed = conn.execute(
+            &format!("INSERT OR IGNORE INTO delivery_workspaces ({COPY_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"),
+            params![
+                copy.work_item_id,
+                copy.project_id,
+                copy.repository,
+                copy.path,
+                copy.branch,
+                copy.base_branch,
+                copy.base_sha,
+                WorkspaceStatus::Creating.as_str(),
+                copy.leftovers,
+                copy.error,
+                copy.created_at,
+                copy.removed_at
+            ],
+        )?;
+        if claimed == 1 {
+            return Ok(None);
+        }
+        let taken = || CoreError::Internal(format!("another task's copy is at {}", copy.path));
+        Ok(Some(copy_conn(&conn, &copy.work_item_id)?.ok_or_else(taken)?))
+    }
+
+    /// Records the branch and base commit of a copy being made, before Git makes the branch.
+    pub fn name_delivery_copy(&self, work_item: &str, branch: &str, base_sha: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET branch = ?2, base_sha = ?3 WHERE work_item_id = ?1 AND status = 'creating'",
+            params![work_item, branch, base_sha],
+        )?;
+        Ok(())
+    }
+
+    /// The copy at its canonical `path` is made.
+    pub fn delivery_copy_ready(&self, work_item: &str, path: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET status = 'ready', path = ?2 WHERE work_item_id = ?1 AND status = 'creating'",
+            params![work_item, path],
+        )?;
+        Ok(())
+    }
+
+    /// The copy could not be made, and nothing of it is left in Sonata's folder.
+    pub fn delivery_copy_failed(&self, work_item: &str, error: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET status = 'failed', error = ?2 WHERE work_item_id = ?1 AND status = 'creating'",
+            params![work_item, error],
+        )?;
+        Ok(())
+    }
+
+    /// The root task above the task `work_item`.
+    pub fn root_task(&self, work_item: &str) -> Result<Option<RootTask>> {
+        Ok(root_conn(&self.conn.lock().unwrap(), "?1", work_item)?)
+    }
+
+    /// The root task above the task a chat belongs to.
+    pub fn root_task_of_session(&self, session: &str) -> Result<Option<RootTask>> {
+        let start = "SELECT work_item_id FROM work_item_sessions WHERE session_id = ?1";
+        Ok(root_conn(&self.conn.lock().unwrap(), start, session)?)
+    }
+
+    /// The root task above the task that runs `run`, or else above the task whose chat started it.
+    pub fn root_task_of_run(&self, run: &str) -> Result<Option<RootTask>> {
+        let start = "SELECT COALESCE((SELECT id FROM work_items WHERE workflow_run_id = ?1 ORDER BY rowid LIMIT 1), \
+                     (SELECT s.work_item_id FROM workflow_runs r JOIN work_item_sessions s \
+                      ON s.session_id = r.opener_session WHERE r.id = ?1))";
+        Ok(root_conn(&self.conn.lock().unwrap(), start, run)?)
+    }
+
     /// Saves the settings and keeps the setup check's state: the check tells by the settings when it is outdated.
     pub fn save_delivery_settings(&self, settings: &DeliverySettings) -> Result<()> {
         self.conn.lock().unwrap().execute(
@@ -42,4 +130,55 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// A task with no parent: a delivery when it runs a workflow the project's settings tick. The tasks below it,
+/// and the workflow runs they start, share its copy of the code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootTask {
+    pub id: String,
+    pub project_id: String,
+    /// The workflow it runs, when a workflow runs it.
+    pub workflow_id: Option<String>,
+}
+
+/// Walks up `parent_id` from the task `start` selects with `arg` to the task that has no parent.
+fn root_conn(conn: &Connection, start: &str, arg: &str) -> rusqlite::Result<Option<RootTask>> {
+    let sql = format!(
+        "WITH RECURSIVE up(id) AS (SELECT ({start}) \
+         UNION SELECT w.parent_id FROM work_items w JOIN up ON w.id = up.id WHERE w.parent_id IS NOT NULL) \
+         SELECT w.id, w.project_id, json_extract(w.execution, '$.assignment.workflow_id') \
+         FROM up JOIN work_items w ON w.id = up.id WHERE w.parent_id IS NULL"
+    );
+    conn.query_row(&sql, [arg], |r| Ok(RootTask { id: r.get(0)?, project_id: r.get(1)?, workflow_id: r.get(2)? }))
+        .optional()
+}
+
+fn copy_conn(conn: &Connection, work_item: &str) -> rusqlite::Result<Option<DeliveryWorkspace>> {
+    let sql = format!("SELECT {COPY_COLUMNS} FROM delivery_workspaces WHERE work_item_id = ?1");
+    conn.query_row(&sql, [work_item], copy_from_row).optional()
+}
+
+const COPY_COLUMNS: &str = "work_item_id, project_id, repository, path, branch, base_branch, base_sha, status, \
+                            leftovers, error, created_at, removed_at";
+
+fn copy_from_row(r: &rusqlite::Row) -> rusqlite::Result<DeliveryWorkspace> {
+    let status: String = r.get(7)?;
+    let status = WorkspaceStatus::parse(&status).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, format!("status {status}").into())
+    })?;
+    Ok(DeliveryWorkspace {
+        work_item_id: r.get(0)?,
+        project_id: r.get(1)?,
+        repository: r.get(2)?,
+        path: r.get(3)?,
+        branch: r.get(4)?,
+        base_branch: r.get(5)?,
+        base_sha: r.get(6)?,
+        status,
+        leftovers: r.get(8)?,
+        error: r.get(9)?,
+        created_at: r.get(10)?,
+        removed_at: r.get(11)?,
+    })
 }

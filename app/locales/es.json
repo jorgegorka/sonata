@@ -851,7 +851,8 @@
     "deliveryTesterSameVendor": "El bot que prueba el resultado debe usar una empresa de IA distinta de la del bot que escribe el código, pero los dos usan {{vendor}}.",
     "deliveryRemoteUnknown": "El repositorio no tiene el remoto {{remote}}.",
     "deliveryRemoteUnsupported": "Sonata no sabe adónde envía los cambios {{remote}}. Necesita una sola dirección https o ssh.",
-    "deliveryTargetRequired": "Indica la rama a la que van las pull requests."
+    "deliveryTargetRequired": "Indica la rama a la que van las pull requests.",
+    "deliveryCopyFailed": "Sonata no pudo preparar una copia del código para esta tarea: {{error}}"
   },
   "linux": {
     "skills": {

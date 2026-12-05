@@ -254,7 +254,7 @@ export interface DeliverySettingsInput extends Omit<DeliverySettings, "publicati
 }
 /** A rule of the saved settings that a later bot or workflow edit broke: an `errors.<code>` text. */
 export interface DeliveryProblem { code: string; params: Record<string, string> }
-export interface DeliveryView { settings: DeliverySettings | null; problems: DeliveryProblem[] }
+export interface DeliveryView { settings: DeliverySettings | null; problems: DeliveryProblem[]; copies: number }
 
 export type UiEvent = { project_id?: string } & (
   | { type: "message_added"; message: Message }

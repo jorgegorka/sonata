@@ -748,6 +748,7 @@ impl Store {
         bot: Option<&str>,
         workflow: Option<(&NewRun, &VisitOpen)>,
         attachments: &[Attachment],
+        code: Option<&str>,
     ) -> Result<Option<Routed>> {
         self.check_owner("work_items", id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -778,7 +779,10 @@ impl Store {
                     sender_session: None,
                     recipient_session: Some(session.id.clone()),
                     kind: MessageKind::Text,
-                    body: task.spec.instructions.clone(),
+                    body: match code {
+                        Some(code) => format!("{}\n\n{code}", task.spec.instructions),
+                        None => task.spec.instructions.clone(),
+                    },
                     attachments: attachments.to_vec(),
                     system_code: None,
                     system_params: None,

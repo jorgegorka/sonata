@@ -851,7 +851,8 @@
     "deliveryTesterSameVendor": "Der Bot, der das Ergebnis testet, muss ein anderes KI-Unternehmen nutzen als der Bot, der den Code schreibt, aber beide nutzen {{vendor}}.",
     "deliveryRemoteUnknown": "Das Repository hat kein Remote {{remote}}.",
     "deliveryRemoteUnsupported": "Sonata erkennt nicht, wohin {{remote}} Änderungen sendet. Es braucht genau eine https- oder ssh-Adresse.",
-    "deliveryTargetRequired": "Gib den Branch an, in den Pull Requests gehen."
+    "deliveryTargetRequired": "Gib den Branch an, in den Pull Requests gehen.",
+    "deliveryCopyFailed": "Sonata konnte für diese Aufgabe keine Kopie des Codes vorbereiten: {{error}}"
   },
   "linux": {
     "skills": {

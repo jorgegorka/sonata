@@ -5,16 +5,17 @@ use crate::envelope::quoted;
 use crate::store::{Answered, ApprovalOpen, RunThen};
 use crate::workflow;
 use crate::workflow::gates::{self, Ask, Gate, Next, StepReport};
-use crate::workflow::prompts::{approved_body, changes_requested_body, Approved, Seen, Settled};
+use crate::workflow::prompts::{approved_body, changes_requested_body, Approved, CodeBrief, Seen, Settled};
 
 /// A run's record as its next move reads it: its visits, its approvals, the questions its steps asked the
-/// user and the user's overrides.
+/// user, the user's overrides, and where its bots work on the code when it is part of a delivery.
 #[derive(Default)]
 pub(super) struct Ledger {
     pub visits: Vec<Visit>,
     pub approvals: Vec<Approval>,
     pub decisions: Vec<Decision>,
     pub overrides: Vec<(String, String)>,
+    pub workspace: Option<CodeBrief>,
 }
 
 /// The result an approval is about: its visit and the engine's snapshots of its deliverables.
@@ -31,6 +32,7 @@ impl Engine {
             approvals: store.run_approvals(run_id)?,
             decisions: store.run_decisions(run_id)?,
             overrides: store.run_overrides(run_id)?,
+            workspace: self.run_brief(run_id)?,
         })
     }
 

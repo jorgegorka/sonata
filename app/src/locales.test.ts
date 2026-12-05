@@ -70,7 +70,7 @@ const ERROR_CODES = [
   "deliveryGitMissing", "deliveryRepositoryNotGit", "deliveryRepositoryInsideSonata", "deliveryBaseBranchUnknown",
   "deliveryWorkflowOwnCopy", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
   "deliveryReviewerSameVendor", "deliveryTesterSameVendor", "deliveryRemoteUnknown", "deliveryRemoteUnsupported",
-  "deliveryTargetRequired",
+  "deliveryTargetRequired", "deliveryCopyFailed",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 

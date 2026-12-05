@@ -7,6 +7,7 @@ mod gates;
 mod orchestration;
 mod projects;
 mod work_items;
+pub use delivery::RootTask;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
 pub use projects::DEFAULT_PROJECT;
 pub use work_items::EVIDENCE_DOCUMENTS;

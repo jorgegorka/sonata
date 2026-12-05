@@ -1,7 +1,9 @@
+use super::delivery::Workspace;
 use super::*;
 use crate::orchestration::{self as orch, invalid, Assignment, TaskSpec};
 use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::StepReport;
+use crate::workflow::prompts::code_section;
 
 impl Engine {
     pub fn archive_work_item(&self, id: &str, archived: bool) -> Result<()> {
@@ -370,8 +372,22 @@ impl Engine {
                 self.emit(UiEvent::WorkItemsChanged);
                 return Ok(());
             }
-            let task = item.execution.ok_or_else(|| invalid("Task has no executor."))?;
+            let task = item.execution.as_ref().ok_or_else(|| invalid("Task has no executor."))?;
             let checked = attachments::check(&task.spec.files, Path::new("/")).map_err(Refusal::Attachment)?;
+            let workspace = match self.ensure_copy(&item) {
+                Ok(Workspace::None) => None,
+                Ok(Workspace::Ready(brief)) => Some(brief),
+                Ok(Workspace::Creating) => {
+                    self.emit(UiEvent::WorkItemsChanged);
+                    return Ok(());
+                }
+                Err(e @ CoreError::Refused(Refusal::DeliveryCopyFailed { .. })) => {
+                    self.store.fail_pending_work_item(id, &e.to_string())?;
+                    self.emit(UiEvent::WorkItemsChanged);
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
             let routed = match &task.assignment {
                 Assignment::Bot { bot_id } => {
                     let bot =
@@ -382,7 +398,8 @@ impl Engine {
                         attachments::copy_to_inbox(&checked, &self.inbox_bot_dir(&bot.handle)?, &new_id())
                             .map_err(Refusal::Attachment)?
                     };
-                    let result = self.store.start_pending_work_item(id, Some(bot_id), None, &copies);
+                    let code = workspace.as_ref().map(code_section);
+                    let result = self.store.start_pending_work_item(id, Some(bot_id), None, &copies, code.as_deref());
                     if !matches!(result, Ok(Some(_))) {
                         for copy in copies {
                             let _ = std::fs::remove_file(copy.path);
@@ -392,7 +409,7 @@ impl Engine {
                 }
                 Assignment::Workflow { workflow_id, name, definition } => {
                     let run = WorkflowRun {
-                        project_id: item.project_id,
+                        project_id: item.project_id.clone(),
                         id: new_id(),
                         workflow_id: Some(workflow_id.clone()),
                         name: name.clone(),
@@ -407,9 +424,10 @@ impl Engine {
                         created_at: crate::ids::now(),
                         ended_at: None,
                     };
+                    // The run is not stored yet, so its first visit is told the copy here.
                     let first = self.visit_open(
                         &run,
-                        &super::approvals::Ledger::default(),
+                        &super::approvals::Ledger { workspace, ..Default::default() },
                         definition.start.as_deref().ok_or_else(|| invalid("Workflow has no start."))?,
                         1,
                         None,
@@ -424,7 +442,7 @@ impl Engine {
                         request_files: run.request_files,
                         opener_session: None,
                     };
-                    let result = self.store.start_pending_work_item(id, None, Some((&new, &first)), &[]);
+                    let result = self.store.start_pending_work_item(id, None, Some((&new, &first)), &[], None);
                     if !matches!(result, Ok(Some(_))) {
                         for copy in &first.message.attachments {
                             let _ = std::fs::remove_file(&copy.path);

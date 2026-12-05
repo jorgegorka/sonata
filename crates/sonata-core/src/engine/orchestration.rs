@@ -6,6 +6,7 @@ use crate::orchestration::{
     self as orch, invalid, Assignment, Executor, Orchestration, OrchestrationView, Plan, Status, TaskState, TaskView,
     Update,
 };
+use crate::workflow::prompts::code_section;
 use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use sha2::{Digest, Sha256};
 
@@ -175,6 +176,12 @@ impl Engine {
                 crate::receipts::extend_unique(&mut receipts, &prerequisite.receipts);
             }
         }
+        // A task a workflow runs is told by its run's steps, so the section is never repeated.
+        if matches!(task.assignment, Assignment::Bot { .. }) {
+            if let Some(brief) = self.session_brief(&run.session_id)? {
+                body.push_str(&format!("\n\n{}", code_section(&brief)));
+            }
+        }
         body.push_str("\n\nUse sbot result only when this execution is complete. Progress replies and questions do not finish this task. The parent task will review your result. You may create subtasks with sbot orchestration; wait for their results before finishing.");
         Ok((body, files, receipts))
     }
@@ -268,7 +275,7 @@ impl Engine {
                 };
                 let mut first = self.visit_open(
                     &workflow,
-                    &super::approvals::Ledger::default(),
+                    &super::approvals::Ledger { workspace: self.opener_brief(&workflow)?, ..Default::default() },
                     definition.start.as_deref().ok_or_else(|| invalid("Workflow has no first step."))?,
                     1,
                     None,

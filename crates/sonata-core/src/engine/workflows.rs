@@ -10,7 +10,7 @@ use super::*;
 use crate::ids::now;
 use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
-use crate::workflow::prompts::{finished_body, latest_results, reminder_body, visit_body, Seen};
+use crate::workflow::prompts::{code_section, finished_body, latest_results, reminder_body, visit_body, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow};
 
@@ -160,7 +160,8 @@ impl Engine {
             created_at: now(),
             ended_at: None,
         };
-        let open = self.visit_open(&run, &Ledger::default(), &first, 1, None, &[])?;
+        let ledger = Ledger { workspace: self.opener_brief(&run)?, ..Default::default() };
+        let open = self.visit_open(&run, &ledger, &first, 1, None, &[])?;
         let new = NewRun {
             id: run.id.clone(),
             workflow_id: workflow.id.clone(),
@@ -264,7 +265,8 @@ impl Engine {
             .collect();
         let request = first_visit.then_some(run.request.as_str());
         let finish = gates::finish(run, visits, step);
-        let body = visit_body(request, &results, &settled(run, ledger), &step.instructions, finish);
+        let code = ledger.workspace.as_ref().map(code_section);
+        let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &step.instructions, finish);
         let title = match run.request.trim() {
             "" => run.name.clone(),
             text => first_line(&format!("{} · {text}", run.name), TITLE_MAX).unwrap_or_else(|| run.name.clone()),

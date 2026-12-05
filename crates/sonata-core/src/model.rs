@@ -1223,4 +1223,59 @@ pub struct Problem {
 pub struct DeliveryView {
     pub settings: Option<DeliverySettings>,
     pub problems: Vec<Problem>,
+    /// Tasks that have a copy of the code right now.
+    pub copies: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceStatus {
+    Creating,
+    Ready,
+    Removed,
+    Failed,
+}
+
+impl WorkspaceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkspaceStatus::Creating => "creating",
+            WorkspaceStatus::Ready => "ready",
+            WorkspaceStatus::Removed => "removed",
+            WorkspaceStatus::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "creating" => Some(WorkspaceStatus::Creating),
+            "ready" => Some(WorkspaceStatus::Ready),
+            "removed" => Some(WorkspaceStatus::Removed),
+            "failed" => Some(WorkspaceStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// A delivery's own copy of the code: a worktree of the repository on a new branch, under Sonata's data folder.
+/// It keeps the repository and base it was made from, so later settings changes never affect it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeliveryWorkspace {
+    /// The delivery: a root task.
+    pub work_item_id: String,
+    pub project_id: String,
+    pub repository: String,
+    /// The canonical worktree path, under `<data_dir>/deliveries`.
+    pub path: String,
+    /// Empty until the copy's branch is chosen.
+    pub branch: String,
+    pub base_branch: String,
+    /// Empty until the base commit is read.
+    pub base_sha: String,
+    pub status: WorkspaceStatus,
+    /// `refs/sonata/leftovers/<id>`, when uncommitted work was saved at removal.
+    pub leftovers: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub removed_at: Option<String>,
 }

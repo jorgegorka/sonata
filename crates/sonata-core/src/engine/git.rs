@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 /// How long a Git command may take, unless its caller allows longer.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `git worktree add` may take: it checks out the whole tree.
+pub const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(10);
 /// How long the output may still take once Git has exited: a process Git left behind may hold it open.
 const READ_GRACE: Duration = Duration::from_secs(1);

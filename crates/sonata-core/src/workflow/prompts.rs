@@ -206,8 +206,59 @@ pub fn open_step_line(workflow: &str, step: &str, finish: impl Into<Finish>) -> 
     format!("You are still working on step \"{step}\" of the workflow \"{workflow}\". {}", finish_line(finish))
 }
 
+/// Where a delivery's bots work on the code: the task's own copy, or the repository when the project gives tasks
+/// no separate copies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBrief {
+    pub repository: String,
+    pub base_branch: String,
+    pub copy: Option<CodeCopy>,
+    pub test_command: String,
+    pub test_environment: String,
+}
+
+/// A task's copy of the code, its branch, and the folder for the bots' evidence beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeCopy {
+    pub path: String,
+    pub branch: String,
+    pub evidence: String,
+}
+
+/// The Code section of a delivery's messages. A line whose value is empty is left out.
+pub fn code_section(brief: &CodeBrief) -> String {
+    let mut lines = vec!["Code:".to_string()];
+    match &brief.copy {
+        Some(copy) => lines.extend([
+            format!(
+                "Work in the copy of the code at `{}`, on branch `{}` (from `{}`).",
+                copy.path, copy.branch, brief.base_branch
+            ),
+            format!(
+                "Commit your changes there and do not push. Leave `{}` as it is: the user works in it.",
+                brief.repository
+            ),
+            format!("Put logs, screenshots and other evidence in `{}`, never inside the copy.", copy.evidence),
+        ]),
+        None => lines.extend([
+            format!("The code is in `{}`.", brief.repository),
+            format!("New work starts from branch `{}`.", brief.base_branch),
+        ]),
+    }
+    if let Some(command) = Some(brief.test_command.trim()).filter(|c| !c.is_empty()) {
+        lines.push(format!("Tests: `{command}`"));
+    }
+    if let Some(environment) = Some(brief.test_environment.trim()).filter(|e| !e.is_empty()) {
+        lines.push(format!("Test environment: {environment}"));
+    }
+    lines.join("\n")
+}
+
+/// A step's message: the request on the bot's first visit, the Code section of a delivery, the results it has
+/// not seen, what the user settled, its instructions and how to finish.
 pub fn visit_body(
     request: Option<&str>,
+    code: Option<&str>,
     results: &[Seen],
     settled: &Settled,
     instructions: &str,
@@ -218,6 +269,7 @@ pub fn visit_body(
     if let Some(request) = request.map(str::trim).filter(|r| !r.is_empty()) {
         sections.push(format!("Request:\n{request}"));
     }
+    sections.extend(code.map(str::to_string));
     if !results.is_empty() {
         sections.push(format!("Results so far:\n{}", entries(results)));
     }
@@ -329,7 +381,14 @@ mod tests {
             Seen { step: "Review", handle: "review", visit: 2, outcome: Some("changes requested"), body: "Fix x." },
         ];
         assert_eq!(
-            visit_body(Some("TASK-1 build the export"), &results, &Settled::default(), "Implement it.", &outcomes()),
+            visit_body(
+                Some("TASK-1 build the export"),
+                None,
+                &results,
+                &Settled::default(),
+                "Implement it.",
+                &outcomes()
+            ),
             format!(
                 "Request:\nTASK-1 build the export\n\n\
                  Results so far:\n\
@@ -442,7 +501,7 @@ mod tests {
             open_step_line("Spec", "Review", review(Evidence::None)),
             format!("You are still working on step \"Review\" of the workflow \"Spec\". {line}")
         );
-        assert!(visit_body(None, &[], &Settled::default(), "Review it.", review(Evidence::None)).ends_with(&line));
+        assert!(visit_body(None, None, &[], &Settled::default(), "Review it.", review(Evidence::None)).ends_with(&line));
     }
 
     fn reviewing(round: u32, max: u32) -> Finish {
@@ -476,10 +535,12 @@ mod tests {
 
     #[test]
     fn a_review_steps_visit_says_which_round_it_is() {
-        let body = visit_body(None, &[], &Settled::default(), "Review the spec.", reviewing(2, 3));
+        let body = visit_body(None, None, &[], &Settled::default(), "Review the spec.", reviewing(2, 3));
         assert!(body.starts_with("Your step:\nReview the spec.\nThis is review round 2 of 3.\n\n"), "{body}");
         assert!(body.ends_with(&finish_line(reviewing(2, 3))), "{body}");
-        assert!(!visit_body(None, &[], &Settled::default(), "Review it.", review(Evidence::None)).contains("round"));
+        assert!(
+            !visit_body(None, None, &[], &Settled::default(), "Review it.", review(Evidence::None)).contains("round")
+        );
     }
 
     const SPEC: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
@@ -526,7 +587,7 @@ mod tests {
              If you change \"spec.md\" or \"api.md\", attach the new version to your result; the user will approve it \
              again.";
         assert_eq!(settled_section(&settled).as_deref(), Some(section));
-        let body = visit_body(Some("Build it."), &[], &settled, "Implement the spec.", &[]);
+        let body = visit_body(Some("Build it."), None, &[], &settled, "Implement the spec.", &[]);
         assert!(
             body.starts_with(&format!("Request:\nBuild it.\n\n{section}\n\nYour step:\nImplement the spec.")),
             "{body}"
@@ -583,13 +644,13 @@ mod tests {
             "\nIf you change \"spec.md\", attach the new version to your result; the user will approve it again."
         ));
         assert_eq!(settled_section(&Settled::default()), None);
-        assert!(!visit_body(None, &[], &Settled::default(), "Do it.", &[]).contains("Settled"));
+        assert!(!visit_body(None, None, &[], &Settled::default(), "Do it.", &[]).contains("Settled"));
     }
 
     #[test]
     fn a_section_with_nothing_in_it_is_left_out() {
         assert_eq!(
-            visit_body(None, &[], &Settled::default(), "Do step 1.", &[]),
+            visit_body(None, None, &[], &Settled::default(), "Do step 1.", &[]),
             format!(
                 "Your step:\nDo step 1.\n\n\
                  Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in \
@@ -597,8 +658,62 @@ mod tests {
             )
         );
         assert_eq!(
-            visit_body(Some("  \n"), &[], &Settled::default(), "Do step 1.", &[]),
-            visit_body(None, &[], &Settled::default(), "Do step 1.", &[])
+            visit_body(Some("  \n"), None, &[], &Settled::default(), "Do step 1.", &[]),
+            visit_body(None, None, &[], &Settled::default(), "Do step 1.", &[])
         );
+    }
+
+    fn brief(copy: bool) -> CodeBrief {
+        CodeBrief {
+            repository: "/code/shop".into(),
+            base_branch: "main".into(),
+            copy: copy.then(|| CodeCopy {
+                path: "/data/deliveries/p/t/code".into(),
+                branch: "sonata/export-abc123".into(),
+                evidence: "/data/deliveries/p/t/evidence".into(),
+            }),
+            test_command: "npm test".into(),
+            test_environment: "Start Postgres first.\nThen seed it.".into(),
+        }
+    }
+
+    #[test]
+    fn the_code_section_names_the_copy_its_branch_and_the_evidence_folder() {
+        assert_eq!(
+            code_section(&brief(true)),
+            "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+             (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user works \
+             in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never inside the \
+             copy.\nTests: `npm test`\nTest environment: Start Postgres first.\nThen seed it."
+        );
+    }
+
+    #[test]
+    fn without_a_copy_the_code_section_names_the_repository() {
+        assert_eq!(
+            code_section(&brief(false)),
+            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
+             Test environment: Start Postgres first.\nThen seed it."
+        );
+    }
+
+    #[test]
+    fn code_section_lines_without_a_value_are_left_out() {
+        let bare = CodeBrief { test_command: String::new(), test_environment: " \n".into(), ..brief(false) };
+        assert_eq!(code_section(&bare), "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.");
+        let copy = CodeBrief { test_command: String::new(), ..brief(true) };
+        assert!(!code_section(&copy).contains("Tests:"));
+        assert!(code_section(&copy).ends_with("\nTest environment: Start Postgres first.\nThen seed it."));
+    }
+
+    #[test]
+    fn the_code_section_follows_the_request_and_comes_without_one_too() {
+        let code = "Code:\nThe code is in `/code/shop`.";
+        let first = visit_body(Some("Build it."), Some(code), &[], &Settled::default(), "Do it.", &[]);
+        assert!(first.starts_with(&format!("Request:\nBuild it.\n\n{code}\n\nYour step:\nDo it.")), "{first}");
+        let seen = Seen { step: "Write", handle: "writer", visit: 1, outcome: None, body: "Wrote it." };
+        let later = visit_body(None, Some(code), &[seen], &Settled::default(), "Review it.", &[]);
+        assert!(later.starts_with(&format!("{code}\n\nResults so far:\n")), "{later}");
+        assert!(!visit_body(None, None, &[], &Settled::default(), "Do it.", &[]).contains("Code:"));
     }
 }

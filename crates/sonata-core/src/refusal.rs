@@ -244,6 +244,9 @@ pub enum Refusal {
     DeliveryRemoteUnsupported { remote: String },
     #[error("the branch pull requests go into is missing or invalid")]
     DeliveryTargetRequired,
+    /// The task fails with this text, so it is the whole sentence.
+    #[error("Sonata could not prepare a copy of the code for this task: {error}")]
+    DeliveryCopyFailed { error: String },
 }
 
 impl Refusal {
@@ -372,6 +375,7 @@ impl Refusal {
             Refusal::DeliveryRemoteUnknown { .. } => "deliveryRemoteUnknown",
             Refusal::DeliveryRemoteUnsupported { .. } => "deliveryRemoteUnsupported",
             Refusal::DeliveryTargetRequired => "deliveryTargetRequired",
+            Refusal::DeliveryCopyFailed { .. } => "deliveryCopyFailed",
         }
     }
 
@@ -464,6 +468,7 @@ impl Refusal {
             Refusal::DeliveryRemoteUnknown { remote } | Refusal::DeliveryRemoteUnsupported { remote } => {
                 json!({ "remote": remote })
             }
+            Refusal::DeliveryCopyFailed { error } => json!({ "error": error }),
             _ => json!({}),
         }
     }
@@ -594,6 +599,7 @@ impl Refusal {
             Refusal::DeliveryRemoteUnknown { remote: "upstream".into() },
             Refusal::DeliveryRemoteUnsupported { remote: "origin".into() },
             Refusal::DeliveryTargetRequired,
+            Refusal::DeliveryCopyFailed { error: "the repository has no branch main".into() },
         ]
     }
 }
