@@ -67,6 +67,7 @@ pub use config_transfer::{
     OnboardingState, OnboardingSuggestion,
 };
 pub use controls::DialogAnswer;
+pub use evidence::{Swept, EVIDENCE_GRACE};
 pub use messaging::{DEFAULT_HOP_LIMIT, MASTER_HOP_FACTOR};
 pub use settings::MAX_HOP_LIMIT;
 pub use settings::{LANGUAGES, SYSTEM_LANGUAGE};

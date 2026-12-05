@@ -1090,6 +1090,8 @@ fn build_engine(
     if let Err(e) = engine.ensure_default_bots() {
         tracing::warn!(error = %e, "could not complete the default setup");
     }
+    // Before the bridge serves and before `recover`, so no result is handed in meanwhile. It logs its own outcome.
+    let _ = engine.sweep_evidence();
     Ok((engine, lock, AppEnv { shell, user, herdr }))
 }
 
@@ -1468,4 +1470,24 @@ fn main() {
             RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_window(_app),
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod startup_order_tests {
+    /// `build_engine` needs herdr and sbot beside the executable and takes the app lock, so no test can run it, and
+    /// the engine cannot tell whether a bridge serves it. The source is read instead.
+    fn body<'a>(source: &'a str, function: &str) -> &'a str {
+        let start = source.find(&format!("\nfn {function}(")).expect("the function exists");
+        &source[start..start + source[start..].find("\n}\n").expect("the function ends")]
+    }
+
+    #[test]
+    fn evidence_is_swept_before_the_bridge_serves_and_before_recover() {
+        let source = include_str!("main.rs");
+        assert!(body(source, "build_engine").contains("engine.sweep_evidence()"), "build_engine sweeps evidence");
+        let main = body(source, "main");
+        let built = main.find("build_engine(").expect("main builds the engine");
+        assert!(built < main.find("bridge::serve(").expect("main serves the bridge"));
+        assert!(built < main.find(".recover()").expect("main recovers the previous run"));
+    }
 }

@@ -96,8 +96,10 @@ workflow steps, aggregate completion, held results, parent review, prerequisite
 handoffs, restart, and archive/restore. Legacy attachments with no hash and
 legacy results with no receipt remain readable and visibly unverified. Reopening
 a task clears its current result and receipts while retaining historical messages.
-Discarded/replaced held snapshots remain on disk. Automatic garbage collection
-is deferred so it cannot race with an in-progress result release.
+Discarded/replaced held snapshots remain on disk until a later startup. Only at
+startup, before any result can be handed in, the engine removes the snapshot
+folders that no stored record names, once they are older than the running engine
+and a seven-day grace period. A database or read error removes nothing.
 
 Before upgrading an existing database, create `sonata.db.receipts.bak` using the
 existing SQLite backup convention. A backup failure aborts migration.

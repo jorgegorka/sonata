@@ -519,16 +519,29 @@ garbage collection for.
 
 - **Candidates:** folders under `result-evidence/` whose name is a ULID older than
   this engine's `instance_id` (`engine.rs:324`); and `task-inputs/<project>/<id>`
-  folders whose `work_items` row no longer exists.
+  folders whose `work_items` row no longer exists. A name must be a ULID exactly as
+  the engine writes it; anything else, files and links are never candidates. The
+  `task-inputs` id must also be older than the `instance_id`, so nothing this
+  engine snapshots, even if the sweep ran late, is ever a candidate.
+- **Grace period:** a candidate is removed only when its ULID timestamp, the work
+  item id's for `task-inputs`, is more than seven days old (`EVIDENCE_GRACE`,
+  `engine/evidence.rs`) by the engine's clock. This is a margin against a column
+  missing from `EVIDENCE_DOCUMENTS` and against clock or instance-id surprises.
 - **Referenced:** every ULID that follows `/result-evidence/` in any text value of
-  any column in `EVIDENCE_DOCUMENTS`, across all projects, read with `json_tree` in
-  one read transaction. A `task-inputs` folder counts as referenced if its path
-  segment `/task-inputs/<project>/<id>/` appears anywhere. Matching on the segment,
-  not the full prefix, keeps everything when the data folder has moved or is
-  reached through `/private/var` on macOS.
+  any column in `EVIDENCE_DOCUMENTS`, across all projects (archived ones included),
+  read with `json_tree` in one read transaction into one set. A `task-inputs` folder
+  counts as referenced if its path segment `/task-inputs/<project>/<id>/` appears
+  anywhere. Matching on the segment, not the full prefix, keeps everything when the
+  data folder has moved or is reached through `/private/var` on macOS. The match
+  ignores case, as macOS does, and does not need a `/` before the folder name, so a
+  relative path also counts.
 - Unreferenced candidates are removed with `remove_dir_all`, which does not follow
-  links. The engine logs how many folders and bytes it removed. On any database
-  error it deletes nothing.
+  links, and only after a check that each one is a real folder inside
+  `result-evidence/` or `task-inputs/` (`folder_inside`). If `result-evidence/`,
+  `task-inputs/` or a project folder in it is itself a link, perhaps to another
+  data folder's snapshots, nothing under it is swept. The engine logs how many
+  folders and bytes it removed. On any database or read error it deletes nothing:
+  it reads the database and every folder before it removes anything.
 
 **What makes a snapshot unreferenced.** Removing a chat (`store.rs:2072-2124`,
 `DELETE FROM messages` at `:2103`), deleting a bot (`store.rs:2046-2070`), deleting
@@ -619,7 +632,7 @@ any finished run. Phase 2 deals with no other E7 item (§7).
 | Git LFS, submodules, ignored files (`.env`, `node_modules`) missing in the copy | `GIT_TERMINAL_PROMPT=0` fails fast; the test environment text tells bots what to set up; Sonata never copies secrets | check task in a repo with a submodule (manual) |
 | Hooks in `worktree add` | `core.hooksPath=/dev/null` for engine commands | repo with a failing post-checkout hook still gets a copy |
 | Migration | additive, `IF NOT EXISTS`, no backup | "no backup file" test; rewound DB already has the tables |
-| Sweep deletes something needed | candidates must be older than the instance; ULID names only; segment match; nothing deleted on a DB error | one test per `EVIDENCE_DOCUMENTS` column; moved data folder keeps all |
+| Sweep deletes something needed | candidates must be older than the instance and than a 7-day grace period; ULID names only; segment match; links never followed; nothing deleted on a DB or read error | one test per `EVIDENCE_DOCUMENTS` column; moved data folder keeps all |
 
 CI runs the Rust tests on macOS and Linux (`.github/workflows/checks.yml`), and
 the Git tests use the system `git` on both.

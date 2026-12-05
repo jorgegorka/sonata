@@ -342,7 +342,78 @@ pub const EVIDENCE_DOCUMENTS: &[(&str, &str)] = &[
     ("workflow_approvals", "artifacts"),
 ];
 
+/// What keeps a snapshot folder, read at one moment: the folders `EVIDENCE_DOCUMENTS` name, in any project, and the
+/// tasks that exist. Names are compared by their path segment and without case, so a moved data folder, a path
+/// through a link such as `/private/var`, or a name in another case on macOS still keeps its folder.
+#[derive(Debug, Default)]
+pub(crate) struct EvidenceInUse {
+    /// `<ulid>` of every `result-evidence/<ulid>` named.
+    results: std::collections::HashSet<String>,
+    /// `<project>/<id>` of every `task-inputs/<project>/<id>` named.
+    task_inputs: std::collections::HashSet<String>,
+    tasks: std::collections::HashSet<String>,
+}
+
+impl EvidenceInUse {
+    /// Whether a record names a path inside `result-evidence/<name>`.
+    pub(crate) fn keeps_result(&self, name: &str) -> bool {
+        self.results.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether task `id` exists, or a record names a path inside `task-inputs/<project>/<id>`.
+    pub(crate) fn keeps_task_inputs(&self, project: &str, id: &str) -> bool {
+        self.tasks.contains(&id.to_ascii_lowercase())
+            || self.task_inputs.contains(&format!("{project}/{id}").to_ascii_lowercase())
+    }
+
+    /// Records every snapshot folder `text` names. Whatever precedes the folder's segment is ignored.
+    fn add(&mut self, text: &str) {
+        let text = text.to_ascii_lowercase();
+        for (at, marker) in text.match_indices("result-evidence/") {
+            self.results.insert(leading_name(&text[at + marker.len()..]).into());
+        }
+        for (at, marker) in text.match_indices("task-inputs/") {
+            if let Some((project, rest)) = text[at + marker.len()..].split_once('/') {
+                self.task_inputs.insert(format!("{project}/{}", leading_name(rest)));
+            }
+        }
+    }
+}
+
+/// The folder name `rest` starts with, up to the first character a ULID cannot hold.
+fn leading_name(rest: &str) -> &str {
+    &rest[..rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len())]
+}
+
 impl Store {
+    /// Every snapshot folder a column of `EVIDENCE_DOCUMENTS` names, in any project, archived ones included, and
+    /// every task, in one read transaction.
+    pub(crate) fn evidence_in_use(&self) -> Result<EvidenceInUse> {
+        // The folder names contain nothing JSON escapes, so only documents that contain one are parsed.
+        let named = |text: &str| {
+            format!("instr(lower({text}), 'result-evidence') > 0 OR instr(lower({text}), 'task-inputs') > 0")
+        };
+        let documents = EVIDENCE_DOCUMENTS
+            .iter()
+            .map(|(table, column)| format!("SELECT {column} AS data FROM {table} WHERE {}", named(column)))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
+        let mut in_use = EvidenceInUse::default();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut texts = tx.prepare(&format!(
+            "SELECT j.value FROM ({documents}) AS documents, json_tree(documents.data) AS j \
+             WHERE j.type = 'text' AND ({})",
+            named("j.value")
+        ))?;
+        for text in texts.query_map([], |r| r.get::<_, String>(0))? {
+            in_use.add(&text?);
+        }
+        let mut tasks = tx.prepare("SELECT lower(id) FROM work_items")?;
+        in_use.tasks = tasks.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(in_use)
+    }
+
     /// Whether a column of `EVIDENCE_DOCUMENTS`, in any project, names a file inside `directory`.
     pub fn result_evidence_referenced(&self, directory: &std::path::Path) -> Result<bool> {
         let prefix = format!("{}/", directory.display());
