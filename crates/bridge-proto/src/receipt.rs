@@ -115,10 +115,9 @@ impl Receipt {
             );
         }
         if self.stage.is_review()
-            && (self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty())
-                || !matches!(self.review_round, Some(1..=3)))
+            && (self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty()) || !matches!(self.review_round, Some(1..)))
         {
-            return Err("Review receipts require scope_key and review_round from 1 to 3.".into());
+            return Err("Review receipts require scope_key and review_round from 1.".into());
         }
         if self.review_round.is_some()
             && (!self.stage.is_review() || self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty()))
@@ -311,11 +310,15 @@ mod tests {
     }
 
     #[test]
-    fn review_rounds_are_limited_to_review_stages_and_one_to_three() {
+    fn review_rounds_are_limited_to_review_stages_and_start_at_one() {
         let mut review = receipt(Stage::ReviewChange, Verdict::ChangesNeeded, vec![]);
-        review.review_round = Some(4);
-        assert!(review.validate().is_err());
+        for round in [1, 4, 5, u8::MAX] {
+            review.review_round = Some(round);
+            assert_eq!(review.validate(), Ok(()), "round {round}: the engine counts rounds, not the receipt");
+        }
         review.review_round = Some(0);
+        assert_eq!(review.validate(), Err("Review receipts require scope_key and review_round from 1.".into()));
+        review.review_round = None;
         assert!(review.validate().is_err());
         let mut implement = passed();
         implement.scope_key = Some("batch:task:notes".into());

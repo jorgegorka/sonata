@@ -422,6 +422,18 @@ mod tests {
     }
 
     #[test]
+    fn a_rounds_or_company_pause_names_its_steps() {
+        let rounds = PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 };
+        let json = json!({"kind": "review_rounds", "step_id": "review", "rounds": 3});
+        assert_eq!(serde_json::to_value(&rounds).unwrap(), json);
+        assert_eq!(serde_json::from_value::<PauseReason>(json).unwrap(), rounds);
+        let pair = PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() };
+        let json = json!({"kind": "not_independent", "step_id": "review", "other_step_id": "write"});
+        assert_eq!(serde_json::to_value(&pair).unwrap(), json);
+        assert_eq!(serde_json::from_value::<PauseReason>(json).unwrap(), pair);
+    }
+
+    #[test]
     fn a_mark_names_its_verdict_only_when_it_has_one() {
         let mark = WorkflowMark {
             run_id: "r".into(),
@@ -834,6 +846,16 @@ pub enum PauseReason {
         step_id: String,
         verdict: Verdict,
     },
+    /// The review step asked for changes again once its rounds were used up.
+    ReviewRounds {
+        step_id: String,
+        rounds: u32,
+    },
+    /// The step cannot open: its bot uses the AI company of `other_step_id`'s bot, or one Sonata can't tell.
+    NotIndependent {
+        step_id: String,
+        other_step_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -867,6 +889,29 @@ pub struct RunGlance {
     pub holder: Option<String>,
     /// The open or held step reports a verdict, which the user cannot pick for it.
     pub gated: bool,
+    /// The review loop's round while the loop runs or waits on its rounds.
+    pub round: Option<RoundView>,
+    /// The two steps that must use different AI companies while the run waits on them.
+    pub independence: Option<IndependenceView>,
+}
+
+/// A review loop's round: `step` is the review step's name; `max` counts the rounds the user allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoundView {
+    pub step: String,
+    pub round: u32,
+    pub max: u32,
+}
+
+/// A step that cannot open on its bot's AI company: the step and the one it must differ from, by name, their
+/// bots' handles, and the company both use, None when Sonata can't tell one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndependenceView {
+    pub step: String,
+    pub other: String,
+    pub bot: String,
+    pub other_bot: String,
+    pub vendor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

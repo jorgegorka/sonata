@@ -379,7 +379,9 @@
     "workflowPaused_visit_cap": "{{step}} lief bereits 3-mal.",
     "workflowPaused_no_result": "{{step}} endete, ohne ein Ergebnis zu wählen.",
     "workflowPaused_bot_missing": "Schritt {{step}} hat keinen Bot.",
-    "workflowPaused_verdict": "{{step}} meldete das Urteil {{verdict}}."
+    "workflowPaused_verdict": "{{step}} meldete das Urteil {{verdict}}.",
+    "workflowPaused_review_rounds": "{{step}} hat alle {{rounds}} Prüfrunden aufgebraucht.",
+    "workflowPaused_not_independent": "{{step}} muss ein anderes KI-Unternehmen nutzen, bevor der Schritt starten kann."
   },
   "system": {
     "provider_unsupported": "{{provider}}-Bots sind noch nicht verfügbar.",
@@ -410,6 +412,7 @@
     "usage_limit_wait": "@{{handle}} hat das Nutzungslimit von {{provider}} erreicht. Es geht nach {{time}} weiter.",
     "usage_limit_retry": "@{{handle}} hat das Nutzungslimit von {{provider}} erreicht. Es versucht es in {{minutes}} Minuten erneut.",
     "workflow_finished": "{{name}} wurde beim Schritt {{step}} abgeschlossen",
+    "workflow_continued_anyway": "{{step}} verlangte in Runde {{round}} von {{max}} noch Änderungen. Du hast die Arbeit weitergehen lassen: {{note}}",
     "onboarding_ready": "Ihre Workflow-Vorschläge sind zur Prüfung im Einrichtungsassistenten bereit."
   },
   "about": {
@@ -732,6 +735,7 @@
     "workflowRunNotFound": "Diesen Workflow-Lauf gibt es nicht mehr.",
     "workflowRunNotPaused": "Dieser Workflow-Lauf wartet auf keine Entscheidung.",
     "workflowOwnVerdict": "Dieser Schritt muss sein Urteil selbst melden. Erinnere den Bot oder stoppe den Lauf.",
+    "workflowNoteRequired": "Sag, warum die Arbeit weitergehen kann.",
     "workflowOutcomeUnknown": "{{outcome}} ist keines der Ergebnisse dieses Schritts.",
     "masterMissing": "Master gibt es nicht mehr, daher kann kein Bot einen Workflow aus deiner Beschreibung entwerfen. Zeichne ihn mit Neuer manueller Workflow.",
     "configFileTooLarge": "Die Datei ist größer als {{mb}} MB, mehr als Sonata importiert.",

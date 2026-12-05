@@ -1147,7 +1147,8 @@ impl Engine {
         if step_mark.is_none() {
             if let Some((run, visit)) = self.store.open_visit_of_session(session_id)? {
                 if let Some(step) = crate::workflow::step(&run.def, &visit.step_id) {
-                    let finish = crate::workflow::gates::finish(&run.def, step);
+                    let visits = self.store.run_visits(&run.id)?;
+                    let finish = crate::workflow::gates::finish(&run, &visits, step);
                     text.push_str("\n\n");
                     text.push_str(&open_step_line(&run.name, step.name.trim(), finish));
                 }

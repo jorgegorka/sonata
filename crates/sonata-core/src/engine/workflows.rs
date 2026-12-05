@@ -1,3 +1,4 @@
+use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeResponse, ErrorCode};
 use sha2::{Digest, Sha256};
 
@@ -31,6 +32,13 @@ fn copies_of(then: &RunThen) -> Option<&NewMessage> {
         RunThen::Visit(open) => Some(&open.message),
         RunThen::Finish { to_opener: Some((_, message, _)), .. } => Some(message),
         _ => None,
+    }
+}
+
+/// Removes the inbox copies of a move that was not recorded.
+pub(super) fn forget_copies(then: &RunThen) {
+    if let Some(message) = copies_of(then) {
+        remove_copies(message);
     }
 }
 
@@ -94,7 +102,7 @@ impl Engine {
     }
 
     /// The bots of this project that `def`'s steps name.
-    fn roster(&self, def: &WorkflowDef) -> Result<Roster> {
+    pub(super) fn roster(&self, def: &WorkflowDef) -> Result<Roster> {
         let mut roster = Roster::new();
         for step in &def.steps {
             if step.bot_id.is_empty() || roster.contains_key(&step.bot_id) {
@@ -198,6 +206,7 @@ impl Engine {
             .store
             .get_bot(&step.bot_id)?
             .ok_or_else(|| Refusal::WorkflowStepNoBot { step: step.name.trim().to_string() })?;
+        gates::check_pairs(&run.def, &self.roster(&run.def)?, step).map_err(|(_, refusal)| refusal)?;
         let known = self.store.run_session_of(&run.id, &bot.id)?;
         let first_visit = known.is_none();
         let (own_session, seen_before) = match &known {
@@ -252,7 +261,7 @@ impl Engine {
             .chain(extra)
             .collect();
         let request = first_visit.then_some(run.request.as_str());
-        let body = visit_body(request, &results, &step.instructions, gates::finish(&run.def, step));
+        let body = visit_body(request, &results, &step.instructions, gates::finish(run, &visits, step));
         let title = match run.request.trim() {
             "" => run.name.clone(),
             text => first_line(&format!("{} · {text}", run.name), TITLE_MAX).unwrap_or_else(|| run.name.clone()),
@@ -490,15 +499,19 @@ impl Engine {
                 "The workflow is paused for the user.".to_string()
             }
         };
-        if let Some(finished) = moved.finished {
-            let deliver = finished.recipient_session.clone().filter(|_| finished.status == MessageStatus::Queued);
-            self.emit_message(finished);
-            if let Some(opener) = deliver {
-                tokio::spawn(self.pump_session(&opener));
-            }
-        }
+        self.deliver_finished(moved.finished);
         self.emit_run(&moved.run);
         Ok(Moved { result_id: moved.result.map(|m| m.id), said: format!("{recorded} {next}") })
+    }
+
+    /// Shows the message a finished run left, and hands one meant for its opener over.
+    fn deliver_finished(&self, finished: Option<Message>) {
+        let Some(finished) = finished else { return };
+        let deliver = finished.recipient_session.clone().filter(|_| finished.status == MessageStatus::Queued);
+        self.emit_message(finished);
+        if let Some(opener) = deliver {
+            tokio::spawn(self.pump_session(&opener));
+        }
     }
 
     fn run_then(&self, run: &WorkflowRun, visit: &Visit, from: Gate, seen: Seen, files: &[String]) -> Result<RunThen> {
@@ -510,30 +523,42 @@ impl Engine {
         Ok(match gates::next(run, &visits, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &step_id, n, Some(seen), files)?),
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => match &run.opener_session {
-                Some(opener) => RunThen::Finish {
-                    to_opener: self
-                        .finished_message(run, opener, &visits, visit, seen, files)?
-                        .map(|(id, message, mark)| (id, message, WorkflowMark { verdict, ..mark })),
-                    notice: None,
-                },
-                None => {
-                    let root = match &run.root_session {
-                        Some(root) => self.store.get_session(root)?,
-                        None => None,
-                    };
-                    let notice = match root {
-                        Some(root) if root.archived_at.is_none() => Some(NewMessage::system(
-                            &root,
-                            "workflow_finished",
-                            json!({"name": run.name, "step": seen.step, "outcome": seen.outcome.unwrap_or("")}),
-                        )),
-                        _ => None,
-                    };
-                    RunThen::Finish { to_opener: None, notice }
-                }
-            },
+            Next::Finish => self.finish_then(run, &visits, visit, seen, files, verdict)?,
         })
+    }
+
+    /// How a run finishes after `last`, whose result is `seen` with `files`: the path and the latest results
+    /// go to the session that started it, else a notice to its first session.
+    pub(super) fn finish_then(
+        &self,
+        run: &WorkflowRun,
+        visits: &[Visit],
+        last: &Visit,
+        seen: Seen,
+        files: &[String],
+        verdict: Option<Verdict>,
+    ) -> Result<RunThen> {
+        if let Some(opener) = &run.opener_session {
+            return Ok(RunThen::Finish {
+                to_opener: self
+                    .finished_message(run, opener, visits, last, seen, files)?
+                    .map(|(id, message, mark)| (id, message, WorkflowMark { verdict, ..mark })),
+                notice: None,
+            });
+        }
+        let root = match &run.root_session {
+            Some(root) => self.store.get_session(root)?,
+            None => None,
+        };
+        let notice = match root {
+            Some(root) if root.archived_at.is_none() => Some(NewMessage::system(
+                &root,
+                "workflow_finished",
+                json!({"name": run.name, "step": seen.step, "outcome": seen.outcome.unwrap_or("")}),
+            )),
+            _ => None,
+        };
+        Ok(RunThen::Finish { to_opener: None, notice })
     }
 
     fn finished_message(
@@ -677,7 +702,7 @@ impl Engine {
             }
             return Ok(());
         }
-        let (id, message, mark) = reminder(&run, &visit, &session)?;
+        let (id, message, mark) = reminder(&run, &store.run_visits(&run.id)?, &visit, &session)?;
         let reminder = store.insert_marked(&id, &message, &mark)?;
         store.mark_visit_reminded(&visit.id)?;
         self.emit_message(reminder);
@@ -715,37 +740,63 @@ impl Engine {
         tokio::spawn(self.pump_session(&routed.session.id));
     }
 
+    /// Takes a paused run past its limit: a step past its visit cap gets one more visit, and a review step
+    /// that used its rounds one more round, the run following its loop arrow back to the maker.
     pub fn another_round(&self, run_id: &str) -> Result<()> {
         let run = self.run_by_id(run_id)?;
-        let step_id = match (run.status, &run.pause) {
-            (RunStatus::Paused, Some(PauseReason::VisitCap { step_id })) => step_id.clone(),
+        let (step_id, to) = match (run.status, &run.pause) {
+            (RunStatus::Paused, Some(PauseReason::VisitCap { step_id })) => (step_id.clone(), step_id.clone()),
+            (RunStatus::Paused, Some(PauseReason::ReviewRounds { step_id, .. })) => {
+                let maker = workflow::step(&run.def, step_id)
+                    .and_then(|review| gates::follow_verdict(review, Verdict::ChangesNeeded))
+                    .ok_or_else(|| CoreError::Internal(format!("review step {step_id} of run {run_id} has no loop")))?;
+                (step_id.clone(), maker.to_string())
+            }
             _ => return Err(Refusal::WorkflowRunNotPaused.into()),
         };
-        let moved = self.one_more_visit(run.clone(), &step_id, None)?;
+        let moved = self.one_more_visit(run.clone(), &step_id, &to, None)?;
         tracing::info!(workflow = %moved.run.name, step = %step_name(&run, &step_id), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user allowed a workflow step another round");
         Ok(())
     }
 
-    /// Resumes a paused run with one visit of `step_id` past its cap; `extra` reaches the step among the
-    /// results it has not seen.
-    pub(super) fn one_more_visit(&self, mut run: WorkflowRun, step_id: &str, extra: Option<Seen>) -> Result<RunMoved> {
+    /// Resumes a paused run at `to` with one visit of `step_id` past its cap, or one more round when it
+    /// reviews; `extra` reaches the step that opens among the results it has not seen.
+    pub(super) fn one_more_visit(
+        &self,
+        mut run: WorkflowRun,
+        step_id: &str,
+        to: &str,
+        extra: Option<Seen>,
+    ) -> Result<RunMoved> {
         *run.extra_visits.entry(step_id.to_string()).or_default() += 1;
+        let then = self.target_then(&run, to, extra)?;
+        self.resume(&run.id, Some(step_id), then)
+    }
+
+    /// Where a paused run goes when the user's action sends it to step `to`: only the target check runs.
+    pub(super) fn target_then(&self, run: &WorkflowRun, to: &str, extra: Option<Seen>) -> Result<RunThen> {
         let visits = self.store.run_visits(&run.id)?;
-        let then = match gates::next(&run, &visits, &self.roster(&run.def)?, Gate::Target(step_id)) {
-            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(&run, &step_id, n, extra, &[])?),
+        Ok(match gates::next(run, &visits, &self.roster(&run.def)?, Gate::Target(to)) {
+            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &step_id, n, extra, &[])?),
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => return Err(CoreError::Internal(format!("run {} would finish at step {step_id}", run.id))),
-        };
-        let moved = self.store.resume_workflow_run(&run.id, Some(step_id), &then).inspect_err(|_| {
-            if let Some(message) = copies_of(&then) {
-                remove_copies(message);
-            }
-        })?;
+            Next::Finish => return Err(CoreError::Internal(format!("run {} would finish at step {to}", run.id))),
+        })
+    }
+
+    /// Resumes a paused run with `then`, one more visit allowed for `extra_for`.
+    pub(super) fn resume(&self, run_id: &str, extra_for: Option<&str>, then: RunThen) -> Result<RunMoved> {
+        let moved = self.store.resume_workflow_run(run_id, extra_for, &then).inspect_err(|_| forget_copies(&then))?;
+        self.moved_by_user(&moved);
+        Ok(moved)
+    }
+
+    /// Tells the UI and the bots that a user's action moved a run.
+    pub(super) fn moved_by_user(&self, moved: &RunMoved) {
         if let Some(routed) = &moved.opened {
             self.post_to_step(routed);
         }
+        self.deliver_finished(moved.finished.clone());
         self.emit_run(&moved.run);
-        Ok(moved)
     }
 
     pub fn pick_outcome(&self, run_id: &str, outcome: Option<String>) -> Result<()> {
@@ -774,7 +825,7 @@ impl Engine {
 
     pub fn remind_step(&self, run_id: &str) -> Result<()> {
         let (run, visit, session) = self.paused_for_result(run_id)?;
-        let (id, message, mark) = reminder(&run, &visit, &session)?;
+        let (id, message, mark) = reminder(&run, &self.store.run_visits(run_id)?, &visit, &session)?;
         let moved = self.store.resume_workflow_run(run_id, None, &RunThen::Remind { id, message, mark })?;
         if let Some(routed) = &moved.opened {
             self.post_to_step(routed);
@@ -828,9 +879,12 @@ impl Engine {
         let open = visits.iter().rev().find(|v| v.ended_at.is_none());
         let last_with_session = || visits.iter().rev().find_map(|v| v.session_id.clone());
         let holder = match &run.pause {
-            Some(PauseReason::VisitCap { .. } | PauseReason::Verdict { .. }) => {
-                visits.last().and_then(|v| v.session_id.clone())
-            }
+            Some(
+                PauseReason::VisitCap { .. }
+                | PauseReason::Verdict { .. }
+                | PauseReason::ReviewRounds { .. }
+                | PauseReason::NotIndependent { .. },
+            ) => visits.last().and_then(|v| v.session_id.clone()),
             Some(PauseReason::NoResult { .. } | PauseReason::BotMissing { .. }) => {
                 open.and_then(|v| v.session_id.clone()).or_else(last_with_session)
             }
@@ -854,6 +908,30 @@ impl Engine {
             pause: run.pause.clone(),
             holder: if run.status == RunStatus::Paused { holder } else { None },
             gated: step.is_some_and(gates::reports_verdict),
+            round: gates::loop_round(&run, &visits).map(|(review, round)| RoundView {
+                step: review.name.trim().to_string(),
+                round: round.round,
+                max: round.max,
+            }),
+            independence: self.independence_of(&run)?,
+        }))
+    }
+
+    /// The two steps a run paused on their AI companies waits on, with their bots as they are now.
+    fn independence_of(&self, run: &WorkflowRun) -> Result<Option<IndependenceView>> {
+        let Some(PauseReason::NotIndependent { step_id, other_step_id }) = &run.pause else { return Ok(None) };
+        let (Some(s), Some(other)) = (workflow::step(&run.def, step_id), workflow::step(&run.def, other_step_id))
+        else {
+            return Ok(None);
+        };
+        let roster = self.roster(&run.def)?;
+        let handle = |s: &Step| roster.get(&s.bot_id).map_or_else(String::new, |m| m.handle.clone());
+        Ok(Some(IndependenceView {
+            step: s.name.trim().to_string(),
+            other: other.name.trim().to_string(),
+            bot: handle(s),
+            other_bot: handle(other),
+            vendor: gates::shared_vendor(&roster, s, other).map(|v| gates::vendor_name(v).to_string()),
         }))
     }
 
@@ -967,7 +1045,9 @@ fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
                 PauseReason::VisitCap { step_id }
                 | PauseReason::NoResult { step_id }
                 | PauseReason::BotMissing { step_id }
-                | PauseReason::Verdict { step_id, .. },
+                | PauseReason::Verdict { step_id, .. }
+                | PauseReason::ReviewRounds { step_id, .. }
+                | PauseReason::NotIndependent { step_id, .. },
             ),
         ) => step_id.as_str(),
         (RunStatus::Running, _) => visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id.as_str(),
@@ -1235,7 +1315,12 @@ pub(super) struct Moved {
     said: String,
 }
 
-fn reminder(run: &WorkflowRun, visit: &Visit, session: &Session) -> Result<(String, NewMessage, WorkflowMark)> {
+fn reminder(
+    run: &WorkflowRun,
+    visits: &[Visit],
+    visit: &Visit,
+    session: &Session,
+) -> Result<(String, NewMessage, WorkflowMark)> {
     let step = workflow::step(&run.def, &visit.step_id)
         .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, visit.step_id)))?;
     let name = step.name.trim().to_string();
@@ -1246,7 +1331,7 @@ fn reminder(run: &WorkflowRun, visit: &Visit, session: &Session) -> Result<(Stri
         sender_session: None,
         recipient_session: Some(session.id.clone()),
         kind: MessageKind::Text,
-        body: reminder_body(&name, gates::finish(&run.def, step)),
+        body: reminder_body(&name, gates::finish(run, visits, step)),
         attachments: Vec::new(),
         system_code: None,
         system_params: None,

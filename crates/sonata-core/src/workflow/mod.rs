@@ -165,16 +165,31 @@ pub fn follow<'a>(step: &'a Step, outcome: Option<&str>) -> Result<Option<&'a Ar
     }
 }
 
-/// Pipeline check 6: the target an arrow or the user picked. Done finishes; a step past its visits or
-/// without its bot pauses the run.
+/// Pipeline check 6: the target an arrow or the user picked. Done finishes; a step past its visits in this
+/// pass or without its bot pauses the run.
 pub fn decide(run: &WorkflowRun, visits: &[Visit], to: Option<&str>, bot_exists: impl Fn(&str) -> bool) -> Next {
     let Some(to) = to.filter(|to| *to != DONE) else { return Next::Finish };
-    let made = visits.iter().filter(|v| v.step_id == to).count() as u32;
-    if made >= VISIT_CAP + run.extra_visits.get(to).copied().unwrap_or(0) {
+    let made = gates::pass(run, visits).iter().filter(|v| v.step_id == to).count() as u32;
+    if made >= visit_cap(run, to) {
         return Next::Pause(PauseReason::VisitCap { step_id: to.to_string() });
     }
+    open(run, visits, to, bot_exists)
+}
+
+/// How often a pass may visit `to`: the visit cap, or a review step's rounds when it has more, plus the
+/// visits the user allowed.
+fn visit_cap(run: &WorkflowRun, to: &str) -> u32 {
+    let rounds = step(&run.def, to).and_then(|s| s.review.as_ref()).map_or(0, |r| r.max_rounds);
+    VISIT_CAP.max(rounds) + run.extra_visits.get(to).copied().unwrap_or(0)
+}
+
+/// The next visit of `to`, numbered over the whole run, unless its bot is gone.
+fn open(run: &WorkflowRun, visits: &[Visit], to: &str, bot_exists: impl Fn(&str) -> bool) -> Next {
     match step(&run.def, to) {
-        Some(s) if bot_exists(&s.bot_id) => Next::Visit { step_id: to.to_string(), n: made + 1 },
+        Some(s) if bot_exists(&s.bot_id) => {
+            let n = visits.iter().filter(|v| v.step_id == to).count() as u32 + 1;
+            Next::Visit { step_id: to.to_string(), n }
+        }
         _ => Next::Pause(PauseReason::BotMissing { step_id: to.to_string() }),
     }
 }

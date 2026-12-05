@@ -2,9 +2,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod development;
+mod gates;
 mod orchestration;
 mod projects;
 mod work_items;
+pub use gates::Override;
 pub use projects::DEFAULT_PROJECT;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -775,6 +777,24 @@ fn run_then_conn(
             (Some(Routed { message, session, created: false }), None)
         }
     })
+}
+
+/// Resumes a paused run with `then`, one more visit allowed for `extra_for`.
+fn resume_conn(conn: &Connection, run_id: &str, extra_for: Option<&str>, then: &RunThen) -> Result<RunMoved> {
+    let mut run = get_run_conn(conn, run_id)?.ok_or_else(|| crate::Refusal::WorkflowRunNotFound(run_id.to_string()))?;
+    if run.status != RunStatus::Paused {
+        return Err(crate::Refusal::WorkflowRunNotPaused.into());
+    }
+    if let Some(step) = extra_for {
+        *run.extra_visits.entry(step.to_string()).or_default() += 1;
+    }
+    conn.execute(
+        "UPDATE workflow_runs SET status = ?2, pause = NULL, extra_visits = ?3 WHERE id = ?1",
+        params![run_id, RunStatus::Running.as_str(), serde_json::to_string(&run.extra_visits)?],
+    )?;
+    let (opened, finished) = run_then_conn(conn, run_id, then, &now())?;
+    let run = get_run_conn(conn, run_id)?.expect("run just resumed");
+    Ok(RunMoved { run, result: None, opened, finished })
 }
 
 /// The verdict the run's last closed visit reported.
@@ -1596,22 +1616,9 @@ impl Store {
         self.check_owner("workflow_runs", run_id)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let mut run =
-            get_run_conn(&tx, run_id)?.ok_or_else(|| crate::Refusal::WorkflowRunNotFound(run_id.to_string()))?;
-        if run.status != RunStatus::Paused {
-            return Err(crate::Refusal::WorkflowRunNotPaused.into());
-        }
-        if let Some(step) = extra_for {
-            *run.extra_visits.entry(step.to_string()).or_default() += 1;
-        }
-        tx.execute(
-            "UPDATE workflow_runs SET status = ?2, pause = NULL, extra_visits = ?3 WHERE id = ?1",
-            params![run_id, RunStatus::Running.as_str(), serde_json::to_string(&run.extra_visits)?],
-        )?;
-        let (opened, finished) = run_then_conn(&tx, run_id, then, &now())?;
-        let run = get_run_conn(&tx, run_id)?.expect("run just resumed");
+        let moved = resume_conn(&tx, run_id, extra_for, then)?;
         tx.commit()?;
-        Ok(RunMoved { run, result: None, opened, finished })
+        Ok(moved)
     }
 
     pub fn pause_workflow_run(&self, run_id: &str, reason: &PauseReason) -> Result<Option<WorkflowRun>> {

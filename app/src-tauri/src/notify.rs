@@ -78,15 +78,22 @@ pub fn notice_for(
                 PauseReason::NoResult { .. } => "no_result",
                 PauseReason::BotMissing { .. } => "bot_missing",
                 PauseReason::Verdict { .. } => "verdict",
+                PauseReason::ReviewRounds { .. } => "review_rounds",
+                PauseReason::NotIndependent { .. } => "not_independent",
             };
             let verdict = match pause {
                 PauseReason::Verdict { verdict, .. } => t(&format!("receipt.status.{}", verdict_word(*verdict)), &[]),
                 _ => String::new(),
             };
+            let rounds = match pause {
+                PauseReason::ReviewRounds { rounds, .. } => rounds.to_string(),
+                _ => String::new(),
+            };
             let step = step.as_deref().unwrap_or(name);
+            let params = [("step", step), ("verdict", &verdict), ("rounds", &rounds)];
             Some(Notice {
                 title: t("notifications.workflowPausedTitle", &[("name", name)]),
-                body: t(&format!("notifications.workflowPaused_{kind}"), &[("step", step), ("verdict", &verdict)]),
+                body: t(&format!("notifications.workflowPaused_{kind}"), &params),
             })
         }
         _ => None,
@@ -351,6 +358,19 @@ mod tests {
         let blocked = PauseReason::Verdict { step_id: "a".into(), verdict: verdict_of("blocked").unwrap() };
         let blocked = run_changed(RunStatus::Paused, Some(blocked), Some("Implement"));
         assert_eq!(notice_for(&blocked, || false, names).unwrap().body, "Implement reported Blocked.");
+    }
+
+    #[test]
+    fn a_review_loop_or_a_company_rule_says_why_the_run_paused() {
+        let rounds = PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 };
+        let rounds = run_changed(RunStatus::Paused, Some(rounds), Some("Review spec"));
+        assert_eq!(notice_for(&rounds, || false, names).unwrap().body, "Review spec used all 3 review rounds.");
+        let pair = PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() };
+        let pair = run_changed(RunStatus::Paused, Some(pair), Some("Review spec"));
+        assert_eq!(
+            notice_for(&pair, || false, names).unwrap().body,
+            "Review spec must use a different AI company before it can start."
+        );
     }
 
     #[test]

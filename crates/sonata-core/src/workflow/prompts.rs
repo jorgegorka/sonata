@@ -21,8 +21,15 @@ pub enum Finish {
     /// With an outcome when the step has several arrows, else with a plain result.
     Outcomes(Vec<String>),
     /// With a verdict. `arrows` names the step each verdict leads to, None for Done; a verdict
-    /// left out stops the run for the user.
-    Verdict { arrows: Vec<(Verdict, Option<String>)>, evidence: Evidence },
+    /// left out stops the run for the user. A review step is in `round`.
+    Verdict { arrows: Vec<(Verdict, Option<String>)>, evidence: Evidence, round: Option<Round> },
+}
+
+/// A review step's round, of the `max` it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Round {
+    pub round: u32,
+    pub max: u32,
 }
 
 impl From<&[String]> for Finish {
@@ -46,7 +53,7 @@ impl<const N: usize> From<&[String; N]> for Finish {
 pub fn finish_line(finish: impl Into<Finish>) -> String {
     let outcomes = match finish.into() {
         Finish::Outcomes(outcomes) => outcomes,
-        Finish::Verdict { arrows, evidence } => return verdict_line(&arrows, evidence),
+        Finish::Verdict { arrows, evidence, round } => return verdict_line(&arrows, evidence, round),
     };
     if outcomes.is_empty() {
         return "When the step is done, send its result with `sbot result`.".to_string();
@@ -58,8 +65,8 @@ pub fn finish_line(finish: impl Into<Finish>) -> String {
     )
 }
 
-fn verdict_line(arrows: &[(Verdict, Option<String>)], evidence: Evidence) -> String {
-    let mut effects: Vec<String> = arrows.iter().map(|(verdict, to)| effect(*verdict, to.as_deref())).collect();
+fn verdict_line(arrows: &[(Verdict, Option<String>)], evidence: Evidence, round: Option<Round>) -> String {
+    let mut effects: Vec<String> = arrows.iter().map(|(verdict, to)| effect(*verdict, to.as_deref(), round)).collect();
     let stops: Vec<&str> =
         VERDICTS.iter().filter(|v| !arrows.iter().any(|(a, _)| a == *v)).map(|v| verdict_word(*v)).collect();
     if !stops.is_empty() {
@@ -82,13 +89,19 @@ fn verdict_line(arrows: &[(Verdict, Option<String>)], evidence: Evidence) -> Str
     }
 }
 
-fn effect(verdict: Verdict, to: Option<&str>) -> String {
+fn effect(verdict: Verdict, to: Option<&str>, round: Option<Round>) -> String {
     let word = verdict_word(verdict);
-    match (verdict, to) {
-        (_, None) => format!("{word} finishes the workflow"),
-        (Verdict::Passed, Some(to)) => format!("{word} moves on to {to}"),
-        (Verdict::ChangesNeeded, Some(to)) => format!("{word} sends the work back to {to}"),
-        (_, Some(to)) => format!("{word} goes to {to}"),
+    match (verdict, to, round) {
+        (_, None, _) => format!("{word} finishes the workflow"),
+        (Verdict::Passed, Some(to), _) => format!("{word} moves on to {to}"),
+        (Verdict::ChangesNeeded, Some(_), Some(Round { round, max })) if round >= max => {
+            format!("{word} stops the run for the user in this last round ({round} of {max})")
+        }
+        (Verdict::ChangesNeeded, Some(to), Some(Round { round, max })) => {
+            format!("{word} sends the work back to {to} (round {round} of {max})")
+        }
+        (Verdict::ChangesNeeded, Some(to), None) => format!("{word} sends the work back to {to}"),
+        (_, Some(to), _) => format!("{word} goes to {to}"),
     }
 }
 
@@ -109,6 +122,7 @@ pub fn open_step_line(workflow: &str, step: &str, finish: impl Into<Finish>) -> 
 }
 
 pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, finish: impl Into<Finish>) -> String {
+    let finish = finish.into();
     let mut sections: Vec<String> = Vec::new();
     if let Some(request) = request.map(str::trim).filter(|r| !r.is_empty()) {
         sections.push(format!("Request:\n{request}"));
@@ -116,9 +130,13 @@ pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, f
     if !results.is_empty() {
         sections.push(format!("Results so far:\n{}", entries(results)));
     }
-    let instructions = instructions.trim();
-    if !instructions.is_empty() {
-        sections.push(format!("Your step:\n{instructions}"));
+    let round = match &finish {
+        Finish::Verdict { round: Some(Round { round, max }), .. } => format!("This is review round {round} of {max}."),
+        _ => String::new(),
+    };
+    let step: Vec<&str> = [instructions.trim(), &round].into_iter().filter(|line| !line.is_empty()).collect();
+    if !step.is_empty() {
+        sections.push(format!("Your step:\n{}", step.join("\n")));
     }
     sections.push(format!("{ON_YOUR_OWN}\n{}", finish_line(finish)));
     sections.join("\n\n")
@@ -240,7 +258,7 @@ mod tests {
     fn review(evidence: Evidence) -> Finish {
         let arrows =
             vec![(Verdict::Passed, Some("Approve spec".into())), (Verdict::ChangesNeeded, Some("Write spec".into()))];
-        Finish::Verdict { arrows, evidence }
+        Finish::Verdict { arrows, evidence, round: None }
     }
 
     const REVIEW_EFFECTS: &str = "The verdict decides what happens next: passed moves on to Approve spec; \
@@ -259,6 +277,7 @@ mod tests {
         let last = Finish::Verdict {
             arrows: vec![(Verdict::Passed, None), (Verdict::Blocked, Some("Plan".into()))],
             evidence: Evidence::None,
+            round: None,
         };
         let line = finish_line(last);
         assert!(
@@ -275,6 +294,7 @@ mod tests {
                 (Verdict::Failed, None),
             ],
             evidence: Evidence::None,
+            round: None,
         };
         assert!(
             finish_line(all).ends_with(
@@ -309,6 +329,43 @@ mod tests {
             format!("You are still working on step \"Review\" of the workflow \"Spec\". {line}")
         );
         assert!(visit_body(None, &[], "Review it.", review(Evidence::None)).ends_with(&line));
+    }
+
+    fn reviewing(round: u32, max: u32) -> Finish {
+        match review(Evidence::None) {
+            Finish::Verdict { arrows, evidence, .. } => {
+                Finish::Verdict { arrows, evidence, round: Some(Round { round, max }) }
+            }
+            Finish::Outcomes(_) => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_review_round_says_where_changes_needed_sends_the_work_until_the_last_round() {
+        let line = finish_line(reviewing(2, 3));
+        assert!(
+            line.ends_with(
+                "The verdict decides what happens next: passed moves on to Approve spec; changes_needed sends the \
+                 work back to Write spec (round 2 of 3); blocked or failed stops the run for the user."
+            ),
+            "{line}"
+        );
+        let last = finish_line(reviewing(3, 3));
+        assert!(
+            last.ends_with(
+                "passed moves on to Approve spec; changes_needed stops the run for the user in this last round (3 \
+                 of 3); blocked or failed stops the run for the user."
+            ),
+            "{last}"
+        );
+    }
+
+    #[test]
+    fn a_review_steps_visit_says_which_round_it_is() {
+        let body = visit_body(None, &[], "Review the spec.", reviewing(2, 3));
+        assert!(body.starts_with("Your step:\nReview the spec.\nThis is review round 2 of 3.\n\n"), "{body}");
+        assert!(body.ends_with(&finish_line(reviewing(2, 3))), "{body}");
+        assert!(!visit_body(None, &[], "Review it.", review(Evidence::None)).contains("round"));
     }
 
     #[test]

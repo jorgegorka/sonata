@@ -379,7 +379,9 @@
     "workflowPaused_visit_cap": "{{step}} s'est déjà exécutée 3 fois.",
     "workflowPaused_no_result": "{{step}} s'est terminée sans choisir de résultat.",
     "workflowPaused_bot_missing": "L'étape {{step}} n'a pas de bot.",
-    "workflowPaused_verdict": "{{step}} a rendu le verdict {{verdict}}."
+    "workflowPaused_verdict": "{{step}} a rendu le verdict {{verdict}}.",
+    "workflowPaused_review_rounds": "{{step}} a épuisé ses {{rounds}} tours de revue.",
+    "workflowPaused_not_independent": "{{step}} doit utiliser une autre entreprise d'IA avant de pouvoir démarrer."
   },
   "system": {
     "provider_unsupported": "Les bots {{provider}} ne sont pas encore disponibles.",
@@ -410,6 +412,7 @@
     "usage_limit_wait": "@{{handle}} a atteint la limite d'utilisation de {{provider}}. Il reprendra après {{time}}.",
     "usage_limit_retry": "@{{handle}} a atteint la limite d'utilisation de {{provider}}. Il réessaiera dans {{minutes}} minutes.",
     "workflow_finished": "{{name}} s'est terminé à l'étape {{step}}",
+    "workflow_continued_anyway": "{{step}} demandait encore des modifications au tour {{round}} sur {{max}}. Vous avez laissé le travail continuer : {{note}}",
     "onboarding_ready": "Vos suggestions de workflows sont prêtes à être consultées dans l’assistant."
   },
   "about": {
@@ -732,6 +735,7 @@
     "workflowRunNotFound": "Cette exécution du workflow n'existe plus.",
     "workflowRunNotPaused": "Cette exécution du workflow n'attend pas de décision.",
     "workflowOwnVerdict": "Cette étape doit rendre son propre verdict. Relancez le bot ou arrêtez l'exécution.",
+    "workflowNoteRequired": "Dites pourquoi le travail peut continuer.",
     "workflowOutcomeUnknown": "{{outcome}} n'est pas un des résultats de cette étape.",
     "masterMissing": "Master n'est plus là : aucun bot ne peut concevoir un workflow à partir de votre description. Utilisez Nouveau workflow manuel pour le dessiner.",
     "configFileTooLarge": "Le fichier dépasse {{mb}} Mo, plus que ce que Sonata importe.",
