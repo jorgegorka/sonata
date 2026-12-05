@@ -10,6 +10,7 @@ impl Engine {
         for session in self.store.archive_work_item(id, archived)? {
             self.emit(UiEvent::SessionUpdated { session: self.session_view(session) });
         }
+        self.tidy_copies_after("archive");
         self.emit(UiEvent::WorkItemsChanged);
         Ok(())
     }
@@ -63,6 +64,7 @@ impl Engine {
                 self.stop_session(&session.id).await?;
             }
         }
+        self.tidy_copies_after("cancel");
         self.emit(UiEvent::WorkItemsChanged);
         Ok(())
     }
@@ -146,6 +148,7 @@ impl Engine {
                 self.emit_message(message);
             }
         }
+        self.tidy_copies()?;
         self.emit(UiEvent::WorkItemsChanged);
         Ok(())
     }

@@ -60,6 +60,8 @@ impl Engine {
             tracing::info!(bot = %self.handle_of(&r.session.bot_id), session = r.session.number, threads = r.thread_ids.len(), "session removed");
         }
         removed.drafts = self.removed_drafts(&removed.sessions);
+        // Removing a task's chat finishes the task, and this path does not go through `reconcile_work_items`.
+        self.tidy_copies_after("chat removal");
         Ok(removed)
     }
 

@@ -311,7 +311,8 @@ or, for a bot task, before the first message is written (`:376-391`):
 
 If any step fails, the engine removes the partly made folder (only inside the
 deliveries root), runs `git worktree remove --force <path>` if Git registered
-it, and sets the row to `failed` with the error. The start then fails with
+it, deletes the branch as in step 3 of **Remove** (`worktree add -b` makes it
+before it checks out), and sets the row to `failed` with the error. The start then fails with
 `deliveryCopyFailed`, and the task fails with that text through
 `fail_pending_work_item` (`engine/work_items.rs:132-136`).
 
@@ -319,37 +320,59 @@ it, and sets the row to `failed` with the error. The start then fails with
 all find the root's `ready` row (§3.4).
 
 **Remove** (`Engine::tidy_copies`). It looks at `ready` rows whose task is
-finished or gone, and has no unfinished task below it. Finished covers Done,
+finished or gone, with nothing below it still working: walking down `parent_id`,
+no task is unfinished, runs a workflow run that is running or paused, or has a
+chat that started such a run or coordinates an active plan. Finished covers Done,
 failed, cancelled (`engine/work_items.rs:15-66`), and the task chat being removed,
 which finishes and archives the task through the trigger at
-`store/work_items.rs:53-55`. For each row:
+`store/work_items.rs:53-55`. One pass runs at a time. For each row:
 
-1. If `git status --porcelain --untracked-files=all` shows anything, the engine
-   saves the leftovers without touching the copy's index. It sets
-   `GIT_INDEX_FILE=<scratch>/leftovers.index`, runs `git add -A`, `write-tree`,
-   `commit-tree <tree> -p HEAD -m "Sonata: uncommitted work of <title>"` with
+0. Nothing runs until the row names Sonata's own copy: plain `project_id` and
+   `work_item_id`, `path` exactly `<canonical deliveries>/<project>/<id>/code`,
+   and no link on the way to the task folder (`folder_inside`) or the copy. A row
+   that fails this gets `error` and stays: it could name one of the user's
+   worktrees. A repository that is no longer there is an error too.
+1. If `git --no-optional-locks status --porcelain --untracked-files=all` shows
+   anything, the engine saves the leftovers without touching the copy's index. It
+   sets `GIT_INDEX_FILE=<task folder>/leftovers.index`, seeds it with
+   `git read-tree HEAD` (so tracked files that match `.gitignore` are kept), runs
+   `git add -A`, `write-tree`,
+   `commit-tree -p HEAD -m "Sonata: uncommitted work of <title>" <tree>` with
    `GIT_AUTHOR_*`/`GIT_COMMITTER_*` set to `Sonata <sonata@localhost>` (so a
    machine with no Git identity still works), then
-   `update-ref refs/sonata/leftovers/<work_item_id> <commit>`. Ignored files such as
-   `node_modules` and build output are not saved.
-2. `git worktree remove --force <path>`, then remove
-   `<data_dir>/deliveries/<project>/<id>`.
-3. If `git rev-list --count <base_sha>..<branch>` is 0 and no leftovers were
-   saved, the branch is deleted with
-   `git update-ref -d refs/heads/<branch> <base_sha>` (deleted only if it still
-   points at the base). Otherwise the branch is kept.
+   `update-ref refs/sonata/leftovers/<work_item_id> <commit>`, and records the ref
+   on the row at once. These commands run in the copy with
+   `GIT_CEILING_DIRECTORIES=<task folder>`, so Git never finds a repository around
+   Sonata's folders. Ignored files such as `node_modules` and build output are not
+   saved.
+2. `git worktree remove --force <path>` (120 s), then remove
+   `<data_dir>/deliveries/<project>/<id>`. A copy whose folder is gone while Git
+   still lists it is logged and let go; Git's own clean-up drops the record. A copy
+   whose folder is there but that Git no longer lists is an error: its work can't
+   be saved, so it stays.
+3. If no leftovers were saved and the branch (under `sonata/`) still points at
+   `base_sha`, so nothing was committed on it, it is deleted with
+   `git update-ref -d refs/heads/<branch> <base_sha>`, unless another worktree
+   has it checked out (`git worktree list --porcelain`). Otherwise the branch is
+   kept.
 4. The row becomes `removed`, with `removed_at`. On error the row stays `ready`,
-   `error` is set, the problem is logged, and the next pass retries.
+   `error` is set, the problem is logged, and the next pass retries. One row's
+   error does not stop the others.
 
 `tidy_copies` runs at the end of `reconcile_work_items`
 (`engine/work_items.rs:104-149`, which runs after every result and task change),
-after `archive_work_item` and `cancel_work_item`, and once at startup. Its query
-usually returns no rows, and then it runs no Git at all.
+after `archive_work_item`, `cancel_work_item` and `remove_session` (which does not
+reconcile), and at startup through `recover`. Its query usually returns no rows,
+and then it runs no Git at all.
 
-**Startup recovery** (from `recover`, `engine.rs:366-398`): a row left in
-`creating` by a crash has its folder removed (inside the deliveries root only) and
-its worktree unregistered, and the row is deleted. Its task is still pending, so
-the next start makes a new copy. Then `tidy_copies` runs.
+**Startup recovery** (from `recover`, before `reconcile_work_items`): each row
+left in `creating` by an earlier run (created before this engine started, so a
+start racing the recovery keeps its claim) gets the same row check. Its worktree
+is unregistered only if Git lists it, its task folder is removed, its branch is
+deleted as in step 3, and the row is deleted. Its task is still pending, so the
+next start makes a new copy. A row that can't be undone becomes `failed`, so the
+task's next start fails with the reason instead of waiting forever. Then
+`reconcile_work_items` runs `tidy_copies`.
 
 **Archive and restore.** Archiving a project is refused while runs or
 orchestrations are active (`store/projects.rs:176-190`). Copies only exist while
@@ -378,7 +401,9 @@ an unplugged drive. It deletes folders only if they are registered in
 
 **Git helper** (new `engine/git.rs`). This is a synchronous `std::process::Command`
 with a timeout: it polls `try_wait` and kills on timeout. The timeout is 120 s for
-`worktree add`, 30 s for anything else. Every call passes
+`worktree add`, `worktree remove` and the leftovers' `add -A`, which read or delete
+the whole tree, and 30 s for anything else. A caller may add environment variables
+(`command_with`), set before the helper's own. Every call passes
 `-c core.fsmonitor=false -c core.hooksPath=/dev/null` and sets
 `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, and the PATH from §2.5. Hooks are off so the
 engine never runs repository scripts. The bots' own commits still run hooks. The

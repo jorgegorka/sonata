@@ -33,12 +33,18 @@ pub enum GitError {
 /// speaks English, and runs no hooks or file-system monitor. `-C` names the folder, so a missing folder is
 /// Git's error, not a missing Git.
 pub fn command(search_path: Option<&OsStr>, dir: Option<&Path>, args: &[&str]) -> Command {
+    command_with(search_path, dir, args, &[])
+}
+
+/// `command`, with the variables `env` too: a scratch index, or an identity of the engine's own. The helper's own
+/// variables are set after them, so `env` can't change those.
+pub fn command_with(search_path: Option<&OsStr>, dir: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut command = Command::new("git");
     command.args(SAFE);
     if let Some(dir) = dir {
         command.arg("-C").arg(dir);
     }
-    command.args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
+    command.args(args).envs(env.iter().copied()).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
     if let Some(path) = search_path {
         command.env("PATH", path);
     }

@@ -102,6 +102,69 @@ impl Store {
         Ok(())
     }
 
+    /// Every project's ready copies whose delivery is over, oldest first, each with its task's title: the task is
+    /// finished or gone, and no task below it is unfinished or has a chat whose workflow run or plan is still on.
+    pub fn delivery_copies_to_tidy(&self) -> Result<Vec<(DeliveryWorkspace, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "{BUSY_DELIVERIES} SELECT {COPY_COLUMNS}, \
+             COALESCE((SELECT w.title FROM work_items w WHERE w.id = work_item_id), work_item_id) \
+             FROM delivery_workspaces WHERE status = 'ready' AND work_item_id NOT IN (SELECT root FROM busy) \
+             ORDER BY created_at, work_item_id"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map([], |r| Ok((copy_from_row(r)?, r.get::<_, String>(12)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Every project's copies that a call claimed and has not made yet, oldest first.
+    pub fn delivery_copies_creating(&self) -> Result<Vec<DeliveryWorkspace>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "SELECT {COPY_COLUMNS} FROM delivery_workspaces WHERE status = 'creating' ORDER BY created_at, work_item_id"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let rows = statement.query_map([], copy_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The uncommitted work of a ready copy is saved under `reference`.
+    pub fn delivery_copy_leftovers(&self, work_item: &str, reference: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET leftovers = ?2 WHERE work_item_id = ?1 AND status = 'ready'",
+            params![work_item, reference],
+        )?;
+        Ok(())
+    }
+
+    /// A ready copy could not be removed this time; it stays ready for the next pass.
+    pub fn delivery_copy_error(&self, work_item: &str, error: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET error = ?2 WHERE work_item_id = ?1 AND status = 'ready'",
+            params![work_item, error],
+        )?;
+        Ok(())
+    }
+
+    /// A ready copy is removed from the repository and from Sonata's folder.
+    pub fn delivery_copy_removed(&self, work_item: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET status = 'removed', removed_at = ?2, error = NULL \
+             WHERE work_item_id = ?1 AND status = 'ready'",
+            params![work_item, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Drops the claim of a copy that was never made, so the task's next start claims a new one.
+    pub fn forget_delivery_copy(&self, work_item: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM delivery_workspaces WHERE work_item_id = ?1 AND status = 'creating'", [work_item])?;
+        Ok(())
+    }
+
     /// The root task above the task `work_item`.
     pub fn root_task(&self, work_item: &str) -> Result<Option<RootTask>> {
         Ok(root_conn(&self.conn.lock().unwrap(), "?1", work_item)?)
@@ -153,6 +216,21 @@ fn root_conn(conn: &Connection, start: &str, arg: &str) -> rusqlite::Result<Opti
     conn.query_row(&sql, [arg], |r| Ok(RootTask { id: r.get(0)?, project_id: r.get(1)?, workflow_id: r.get(2)? }))
         .optional()
 }
+
+/// `busy(root)`: the tasks with a ready copy that still need it. Walks down `parent_id` from each: a task below it,
+/// or the task itself, is unfinished, runs a workflow run that is still on, or has a chat that started a workflow
+/// run still on or coordinates an active plan.
+const BUSY_DELIVERIES: &str = "WITH RECURSIVE down(root, id) AS (\
+      SELECT work_item_id, work_item_id FROM delivery_workspaces WHERE status = 'ready' \
+      UNION SELECT down.root, w.id FROM work_items w JOIN down ON w.parent_id = down.id), \
+    busy(root) AS (\
+      SELECT down.root FROM down JOIN work_items w ON w.id = down.id WHERE w.state != 'finished' \
+      UNION SELECT down.root FROM down JOIN work_items w ON w.id = down.id \
+        JOIN workflow_runs r ON r.id = w.workflow_run_id WHERE r.status IN ('running', 'paused') \
+      UNION SELECT down.root FROM down JOIN work_item_sessions s ON s.work_item_id = down.id \
+        JOIN workflow_runs r ON r.opener_session = s.session_id WHERE r.status IN ('running', 'paused') \
+      UNION SELECT down.root FROM down JOIN work_item_sessions s ON s.work_item_id = down.id \
+        JOIN orchestrations o ON o.session_id = s.session_id WHERE o.status = 'active')";
 
 fn copy_conn(conn: &Connection, work_item: &str) -> rusqlite::Result<Option<DeliveryWorkspace>> {
     let sql = format!("SELECT {COPY_COLUMNS} FROM delivery_workspaces WHERE work_item_id = ?1");

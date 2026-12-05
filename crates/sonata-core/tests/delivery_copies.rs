@@ -53,7 +53,8 @@ fn delivery_with(separate_copies: bool) -> Delivery {
     Delivery { h, repo, writer, reviewer, code, other }
 }
 
-/// Write → Review (a verdict: passed → Done, changes_needed → Write; blocked has no arrow and pauses the run).
+/// Write → Review (a verdict: passed and failed → Done, changes_needed → Write; blocked has no arrow and pauses the
+/// run).
 fn write_and_review(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkflow {
     let to = |to: &str, outcome: Option<&str>| Arrow { to: to.into(), outcome: outcome.map(Into::into) };
     let write = Step {
@@ -63,7 +64,7 @@ fn write_and_review(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkflow {
     };
     let review = Step {
         instructions: "Review the change.".into(),
-        arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
+        arrows: vec![to(DONE, Some("passed")), to(DONE, Some("failed")), to("write", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::None }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
@@ -227,8 +228,81 @@ async fn assert_failed_without_a_copy(d: &Delivery, id: &str, error: &str) {
     );
     assert!(failed.session_ids.is_empty(), "no bot was asked");
     assert_eq!(worktrees(&d.repo).len(), 1, "no copy is registered: {:?}", worktrees(&d.repo));
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "no branch is left");
     let row = copy_row(d, id).expect("the failed copy is on record");
     assert_eq!((row.status, row.error.as_deref()), (WorkspaceStatus::Failed, Some(error)));
+}
+
+fn sonata_branches(repo: &GitRepo) -> Vec<String> {
+    branches(repo).into_iter().filter(|b| b.starts_with("refs/heads/sonata/")).collect()
+}
+
+/// The commit `reference` names in `repo`, if it names one.
+fn tip(repo: &GitRepo, reference: &str) -> Option<String> {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(repo.path()).args(["rev-parse", "--verify", "--quiet", reference]);
+    let output = isolated_git(&mut command).output().unwrap();
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn refs(repo: &GitRepo) -> String {
+    repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+}
+
+/// The conversation of the step the task's workflow run has open.
+fn open_step(d: &Delivery, task: &WorkItem) -> Session {
+    let run = d.h.engine.get_workflow_run(task.workflow_run_id.as_deref().expect("a workflow task")).unwrap();
+    let visit = run.visits.iter().rev().find(|v| v.ended_at.is_none()).expect("an open step");
+    let id = visit.session_id.as_deref().expect("the step has a conversation");
+    Store::open(&d.h.paths.db_path()).unwrap().get_session(id).unwrap().expect("its conversation")
+}
+
+/// The writer hands in, and the reviewer ends the task's run with `verdict`: passed is Done, failed fails it.
+async fn review(d: &Delivery, task: &WorkItem, verdict: Verdict) {
+    assert!(hand_in(&d.h, &open_step(d, task), "Wrote it.", None).await.ok);
+    assert!(hand_in(&d.h, &open_step(d, task), "Reviewed it.", Some(verdict)).await.ok);
+    assert_eq!(item(d, &task.id).await.state, "finished");
+}
+
+/// The task's copy of the code is gone from `repo` and from Sonata's folder, and its row says so.
+fn assert_removed_from(repo: &GitRepo, d: &Delivery, task: &WorkItem) -> DeliveryWorkspace {
+    let row = copy_row(d, &task.id).expect("the copy is on record");
+    assert_eq!((row.status, row.error.as_deref()), (WorkspaceStatus::Removed, None), "{row:?}");
+    assert!(row.removed_at.is_some(), "{row:?}");
+    assert!(!task_folder(d, task).exists(), "the task's folder is gone");
+    assert!(!worktrees(repo).contains(&row.path), "Git no longer lists the copy: {:?}", worktrees(repo));
+    row
+}
+
+fn assert_removed(d: &Delivery, task: &WorkItem) -> DeliveryWorkspace {
+    assert_removed_from(&d.repo, d, task)
+}
+
+/// The copy is still there, as it was.
+fn assert_kept(d: &Delivery, task: &WorkItem, why: &str) {
+    let row = copy_row(d, &task.id).expect("the copy is on record");
+    assert_eq!((row.status, row.error.as_deref()), (WorkspaceStatus::Ready, None), "{why}");
+    assert!(Path::new(&row.path).join("README.md").exists(), "{why}");
+    assert!(worktrees(&d.repo).contains(&row.path), "{why}");
+}
+
+/// Makes the engine's Git one that knows no identity: no user or system configuration, and no guessing one.
+fn git_without_identity(d: &Delivery) -> tempfile::TempDir {
+    let bin = tempfile::tempdir().unwrap();
+    let config = bin.path().join("gitconfig");
+    std::fs::write(&config, "[user]\n\tuseConfigOnly = true\n").unwrap();
+    let real = d.repo.git(&["--exec-path"]);
+    let git = bin.path().join("git");
+    script(&git, &format!("GIT_CONFIG_GLOBAL='{}' GIT_CONFIG_NOSYSTEM=1 exec '{real}/git' \"$@\"", config.display()));
+    let mut anonymous = std::process::Command::new(&git);
+    anonymous.arg("-C").arg(d.repo.path()).args(["commit-tree", "-m", "Anyone?", "HEAD^{tree}"]);
+    for name in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"] {
+        anonymous.env_remove(name);
+    }
+    let output = anonymous.output().unwrap();
+    assert!(!output.status.success(), "this Git still knows who commits");
+    d.h.engine.set_command_path(bin.path().display().to_string());
+    bin
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -662,4 +736,386 @@ async fn a_bot_task_that_is_a_delivery_gets_the_code_section_after_its_instructi
     let routed = store.start_pending_work_item(&waiting.id, Some(&d.reviewer.id), None, &[], Some(section)).unwrap();
     let message = routed.expect("the task started").message;
     assert_eq!(message.body, format!("Run the tests, please.\n\n{section}"));
+}
+
+#[tokio::test]
+async fn a_done_task_with_nothing_to_keep_loses_its_copy_and_its_branch() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+
+    review(&d, &started, Verdict::Passed).await;
+
+    assert_eq!(item(&d, &started.id).await.outcome.as_deref(), Some("succeeded"));
+    let row = assert_removed(&d, &started);
+    assert_eq!(row, DeliveryWorkspace { status: WorkspaceStatus::Removed, removed_at: row.removed_at.clone(), ..made });
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    let metadata = d.repo.path().join(".git/worktrees");
+    assert!(!metadata.exists() || std::fs::read_dir(&metadata).unwrap().next().is_none(), "Git's record is gone");
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "the branch had nothing on it");
+    assert_eq!(d.h.engine.delivery_settings().unwrap().copies, 0);
+}
+
+#[tokio::test]
+async fn a_done_task_with_commits_keeps_its_branch_and_loses_its_copy() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let copy = Path::new(&made.path);
+    std::fs::write(copy.join("export.csv"), "id,total\n").unwrap();
+    git_in(copy, &["add", "export.csv"]);
+    git_in(copy, &["commit", "-q", "-m", "Export orders"]);
+    let commit = git_in(copy, &["rev-parse", "HEAD"]);
+
+    review(&d, &started, Verdict::Passed).await;
+
+    assert_eq!(assert_removed(&d, &started).leftovers, None);
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(commit), "the branch keeps the bot's work");
+}
+
+#[tokio::test]
+async fn uncommitted_work_is_saved_under_a_leftovers_ref_even_without_a_git_identity() {
+    let d = delivery();
+    std::fs::write(d.repo.path().join(".gitignore"), "node_modules/\n*.log\n").unwrap();
+    std::fs::write(d.repo.path().join("build.log"), "tracked although ignored\n").unwrap();
+    d.repo.git(&["add", ".gitignore"]);
+    d.repo.git(&["add", "-f", "build.log"]);
+    d.repo.git(&["commit", "-q", "-m", "Ignore dependencies and logs"]);
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let copy = Path::new(&made.path);
+    std::fs::write(copy.join("README.md"), "# Shop\n\nExports orders.\n").unwrap();
+    std::fs::create_dir(copy.join("src")).unwrap();
+    std::fs::write(copy.join("src/export.rs"), "fn export() {}\n").unwrap();
+    std::fs::create_dir(copy.join("node_modules")).unwrap();
+    std::fs::write(copy.join("node_modules/left-pad.js"), "module.exports = 1;\n").unwrap();
+    let head = git_in(copy, &["rev-parse", "HEAD"]);
+    let _git = git_without_identity(&d);
+
+    review(&d, &started, Verdict::Passed).await;
+
+    let row = assert_removed(&d, &started);
+    let leftovers = format!("refs/sonata/leftovers/{}", started.id);
+    assert_eq!(row.leftovers.as_deref(), Some(leftovers.as_str()));
+    assert_eq!(d.repo.git(&["rev-parse", &format!("{leftovers}^")]), head, "on top of the copy's last commit");
+    let files = d.repo.git(&["ls-tree", "-r", "--name-only", &leftovers]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), [".gitignore", "README.md", "build.log", "src/export.rs"]);
+    assert_eq!(d.repo.git(&["show", &format!("{leftovers}:README.md")]), "# Shop\n\nExports orders.");
+    assert_eq!(d.repo.git(&["show", &format!("{leftovers}:build.log")]), "tracked although ignored");
+    assert_eq!(
+        d.repo.git(&["show", "-s", "--format=%an <%ae> | %cn <%ce> | %s", &leftovers]),
+        "Sonata <sonata@localhost> | Sonata <sonata@localhost> | Sonata: uncommitted work of Add CSV export"
+    );
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(head), "the branch is kept");
+}
+
+#[tokio::test]
+async fn cancelled_failed_and_removed_tasks_lose_their_copies() {
+    let d = delivery();
+    let cancelled = task(&d, &d.code, "Add CSV export");
+    let failed = task(&d, &d.code, "Add PDF export");
+    let removed = task(&d, &d.code, "Add XML export");
+    settle().await;
+
+    d.h.engine.cancel_work_item(&cancelled.id).await.unwrap();
+    review(&d, &failed, Verdict::Failed).await;
+    let chat = item(&d, &removed.id).await.primary_session_id.expect("the task's chat");
+    d.h.engine.remove_session(&chat).await.unwrap();
+
+    for (ended, outcome) in [(&cancelled, "cancelled"), (&failed, "failed"), (&removed, "cancelled")] {
+        assert_eq!(item(&d, &ended.id).await.outcome.as_deref(), Some(outcome), "{}", ended.title);
+        assert_removed(&d, ended);
+    }
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_finished_task_keeps_its_copy_while_anything_below_it_still_runs() {
+    let d = delivery();
+    let root = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let chat = item(&d, &root.id).await.session_ids[0].clone();
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    let sql = |sql: &str, values: &[&str]| db.execute(sql, rusqlite::params_from_iter(values)).unwrap();
+    let below = "INSERT INTO work_items (id, project_id, parent_id, title, state, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, 'working', '2026-12-05T00:00:00.000Z')";
+    sql(below, &["CHILD", &root.project_id, &root.id, "Write the tests"]);
+    sql(below, &["GRANDCHILD", &root.project_id, "CHILD", "Fix the fixture"]);
+    sql("UPDATE work_items SET state = 'finished', outcome = 'failed' WHERE id = ?1", &[&root.id]);
+    let kept = |why: &str| {
+        d.h.engine.tidy_copies().unwrap();
+        assert_kept(&d, &root, why);
+    };
+
+    kept("the task's own workflow run still runs");
+    sql("UPDATE workflow_runs SET status = 'stopped' WHERE id = ?1", &[root.workflow_run_id.as_deref().unwrap()]);
+    kept("its subtask is unfinished");
+    sql("UPDATE work_items SET state = 'finished' WHERE id = 'CHILD'", &[]);
+    kept("a subtask below its subtask is unfinished");
+    sql("UPDATE work_items SET state = 'finished' WHERE id = 'GRANDCHILD'", &[]);
+    sql(
+        "INSERT INTO workflow_runs (id, name, definition, request, opener_session, status, created_at) \
+         VALUES ('OPENED', 'Notes', '{}', '', ?1, 'paused', '2026-12-05T00:00:00.000Z')",
+        &[&chat],
+    );
+    kept("a workflow run its chat started is paused");
+    sql("UPDATE workflow_runs SET status = 'finished' WHERE id = 'OPENED'", &[]);
+    sql(
+        "INSERT INTO orchestrations (id, project_id, session_id, request_message_id, status, data) \
+         VALUES ('PLAN', ?1, ?2, 'PLAN-REQUEST', 'active', '{}')",
+        &[&root.project_id, &chat],
+    );
+    kept("a plan its chat coordinates is active");
+    sql("UPDATE orchestrations SET status = 'completed' WHERE id = 'PLAN'", &[]);
+
+    d.h.engine.tidy_copies().unwrap();
+    assert_removed(&d, &root);
+}
+
+#[tokio::test]
+async fn the_users_checkout_is_byte_identical_after_copies_are_removed() {
+    let d = delivery();
+    d.repo.git(&["checkout", "-q", "-b", "wip"]);
+    std::fs::write(d.repo.path().join("README.md"), "# Shop\n\nEdited by the user.\n").unwrap();
+    std::fs::write(d.repo.path().join("staged.txt"), "staged\n").unwrap();
+    d.repo.git(&["add", "staged.txt"]);
+    std::fs::create_dir(d.repo.path().join("notes")).unwrap();
+    std::fs::write(d.repo.path().join("notes/todo.txt"), "untracked\n").unwrap();
+    let (before, refs_before) = (checkout(&d.repo), refs(&d.repo));
+
+    let clean = task(&d, &d.code, "Add CSV export");
+    let dirty = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    let kept = copy_row(&d, &dirty.id).unwrap();
+    std::fs::write(Path::new(&kept.path).join("draft.txt"), "half done\n").unwrap();
+    review(&d, &clean, Verdict::Passed).await;
+    review(&d, &dirty, Verdict::Passed).await;
+
+    assert_removed(&d, &clean);
+    assert_removed(&d, &dirty);
+    assert_eq!(checkout(&d.repo), before);
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    let leftovers = format!("refs/sonata/leftovers/{}", dirty.id);
+    let after = refs(&d.repo);
+    let added: Vec<&str> = after.lines().filter(|r| !refs_before.contains(*r)).collect();
+    let dropped: Vec<&str> = refs_before.lines().filter(|r| !after.contains(*r)).collect();
+    let expected = [
+        format!("refs/heads/{} {}", kept.branch, kept.base_sha),
+        format!("{leftovers} {}", tip(&d.repo, &leftovers).expect("the leftovers")),
+    ];
+    assert_eq!(added, expected, "the only new refs are the kept branch and its leftovers");
+    assert_eq!(dropped, Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn a_tampered_row_never_removes_anything_outside_sonatas_folder() {
+    let d = delivery();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join("feature");
+    d.repo.git(&["worktree", "add", "-q", "-b", "feature", &theirs.display().to_string(), "main"]);
+    std::fs::write(theirs.join("notes.txt"), "the user's own notes\n").unwrap();
+    let outside = elsewhere.path().join("outside/code");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("sentinel.txt"), "keep me\n").unwrap();
+    let (theirs, outside) = (canonical(&theirs), canonical(&outside));
+    let at_theirs = task(&d, &d.code, "Add CSV export");
+    let at_outside = task(&d, &d.code, "Add PDF export");
+    let linked = task(&d, &d.code, "Add XML export");
+    settle().await;
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    for (tampered, path) in [(&at_theirs, &theirs), (&at_outside, &outside)] {
+        db.execute("UPDATE delivery_workspaces SET path = ?2 WHERE work_item_id = ?1", [&tampered.id, path]).unwrap();
+    }
+    // This row is right, but its copy's folder now leads to the user's worktree.
+    let code = task_folder(&d, &linked).join("code");
+    std::fs::rename(&code, task_folder(&d, &linked).join("moved")).unwrap();
+    std::os::unix::fs::symlink(&theirs, &code).unwrap();
+    let theirs_before = files(Path::new(&theirs));
+    let main = d.repo.git(&["rev-parse", "main"]);
+
+    for ended in [&at_theirs, &at_outside, &linked] {
+        d.h.engine.cancel_work_item(&ended.id).await.unwrap();
+    }
+
+    assert!(worktrees(&d.repo).contains(&theirs), "the user's worktree is still registered");
+    assert_eq!(files(Path::new(&theirs)), theirs_before, "and intact");
+    assert_eq!(tip(&d.repo, "refs/heads/feature"), Some(main));
+    assert_eq!(std::fs::read_to_string(Path::new(&outside).join("sentinel.txt")).unwrap(), "keep me\n");
+    for ended in [&at_theirs, &at_outside, &linked] {
+        let row = copy_row(&d, &ended.id).unwrap();
+        assert_eq!(row.status, WorkspaceStatus::Ready, "{}", ended.title);
+        assert!(row.error.as_deref().is_some_and(|e| e.contains("is not Sonata's copy")), "{row:?}");
+        assert!(task_folder(&d, ended).is_dir(), "nothing of {} is removed either", ended.title);
+    }
+}
+
+#[tokio::test]
+async fn a_branch_another_worktree_has_checked_out_is_kept() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join("look");
+    d.repo.git(&["worktree", "add", "-q", "-f", &theirs.display().to_string(), &made.branch]);
+
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+
+    assert_removed(&d, &started);
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(made.base_sha.clone()));
+    assert!(worktrees(&d.repo).contains(&canonical(&theirs)), "the user's worktree still has it");
+}
+
+#[tokio::test]
+async fn a_copy_a_crash_left_half_made_is_cleaned_up_at_the_next_launch_and_made_again() {
+    let d = delivery();
+    let waiting = waiting_task(&d, &d.code, "Add CSV export");
+    let folder = task_folder(&d, &waiting);
+    std::fs::create_dir_all(&folder).unwrap();
+    let code = Path::new(&canonical(&folder)).join("code").display().to_string();
+    let base = d.repo.git(&["rev-parse", "main"]);
+    let branch = format!("sonata/add-csv-export-{}", suffix(&waiting.id));
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO delivery_workspaces (work_item_id, project_id, repository, path, branch, base_branch, base_sha, \
+         status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'main', ?6, 'creating', '2020-01-01T00:00:00.000Z')",
+        [&waiting.id, &waiting.project_id, &canonical(d.repo.path()), &code, &branch, &base],
+    )
+    .unwrap();
+    // The crash came after Git made the branch and the worktree, before the row was ready.
+    d.repo.git(&["worktree", "add", "-q", "-b", &branch, &code, &base]);
+
+    let next = relaunch(&d.h);
+    next.engine.recover().await.unwrap();
+
+    assert_eq!(copy_row(&d, &waiting.id), None, "the claim is gone");
+    assert!(!folder.exists());
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new());
+
+    next.engine.start_work_item(&waiting.id).unwrap();
+    settle().await;
+    let row = copy_row(&d, &waiting.id).expect("a new copy");
+    assert_eq!((row.status, row.path.as_str(), row.branch.as_str()), (WorkspaceStatus::Ready, code.as_str(), &*branch));
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path()), code]);
+    let started = next.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == waiting.id).unwrap();
+    assert_eq!((started.state.as_str(), started.session_ids.len()), ("working", 1));
+}
+
+#[tokio::test]
+async fn with_no_copy_to_remove_tidying_runs_no_git() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    let failed = waiting_task(&d, &d.code, "Add PDF export");
+    d.repo.git(&["branch", "-m", "main", "trunk"]);
+    copy_failed(d.h.engine.start_work_item(&failed.id).unwrap_err());
+    settle().await;
+    let rows = || [copy_row(&d, &started.id), copy_row(&d, &failed.id)];
+    let before = rows();
+    let bin = tempfile::tempdir().unwrap();
+    let ran = bin.path().join("ran");
+    script(&bin.path().join("git"), &format!("touch '{}'\nexit 1", ran.display()));
+    d.h.engine.set_command_path(bin.path().display().to_string());
+
+    d.h.engine.tidy_copies().unwrap();
+
+    assert!(!ran.exists(), "no Git ran");
+    assert_eq!(rows(), before);
+    assert_eq!(before[0].as_ref().map(|row| row.status), Some(WorkspaceStatus::Ready));
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_removed() {
+    let d = delivery();
+    let stuck = task(&d, &d.code, "Add CSV export");
+    let other = git_repo();
+    let settings = DeliverySettingsInput {
+        repository: other.path().display().to_string(),
+        base_branch: "main".into(),
+        separate_copies: true,
+        workflows: vec![d.code.id.clone()],
+        test_command: String::new(),
+        test_environment: String::new(),
+        browser_qa: false,
+        roles: DeliveryRoles::default(),
+        publication: None,
+    };
+    d.h.engine.save_delivery_settings(settings).unwrap();
+    let freed = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    // Both end while the engine can't find Git, so neither copy can go yet.
+    let empty = tempfile::tempdir().unwrap();
+    d.h.engine.set_command_path(empty.path().display().to_string());
+    for ended in [&stuck, &freed] {
+        d.h.engine.cancel_work_item(&ended.id).await.unwrap();
+    }
+    for ended in [&stuck, &freed] {
+        let row = copy_row(&d, &ended.id).unwrap();
+        assert_eq!(row.status, WorkspaceStatus::Ready);
+        assert!(row.error.as_deref().is_some_and(|e| e.contains("can't find Git")), "{row:?}");
+    }
+    d.h.engine.set_command_path(std::env::var("PATH").unwrap());
+    let moved = tempfile::tempdir().unwrap();
+    let away = moved.path().join("shop");
+    std::fs::rename(d.repo.path(), &away).unwrap();
+
+    d.h.engine.tidy_copies().unwrap();
+
+    let row = copy_row(&d, &stuck.id).unwrap();
+    assert_eq!(row.status, WorkspaceStatus::Ready);
+    assert_eq!(row.error, Some(format!("the repository is no longer at {}", row.repository)));
+    assert!(Path::new(&row.path).join("README.md").exists(), "the copy stays until it can be removed");
+    assert_removed_from(&other, &d, &freed);
+
+    std::fs::rename(&away, d.repo.path()).unwrap();
+    d.h.engine.tidy_copies().unwrap();
+    assert_removed(&d, &stuck);
+}
+
+#[tokio::test]
+async fn a_copy_whose_folder_is_gone_is_let_go_without_pruning_any_worktree() {
+    let d = delivery();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let unplugged = elsewhere.path().join("on-a-drive");
+    d.repo.git(&["worktree", "add", "-q", "-b", "drive", &unplugged.display().to_string(), "main"]);
+    let unplugged = canonical(&unplugged);
+    // The user's drive is unplugged: Git keeps the worktree's record, without its folder.
+    std::fs::remove_dir_all(&unplugged).unwrap();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    std::fs::remove_dir_all(&made.path).unwrap();
+
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+
+    let row = copy_row(&d, &started.id).unwrap();
+    assert_eq!((row.status, row.error), (WorkspaceStatus::Removed, None));
+    assert!(!task_folder(&d, &started).exists());
+    let listed = worktrees(&d.repo);
+    assert!(listed.contains(&unplugged) && listed.contains(&made.path), "nothing was pruned: {listed:?}");
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "its branch had nothing on it");
+}
+
+#[tokio::test]
+async fn a_copy_git_no_longer_knows_is_kept_with_its_work() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let copy = Path::new(&made.path);
+    std::fs::write(copy.join("draft.txt"), "not saved anywhere\n").unwrap();
+    std::fs::remove_dir_all(git_in(copy, &["rev-parse", "--absolute-git-dir"])).unwrap();
+
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+
+    let row = copy_row(&d, &started.id).unwrap();
+    assert_eq!(row.status, WorkspaceStatus::Ready);
+    let error = format!("Git no longer lists {} as a worktree of {}", made.path, made.repository);
+    assert_eq!(row.error, Some(error));
+    assert_eq!(std::fs::read_to_string(copy.join("draft.txt")).unwrap(), "not saved anywhere\n");
+    assert_eq!(sonata_branches(&d.repo), vec![format!("refs/heads/{}", made.branch)]);
 }

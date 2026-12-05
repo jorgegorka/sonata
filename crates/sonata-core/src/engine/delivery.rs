@@ -1,6 +1,8 @@
 //! Delivery settings: how a project delivers code, set up once per project by whoever looks after its code. And
 //! each delivery's own copy of the code, which its bots work in.
 use std::ffi::OsString;
+use std::path::Component;
+use std::time::Duration;
 
 use super::git::{self, GitError};
 use super::*;
@@ -22,6 +24,19 @@ const EVIDENCE: &str = "evidence";
 const SLUG_MAX: usize = 40;
 /// How many numbered names a new branch tries when its name is taken.
 const BRANCH_TRIES: u32 = 100;
+/// Every copy's branch is under it; the engine deletes no other branch.
+const BRANCHES: &str = "sonata/";
+/// `<LEFTOVERS>/<task>` holds the uncommitted work a copy had when it was removed.
+const LEFTOVERS: &str = "refs/sonata/leftovers";
+/// The scratch index that saving the leftovers uses, in the task's folder, so the copy's own index stays as it is.
+const SCRATCH_INDEX: &str = "leftovers.index";
+/// Who saved the leftovers: so a machine with no Git identity can save them too.
+const IDENTITY: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "Sonata"),
+    ("GIT_AUTHOR_EMAIL", "sonata@localhost"),
+    ("GIT_COMMITTER_NAME", "Sonata"),
+    ("GIT_COMMITTER_EMAIL", "sonata@localhost"),
+];
 
 /// What starting a task finds about its copy of the code.
 pub(super) enum Workspace {
@@ -45,7 +60,18 @@ impl Engine {
 
     /// Git in `dir`, with the engine's settings and PATH.
     pub(super) fn git(&self, dir: &Path, args: &[&str]) -> std::result::Result<String, GitError> {
-        git::run(git::command(self.command_path().as_deref(), Some(dir), args), git::TIMEOUT)
+        self.git_with(dir, args, &[], git::TIMEOUT)
+    }
+
+    /// Git in `dir` with the variables `env` too, within `timeout`.
+    fn git_with(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> std::result::Result<String, GitError> {
+        git::run(git::command_with(self.command_path().as_deref(), Some(dir), args, env), timeout)
     }
 
     /// The saved settings, and the rules a bot or workflow edit broke since. Runs no Git.
@@ -122,6 +148,60 @@ impl Engine {
         })
     }
 
+    /// Removes the copies of deliveries that are over: the task is finished or gone, and nothing below it still
+    /// works. A copy's uncommitted work is saved first, under `refs/sonata/leftovers/<task>`, and a branch with
+    /// nothing on it goes too. A copy that can't be removed stays ready, with the error, for the next pass. Runs no
+    /// Git when no copy is due, and one pass at a time.
+    pub fn tidy_copies(&self) -> Result<()> {
+        let _pass = self.inner.tidying.lock().unwrap();
+        for (row, title) in self.store.delivery_copies_to_tidy()? {
+            match self.remove_copy(&row, &title) {
+                Ok(()) => {
+                    self.store.delivery_copy_removed(&row.work_item_id)?;
+                    tracing::info!(task = %row.work_item_id, branch = %row.branch, "removed the task's copy of the code");
+                }
+                Err(error) => {
+                    tracing::warn!(task = %row.work_item_id, error = %error, "could not remove the task's copy of the code; the next pass tries again");
+                    self.store.delivery_copy_error(&row.work_item_id, &error)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `tidy_copies` after a task's change that stands whatever becomes of its copy.
+    pub(super) fn tidy_copies_after(&self, change: &str) {
+        if let Err(error) = self.tidy_copies() {
+            tracing::error!(%error, change, "could not look for copies of the code to remove");
+        }
+    }
+
+    /// At startup: undoes each copy that an earlier run claimed and did not finish making, so its task, still
+    /// pending, gets a new one at its next start. A copy this run is making is left alone.
+    pub(super) fn recover_copies(&self) -> Result<()> {
+        let started = self.started_at()?;
+        for row in self.store.delivery_copies_creating()?.into_iter().filter(|row| row.created_at < started) {
+            match self.undo_claim(&row) {
+                Ok(()) => {
+                    self.store.forget_delivery_copy(&row.work_item_id)?;
+                    tracing::info!(task = %row.work_item_id, "removed a copy of the code that a crash left half made");
+                }
+                Err(error) => {
+                    tracing::warn!(task = %row.work_item_id, error = %error, "could not remove a copy of the code that a crash left half made");
+                    self.store.delivery_copy_failed(&row.work_item_id, &error)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// When this engine started, written as the store writes times.
+    fn started_at(&self) -> Result<String> {
+        let id = ulid::Ulid::from_string(&self.inner.instance_id)
+            .map_err(|_| CoreError::Internal("the engine instance is not a ULID".into()))?;
+        Ok(chrono::DateTime::<chrono::Utc>::from(id.datetime()).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    }
+
     fn deliveries_root(&self) -> PathBuf {
         self.inner.cfg.paths.data_dir.join(DELIVERIES)
     }
@@ -181,8 +261,7 @@ impl Engine {
         let id = &claim.work_item_id;
         self.store.name_delivery_copy(id, &branch, &base_sha).map_err(|e| e.to_string())?;
         let add = ["worktree", "add", "-b", &branch, &claim.path, &base_sha];
-        let command = git::command(self.command_path().as_deref(), Some(repository), &add);
-        git::run(command, git::CHECKOUT_TIMEOUT).map_err(|e| e.to_string())?;
+        self.git_with(repository, &add, &[], git::CHECKOUT_TIMEOUT).map_err(|e| e.to_string())?;
         let code = Path::new(&claim.path);
         let canonical = code.canonicalize().map_err(|e| format!("could not find {}: {e}", claim.path))?;
         let path = canonical.to_str().ok_or_else(|| format!("Git can't use the folder {}", canonical.display()))?;
@@ -219,12 +298,13 @@ impl Engine {
         Err(format!("the branches {name} to {name}-{BRANCH_TRIES} are all taken"))
     }
 
-    /// Removes a copy that could not be made: Git's record of it, only if Git registered it, and the task's
-    /// folder, only inside Sonata's deliveries folder. Never prunes: that would drop the user's own worktrees too.
+    /// Removes a copy that could not be made: Git's record of it, only if Git registered it, the task's folder,
+    /// only inside Sonata's deliveries folder, and the branch, which `git worktree add -b` makes before it checks
+    /// out, if nothing is on it. Never prunes: that would drop the user's own worktrees too.
     fn undo_copy(&self, claim: &DeliveryWorkspace, folder: &Path) {
-        let repository = Path::new(&claim.repository);
-        if self.registered(repository, Path::new(&claim.path)) {
-            if let Err(error) = self.git(repository, &["worktree", "remove", "--force", &claim.path]) {
+        let (repository, code) = (Path::new(&claim.repository), Path::new(&claim.path));
+        if self.registered(repository, code) {
+            if let Err(error) = self.unregister(repository, &claim.path) {
                 tracing::warn!(copy = %claim.path, error = %error, "could not unregister a failed copy of the code");
             }
         }
@@ -233,15 +313,168 @@ impl Engine {
                 tracing::warn!(folder = %folder.display(), error = %error, "could not remove a failed copy of the code");
             }
         }
+        let dropped = match self.store.delivery_copy(&claim.work_item_id) {
+            Ok(Some(named)) => self.drop_empty_branch(repository, &named, code),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = dropped {
+            tracing::warn!(copy = %claim.path, error = %error, "could not delete the branch of a failed copy of the code");
+        }
+    }
+
+    /// Undoes a copy that a crash left half made, once its row is shown to name Sonata's own: Git's record, only
+    /// if Git lists it, the task's folder, and the branch, if nothing is on it.
+    fn undo_claim(&self, row: &DeliveryWorkspace) -> std::result::Result<(), String> {
+        let folders = self.copy_folders(row)?;
+        let repository = Path::new(&row.repository);
+        if self.registered(repository, &folders.code) {
+            self.unregister(repository, &row.path)?;
+        }
+        remove_folder(&folders.task)?;
+        self.drop_empty_branch(repository, row, &folders.code)
+    }
+
+    /// Saves the copy's uncommitted work, removes the copy and its task's folder, and deletes its branch if
+    /// nothing is on it. Nothing runs before the row is shown to name Sonata's own copy, and a copy whose work
+    /// can't be saved, because Git no longer knows it, stays.
+    fn remove_copy(&self, row: &DeliveryWorkspace, title: &str) -> std::result::Result<(), String> {
+        let folders = self.copy_folders(row)?;
+        let repository = Path::new(&row.repository);
+        if !repository.is_dir() {
+            return Err(format!("the repository is no longer at {}", row.repository));
+        }
+        let worktrees = self.worktrees(repository).map_err(|e| e.to_string())?;
+        let listed = worktrees.iter().any(|(listed, _)| same_folder(listed, &folders.code));
+        let mut leftovers = row.leftovers.clone();
+        match (listed, missing(&folders.code)) {
+            (true, false) => {
+                leftovers = self.save_leftovers(row, &folders, title)?.or(leftovers);
+                self.unregister(repository, &row.path)?;
+            }
+            (true, true) => {
+                tracing::warn!(copy = %row.path, "the copy's folder is gone; Git keeps its record until its own clean-up")
+            }
+            (false, false) => {
+                return Err(format!("Git no longer lists {} as a worktree of {}", row.path, row.repository));
+            }
+            (false, true) => {}
+        }
+        remove_folder(&folders.task)?;
+        match leftovers {
+            Some(_) => Ok(()),
+            None => self.drop_empty_branch(repository, row, &folders.code),
+        }
+    }
+
+    /// The folders of the copy `row` names, if it is Sonata's own: plain project and task ids, and the exact
+    /// canonical path `<deliveries>/<project>/<task>/code`, with no link on the way to the task's folder or the
+    /// copy. Nothing runs and nothing is removed for a row that is not: it could name one of the user's worktrees.
+    fn copy_folders(&self, row: &DeliveryWorkspace) -> std::result::Result<CopyFolders, String> {
+        let deliveries = self.deliveries_root();
+        let root = deliveries.canonicalize().map_err(|e| format!("could not find {}: {e}", deliveries.display()))?;
+        let not_ours = || format!("{} is not Sonata's copy of the task's code", row.path);
+        if !plain(&row.project_id) || !plain(&row.work_item_id) {
+            return Err(not_ours());
+        }
+        let task = root.join(&row.project_id).join(&row.work_item_id);
+        let code = task.join(CODE);
+        let exact = code.to_str() == Some(row.path.as_str());
+        let inside = missing(&task) || (folder_inside(&task, &root) && real(&task));
+        if !(exact && inside && (missing(&code) || real(&code))) {
+            return Err(not_ours());
+        }
+        Ok(CopyFolders { task, code })
+    }
+
+    /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named
+    /// `refs/sonata/leftovers/<task>`, and records it on the row. A scratch index leaves the copy's own as it is;
+    /// seeded from HEAD, it keeps tracked files that match `.gitignore`. Ignored files are not saved.
+    fn save_leftovers(
+        &self,
+        row: &DeliveryWorkspace,
+        folders: &CopyFolders,
+        title: &str,
+    ) -> std::result::Result<Option<String>, String> {
+        let index = folders.task.join(SCRATCH_INDEX);
+        // Git looks for the repository in the copy only, never in a folder around Sonata's.
+        let ceiling = ("GIT_CEILING_DIRECTORIES", text(&folders.task)?);
+        let scratch = [ceiling, ("GIT_INDEX_FILE", text(&index)?)];
+        let mut signed = vec![ceiling];
+        signed.extend(IDENTITY);
+        let git = |args: &[&str], env: &[(&str, &str)], timeout: Duration| {
+            self.git_with(&folders.code, args, env, timeout).map_err(|e| e.to_string())
+        };
+        let status = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"];
+        if git(&status, &[ceiling], git::TIMEOUT)?.trim().is_empty() {
+            return Ok(None);
+        }
+        git(&["read-tree", "HEAD"], &scratch, git::TIMEOUT)?;
+        git(&["add", "-A"], &scratch, git::CHECKOUT_TIMEOUT)?;
+        let tree = git(&["write-tree"], &scratch, git::TIMEOUT)?;
+        let message = format!("Sonata: uncommitted work of {title}");
+        let commit = git(&["commit-tree", "-p", "HEAD", "-m", &message, tree.trim()], &signed, git::TIMEOUT)?;
+        let reference = format!("{LEFTOVERS}/{}", row.work_item_id);
+        git(&["update-ref", &reference, commit.trim()], &[ceiling], git::TIMEOUT)?;
+        self.store.delivery_copy_leftovers(&row.work_item_id, &reference).map_err(|e| e.to_string())?;
+        tracing::info!(task = %row.work_item_id, leftovers = %reference, "saved the uncommitted work of the task's copy");
+        Ok(Some(reference))
+    }
+
+    /// Deletes the copy's `sonata/` branch if it still points at the base, so nothing was committed on it, and no
+    /// worktree but the copy at `code` has it checked out: the user may be looking at it. Compare-and-delete, so a
+    /// branch that moves meanwhile stays.
+    fn drop_empty_branch(
+        &self,
+        repository: &Path,
+        row: &DeliveryWorkspace,
+        code: &Path,
+    ) -> std::result::Result<(), String> {
+        let commit_id = !row.base_sha.is_empty() && row.base_sha.bytes().all(|b| b.is_ascii_hexdigit());
+        if !row.branch.starts_with(BRANCHES) || !commit_id {
+            return Ok(());
+        }
+        let reference = format!("refs/heads/{}", row.branch);
+        let tip = match self.git(repository, &["rev-parse", "--verify", "--quiet", &reference]) {
+            Ok(tip) => tip,
+            Err(GitError::Failed { .. }) => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        };
+        if tip.trim() != row.base_sha {
+            return Ok(());
+        }
+        let worktrees = self.worktrees(repository).map_err(|e| e.to_string())?;
+        let mut elsewhere = worktrees.iter().filter(|(listed, _)| !same_folder(listed, code));
+        if elsewhere.any(|(_, branch)| branch.as_deref() == Some(reference.as_str())) {
+            tracing::info!(branch = %row.branch, "kept the copy's branch: another worktree has it checked out");
+            return Ok(());
+        }
+        self.git(repository, &["update-ref", "-d", &reference, &row.base_sha]).map(drop).map_err(|e| e.to_string())
+    }
+
+    /// Removes the worktree at `code` and Git's record of it. Deleting a big tree may take a while.
+    fn unregister(&self, repository: &Path, code: &str) -> std::result::Result<(), String> {
+        let remove = ["worktree", "remove", "--force", code];
+        self.git_with(repository, &remove, &[], git::CHECKOUT_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 
     /// Git lists `code` among the repository's worktrees.
     fn registered(&self, repository: &Path, code: &Path) -> bool {
-        let Ok(list) = self.git(repository, &["worktree", "list", "--porcelain"]) else { return false };
-        let same = |listed: &Path| {
-            listed == code || listed.canonicalize().is_ok_and(|p| code.canonicalize().is_ok_and(|c| p == c))
-        };
-        list.lines().filter_map(|line| line.strip_prefix("worktree ")).any(|listed| same(Path::new(listed)))
+        self.worktrees(repository).is_ok_and(|list| list.iter().any(|(listed, _)| same_folder(listed, code)))
+    }
+
+    /// The repository's worktrees: each one's folder, and the branch it has checked out.
+    fn worktrees(&self, repository: &Path) -> std::result::Result<Vec<(PathBuf, Option<String>)>, GitError> {
+        let list = self.git(repository, &["worktree", "list", "--porcelain"])?;
+        let mut worktrees: Vec<(PathBuf, Option<String>)> = Vec::new();
+        for line in list.lines() {
+            if let Some(folder) = line.strip_prefix("worktree ") {
+                worktrees.push((PathBuf::from(folder), None));
+            } else if let (Some(branch), Some(last)) = (line.strip_prefix("branch "), worktrees.last_mut()) {
+                last.1 = Some(branch.to_string());
+            }
+        }
+        Ok(worktrees)
     }
 
     pub fn save_delivery_settings(&self, input: DeliverySettingsInput) -> Result<DeliveryView> {
@@ -401,6 +634,49 @@ impl Engine {
         }
         Ok(broken)
     }
+}
+
+/// Where a copy is, once its row is shown to name Sonata's own.
+struct CopyFolders {
+    /// `<deliveries>/<project>/<task>`: the copy, its evidence folder and the scratch index.
+    task: PathBuf,
+    /// `<task>/code`: the copy.
+    code: PathBuf,
+}
+
+/// `name` is one plain folder name: not empty, no `/`, not `.` or `..`.
+fn plain(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(part)), None) if part == name)
+}
+
+/// Nothing is at `path`, not even a link.
+fn missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// `path` exists and is where it says: no link on the way to it.
+fn real(path: &Path) -> bool {
+    path.canonicalize().is_ok_and(|real| real == path)
+}
+
+/// `listed` and `code` are the same folder.
+fn same_folder(listed: &Path, code: &Path) -> bool {
+    listed == code || listed.canonicalize().is_ok_and(|p| code.canonicalize().is_ok_and(|c| p == c))
+}
+
+/// Removes a task's folder that `copy_folders` checked, if it is still there.
+fn remove_folder(folder: &Path) -> std::result::Result<(), String> {
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("could not remove {}: {e}", folder.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn text(path: &Path) -> std::result::Result<&str, String> {
+    path.to_str().ok_or_else(|| format!("Git can't use the folder {}", path.display()))
 }
 
 /// The root task runs a workflow that the settings tick as changing code.

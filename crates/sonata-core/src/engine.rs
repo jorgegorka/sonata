@@ -239,6 +239,8 @@ struct Inner {
     command_path: std::sync::RwLock<Option<std::ffi::OsString>>,
     last_limit_read: std::sync::Mutex<Option<tokio::time::Instant>>,
     importing: std::sync::Mutex<()>,
+    /// Held by a pass that removes copies of the code, so two passes never work on the same copy.
+    tidying: std::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -343,6 +345,7 @@ impl Engine {
                 command_path: std::sync::RwLock::new(None),
                 last_limit_read: std::sync::Mutex::new(None),
                 importing: std::sync::Mutex::new(()),
+                tidying: std::sync::Mutex::new(()),
             }),
         };
         if let Err(error) = engine.recover_onboarding_generations() {
@@ -390,6 +393,7 @@ impl Engine {
                 engine.dispatch_orchestration(&run.id)?;
             }
         }
+        self.recover_copies()?;
         self.reconcile_work_items()?;
         let pumps: Vec<_> = self
             .store
