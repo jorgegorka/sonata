@@ -285,7 +285,7 @@ impl Engine {
         }
     }
 
-    /// The canonical top folder of the checkout at `path`, outside Sonata's own folders.
+    /// The canonical top folder of the checkout at `path`, neither inside Sonata's own folders nor holding them.
     fn checkout_root(&self, path: &str) -> Result<PathBuf> {
         let not_git = || Refusal::DeliveryRepositoryNotGit { path: path.to_string() };
         let folder = Some(Path::new(path))
@@ -298,7 +298,8 @@ impl Engine {
             return Err(not_git().into());
         }
         let sonata = [self.inner.cfg.paths.data_dir.clone(), self.bots_root()];
-        if sonata.iter().filter_map(|root| root.canonicalize().ok()).any(|root| folder.starts_with(root)) {
+        let mut roots = sonata.iter().filter_map(|root| root.canonicalize().ok());
+        if roots.any(|root| folder.starts_with(&root) || root.starts_with(&folder)) {
             return Err(Refusal::DeliveryRepositoryInsideSonata.into());
         }
         Ok(folder)

@@ -222,7 +222,7 @@ pub enum Refusal {
     DeliveryGitMissing,
     #[error("{path} is not the top folder of a Git repository")]
     DeliveryRepositoryNotGit { path: String },
-    #[error("the repository is inside one of Sonata's folders")]
+    #[error("the repository is inside one of Sonata's folders or contains one")]
     DeliveryRepositoryInsideSonata,
     #[error("the repository has no branch {branch}")]
     DeliveryBaseBranchUnknown { branch: String },

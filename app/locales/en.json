@@ -841,7 +841,7 @@
     "receiptChanged": "The evidence at {{path}} has changed since submission. Reveal the file to inspect it.",
     "deliveryGitMissing": "Sonata can't run Git. Install Git 2.17 or newer, then try again.",
     "deliveryRepositoryNotGit": "{{path}} is not the top folder of a Git repository. Choose the folder that holds the project's code.",
-    "deliveryRepositoryInsideSonata": "Choose the project's own folder, not one inside Sonata's folders.",
+    "deliveryRepositoryInsideSonata": "Choose the project's own folder. It can't be inside Sonata's folders or contain them.",
     "deliveryBaseBranchUnknown": "The repository has no branch {{branch}}. Choose the branch new work starts from.",
     "deliveryWorkflowOwnCopy": "{{workflow}} prepares its own copy of the code. Leave it unticked.",
     "deliveryTestCommandLines": "Write the test command on one line.",

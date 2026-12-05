@@ -645,7 +645,7 @@ the Git tests use the system `git` on both.
 |---|---|---|
 | `deliveryGitMissing` | `git --version` fails or is older than 2.17 | Sonata can't run Git. Install Git 2.17 or newer, then try again. |
 | `deliveryRepositoryNotGit` {path} | not absolute, missing, or not `git rev-parse --show-toplevel` | {{path}} is not the top folder of a Git repository. Choose the folder that holds the project's code. |
-| `deliveryRepositoryInsideSonata` | the folder is inside the data folder or the bots folder | Choose the project's own folder, not one inside Sonata's folders. |
+| `deliveryRepositoryInsideSonata` | the folder is inside the data folder or the bots folder, or contains either | Choose the project's own folder. It can't be inside Sonata's folders or contain them. |
 | `deliveryBaseBranchUnknown` {branch} | `refs/heads/<branch>` missing or name invalid | The repository has no branch {{branch}}. Choose the branch new work starts from. |
 | `deliveryWorkflowOwnCopy` {workflow} | a step bot of the workflow has the `dev-delivery` skill (§6) | {{workflow}} prepares its own copy of the code. Leave it unticked. |
 | `deliveryTestCommandLines` | the test command has a line break | Write the test command on one line. |

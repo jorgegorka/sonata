@@ -256,6 +256,34 @@ fn the_repository_is_not_inside_sonatas_own_folders() {
 }
 
 #[test]
+fn the_repository_does_not_contain_sonatas_own_folders() {
+    let s = setup();
+    // A harness whose bots folder is away from its data folder, so that each repository holds only one of them.
+    let apart = harness();
+    let elsewhere = tempfile::tempdir().unwrap();
+    apart.engine.set_bots_root(&elsewhere.path().join("bots")).unwrap();
+    let paths = apart.engine.paths();
+    for root in [&paths.data_dir, &paths.bots_root] {
+        let holder = root.parent().unwrap();
+        git_in(holder, &["init", "-q"]);
+        git_in(holder, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git_in(holder, &["commit", "-q", "--allow-empty", "-m", "First"]);
+        let input = DeliverySettingsInput {
+            repository: holder.display().to_string(),
+            workflows: vec![],
+            roles: DeliveryRoles::default(),
+            ..valid(&s)
+        };
+        assert_eq!(
+            refused(apart.engine.save_delivery_settings(input)),
+            refusal("deliveryRepositoryInsideSonata", json!({})),
+            "{}",
+            holder.display()
+        );
+    }
+}
+
+#[test]
 fn new_work_starts_from_a_local_branch_that_exists() {
     let s = setup();
     s.repo.git(&["tag", "develop"]);
