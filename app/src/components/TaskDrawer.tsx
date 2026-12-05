@@ -17,7 +17,7 @@ import { fullChatOf, type DrawerShow, type DrawerView } from "../drawer";
 import { handleOf, sessionLabel, threadName } from "../state";
 import { runMapState } from "../workflows";
 import SessionName from "./SessionName";
-import { stateText, toneOf } from "./TaskCard";
+import { saysPause, stateText, toneOf } from "./TaskCard";
 import WorkflowMap from "./WorkflowMap";
 import WorkflowPause, { StopRun } from "./WorkflowPause";
 import RestoreTaskButton from "./RestoreTaskButton";
@@ -112,6 +112,7 @@ export default function TaskDrawer(props: Props) {
             key={`${task.id}:${task.workflow.run_id}`}
             glance={task.workflow}
             bots={bots}
+            headline={!saysPause(task)}
             onShow={props.onShow}
             onError={onError}
             archivedMembers={task.column === "done" ? task.members.map((m) => m.id) : undefined}
@@ -205,12 +206,15 @@ function TaskLine({ task, drawer, bots, activity, now, onShow, hasChatHeader, me
 function RunPanel({
   glance,
   bots,
+  headline,
   onShow,
   onError,
   archivedMembers,
 }: {
   glance: RunGlance;
   bots: BotView[];
+  /** False when the drawer's state line already says what the run waits for. */
+  headline: boolean;
   onShow: (show: DrawerShow) => void;
   onError: (e: unknown) => void;
   archivedMembers?: string[];
@@ -269,7 +273,9 @@ function RunPanel({
         </button>
         {archivedMembers === undefined && glance.status === "running" && <StopRun glance={glance} onError={onError} />}
       </div>
-      {archivedMembers === undefined && glance.status === "paused" && <WorkflowPause glance={glance} onError={onError} />}
+      {archivedMembers === undefined && glance.status === "paused" && (
+        <WorkflowPause glance={glance} onError={onError} headline={headline} />
+      )}
       <div id={mapId} hidden={!expanded}>
         {expanded && view && state && (
           <div className="drawer-run-map">

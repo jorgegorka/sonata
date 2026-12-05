@@ -9,7 +9,7 @@ import { opensPrograms } from "../files";
 import i18n from "../i18n";
 import { formatReset } from "../limits";
 import { handleOf, sessionLabel, type Translate } from "../state";
-import { glanceLine } from "../workflows";
+import { glanceLine, pauseText } from "../workflows";
 import { taskTitleTooltip } from "../workItems";
 import { useAct } from "./useAct";
 import WorkflowPause from "./WorkflowPause";
@@ -50,8 +50,12 @@ function ago(since: string, now: Date, t: Translate): string {
 
 const NAMES_RUN = new Set<CardKind>(["starting", "working", "background"]);
 
+/** A card that waits on its paused run says what the run waits for. */
+export const saysPause = (task: BoardTask) => task.kind === "workflow" && task.workflow?.pause != null;
+
 export function stateText(task: BoardTask, now: Date, t: Translate): string {
   const run = task.workflow;
+  if (run !== null && saysPause(task)) return pauseText(run, t);
   if (run !== null && (task.kind === "workflow" || (run.status === "running" && NAMES_RUN.has(task.kind)))) {
     return glanceLine(run, t);
   }
@@ -108,7 +112,7 @@ export default function TaskCard(props: Props) {
       </div>
       <div className="task-meta">
         <Trail task={task} bots={bots} />
-        <span className={`task-state ${tone}`}>
+        <span className={saysPause(task) ? `task-state ${tone} pause` : `task-state ${tone}`}>
           <span className={`state-dot ${tone}`} aria-hidden="true" />
           {stateText(task, now, t)}
         </span>
@@ -120,7 +124,9 @@ export default function TaskCard(props: Props) {
       {task.kind === "question" && <QuestionBody {...props} />}
       {task.kind === "dialog" && <DialogBody {...props} />}
       {task.kind === "cut_off" && <CutOffBody {...props} />}
-      {task.column !== "done" && task.workflow?.status === "paused" && <WorkflowPause glance={task.workflow} onError={props.onError} />}
+      {task.column !== "done" && task.workflow?.status === "paused" && (
+        <WorkflowPause glance={task.workflow} onError={props.onError} headline={!saysPause(task)} />
+      )}
       {task.needing.length > 1 && (
         <p className="task-more muted">{t("board.moreNeeding", { n: task.needing.length - 1 })}</p>
       )}

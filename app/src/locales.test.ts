@@ -136,6 +136,12 @@ describe("en.json", () => {
     for (const key of [
       "pickBots", "pickWorkflows", "workflowPaused_visit_cap", "workflowPaused_no_result", "workflowPaused_bot_missing",
       "workflowAnotherRound", "workflowGoOn", "workflowRemind", "workflowStop",
+      "workflowPaused_approval", "workflowPaused_decision", "workflowPaused_review_rounds", "workflowPaused_verdict",
+      "workflowPaused_not_independent", "workflowPaused_not_independent_unknown", "workflowApprove",
+      "workflowRequestChanges", "workflowApprovalNote", "workflowChangesComment", "workflowApprovalFiles",
+      "workflowApprovalText", "workflowApprovalChanged", "workflowAnswer", "workflowOtherAnswer", "workflowWhy",
+      "workflowTryAgain", "workflowTryAgainNote", "workflowCheckAgain", "workflowContinueAnyway", "workflowContinueNote",
+      "workflowRound",
     ]) {
       expect(en).toHaveProperty(["board", key]);
     }

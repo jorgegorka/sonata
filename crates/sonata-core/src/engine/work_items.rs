@@ -158,6 +158,10 @@ impl Engine {
                 item.state = "done".into();
                 continue;
             }
+            item.waiting = self.waiting_of(item)?;
+            if item.state == "working" && item.waiting.is_some() {
+                item.state = "needs_you".into();
+            }
             if item.state == "working"
                 && item.session_ids.iter().any(|id| {
                     self.store.get_session(id).ok().flatten().is_some_and(|s| s.waiting_question_id.is_some())
@@ -188,6 +192,15 @@ impl Engine {
             }
         }
         Ok(items)
+    }
+
+    /// The glance of the task's workflow run while the run waits for the user.
+    fn waiting_of(&self, item: &WorkItem) -> Result<Option<RunGlance>> {
+        let Some(run_id) = &item.workflow_run_id else { return Ok(None) };
+        match self.store.get_run(run_id)? {
+            Some(run) if run.status == RunStatus::Paused => self.run_glance(&run).map(Some),
+            _ => Ok(None),
+        }
     }
 
     pub fn create_work_item(&self, input: NewWorkItem) -> Result<WorkItem> {

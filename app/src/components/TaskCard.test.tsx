@@ -370,8 +370,31 @@ const run = (extra: Partial<RunGlance> = {}): RunGlance => ({
   pause: null,
   outcomes: [],
   holder: null,
+  gated: false,
+  round: null,
+  independence: null,
+  approval: null,
+  decision: null,
   ...extra,
 });
+
+const approval = (): RunGlance =>
+  run({
+    status: "paused",
+    pause: { kind: "approval", step_id: "approve" },
+    step: "Approve spec",
+    handle: null,
+    holder: "f",
+    approval: {
+      approval_id: "a1",
+      step: "Approve spec",
+      instructions: "Check the scope.",
+      request_message_id: "m-request",
+      artifacts: [{ name: "spec.md", sha256: "1a2b" }],
+      changed: [],
+      source_step: "Implement",
+    },
+  });
 
 describe("a workflow run's card", () => {
   beforeAll(() => i18n.changeLanguage("en"));
@@ -413,14 +436,41 @@ describe("a workflow run's card", () => {
     expect(html).not.toContain("Mark done");
   });
 
-  it("a paused run's card says why, in Needs you", () => {
+  it("a paused run's card says why in its state, in Needs you", () => {
     const paused = run({ status: "paused", pause: { kind: "no_result", step_id: "s2" }, holder: "t" });
     const html = card(chain(), { activity: [activity("t", { workflow: paused })] });
     expect(html).toContain('class="task-card needs_you"');
-    expect(html).toContain("Review ended without choosing an outcome");
-    expect(html).toContain("Ticket to merge request · Review (@testing) · round 2");
+    expect(stateOf(html)).toBe("Review ended without choosing an outcome");
+    expect(html.split("Review ended without choosing an outcome")).toHaveLength(2);
+  });
+
+  it("a run waiting for the user's approval sits in Needs you, saying so on the card", () => {
+    const html = card(chain(), { activity: [activity("m", { workflow: approval() }), activity("f", { workflow: approval() })] });
+    expect(html).toContain('class="task-card needs_you"');
+    expect(stateOf(html)).toBe("Needs your approval: Approve spec");
+    expect(html.split("Needs your approval")).toHaveLength(2);
+    expect(html).toContain(">Approve</button>");
+    expect(html).toContain(">spec.md</span>");
+  });
+
+  it("a member's own question keeps the card's state, and the paused run still says why", () => {
+    const sessions = chain({}, { waiting_since: minutesAgo(5), waiting_question_id: "q1" });
+    const html = card(sessions, { activity: [activity("f", { workflow: approval(), question: "Which branch?" })] });
+    expect(stateOf(html)).toBe("Asks you · 5 min");
+    expect(html).toContain("Needs your approval: Approve spec");
+  });
+
+  it("a running review loop's card counts its rounds", () => {
+    const loop = run({ round: { step: "Review", round: 2, max: 3 } });
+    const html = card(chain({}, {}, { status: "working" }), { activity: [activity("t", { workflow: loop })] });
+    expect(stateOf(html)).toBe("Ticket to merge request · Review (@testing) · round 2 of 3");
   });
 });
+
+function stateOf(html: string): string {
+  const state = /<span class="task-state[^"]*">(.*?)<\/span><\/div>/.exec(html)?.[1] ?? "";
+  return state.replace(/<[^>]*>/g, "");
+}
 
 describe("the pause buttons call their commands", () => {
   beforeAll(() => i18n.changeLanguage("en"));

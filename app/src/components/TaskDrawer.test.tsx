@@ -251,6 +251,11 @@ describe("a workflow run in the drawer", () => {
     pause: null,
     outcomes: [],
     holder: null,
+    gated: false,
+    round: null,
+    independence: null,
+    approval: null,
+    decision: null,
     ...extra,
   });
   const step = (id: string, name: string, bot_id: string, to: string): WorkflowStep => ({
@@ -283,6 +288,7 @@ describe("a workflow run in the drawer", () => {
     request_message: "x",
     result_message: null,
     outcome: null,
+    verdict: null,
     reminded: false,
     started_at: "t",
     ended_at: "t",
@@ -554,6 +560,55 @@ describe("a workflow run in the drawer", () => {
     const approved = [...host.querySelectorAll("button")].find((button) => button.textContent === "Approved")!;
     await act(async () => approved.click());
     expect(tauri.invoked).toContainEqual(["pick_outcome", { runId: "r1", outcome: "Approved" }]);
+    await act(async () => root.unmount());
+  });
+
+  it("a run waiting for approval says so once and is approved from the drawer", async () => {
+    tauri.run = run;
+    tauri.invoked = [];
+    const waiting = glance({
+      status: "paused",
+      pause: { kind: "approval", step_id: "s3" },
+      step: "Approve",
+      handle: null,
+      holder: "f",
+      approval: {
+        approval_id: "a1",
+        step: "Approve",
+        instructions: "",
+        request_message_id: "m1",
+        artifacts: [{ name: "fix.diff", sha256: "1a" }],
+        changed: [],
+        source_step: "Implement",
+      },
+    });
+    const [held] = buildTasks({
+      sessions,
+      activity: { f: runActivity("f", waiting) },
+      glances: {},
+      attentionSince: {},
+      paused: false,
+      limits: [],
+      providers: {},
+    });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <TaskDrawer
+        task={held} drawer={{ root: held.id, show: { kind: "session", id: "m" } }}
+        bots={bots} sessions={sessions} activity={{}} now={NOW}
+        onShow={nothing} onOpenFull={nothing} onMarkDone={nothing} onClose={nothing} onError={nothing}
+      >
+        <p>the chat</p>
+      </TaskDrawer>,
+    ));
+    expect(host.textContent!.split("Needs your approval: Approve")).toHaveLength(2);
+    const approve = [...host.querySelectorAll("button")].find((button) => button.textContent === "Approve")!;
+    await act(async () => approve.click());
+    expect(tauri.invoked).toContainEqual([
+      "answer_approval",
+      { runId: "r1", approvalId: "a1", answer: "approved", comment: null },
+    ]);
     await act(async () => root.unmount());
   });
 

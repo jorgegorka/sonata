@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { api, type ProjectOverview as OverviewData, type UiEvent, type WorkItem, type Workflow } from "../api";
+import { api, type ProjectOverview as OverviewData, type RunGlance, type UiEvent, type WorkItem, type Workflow } from "../api";
 import { ProjectApiContext } from "../projectContext";
 import ProjectOverview from "./ProjectOverview";
 import i18n from "../i18n";
@@ -11,6 +11,10 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/state.json" })
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const rootItem: WorkItem = { id: "root", project_id: "default", parent_id: null, title: "Notes", instructions: "Deliver notes", state: "working", outcome: null,
   primary_session_id: "owner", session_ids: ["owner"], workflow_run_id: null, orchestration_id: null, execution: null, manual_start: false, created_at: "2026-12-01", finished_at: null, archived_at: null, result_message_id: null, depends_on: [] };
+const waiting: RunGlance = { run_id: "r1", name: "Spec", status: "paused", step: "Approve spec", handle: null, visit: 1,
+  pause: { kind: "approval", step_id: "approve" }, outcomes: [], holder: "writer", gated: false, round: null, independence: null, decision: null,
+  approval: { approval_id: "a1", step: "Approve spec", instructions: "Check the scope.", request_message_id: "m1",
+    artifacts: [{ name: "spec.md", sha256: "1a2b" }], changed: [], source_step: "Write spec" } };
 const workflow: Workflow = { id: "flow", project_id: "default", name: "Dev: Deliver batch", when_to_use: "", def: { version: 1, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" };
 function fixture(): OverviewData {
   return { items: [rootItem], tasks: [{ task_id: "root", stage: "deliver_batch", receipts: [] }], deliveries: [{
@@ -107,6 +111,21 @@ describe("project overview interactions", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("out of date");
     expect(buttons("Plan implementation")[0].disabled).toBe(true);
     await click(buttons("Retry")[0]); expect(buttons("Plan implementation")[0].disabled).toBe(false);
+  });
+  it("lets the user approve a waiting run right from the attention list", async () => {
+    const approve = vi.fn().mockResolvedValue(undefined);
+    scoped.answerApproval = approve;
+    data.items.push({ ...rootItem, id: "spec", title: "Write the spec", state: "needs_you", workflow_run_id: "r1", waiting });
+    await render();
+    const row = [...host.querySelectorAll(".overview-attention .overview-task")].find(r => r.textContent?.includes("Write the spec"))!;
+    expect(row.textContent).toContain("Needs your approval: Approve spec");
+    expect(row.textContent!.split("Needs your approval")).toHaveLength(2);
+    expect(row.textContent).toContain("spec.md");
+    expect(row.textContent).toContain("Check the scope.");
+    await click([...row.querySelectorAll("button")].find(b => b.textContent === "Approve")!);
+    expect(approve).toHaveBeenCalledWith("r1", "a1", "approved", null);
+    const tracked = [...host.querySelectorAll(".project-roadmap button")].filter(b => b.textContent === "Approve");
+    expect(tracked).toHaveLength(0);
   });
   it("does not let a delayed response leak the prior project's roadmap", async () => {
     let finish!: (data: OverviewData) => void;

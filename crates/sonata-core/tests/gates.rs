@@ -1594,6 +1594,31 @@ async fn a_coordinated_run_waiting_for_approval_needs_the_user_and_no_bot_can_an
 }
 
 #[tokio::test]
+async fn a_task_whose_run_waits_for_the_user_carries_what_it_waits_for() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    let task = |items: Vec<sonata_core::work_items::WorkItem>| {
+        items.into_iter().find(|w| w.primary_session_id.as_deref() == Some(root.id.as_str())).expect("the run's task")
+    };
+    let item = task(h.engine.list_work_items().await.unwrap());
+    assert_eq!(item.state, "needs_you");
+    let waiting = item.waiting.clone().expect("the task carries the run it waits on");
+    assert_eq!(waiting, glance(&h, &root).await);
+    assert_eq!(waiting.approval.map(|a| a.artifacts), Some(vec![file("spec.md", "Spec v1")]));
+    let overview = h.engine.project_overview().await.unwrap();
+    let shown = serde_json::to_value(&overview.items).unwrap();
+    assert_eq!(shown[0]["waiting"]["pause"], json!({"kind": "approval", "step_id": "approve"}), "{shown}");
+
+    let id = approvals(&h, &run.id).remove(0).id;
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let item = task(h.engine.list_work_items().await.unwrap());
+    assert_eq!((item.state.as_str(), &item.waiting), ("working", &None), "the run goes on");
+    assert_eq!(serde_json::to_value(&item).unwrap().get("waiting"), None);
+}
+
+#[tokio::test]
 async fn the_users_override_is_settled_for_every_later_step() {
     let h = harness_after(|_| {});
     let t = team(&h);

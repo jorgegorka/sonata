@@ -1,0 +1,359 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ApprovalView, DecisionView, Message, PauseReason, RunGlance } from "../api";
+import i18n from "../i18n";
+import WorkflowPause from "./WorkflowPause";
+
+const tauri = vi.hoisted(() => ({
+  invoked: [] as [string, unknown][],
+  messages: [] as unknown[],
+  refusal: null as unknown,
+  confirm: true,
+}));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: () => Promise.resolve(tauri.confirm) }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (command: string, args: unknown) => {
+    tauri.invoked.push([command, args]);
+    if (command === "get_session_messages") return Promise.resolve(tauri.messages);
+    return tauri.refusal === null ? Promise.resolve(null) : Promise.reject(tauri.refusal);
+  },
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const paused = (pause: PauseReason, extra: Partial<RunGlance> = {}): RunGlance => ({
+  run_id: "r1",
+  name: "Spec and build",
+  status: "paused",
+  step: "Review spec",
+  handle: "reviewer",
+  visit: 3,
+  pause,
+  outcomes: [],
+  holder: "s-write",
+  gated: false,
+  round: null,
+  independence: null,
+  approval: null,
+  decision: null,
+  ...extra,
+});
+
+const approvalOf = (extra: Partial<ApprovalView> = {}): ApprovalView => ({
+  approval_id: "a1",
+  step: "Approve spec",
+  instructions: "Check the scope and the open questions.",
+  request_message_id: "m-request",
+  artifacts: [
+    { name: "spec.md", sha256: "1a2b" },
+    { name: "scope.md", sha256: "3c4d" },
+  ],
+  changed: [],
+  source_step: "Write spec",
+  ...extra,
+});
+const approval = (extra: Partial<ApprovalView> = {}) =>
+  paused({ kind: "approval", step_id: "approve" }, { step: "Approve spec", handle: null, approval: approvalOf(extra) });
+
+const decisionOf = (extra: Partial<DecisionView> = {}): DecisionView => ({
+  decision_id: "d1",
+  step: "Review spec",
+  handle: "reviewer",
+  question: "Should deleted notes be recoverable?",
+  options: ["Keep them 30 days", "Delete at once"],
+  result_message_id: "m-result",
+  ...extra,
+});
+const decision = () =>
+  paused({ kind: "decision", step_id: "review", decision_id: "d1" }, { holder: "s-review", decision: decisionOf() });
+
+const message = (id: string, body: string, extra: Partial<Message> = {}): Message => ({
+  id,
+  thread_id: "th",
+  sender: "b-writer",
+  recipient: "user",
+  sender_session: "s-write",
+  recipient_session: null,
+  kind: "text",
+  body,
+  attachments: [],
+  system_code: null,
+  system_params: null,
+  status: "delivered",
+  chain_id: "c",
+  hop: 0,
+  in_reply_to: null,
+  created_at: "t",
+  delivered_at: null,
+  task_id: null,
+  task_name: null,
+  task_since: null,
+  workflow_mark: null,
+  workflow_request: false,
+  ...extra,
+});
+const mark = (role: "request" | "result", step: string) => ({
+  run_id: "r1",
+  visit_id: "v1",
+  workflow: "Spec and build",
+  step,
+  visit: 1,
+  role,
+  outcome: null,
+});
+
+describe("a paused run's block", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  const onError = vi.fn();
+  let host: HTMLElement;
+  let root: Root;
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    tauri.invoked = [];
+    tauri.messages = [];
+    tauri.refusal = null;
+    tauri.confirm = true;
+    onError.mockReset();
+  });
+
+  async function mount(glance: RunGlance, headline = true) {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<WorkflowPause glance={glance} onError={onError} headline={headline} />));
+  }
+  const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>("button"));
+  const button = (label: string) => {
+    const found = buttons().find((b) => b.textContent === label);
+    expect(found, label).toBeDefined();
+    return found!;
+  };
+  const press = (label: string) => act(async () => button(label).dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  const box = (label: string) => {
+    const found = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
+    expect(found, label).not.toBeNull();
+    return found!;
+  };
+  const type = (label: string, text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(label), text);
+      box(label).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const actions = () => tauri.invoked.filter(([command]) => command !== "get_session_messages");
+
+  describe("an approval", () => {
+    it("names the step, lists the files to check and what to check, then Approve, Request changes and Stop", async () => {
+      await mount(approval());
+      expect(host.textContent).toContain("Needs your approval: Approve spec");
+      expect(host.textContent).toContain("Files to check");
+      expect(host.textContent).toContain("Check the scope and the open questions.");
+      expect(host.textContent).not.toContain("Changed since you approved it");
+      expect(buttons().map((b) => b.textContent)).toEqual([
+        "spec.md",
+        "scope.md",
+        "Approve",
+        "Request changes",
+        "Stop the run",
+      ]);
+    });
+
+    it("opens each file by its place among the request's attachments", async () => {
+      await mount(approval({ artifacts: [{ name: "spec.md", sha256: "1a" }, { name: "run.sh", sha256: "2b" }] }));
+      await press("run.sh");
+      await press("spec.md");
+      expect(actions()).toEqual([
+        ["open_attachment", { messageId: "m-request", index: 1, reveal: true }],
+        ["open_attachment", { messageId: "m-request", index: 0, reveal: false }],
+      ]);
+    });
+
+    it("approves with an optional note", async () => {
+      await mount(approval());
+      await press("Approve");
+      await type("Add a note, or say what should change…", "  Ship it.  ");
+      await press("Approve");
+      expect(actions()).toEqual([
+        ["answer_approval", { runId: "r1", approvalId: "a1", answer: "approved", comment: null }],
+        ["answer_approval", { runId: "r1", approvalId: "a1", answer: "approved", comment: "Ship it." }],
+      ]);
+    });
+
+    it("requests changes only with a note that says what should change", async () => {
+      await mount(approval());
+      expect(button("Request changes").disabled).toBe(true);
+      expect(button("Request changes").title).toBe("To request changes, say what should change first.");
+      await type("Add a note, or say what should change…", "   ");
+      expect(button("Request changes").disabled).toBe(true);
+      await type("Add a note, or say what should change…", "Cut the export section.");
+      expect(button("Request changes").disabled).toBe(false);
+      await press("Request changes");
+      expect(actions()).toEqual([
+        [
+          "answer_approval",
+          { runId: "r1", approvalId: "a1", answer: "changes_requested", comment: "Cut the export section." },
+        ],
+      ]);
+    });
+
+    it("says which approved files changed when it asks again", async () => {
+      await mount(approval({ changed: ["spec.md"] }));
+      expect(host.textContent).toContain("Changed since you approved it: spec.md");
+    });
+
+    it("shows the result to approve when it has no files", async () => {
+      tauri.messages = [
+        message("m-old", "An older draft.", { workflow_mark: mark("result", "Write spec") }),
+        message("m-prompt", "Write the spec.", { workflow_mark: mark("request", "Write spec") }),
+        message("m-result", "Notes are kept for 30 days after deletion.", { workflow_mark: mark("result", "Write spec") }),
+        message("m-request", "", { kind: "system", system_code: "workflow_approval_requested" }),
+        message("m-later", "Something later.", { workflow_mark: mark("result", "Write spec") }),
+      ];
+      await mount(approval({ artifacts: [] }));
+      expect(tauri.invoked).toContainEqual(["get_session_messages", { sessionId: "s-write" }]);
+      expect(host.textContent).toContain("The result to approve");
+      expect(host.textContent).toContain("Notes are kept for 30 days after deletion.");
+      expect(host.textContent).not.toContain("An older draft.");
+      expect(host.textContent).not.toContain("Files to check");
+    });
+  });
+
+  describe("a decision", () => {
+    it("asks the question with one button per option, another answer, and the bot's result under Why", async () => {
+      tauri.messages = [message("m-result", "Users asked for an undo; storage is cheap.")];
+      await mount(decision());
+      expect(host.textContent).toContain("Review spec needs your decision");
+      expect(host.textContent).toContain("Should deleted notes be recoverable?");
+      expect(buttons().map((b) => b.textContent)).toEqual(["Keep them 30 days", "Delete at once", "Answer", "Stop the run"]);
+      expect(button("Answer").disabled).toBe(true);
+      expect(host.querySelector("details summary")?.textContent).toBe("Why");
+      expect(tauri.invoked).toContainEqual(["get_session_messages", { sessionId: "s-review" }]);
+      expect(host.querySelector("details")?.textContent).toContain("Users asked for an undo; storage is cheap.");
+    });
+
+    it("answers with the option pressed", async () => {
+      await mount(decision());
+      await press("Delete at once");
+      expect(actions()).toEqual([["answer_decision", { runId: "r1", decisionId: "d1", answer: "Delete at once" }]]);
+    });
+
+    it("answers with the user's own words", async () => {
+      await mount(decision());
+      await type("Other answer…", "  Keep them a week.  ");
+      expect(button("Answer").disabled).toBe(false);
+      await press("Answer");
+      expect(actions()).toEqual([["answer_decision", { runId: "r1", decisionId: "d1", answer: "Keep them a week." }]]);
+    });
+  });
+
+  describe("used-up review rounds", () => {
+    const rounds = () =>
+      paused(
+        { kind: "review_rounds", step_id: "review", rounds: 3 },
+        { gated: true, round: { step: "Review spec", round: 3, max: 3 } },
+      );
+
+    it("offers another round, going on anyway and stopping", async () => {
+      await mount(rounds());
+      expect(host.textContent).toContain("Changes requested, round 3 of 3. The reviewer still asks for changes.");
+      expect(buttons().map((b) => b.textContent)).toEqual(["Another round", "Continue anyway", "Stop the run"]);
+      await press("Another round");
+      expect(actions()).toEqual([["another_round", { runId: "r1" }]]);
+    });
+
+    it("goes on anyway only with a note that says why", async () => {
+      await mount(rounds());
+      await press("Continue anyway");
+      expect(actions()).toEqual([]);
+      expect(buttons().map((b) => b.textContent)).toEqual(["Another round", "Stop the run", "Continue anyway"]);
+      expect(button("Continue anyway").disabled).toBe(true);
+      await type("Say why the work can go on…", "The intro is fine as it is.");
+      await press("Continue anyway");
+      expect(actions()).toEqual([["continue_anyway", { runId: "r1", note: "The intro is fine as it is." }]]);
+    });
+  });
+
+  describe("a verdict without an arrow", () => {
+    const blocked = () =>
+      paused(
+        { kind: "verdict", step_id: "impl", verdict: "blocked" },
+        { step: "Implement", handle: "writer", gated: true },
+      );
+
+    it("names the verdict and asks the bot again, with an optional note", async () => {
+      await mount(blocked());
+      expect(host.textContent).toContain("Implement reported Blocked");
+      expect(buttons().map((b) => b.textContent)).toEqual(["Ask @writer to try again", "Stop the run"]);
+      await press("Ask @writer to try again");
+      await type("Add a note for @writer (optional)…", "The staging database is back.");
+      await press("Ask @writer to try again");
+      expect(actions()).toEqual([
+        ["retry_step", { runId: "r1", note: null }],
+        ["retry_step", { runId: "r1", note: "The staging database is back." }],
+      ]);
+    });
+
+    it("uses the user's language for the verdict", async () => {
+      await i18n.changeLanguage("es");
+      try {
+        await mount(blocked());
+        expect(host.textContent).toContain("Implement informó el veredicto Bloqueado");
+      } finally {
+        await i18n.changeLanguage("en");
+      }
+    });
+  });
+
+  describe("two steps on one AI company", () => {
+    const pair = (vendor: string | null) =>
+      paused(
+        { kind: "not_independent", step_id: "review", other_step_id: "write" },
+        {
+          step: "Review",
+          independence: { step: "Review", other: "Write", bot: "reviewer", other_bot: "writer", vendor },
+        },
+      );
+
+    it("names the company, checks again and stops", async () => {
+      await mount(pair("Anthropic"));
+      expect(host.textContent).toContain(
+        "Review and Write both use Anthropic. They must use different AI companies. Change one of the bots, then check again.",
+      );
+      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+      await press("Check again");
+      await press("Stop the run");
+      expect(actions()).toEqual([
+        ["retry_step", { runId: "r1", note: null }],
+        ["stop_run", { runId: "r1" }],
+      ]);
+    });
+
+    it("says when it can't tell a company", async () => {
+      await mount(pair(null));
+      expect(host.textContent).toContain("Sonata can't tell which AI companies Review and Write use.");
+    });
+
+    it("hands a refusal to onError", async () => {
+      const refusal = { code: "workflowSameVendor", params: { step: "Review", other: "Write", vendor: "Anthropic" } };
+      tauri.refusal = refusal;
+      await mount(pair("Anthropic"));
+      await press("Check again");
+      expect(onError).toHaveBeenCalledWith(refusal);
+      expect(button("Check again").disabled).toBe(false);
+    });
+  });
+
+  it("hides Go on and the outcomes when the step reports a verdict", async () => {
+    await mount(paused({ kind: "no_result", step_id: "review" }, { gated: true, outcomes: ["passed", "changes_needed"] }));
+    expect(host.textContent).toContain("Review spec ended without choosing an outcome");
+    expect(buttons().map((b) => b.textContent)).toEqual(["Remind @reviewer", "Stop the run"]);
+  });
+
+  it("leaves the headline to a host that already shows it", async () => {
+    await mount(approval(), false);
+    expect(host.textContent).not.toContain("Needs your approval");
+    expect(buttons().map((b) => b.textContent)).toContain("Approve");
+  });
+});

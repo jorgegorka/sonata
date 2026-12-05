@@ -495,6 +495,14 @@ pub fn answer_decision(engine: &Engine, run_id: &str, decision_id: &str, answer:
     Ok(engine.answer_decision(run_id, decision_id, answer)?)
 }
 
+pub fn retry_step(engine: &Engine, run_id: &str, note: Option<String>) -> Result<(), CommandError> {
+    Ok(engine.retry_step(run_id, note)?)
+}
+
+pub fn continue_anyway(engine: &Engine, run_id: &str, note: &str) -> Result<(), CommandError> {
+    Ok(engine.continue_anyway(run_id, note)?)
+}
+
 pub fn remind_step(engine: &Engine, run_id: &str) -> Result<(), CommandError> {
     Ok(engine.remind_step(run_id)?)
 }
@@ -765,6 +773,23 @@ mod tests {
         assert_eq!(get_workflow_run(&engine, &run_id).unwrap().run.status, RunStatus::Stopped);
         delete_workflow(&engine, &wf.id).unwrap();
         assert!(list_workflows(&engine).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn asking_a_step_again_or_going_on_anyway_needs_a_run_that_waits_for_it() {
+        let (engine, _rt, _tmp) = setup();
+        let bot = create_bot(&engine, input("Writer")).unwrap();
+        let wf = create_workflow(&engine, new_workflow("Draft", &bot.id)).unwrap();
+        let session = start_workflow(&engine, &wf.id, "Write a poem", &[]).await.unwrap();
+        let activity = engine.session_activity(std::slice::from_ref(&session.session.id)).await.unwrap();
+        let run_id = activity[0].workflow.as_ref().expect("the session is in a run").run_id.clone();
+
+        let retried = retry_step(&engine, &run_id, Some("Try a sonnet".into())).unwrap_err();
+        assert_eq!(retried.code, "workflowRunNotPaused");
+        let continued = continue_anyway(&engine, &run_id, "Good enough").unwrap_err();
+        assert_eq!(continued.code, "workflowRunNotPaused");
+        assert_eq!(retry_step(&engine, "no-such-run", None).unwrap_err().code, "workflowRunNotFound");
+        assert_eq!(get_workflow_run(&engine, &run_id).unwrap().run.status, RunStatus::Running);
     }
 
     #[tokio::test]

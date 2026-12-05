@@ -905,11 +905,16 @@ impl Engine {
 
     pub(super) fn run_glance_of(&self, session_id: &str) -> Result<Option<RunGlance>> {
         let Some(run) = self.store.latest_run_of_session(session_id)? else { return Ok(None) };
+        self.run_glance(&run).map(Some)
+    }
+
+    /// The run as the board shows it: where it is, and what it waits for while paused.
+    pub(super) fn run_glance(&self, run: &WorkflowRun) -> Result<RunGlance> {
         let visits = self.store.run_visits(&run.id)?;
-        let step = run_step(&run, &visits);
+        let step = run_step(run, &visits);
         let open = visits.iter().rev().find(|v| v.ended_at.is_none());
         let last_with_session = || visits.iter().rev().find_map(|v| v.session_id.clone());
-        let approval = self.approval_view(&run, &visits)?;
+        let approval = self.approval_view(run, &visits)?;
         let holder = match &run.pause {
             Some(
                 PauseReason::VisitCap { .. }
@@ -931,7 +936,7 @@ impl Engine {
             Some(step) => self.store.get_bot(&step.bot_id)?.map(|b| b.handle),
             None => None,
         };
-        Ok(Some(RunGlance {
+        Ok(RunGlance {
             run_id: run.id.clone(),
             name: run.name.clone(),
             status: run.status,
@@ -945,15 +950,15 @@ impl Engine {
             pause: run.pause.clone(),
             holder: if run.status == RunStatus::Paused { holder } else { None },
             gated: step.is_some_and(gates::reports_verdict),
-            round: gates::loop_round(&run, &visits).map(|(review, round)| RoundView {
+            round: gates::loop_round(run, &visits).map(|(review, round)| RoundView {
                 step: review.name.trim().to_string(),
                 round: round.round,
                 max: round.max,
             }),
-            independence: self.independence_of(&run)?,
+            independence: self.independence_of(run)?,
             approval,
-            decision: self.decision_view(&run, &visits)?,
-        }))
+            decision: self.decision_view(run, &visits)?,
+        })
     }
 
     /// The two steps a run paused on their AI companies waits on, with their bots as they are now.

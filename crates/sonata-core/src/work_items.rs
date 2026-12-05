@@ -1,4 +1,5 @@
 //! User-facing units of work. Recurring schedules remain `model::Task`.
+use crate::model::RunGlance;
 use crate::orchestration::{Executor, Task as Execution};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,6 +29,10 @@ pub struct WorkItem {
     pub archived_at: Option<String>,
     pub result_message_id: Option<String>,
     pub depends_on: Vec<String>,
+    /// What the task's workflow run waits for while it is paused; filled for the UI by
+    /// `Engine::list_work_items`, never stored or read back.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<RunGlance>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -651,6 +651,7 @@ impl Store {
             archived_at: None,
             result_message_id: None,
             depends_on: dependencies.to_vec(),
+            waiting: None,
         })
     }
 
@@ -752,6 +753,7 @@ impl Store {
                     result_message_id: r.get(15)?,
                     session_ids: vec![],
                     depends_on: vec![],
+                    waiting: None,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

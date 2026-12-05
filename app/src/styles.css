@@ -327,6 +327,16 @@ body.resizing { cursor: col-resize; user-select: none; }
 .drawer-run-controls > .task-actions { margin-left: auto; }
 .drawer-run-map { height: 240px; }
 .workflow-pause { display: flex; flex-direction: column; gap: 6px; }
+.workflow-pause > textarea { width: 100%; resize: vertical; padding: 6px 8px; font-size: 13px; }
+.workflow-pause .task-files { margin: 0; }
+.workflow-label { margin: 0; font-size: 12px; color: var(--muted); }
+.workflow-changed { margin: 0; padding: 4px 8px; font-size: 12px; border: 1px solid var(--needs-border); border-radius: var(--radius-control); background: var(--needs-bg); color: var(--text); overflow-wrap: anywhere; }
+.workflow-question, .workflow-check, .workflow-result { margin: 0; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-wrap; }
+.workflow-check { color: var(--muted); }
+.workflow-result { max-height: 160px; overflow-y: auto; }
+.workflow-why summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+.workflow-why .workflow-result { margin-top: 4px; }
+.task-state.pause { white-space: normal; text-align: right; }
 .workflow-start { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .workflow-start-map { flex: 1; min-height: 160px; }
 

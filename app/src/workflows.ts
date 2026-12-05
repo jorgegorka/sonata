@@ -5,6 +5,7 @@ import type {
   NewWorkflow,
   Provider,
   RunGlance,
+  Verdict,
   Visit,
   WorkflowArrow,
   WorkflowDef,
@@ -125,15 +126,20 @@ export function arrowWord(
   return arrowWords(s)?.find((w) => labeled(a, w));
 }
 
+/** The index of the arrow a verdict step takes on `verdict`, or -1: no
+ * arrow, which for Passed out of a step without arrows means Done. */
+function verdictArrow(s: WorkflowStep, verdict: string): number {
+  const i = s.arrows.findIndex((a) => labeled(a, verdict));
+  if (i >= 0 || verdict !== PASSED) return i;
+  return s.arrows.length === 1 && label(s.arrows[0]) === "" ? 0 : -1;
+}
+
 /** Where a verdict step goes on `verdict` (`gates::follow_verdict`); null:
  * the run stops for the user. */
 function followVerdict(s: WorkflowStep, verdict: string): string | null {
-  const arrow = s.arrows.find((a) => labeled(a, verdict));
-  if (arrow) return arrow.to;
-  if (verdict !== PASSED) return null;
-  if (s.arrows.length === 0) return DONE;
-  if (s.arrows.length === 1 && label(s.arrows[0]) === "") return s.arrows[0].to;
-  return null;
+  const i = verdictArrow(s, verdict);
+  if (i >= 0) return s.arrows[i].to;
+  return verdict === PASSED && s.arrows.length === 0 ? DONE : null;
 }
 
 /** The bot step `id` names, unless it is `s` itself. */
@@ -886,10 +892,19 @@ export function runMapState(
   const ordered = [...visits].sort((a, b) => a.ord - b.ord);
   const steps: Record<string, { visits: number; current: boolean }> = {};
   const taken = new Set<string>();
-  const arrowOf = (v: Visit, to: string | null): string | null => {
+  /** `to` is the next visit's step, or Done after the last visit. A
+   * verdict takes its own arrow; when the user sent the run elsewhere, the
+   * arrow to where it went. */
+  const arrowOf = (v: Visit, to: string, last: boolean): string | null => {
     const s = def.steps.find((x) => x.id === v.step_id);
     if (!s) return null;
     let i = -1;
+    if (v.verdict != null) {
+      i = verdictArrow(s, v.verdict);
+      if (i < 0 || s.arrows[i].to !== to)
+        i = last ? -1 : s.arrows.findIndex((a) => a.to === to);
+      return i < 0 ? null : `${s.id}:${i}`;
+    }
     if (s.arrows.length === 1) i = 0;
     else if (v.outcome !== null) {
       const o = v.outcome.trim().toLowerCase();
@@ -897,7 +912,7 @@ export function runMapState(
         (a) => (a.outcome ?? "").trim().toLowerCase() === o,
       );
     }
-    if (i < 0 && to !== null) i = s.arrows.findIndex((a) => a.to === to);
+    if (i < 0) i = s.arrows.findIndex((a) => a.to === to);
     return i < 0 ? null : `${s.id}:${i}`;
   };
   ordered.forEach((v, k) => {
@@ -907,10 +922,10 @@ export function runMapState(
     if (k === 0 && def.start === v.step_id) taken.add(`${START}:0`);
     const next = ordered[k + 1];
     if (next) {
-      const id = arrowOf(v, next.step_id);
+      const id = arrowOf(v, next.step_id, false);
       if (id) taken.add(id);
     } else if (v.ended_at !== null) {
-      const id = arrowOf(v, DONE);
+      const id = arrowOf(v, DONE, true);
       const s = def.steps.find((x) => x.id === v.step_id);
       if (id && s && s.arrows[Number(id.split(":")[1])]?.to === DONE)
         taken.add(id);
@@ -921,7 +936,60 @@ export function runMapState(
 
 export function glanceLine(g: RunGlance, t: Translate): string {
   if (!g.step) return g.name;
-  const key = g.visit > 1 ? "workflow.cardLine" : "workflow.cardLineFirst";
   const who = g.handle ? `${g.step} (@${g.handle})` : g.step;
+  if (g.round) {
+    const line = t("workflow.cardLineFirst", { name: g.name, step: who });
+    const { round, max } = g.round;
+    return `${line} · ${t("board.workflowRound", { round, max })}`;
+  }
+  const key = g.visit > 1 ? "workflow.cardLine" : "workflow.cardLineFirst";
   return t(key, { name: g.name, step: who, visit: g.visit });
+}
+
+/** A verdict as the user reads it. */
+const verdictWord = (verdict: Verdict, t: Translate) =>
+  t(`verdict.${verdict}`);
+
+/** What a paused run waits for, in the user's words; "" while it goes on. */
+export function pauseText(g: RunGlance, t: Translate): string {
+  const { pause } = g;
+  if (pause === null) return "";
+  const step = g.step ?? "";
+  switch (pause.kind) {
+    case "approval":
+      return t("board.workflowPaused_approval", {
+        step: g.approval?.step ?? step,
+      });
+    case "decision":
+      return t("board.workflowPaused_decision", {
+        step: g.decision?.step ?? step,
+      });
+    case "review_rounds": {
+      const { round, max } = g.round ?? {
+        round: pause.rounds,
+        max: pause.rounds,
+      };
+      return t("board.workflowPaused_review_rounds", { round, max });
+    }
+    case "verdict":
+      return t("board.workflowPaused_verdict", {
+        step,
+        verdict: verdictWord(pause.verdict, t),
+      });
+    case "not_independent": {
+      const pair = g.independence;
+      const names = { step: pair?.step ?? step, other: pair?.other ?? "" };
+      return pair?.vendor
+        ? t("board.workflowPaused_not_independent", {
+            ...names,
+            vendor: pair.vendor,
+          })
+        : t("board.workflowPaused_not_independent_unknown", names);
+    }
+    default:
+      return t(`board.workflowPaused_${pause.kind}`, {
+        step,
+        count: LIMITS.visitCap,
+      });
+  }
 }

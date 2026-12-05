@@ -26,6 +26,7 @@ import {
   movedTo,
   needsLayout,
   newStepId,
+  pauseText,
   placeMissing,
   removeArrow,
   removeStep,
@@ -1069,22 +1070,75 @@ describe("runMapState", () => {
     ]);
     expect(state.taken.has("test:0")).toBe(true);
   });
+
+  it("follows the verdict a verdict step reported", () => {
+    const def: WorkflowDef = {
+      version: 2,
+      start: "write",
+      steps: [
+        step("write", "Write", "b-plan", [arrow("review")]),
+        {
+          ...step("review", "Review", "b-review", [
+            arrow("done", "passed"),
+            arrow("write", "changes_needed"),
+          ]),
+          verdict: { evidence: "none" },
+        },
+      ],
+      start_pos: null,
+      done_pos: null,
+    };
+    const judged = (
+      ord: number,
+      step_id: string,
+      verdict: Visit["verdict"],
+    ): Visit => ({ ...visit(ord, step_id, 1, null, true), verdict });
+    const taken = (visits: Visit[]) =>
+      [...runMapState(def, visits).taken].sort();
+    expect(
+      taken([judged(1, "write", null), judged(2, "review", "blocked")]),
+      "Blocked has no arrow: the run waits for the user",
+    ).toEqual(["start:0", "write:0"]);
+    expect(
+      taken([judged(1, "write", null), judged(2, "review", "passed")]),
+    ).toEqual(["review:0", "start:0", "write:0"]);
+    expect(
+      taken([
+        judged(1, "write", null),
+        judged(2, "review", "changes_needed"),
+        judged(3, "write", null),
+      ]),
+    ).toEqual(["review:1", "start:0", "write:0"]);
+    expect(
+      taken([
+        judged(1, "write", null),
+        judged(2, "review", "blocked"),
+        judged(3, "review", "passed"),
+      ]),
+      "asked again: no arrow, then Passed into Done",
+    ).toEqual(["review:0", "start:0", "write:0"]);
+  });
+});
+
+const glance = (over: Partial<RunGlance> = {}): RunGlance => ({
+  run_id: "r1",
+  name: "Flow",
+  status: "running",
+  step: "Review",
+  handle: "review",
+  visit: 2,
+  pause: null,
+  outcomes: [],
+  holder: null,
+  gated: false,
+  round: null,
+  independence: null,
+  approval: null,
+  decision: null,
+  ...over,
 });
 
 describe("glanceLine", () => {
-  const glance = (over: Partial<RunGlance> = {}): RunGlance => ({
-    run_id: "r1",
-    name: "Flow",
-    status: "running",
-    step: "Review",
-    handle: "review",
-    visit: 2,
-    pause: null,
-    outcomes: [],
-    holder: null,
-    ...over,
-  });
-
   it("names the step, its bot and the round", () => {
     expect(glanceLine(glance(), t)).toBe("Flow · Review (@review) · round 2");
     expect(glanceLine(glance({ visit: 1 }), t)).toBe("Flow · Review (@review)");
@@ -1092,5 +1146,98 @@ describe("glanceLine", () => {
       "Flow",
     );
     expect(glanceLine(glance(), tEs)).toBe("Flow · Review (@review) · ronda 2");
+  });
+
+  it("counts a review loop's rounds against its limit", () => {
+    const round = { step: "Review", round: 2, max: 3 };
+    expect(glanceLine(glance({ round }), t)).toBe(
+      "Flow · Review (@review) · round 2 of 3",
+    );
+    const writing = glance({ step: "Write", handle: "writer", visit: 2, round });
+    expect(glanceLine(writing, tEs)).toBe("Flow · Write (@writer) · ronda 2 de 3");
+  });
+});
+
+describe("pauseText", () => {
+  const paused = (
+    pause: NonNullable<RunGlance["pause"]>,
+    over: Partial<RunGlance> = {},
+  ) => glance({ status: "paused", pause, ...over });
+  const asked = {
+    approval_id: "a1",
+    step: "Approve spec",
+    instructions: "Check the scope.",
+    request_message_id: "m1",
+    artifacts: [],
+    changed: [],
+    source_step: "Write spec",
+  };
+  const question = {
+    decision_id: "d1",
+    step: "Review spec",
+    handle: "reviewer",
+    question: "Should deleted notes be recoverable?",
+    options: [],
+    result_message_id: "m2",
+  };
+  const pair = {
+    step: "Review",
+    other: "Write",
+    bot: "reviewer",
+    other_bot: "writer",
+    vendor: "Anthropic",
+  };
+
+  it("says what the run waits for, in the user's words", () => {
+    const approval = paused(
+      { kind: "approval", step_id: "approve" },
+      { step: "Approve spec", approval: asked },
+    );
+    expect(pauseText(approval, t)).toBe("Needs your approval: Approve spec");
+    const decision = paused(
+      { kind: "decision", step_id: "review", decision_id: "d1" },
+      { step: "Review spec", decision: question },
+    );
+    expect(pauseText(decision, t)).toBe("Review spec needs your decision");
+    const rounds = paused(
+      { kind: "review_rounds", step_id: "review", rounds: 3 },
+      { round: { step: "Review", round: 3, max: 3 } },
+    );
+    expect(pauseText(rounds, t)).toBe(
+      "Changes requested, round 3 of 3. The reviewer still asks for changes.",
+    );
+    const verdict = paused(
+      { kind: "verdict", step_id: "impl", verdict: "blocked" },
+      { step: "Implement" },
+    );
+    expect(pauseText(verdict, t)).toBe("Implement reported Blocked");
+    expect(pauseText(verdict, tEs)).toBe(
+      "Implement informó el veredicto Bloqueado",
+    );
+    const independence = paused(
+      { kind: "not_independent", step_id: "review", other_step_id: "write" },
+      { independence: pair },
+    );
+    expect(pauseText(independence, t)).toBe(
+      "Review and Write both use Anthropic. They must use different AI companies. Change one of the bots, then check again.",
+    );
+    const unknown = paused(
+      { kind: "not_independent", step_id: "review", other_step_id: "write" },
+      { independence: { ...pair, vendor: null } },
+    );
+    expect(pauseText(unknown, t)).toBe(
+      "Sonata can't tell which AI companies Review and Write use. They must use different AI companies. Change one of the bots, then check again.",
+    );
+    expect(pauseText(unknown, tEs)).toContain("empresas de IA");
+  });
+
+  it("keeps the texts of the earlier pauses, and says nothing while the run goes on", () => {
+    expect(
+      pauseText(paused({ kind: "visit_cap", step_id: "review" }), t),
+    ).toBe("Review already ran 3 times");
+    expect(
+      pauseText(paused({ kind: "no_result", step_id: "review" }), t),
+    ).toBe("Review ended without choosing an outcome");
+    expect(pauseText(glance(), t)).toBe("");
   });
 });

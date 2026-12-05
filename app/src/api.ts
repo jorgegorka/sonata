@@ -214,6 +214,8 @@ export interface WorkItem {
   orchestration_id: string | null; execution: OrchestrationTask | null; manual_start: boolean;
   created_at: string; finished_at: string | null; archived_at: string | null;
   result_message_id: string | null; depends_on: string[];
+  /** What the task's workflow run waits for, while it is paused. */
+  waiting?: RunGlance;
 }
 export interface NewWorkItem {
   parent_id: string | null; title?: string; instructions: string;
@@ -260,6 +262,8 @@ export type UiEvent = { project_id?: string } & (
       pause: PauseReason | null;
       step: string | null;
       session_ids: string[];
+      /** The question the run waits for the user to answer. */
+      question?: string;
     }
 
 );
@@ -355,10 +359,26 @@ export interface NewWorkflow {
 
 export type RunStatus = "running" | "paused" | "finished" | "stopped";
 
+/** A step's verdict on its own or another step's work. */
+export type Verdict = "passed" | "changes_needed" | "blocked" | "failed";
+
+/** The user's answer at an approval step. */
+export type ApprovalAnswer = "approved" | "changes_requested";
+
 export type PauseReason =
   | { kind: "visit_cap"; step_id: string }
   | { kind: "no_result"; step_id: string }
-  | { kind: "bot_missing"; step_id: string };
+  | { kind: "bot_missing"; step_id: string }
+  /** The approval step waits for the user, also to approve a changed file again. */
+  | { kind: "approval"; step_id: string }
+  /** The result of `step_id` asked the user a question only they can settle. */
+  | { kind: "decision"; step_id: string; decision_id: string }
+  /** The review step still asked for changes once its rounds were used up. */
+  | { kind: "review_rounds"; step_id: string; rounds: number }
+  /** The step reported a verdict that has no arrow. */
+  | { kind: "verdict"; step_id: string; verdict: Verdict }
+  /** The step cannot start: its bot's AI company is the other step's, or unknown. */
+  | { kind: "not_independent"; step_id: string; other_step_id: string };
 
 export interface WorkflowRun {
   project_id: string;
@@ -387,6 +407,7 @@ export interface Visit {
   request_message: string;
   result_message: string | null;
   outcome: string | null;
+  verdict: Verdict | null;
   reminded: boolean;
   started_at: string;
   ended_at: string | null;
@@ -395,6 +416,52 @@ export interface Visit {
 export interface RunView {
   run: WorkflowRun;
   visits: Visit[];
+}
+
+/** A review loop's round; `step` is the review step's name. */
+export interface RoundView {
+  step: string;
+  round: number;
+  max: number;
+}
+
+/** Two steps that must use different AI companies, by name; their bots'
+ * handles ("" for a removed bot) and the company both use, null when Sonata
+ * can't tell. */
+export interface IndependenceView {
+  step: string;
+  other: string;
+  bot: string;
+  other_bot: string;
+  vendor: string | null;
+}
+
+export interface ApprovedFile {
+  name: string;
+  sha256: string;
+}
+
+/** What the user approves: `artifacts` are the attachments of
+ * `request_message_id`, in order; `changed` names the files that changed
+ * since the user last approved them. No artifacts: the result's text. */
+export interface ApprovalView {
+  approval_id: string;
+  step: string;
+  instructions: string;
+  request_message_id: string;
+  artifacts: ApprovedFile[];
+  changed: string[];
+  source_step: string | null;
+}
+
+/** A question a step's result asked the user; the result explains it. */
+export interface DecisionView {
+  decision_id: string;
+  step: string;
+  handle: string;
+  question: string;
+  options: string[];
+  result_message_id: string;
 }
 
 export interface RunGlance {
@@ -407,6 +474,12 @@ export interface RunGlance {
   pause: PauseReason | null;
   outcomes: string[];
   holder: string | null;
+  /** The open or held step reports a verdict: the user cannot pick an outcome for it. */
+  gated: boolean;
+  round: RoundView | null;
+  independence: IndependenceView | null;
+  approval: ApprovalView | null;
+  decision: DecisionView | null;
 }
 
 export type MarkRole = "request" | "reminder" | "result" | "finished";
@@ -419,6 +492,7 @@ export interface WorkflowMark {
   visit: number;
   role: MarkRole;
   outcome: string | null;
+  verdict?: Verdict;
 }
 
 export interface CreateBotInput {
@@ -746,6 +820,12 @@ export function projectApi(projectId?: string) {
   getWorkflowRun: (runId: string) => invoke<RunView>("get_workflow_run", { runId }),
   anotherRound: (runId: string) => invoke<void>("another_round", { runId }),
   pickOutcome: (runId: string, outcome: string | null) => invoke<void>("pick_outcome", { runId, outcome }),
+  answerApproval: (runId: string, approvalId: string, answer: ApprovalAnswer, comment: string | null) =>
+    invoke<void>("answer_approval", { runId, approvalId, answer, comment }),
+  answerDecision: (runId: string, decisionId: string, answer: string) =>
+    invoke<void>("answer_decision", { runId, decisionId, answer }),
+  retryStep: (runId: string, note: string | null) => invoke<void>("retry_step", { runId, note }),
+  continueAnyway: (runId: string, note: string) => invoke<void>("continue_anyway", { runId, note }),
   remindStep: (runId: string) => invoke<void>("remind_step", { runId }),
   stopRun: (runId: string) => invoke<void>("stop_run", { runId }),
   getSettings: () => invoke<AppSettings>("get_settings"),

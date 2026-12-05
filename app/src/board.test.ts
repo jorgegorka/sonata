@@ -326,6 +326,11 @@ const run = (extra: Partial<RunGlance> = {}): RunGlance => ({
   pause: null,
   outcomes: [],
   holder: null,
+  gated: false,
+  round: null,
+  independence: null,
+  approval: null,
+  decision: null,
   ...extra,
 });
 
