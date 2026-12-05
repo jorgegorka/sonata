@@ -31,7 +31,7 @@ fn remove_copies(message: &NewMessage) {
 fn copies_of(then: &RunThen) -> Option<&NewMessage> {
     match then {
         RunThen::Visit(open) => Some(&open.message),
-        RunThen::Finish { to_opener: Some((_, message, _)), .. } => Some(message),
+        RunThen::Finish { to_opener: Some((_, message, ..)), .. } => Some(message),
         _ => None,
     }
 }
@@ -49,7 +49,7 @@ struct Visited {
     visit: u32,
     outcome: Option<String>,
     body: String,
-    files: Vec<String>,
+    files: Vec<Attachment>,
 }
 
 impl Engine {
@@ -409,10 +409,9 @@ impl Engine {
         let who = self.who(session_id);
         let seen =
             Seen { step: &step_name, handle: &sender.handle, visit: visit.n, outcome: outcome.as_deref(), body: &body };
-        let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
         let deliverables = gates::deliverables(&files, &receipts);
         let from = Gate::Result { step, report: &report, files: &deliverables };
-        let then = self.run_then(run, visit, from, seen, &paths).inspect_err(|e| {
+        let then = self.run_then(run, visit, from, seen, &files).inspect_err(|e| {
             tracing::error!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not prepare a workflow run's next move");
         })?;
 
@@ -518,7 +517,14 @@ impl Engine {
         }
     }
 
-    fn run_then(&self, run: &WorkflowRun, visit: &Visit, from: Gate, seen: Seen, files: &[String]) -> Result<RunThen> {
+    fn run_then(
+        &self,
+        run: &WorkflowRun,
+        visit: &Visit,
+        from: Gate,
+        seen: Seen,
+        files: &[Attachment],
+    ) -> Result<RunThen> {
         let ledger = self.ledger(&run.id)?;
         let (verdict, snapshots) = match from {
             Gate::Result { report, files, .. } => (report.verdict, files),
@@ -526,7 +532,8 @@ impl Engine {
         };
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => {
-                RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, Some(seen), files)?)
+                let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
+                RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, Some(seen), &paths)?)
             }
             Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit, files: snapshots }))?,
             Next::Decide(asked) => RunThen::AwaitDecision(DecisionOpen {
@@ -549,14 +556,14 @@ impl Engine {
         ledger: &Ledger,
         last: &Visit,
         seen: Seen,
-        files: &[String],
+        files: &[Attachment],
         verdict: Option<Verdict>,
     ) -> Result<RunThen> {
         if let Some(opener) = &run.opener_session {
             return Ok(RunThen::Finish {
                 to_opener: self
                     .finished_message(run, opener, ledger, last, seen, files)?
-                    .map(|(id, message, mark)| (id, message, WorkflowMark { verdict, ..mark })),
+                    .map(|(id, message, mark, evidence)| (id, message, WorkflowMark { verdict, ..mark }, evidence)),
                 notice: None,
             });
         }
@@ -582,8 +589,8 @@ impl Engine {
         ledger: &Ledger,
         last: &Visit,
         seen: Seen,
-        files: &[String],
-    ) -> Result<Option<(String, NewMessage, WorkflowMark)>> {
+        files: &[Attachment],
+    ) -> Result<Option<(String, NewMessage, WorkflowMark, Vec<Attachment>)>> {
         let store = &self.store;
         let opener = match store.get_session(opener_id)? {
             Some(session) if session.archived_at.is_none() => store.get_bot(&session.bot_id)?.map(|bot| (session, bot)),
@@ -621,7 +628,7 @@ impl Engine {
                 visit: v.n,
                 outcome: v.outcome.clone(),
                 body: result.as_ref().map(|m| m.body.clone()).unwrap_or_default(),
-                files: result.map(|m| m.attachments.into_iter().map(|a| a.path).collect()).unwrap_or_default(),
+                files: result.map(|m| m.attachments).unwrap_or_default(),
             });
         }
         let seen_path: Vec<Seen> = path
@@ -635,13 +642,20 @@ impl Engine {
             })
             .collect();
         let latest = latest_results(&seen_path);
-        let paths: Vec<&str> = latest
+        let files: Vec<&Attachment> = latest
             .iter()
             .filter_map(|l| path.iter().find(|v| v.step == l.step && v.visit == l.visit))
-            .flat_map(|v| v.files.iter().map(String::as_str))
+            .flat_map(|v| &v.files)
             .collect();
+        let paths: Vec<&str> = files.iter().map(|a| a.path.as_str()).collect();
         let id = new_id();
         let attachments = self.inbox_copies(&bot.handle, &id, &paths)?;
+        // The opener reviews its copies; its dependents get the engine's snapshots of the same files.
+        let evidence = files
+            .into_iter()
+            .filter(|a| attachments::check(&[a.path.clone()], Path::new("/")).is_ok())
+            .cloned()
+            .collect();
         let message = NewMessage {
             receipts: vec![],
             sender: USER.into(),
@@ -668,7 +682,7 @@ impl Engine {
             outcome: seen.outcome.map(str::to_string),
             verdict: None,
         };
-        Ok(Some((id, message, mark)))
+        Ok(Some((id, message, mark, evidence)))
     }
 
     /// Who works on `step`: its bot, or the user at an approval step.

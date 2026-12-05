@@ -106,7 +106,7 @@ impl Engine {
             .bridge_result_inner(pane_id, body, &evidence.files, outcome, verdict, decision, &evidence.receipts)
             .await;
         if response.ok {
-            evidence.retain_referenced(&self.store, response.message_id.as_deref(), &from.session_id);
+            evidence.retain_referenced(&self.store);
             if let Err(error) = self.reconcile_work_items() {
                 tracing::error!(%error, "could not continue tasks after result");
             }
@@ -268,7 +268,7 @@ impl Engine {
                 body,
                 files.iter().map(|a| a.path.clone()).collect(),
                 flight,
-                PostKind::Result { request: request.id, receipts: receipts.to_vec() },
+                PostKind::Result { request: request.id, receipts: receipts.to_vec(), evidence: files.to_vec() },
             )
             .await;
         if let (true, Some(id)) = (response.ok, &response.message_id) {

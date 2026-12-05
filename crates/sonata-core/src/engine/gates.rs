@@ -119,7 +119,6 @@ impl Engine {
         let handle = self.handle_of(bot_id);
         let seen =
             Seen { step: name, handle: &handle, visit: last.n, outcome: last.outcome.as_deref(), body: &result.body };
-        let files: Vec<String> = result.attachments.iter().map(|a| a.path.clone()).collect();
-        self.finish_then(run, ledger, last, seen, &files, last.verdict)
+        self.finish_then(run, ledger, last, seen, &result.attachments, last.verdict)
     }
 }

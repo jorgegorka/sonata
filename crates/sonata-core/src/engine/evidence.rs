@@ -16,12 +16,12 @@ impl Drop for PreparedEvidence {
     }
 }
 impl PreparedEvidence {
-    pub(super) fn retain_referenced(&mut self, store: &Store, message: Option<&str>, session: &str) {
+    pub(super) fn retain_referenced(&mut self, store: &Store) {
         if !self.files.is_empty() {
-            // A retry can return an earlier message; a legacy result can also be
-            // copied into an inbox without retaining this intermediate snapshot.
+            // A retry can return an earlier message, and a result sent to a bot
+            // outside a batch leaves only the recipient's inbox copies.
             // On a DB error keep evidence conservatively rather than deleting it.
-            self.retained = store.result_evidence_referenced(&self.directory, message, session).unwrap_or(true);
+            self.retained = store.result_evidence_referenced(&self.directory).unwrap_or(true);
         }
     }
 }

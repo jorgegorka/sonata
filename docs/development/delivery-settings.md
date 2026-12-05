@@ -503,13 +503,13 @@ path:
 |---|---|
 | `messages.attachments`, `messages.receipts` | results, approval requests, receipt bindings |
 | `work_item_pending_results.files`, `.receipts` | held results |
-| `orchestrations.data` | task specs, task results (after §3.8), final files |
-| `work_items.execution` | task input files |
+| `orchestrations.data` | final files and receipts (`final_files`, `final_receipts`), tasks saved before the work_items migration |
+| `work_items.execution` | task input files, collected tasks and their attachments (results after §3.8) |
 | `workflow_runs.request_files` | run inputs |
 | `workflow_approvals.artifacts` | what the user approved |
 
 `result_evidence_referenced` (`store/work_items.rs:333-351`) uses the same list.
-Today it misses `orchestrations.data`, which §3.8 needs.
+Today it misses `work_items.execution`, which §3.8 needs.
 
 **Sweep** (`Engine::sweep_evidence`, new). `build_engine` calls it before it
 returns (`app/src-tauri/src/main.rs:1045-1093`), so it runs before the bridge
@@ -584,8 +584,9 @@ The fix:
   `result_conn` (`store/orchestration.rs:184`) pass them through. `collect` sets
   `task.attachments` to them when they are not empty, and to the message's
   attachments otherwise.
-- With `orchestrations.data` added to `EVIDENCE_DOCUMENTS` (§3.7),
-  `retain_referenced` (`engine/asking.rs:109`) now keeps the snapshot.
+- The collected task in `work_items.execution`, added to `EVIDENCE_DOCUMENTS`
+  (§3.7), names the snapshot, so `retain_referenced` (`engine/asking.rs:109`) now
+  keeps it.
 - The parent still reviews its inbox copy, as today. The dependent task gets the
   engine's copy.
 - **Tasks collected before this change** still hold inbox paths. `task_brief`

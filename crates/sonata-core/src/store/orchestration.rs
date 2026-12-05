@@ -181,7 +181,10 @@ fn ready_notice(conn: &Connection, run: &Orchestration) -> Result<Option<Message
     }
 }
 
-pub(super) fn result_conn(conn: &Connection, session: &str, result: &Message) -> Result<bool> {
+/// Collects `result` for the coordinated task that `session` runs. `evidence` is the engine's snapshot of the
+/// result's files when `result` holds the parent's inbox copies of them: dependents get the snapshot, which the
+/// parent cannot edit. It is empty when `result` holds the snapshot itself.
+pub(super) fn result_conn(conn: &Connection, session: &str, result: &Message, evidence: &[Attachment]) -> Result<bool> {
     let found: Option<(String, String)> = conn
         .query_row(
             "SELECT w.orchestration_id,json_extract(w.execution,'$.spec.key') FROM work_items w JOIN work_item_sessions s ON s.work_item_id=w.id WHERE s.session_id=?1 AND w.orchestration_id IS NOT NULL AND (w.primary_session_id=?1 OR w.followup_session_id=?1) AND (w.workflow_run_id IS NULL OR w.followup_session_id=?1)",
@@ -190,11 +193,11 @@ pub(super) fn result_conn(conn: &Connection, session: &str, result: &Message) ->
         )
         .optional()?;
     let Some((id, key)) = found else { return Ok(false) };
-    collect(conn, &id, &key, result)?;
+    collect(conn, &id, &key, result, evidence)?;
     Ok(true)
 }
 
-fn collect(conn: &Connection, id: &str, key: &str, result: &Message) -> Result<()> {
+fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &[Attachment]) -> Result<()> {
     let mut run = read(conn, id)?;
     let task = run.tasks.iter_mut().find(|t| t.spec.key == key).ok_or_else(|| invalid("Task not found."))?;
     if run.status != Status::Active || task.state != TaskState::Running {
@@ -204,7 +207,7 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message) -> Result<(
     task.state = if automatic { TaskState::Succeeded } else { TaskState::AwaitingReview };
     task.result_message_id = Some(result.id.clone());
     task.result = Some(result.body.clone());
-    task.attachments = result.attachments.clone();
+    task.attachments = if evidence.is_empty() { result.attachments.clone() } else { evidence.to_vec() };
     task.receipts = result.receipts.clone();
     acknowledge(conn, task.request_message_id.as_deref(), &result.id)?;
     conn.execute(
@@ -216,7 +219,13 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message) -> Result<(
     Ok(())
 }
 
-pub(super) fn workflow_finished_conn(conn: &Connection, workflow: &str, result: Option<&Message>) -> Result<()> {
+/// Collects the final `result` of a coordinated task's workflow run, with the engine's snapshots of its files.
+pub(super) fn workflow_finished_conn(
+    conn: &Connection,
+    workflow: &str,
+    result: Option<&Message>,
+    evidence: &[Attachment],
+) -> Result<()> {
     let found: Option<(String, String)> = conn
         .query_row(
             "SELECT run_id, task_key FROM orchestration_executions WHERE workflow_run_id = ?1",
@@ -226,7 +235,7 @@ pub(super) fn workflow_finished_conn(conn: &Connection, workflow: &str, result: 
         .optional()?;
     if let Some((id, key)) = found {
         let result = result.ok_or_else(|| invalid("An orchestrated workflow must preserve its final result."))?;
-        collect(conn, &id, &key, result)?;
+        collect(conn, &id, &key, result, evidence)?;
     }
     Ok(())
 }
@@ -355,12 +364,19 @@ impl Store {
         replay(&self.conn.lock().unwrap(), session, key, fingerprint)
     }
 
-    pub fn create_orchestration(&self, run: &Orchestration, key: &str, fingerprint: &str) -> Result<Orchestration> {
+    /// Records `run`, or returns the run that `key` already recorded with the same input. The flag says whether
+    /// this call created it.
+    pub fn create_orchestration(
+        &self,
+        run: &Orchestration,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<(Orchestration, bool)> {
         self.check_owner("sessions", &run.session_id)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         if let Some(run) = replay(&tx, &run.session_id, key, fingerprint)? {
-            return Ok(run);
+            return Ok((run, false));
         }
         let session = open_session_conn(&tx, &run.session_id)?;
         if session.project_id != run.project_id {
@@ -386,9 +402,11 @@ impl Store {
         // A committed orchestration owns this request even if the app exits before the CLI turn ends.
         acknowledge(&tx, Some(&run.request_message_id), &run.id)?;
         tx.commit()?;
-        Ok(run.clone())
+        Ok((run.clone(), true))
     }
 
+    /// Applies the update, or returns the run as it is when `key` already applied the same input. The flag says
+    /// whether this call applied it.
     pub fn update_orchestration(
         &self,
         id: &str,
@@ -399,13 +417,13 @@ impl Store {
         replace: Vec<orch::Task>,
         reviews: &[orch::Review],
         answered: Option<&str>,
-    ) -> Result<Orchestration> {
+    ) -> Result<(Orchestration, bool)> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let mut run = read(&tx, id)?;
         if let Some(run) = replay(&tx, &run.session_id, key, fingerprint)? {
-            return Ok(run);
+            return Ok((run, false));
         }
         require_active(&run, revision)?;
         let mut keys = std::collections::HashSet::new();
@@ -468,7 +486,7 @@ impl Store {
         acknowledge(&tx, answered, &run.id)?;
         ready_notice(&tx, &run)?;
         tx.commit()?;
-        Ok(run)
+        Ok((run, true))
     }
 
     pub fn dispatch_orchestration_bot(
@@ -581,9 +599,8 @@ impl Store {
         let mut run = read(&tx, id)?;
         let submitted = receipts;
         let receipts = combined_receipts(&tx, &run, submitted)?;
-        if run.status == Status::Completed {
-            let message = get_message_conn(&tx, run.final_message_id.as_deref().unwrap())?
-                .ok_or_else(|| invalid("The final report was removed."))?;
+        if let (Status::Completed, Some(final_id)) = (&run.status, run.final_message_id.as_deref()) {
+            let message = get_message_conn(&tx, final_id)?.ok_or_else(|| invalid("The final report was removed."))?;
             if crate::receipts::same_submission(&message, report, files, &receipts)
                 || crate::receipts::same_submission(&message, report, files, submitted)
             {
@@ -635,7 +652,7 @@ impl Store {
         if !workflow_step {
             tx.execute("UPDATE sessions SET open_request_id=NULL WHERE id=?1", [&session.id])?;
             discard_owner_results(&tx, &run)?;
-            if !result_conn(&tx, &session.id, &message)? {
+            if !result_conn(&tx, &session.id, &message, &[])? {
                 work_items::complete(&tx, &session.id, &message, None)?;
             }
         }

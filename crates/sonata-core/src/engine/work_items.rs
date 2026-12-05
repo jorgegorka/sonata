@@ -306,7 +306,7 @@ impl Engine {
         if children.is_empty() {
             return Ok(());
         }
-        let run = if let Some(run) = self.store.own_orchestration(session_id)? {
+        let (run, _) = if let Some(run) = self.store.own_orchestration(session_id)? {
             let key = children[0].spec.key.clone();
             self.store.update_orchestration(
                 &run.id,

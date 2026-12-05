@@ -329,23 +329,39 @@ pub(super) fn complete(
     Ok(())
 }
 
+/// Every JSON column that can name a file in an engine snapshot folder, `result-evidence/<ulid>` or
+/// `task-inputs/<project>/<work item>`. A snapshot is in use while any of them names a path inside it.
+pub const EVIDENCE_DOCUMENTS: &[(&str, &str)] = &[
+    ("messages", "attachments"),
+    ("messages", "receipts"),
+    ("work_item_pending_results", "files"),
+    ("work_item_pending_results", "receipts"),
+    ("orchestrations", "data"),
+    ("work_items", "execution"),
+    ("workflow_runs", "request_files"),
+    ("workflow_approvals", "artifacts"),
+];
+
 impl Store {
-    pub(crate) fn result_evidence_referenced(
-        &self,
-        directory: &std::path::Path,
-        message: Option<&str>,
-        session: &str,
-    ) -> Result<bool> {
+    /// Whether a column of `EVIDENCE_DOCUMENTS`, in any project, names a file inside `directory`.
+    pub fn result_evidence_referenced(&self, directory: &std::path::Path) -> Result<bool> {
         let prefix = format!("{}/", directory.display());
+        // A folder named by a ULID appears verbatim in the JSON text, so only documents that contain it are
+        // parsed. Any other name, which JSON might escape, parses every document.
+        let name =
+            directory.file_name().and_then(|n| n.to_str()).filter(|n| n.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let documents = EVIDENCE_DOCUMENTS
+            .iter()
+            .map(|(table, column)| format!("SELECT {column} AS data FROM {table} WHERE instr({column}, ?2) > 0"))
+            .collect::<Vec<_>>()
+            .join(" UNION ALL ");
         let conn = self.conn.lock().unwrap();
         Ok(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM (
-                SELECT attachments AS data FROM messages WHERE id=?2 OR (?2 IS NULL AND sender_session=?3)
-                UNION ALL SELECT receipts FROM messages WHERE id=?2 OR (?2 IS NULL AND sender_session=?3)
-                UNION ALL SELECT files FROM work_item_pending_results WHERE session_id=?3
-                UNION ALL SELECT receipts FROM work_item_pending_results WHERE session_id=?3
-            ) AS documents, json_tree(documents.data) AS j WHERE j.type='text' AND substr(j.value,1,length(?1))=?1)",
-            params![prefix, message, session],
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM ({documents}) AS documents, json_tree(documents.data) AS j \
+                 WHERE j.type='text' AND substr(j.value,1,length(?1))=?1)"
+            ),
+            params![prefix, name.unwrap_or_default()],
             |r| r.get(0),
         )?)
     }
@@ -838,7 +854,7 @@ impl Store {
             in_reply_to: None,
         };
         let m = insert_message_conn(&tx, &new_id(), &m)?;
-        if !orchestration::result_conn(&tx, session, &m)? {
+        if !orchestration::result_conn(&tx, session, &m, &[])? {
             complete(&tx, session, &m, None)?;
         }
         tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [session])?;

@@ -48,7 +48,8 @@ pub(super) enum PostKind {
     Send,
     Reply,
     Ask { options: Vec<String> },
-    Result { request: String, receipts: Vec<crate::receipts::RecordedReceipt> },
+    // `evidence` is the engine's snapshot of the files the recipient gets inbox copies of.
+    Result { request: String, receipts: Vec<crate::receipts::RecordedReceipt>, evidence: Vec<Attachment> },
 }
 
 pub(super) fn refuse(code: ErrorCode, message: impl Into<String>) -> BridgeResponse {
@@ -445,8 +446,8 @@ impl Engine {
                     Err(e) => Err(e),
                 }
             }
-            (PostKind::Result { .. }, _) => {
-                self.store.insert_result(&id, &new, answered.as_deref()).map(|(message, _)| (message, false))
+            (PostKind::Result { evidence, .. }, _) => {
+                self.store.insert_result(&id, &new, answered.as_deref(), evidence).map(|(message, _)| (message, false))
             }
             (_, Target::Bot { session: None, .. }) => {
                 self.store.insert_routed(&id, &new, Route::Shared).map(|routed| (routed.message, routed.created))

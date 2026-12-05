@@ -8,6 +8,7 @@ mod projects;
 mod work_items;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
 pub use projects::DEFAULT_PROJECT;
+pub use work_items::EVIDENCE_DOCUMENTS;
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -748,7 +749,7 @@ fn run_then_conn(
             )?;
             let receipts = workflow_receipts_conn(conn, run_id)?;
             let finished = match (to_opener, notice) {
-                (Some((id, message, mark)), _) => {
+                (Some((id, message, mark, _)), _) => {
                     Some(insert_marked_conn(conn, id, &NewMessage { receipts, ..message.clone() }, mark)?)
                 }
                 (None, Some(notice)) => {
@@ -756,7 +757,8 @@ fn run_then_conn(
                 }
                 (None, None) => None,
             };
-            orchestration::workflow_finished_conn(conn, run_id, finished.as_ref())?;
+            let evidence = to_opener.as_ref().map_or(&[][..], |(.., evidence)| evidence.as_slice());
+            orchestration::workflow_finished_conn(conn, run_id, finished.as_ref(), evidence)?;
             if let Some(result) = &finished {
                 let primary: Option<String> = conn
                     .query_row("SELECT primary_session_id FROM work_items WHERE workflow_run_id=?1", [run_id], |r| {
@@ -1210,8 +1212,17 @@ pub enum RunThen {
     AwaitApproval(ApprovalOpen),
     AwaitDecision(DecisionOpen),
     Pause(PauseReason),
-    Finish { to_opener: Option<(String, NewMessage, WorkflowMark)>, notice: Option<NewMessage> },
-    Remind { id: String, message: NewMessage, mark: WorkflowMark },
+    /// `to_opener` is the message for the session that started the run, with its id and mark, and the engine's
+    /// snapshots of the files the message carries inbox copies of.
+    Finish {
+        to_opener: Option<(String, NewMessage, WorkflowMark, Vec<Attachment>)>,
+        notice: Option<NewMessage>,
+    },
+    Remind {
+        id: String,
+        message: NewMessage,
+        mark: WorkflowMark,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2260,7 +2271,15 @@ impl Store {
         Ok(Question { message, notice, session })
     }
 
-    pub fn insert_result(&self, id: &str, result: &NewMessage, answered: Option<&str>) -> Result<(Message, Session)> {
+    /// Stores the result that closes the sender's open request. `evidence` is the engine's snapshot of the files
+    /// whose inbox copies `result` carries; a coordinated task keeps it for its dependents.
+    pub fn insert_result(
+        &self,
+        id: &str,
+        result: &NewMessage,
+        answered: Option<&str>,
+        evidence: &[Attachment],
+    ) -> Result<(Message, Session)> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let session_id = result
@@ -2282,7 +2301,7 @@ impl Store {
             tx.execute("UPDATE messages SET answered_by = ?2 WHERE id = ?1", params![answered, id])?;
         }
         let session = get_session_conn(&tx, session_id)?.expect("sender session exists");
-        if !orchestration::result_conn(&tx, session_id, &message)? {
+        if !orchestration::result_conn(&tx, session_id, &message, evidence)? {
             let owner = work_items::owner(&tx, session_id)?;
             if owner.as_deref() == Some(session_id) {
                 work_items::complete(&tx, session_id, &message, None)?;
@@ -2923,7 +2942,7 @@ mod tests {
                 ..user_msg(&w, "the 2nd")
             })
             .unwrap();
-        let (msg, w) = s.insert_result("res", &result_from(&w, &asker), Some(&users_answer.id)).unwrap();
+        let (msg, w) = s.insert_result("res", &result_from(&w, &asker), Some(&users_answer.id), &[]).unwrap();
         assert_eq!(msg.recipient_session.as_deref(), Some(asker.id.as_str()));
         assert_eq!(w.open_request_id, None);
         assert_eq!(s.answered_by(&users_answer.id).unwrap().as_deref(), Some("res"));

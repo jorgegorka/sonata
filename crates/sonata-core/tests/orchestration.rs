@@ -1666,3 +1666,310 @@ async fn receipt_upgrade_preserves_a_hold_waiting_for_an_unstarted_board_child()
     assert!(!store.has_pending_task_result(&first.session_id).unwrap());
     assert_eq!(current(&next, &active).status, Status::Completed);
 }
+
+async fn result_with_file(h: &Harness, run: &Orchestration, key: &str, file: &std::path::Path) {
+    let task = current(h, run).tasks.into_iter().find(|t| t.spec.key == key).unwrap();
+    let session = h.engine.find_session_view(task.session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&session.id).await;
+    let response = h
+        .engine
+        .handle_bridge(request(
+            &pane(h, &session),
+            BridgeCommand::Result {
+                receipt: None,
+                body: "Evidence attached".into(),
+                files: vec![file.display().to_string()],
+                outcome: None,
+                verdict: None,
+                decision: None,
+            },
+        ))
+        .await;
+    assert!(response.ok, "{response:?}");
+}
+
+fn stored_message(h: &Harness, id: Option<&String>) -> Message {
+    sonata_core::store::Store::open(&h.paths.db_path()).unwrap().get_message(id.unwrap()).unwrap().unwrap()
+}
+
+/// The result of `task` as the parent bot received it, with the copies in its own inbox.
+fn parent_copy(h: &Harness, task: &sonata_core::orchestration::Task) -> Message {
+    stored_message(h, task.result_message_id.as_ref())
+}
+
+/// The request that started `task`.
+fn request_of(h: &Harness, task: &sonata_core::orchestration::Task) -> Message {
+    stored_message(h, task.request_message_id.as_ref())
+}
+
+#[tokio::test]
+async fn a_prerequisite_result_without_a_receipt_keeps_its_engine_snapshot() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("a", &bot, &[]), bot_spec("b", &bot, &["a"])]);
+    let artifact = h.paths.bots_root.join("result.txt");
+    std::fs::write(&artifact, "Verified evidence").unwrap();
+    result_with_file(&h, &run, "a", &artifact).await;
+    std::fs::write(&artifact, "Edited source").unwrap();
+    let task = current(&h, &run).tasks.remove(0);
+    let kept = &task.attachments[0];
+    assert!(std::path::Path::new(&kept.path).starts_with(h.paths.data_dir.join("result-evidence")), "{kept:?}");
+    assert_eq!(std::fs::read_to_string(&kept.path).unwrap(), "Verified evidence");
+    let reviewed = parent_copy(&h, &task).attachments.remove(0);
+    assert_ne!(reviewed.path, kept.path, "the parent reviews its own copy");
+    assert_eq!(reviewed.sha256, kept.sha256);
+}
+
+#[tokio::test]
+async fn dependents_get_the_accepted_bytes_even_after_the_parent_edits_its_copy() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let flow = workflow(&h, "Flow", &[&bot]);
+    let run = start(
+        &h,
+        vec![
+            bot_spec("a", &bot, &[]),
+            bot_spec("b", &bot, &["a"]),
+            spec("c", Executor::Workflow { name: flow.name }, &["a"]),
+        ],
+    );
+    let artifact = h.paths.bots_root.join("result.txt");
+    std::fs::write(&artifact, "Verified evidence").unwrap();
+    result_with_file(&h, &run, "a", &artifact).await;
+    let accepted = current(&h, &run).tasks.remove(0);
+    let copy = parent_copy(&h, &accepted).attachments.remove(0);
+    std::fs::write(&copy.path, "Edited by the parent").unwrap();
+    let reviewed = review(&h, &run, "a", true);
+    for task in &reviewed.tasks[1..] {
+        assert_eq!(task.state, TaskState::Running, "{}: {:?}", task.spec.key, task.review);
+        let handed = request_of(&h, task).attachments.remove(0);
+        assert_eq!(std::fs::read_to_string(&handed.path).unwrap(), "Verified evidence", "{}", task.spec.key);
+        assert_eq!(handed.sha256, accepted.attachments[0].sha256, "{}", task.spec.key);
+    }
+}
+
+#[tokio::test]
+async fn a_workflow_prerequisite_hands_its_dependents_the_engine_snapshot_not_the_parent_copy() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let flow = workflow(&h, "Flow", &[&bot]);
+    let run = start(&h, vec![spec("a", Executor::Workflow { name: flow.name }, &[]), bot_spec("b", &bot, &["a"])]);
+    let artifact = h.paths.bots_root.join("result.txt");
+    std::fs::write(&artifact, "Verified evidence").unwrap();
+    result_with_file(&h, &run, "a", &artifact).await;
+    let accepted = current(&h, &run).tasks.remove(0);
+    let kept = &accepted.attachments[0];
+    assert!(std::path::Path::new(&kept.path).starts_with(h.paths.data_dir.join("result-evidence")), "{kept:?}");
+    let copy = parent_copy(&h, &accepted).attachments.remove(0);
+    assert_ne!(copy.path, kept.path, "the parent reviews its own copy");
+    assert_eq!(copy.sha256, kept.sha256);
+    std::fs::write(&copy.path, "Edited by the parent").unwrap();
+    let reviewed = review(&h, &run, "a", true);
+    assert_eq!(reviewed.tasks[1].state, TaskState::Running, "{:?}", reviewed.tasks[1].review);
+    let handed = request_of(&h, &reviewed.tasks[1]).attachments.remove(0);
+    assert_eq!(std::fs::read_to_string(&handed.path).unwrap(), "Verified evidence");
+    assert_eq!(handed.sha256, kept.sha256);
+}
+
+#[tokio::test]
+async fn a_legacy_prerequisite_whose_parent_copy_changed_fails_its_dependent() {
+    for removed in [false, true] {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+        let run = start(&h, vec![bot_spec("a", &bot, &[]), bot_spec("b", &bot, &["a"])]);
+        let artifact = h.paths.bots_root.join("result.txt");
+        std::fs::write(&artifact, "Verified evidence").unwrap();
+        result_with_file(&h, &run, "a", &artifact).await;
+        // Collected before the engine kept its own snapshot: the task holds the parent's inbox copies.
+        let copies = parent_copy(&h, &current(&h, &run).tasks[0]).attachments;
+        let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+        db.execute(
+            "UPDATE work_items SET execution = json_set(execution, '$.attachments', json(?1)) \
+             WHERE orchestration_id = ?2 AND json_extract(execution, '$.spec.key') = 'a'",
+            [serde_json::to_string(&copies).unwrap(), run.id.clone()],
+        )
+        .unwrap();
+        if removed {
+            std::fs::remove_file(&copies[0].path).unwrap();
+        } else {
+            std::fs::write(&copies[0].path, "Edited by the parent").unwrap();
+        }
+        let reviewed = review(&h, &run, "a", true);
+        assert_eq!(reviewed.tasks[1].state, TaskState::Failed, "removed: {removed}");
+        assert_eq!(
+            reviewed.tasks[1].review.as_deref(),
+            Some("A file from prerequisite a changed after it was accepted: result.txt."),
+            "removed: {removed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn finishing_a_completed_batch_without_its_final_message_is_refused_and_the_store_keeps_working() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("a", &bot, &[])]);
+    result_of(&h, &run, "a", "Evidence").await;
+    let reviewed = review(&h, &run, "a", true);
+    h.engine.finish_orchestration(&run.id, reviewed.revision, "Final report", &[], None).unwrap();
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    db.execute("UPDATE orchestrations SET data = json_set(data, '$.final_message_id', NULL) WHERE id = ?1", [&run.id])
+        .unwrap();
+    let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        h.engine.finish_orchestration(&run.id, reviewed.revision, "Final report", &[], None)
+    }));
+    assert!(matches!(again, Ok(Err(_))), "refused without a panic: {:?}", again.as_ref().map(|r| r.as_ref().err()));
+    assert_eq!(current(&h, &run).status, Status::Completed);
+    h.engine.create_bot(claude_bot("Later")).unwrap();
+}
+
+/// Runs `call` on two threads at once, both inside the test's runtime.
+fn twice_at_once<T: Send>(call: impl Fn() -> T + Sync) -> Vec<T> {
+    let runtime = tokio::runtime::Handle::current();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let racers: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    let _runtime = runtime.enter();
+                    barrier.wait();
+                    call()
+                })
+            })
+            .collect();
+        racers.into_iter().map(|r| r.join().unwrap()).collect()
+    })
+}
+
+#[tokio::test]
+async fn identical_starts_and_updates_racing_keep_only_the_snapshots_of_what_was_recorded() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    h.engine.finish_setup(None).unwrap();
+    let master = h.engine.master_id().unwrap().unwrap();
+    let brief = h.paths.bots_root.join("brief.md");
+    std::fs::write(&brief, "Brief ".repeat(200_000)).unwrap();
+    let task = |key: String| TaskSpec { files: vec![brief.display().to_string()], ..bot_spec(&key, &bot, &[]) };
+    let mut runs = Vec::new();
+    for round in 0..3 {
+        let (session, message) = h.engine.start_session_with_message(&master, "Coordinate", &[]).unwrap();
+        let plan = Plan { title: "Process".into(), goal: "Process".into(), tasks: vec![task(format!("start{round}"))] };
+        let started =
+            twice_at_once(|| h.engine.start_orchestration(&session.id, &message.id, "process", plan.clone()).unwrap());
+        assert_eq!(started[0].id, started[1].id);
+        runs.push(started[0].clone());
+    }
+    for round in 0..3 {
+        let revision = current(&h, &runs[0]).revision;
+        let edit = Update { add: vec![task(format!("extra{round}"))], ..Update::default() };
+        twice_at_once(|| {
+            h.engine.update_orchestration(&runs[0].id, revision, &format!("extend{round}"), edit.clone(), None).unwrap()
+        });
+    }
+    let on_disk: std::collections::BTreeSet<_> = std::fs::read_dir(h.paths.data_dir.join("result-evidence"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let recorded: std::collections::BTreeSet<_> = runs
+        .iter()
+        .flat_map(|run| current(&h, run).tasks)
+        .flat_map(|task| task.inputs)
+        .map(|input| std::path::Path::new(&input.path).parent().unwrap().parent().unwrap().to_path_buf())
+        .collect();
+    assert_eq!(recorded.len(), 6);
+    assert_eq!(on_disk, recorded, "a call that recorded nothing leaves no snapshot behind");
+}
+
+#[tokio::test]
+async fn a_repeated_create_or_update_reports_that_it_recorded_nothing() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("a", &bot, &[])]);
+    let edit = Update { add: vec![bot_spec("b", &bot, &[])], ..Update::default() };
+    let updated = h.engine.update_orchestration(&run.id, run.revision, "extend", edit, None).unwrap();
+    let store = sonata_core::store::Store::open(&h.paths.db_path()).unwrap();
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let fingerprint = |key: &str| -> String {
+        db.query_row("SELECT fingerprint FROM orchestration_operations WHERE operation_key = ?1", [key], |r| r.get(0))
+            .unwrap()
+    };
+    let (again, created) = store.create_orchestration(&run, "start:process", &fingerprint("start:process")).unwrap();
+    assert!(!created, "a replayed start creates nothing");
+    assert_eq!(again.id, run.id);
+    let key = format!("update:{}:extend", run.id);
+    let (again, applied) =
+        store.update_orchestration(&run.id, run.revision, &key, &fingerprint(&key), vec![], vec![], &[], None).unwrap();
+    assert!(!applied, "a replayed update applies nothing");
+    assert_eq!(again.revision, updated.revision);
+}
+
+/// A snapshot folder is referenced while `column` alone names a file in it.
+fn referenced_only_from(column: (&str, &str)) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("sonata.db");
+    let store = sonata_core::store::Store::open(&db).unwrap();
+    let evidence = tmp.path().join("result-evidence");
+    let snapshot = evidence.join("01JF7Q2V3M4N5P6R7S8T9VWXYZ");
+    assert!(!store.result_evidence_referenced(&snapshot).unwrap(), "{column:?}: nothing names it yet");
+    name_only_in(&rusqlite::Connection::open(&db).unwrap(), column, &format!("{}/0/spec.md", snapshot.display()));
+    assert!(store.result_evidence_referenced(&snapshot).unwrap(), "{column:?} keeps the snapshot it names");
+    let other = evidence.join("01JF7Q2V3M4N5P6R7S8T9VWXY0");
+    assert!(!store.result_evidence_referenced(&other).unwrap(), "{column:?} keeps only the folder it names");
+}
+
+#[test]
+fn a_snapshot_named_only_in_a_message_attachment_is_referenced() {
+    referenced_only_from(("messages", "attachments"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_a_message_receipt_is_referenced() {
+    referenced_only_from(("messages", "receipts"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_a_held_result_file_is_referenced() {
+    referenced_only_from(("work_item_pending_results", "files"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_a_held_result_receipt_is_referenced() {
+    referenced_only_from(("work_item_pending_results", "receipts"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_an_orchestration_is_referenced() {
+    referenced_only_from(("orchestrations", "data"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_a_task_execution_is_referenced() {
+    referenced_only_from(("work_items", "execution"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_a_workflow_run_request_is_referenced() {
+    referenced_only_from(("workflow_runs", "request_files"));
+}
+
+#[test]
+fn a_snapshot_named_only_in_an_approval_is_referenced() {
+    referenced_only_from(("workflow_approvals", "artifacts"));
+}
+
+#[test]
+fn every_evidence_document_has_a_case() {
+    assert_eq!(
+        sonata_core::store::EVIDENCE_DOCUMENTS,
+        [
+            ("messages", "attachments"),
+            ("messages", "receipts"),
+            ("work_item_pending_results", "files"),
+            ("work_item_pending_results", "receipts"),
+            ("orchestrations", "data"),
+            ("work_items", "execution"),
+            ("workflow_runs", "request_files"),
+            ("workflow_approvals", "artifacts"),
+        ]
+    );
+}

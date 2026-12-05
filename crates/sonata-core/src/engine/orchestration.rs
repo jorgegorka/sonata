@@ -95,9 +95,10 @@ impl Engine {
             created_at: now(),
             ended_at: None,
         };
-        let run = self.store.create_orchestration(&run, &operation, &fp)?;
+        // An identical call racing this one may have created the run first, with its own snapshots.
+        let (run, created) = self.store.create_orchestration(&run, &operation, &fp)?;
         for snapshot in &mut snapshots {
-            snapshot.retained = true;
+            snapshot.retained = created;
         }
         self.emit_orchestration(&run);
         self.dispatch_orchestration(&run.id)?;
@@ -130,10 +131,10 @@ impl Engine {
             self.store.get_session(&run.session_id)?.ok_or_else(|| invalid("Master conversation not found."))?;
         let (add, mut add_snapshots) = self.prepare_orchestration_tasks(&session, input.add)?;
         let (replace, mut replace_snapshots) = self.prepare_orchestration_tasks(&session, input.replace)?;
-        let run =
+        let (run, applied) =
             self.store.update_orchestration(id, revision, &operation, &fp, add, replace, &input.reviews, answered)?;
         for snapshot in add_snapshots.iter_mut().chain(replace_snapshots.iter_mut()) {
-            snapshot.retained = true;
+            snapshot.retained = applied;
         }
         self.emit_orchestration(&run);
         self.dispatch_orchestration(id)?;
@@ -146,7 +147,7 @@ impl Engine {
         &self,
         run: &Orchestration,
         task: &orch::Task,
-    ) -> (String, Vec<String>, Vec<crate::receipts::RecordedReceipt>) {
+    ) -> Result<(String, Vec<String>, Vec<crate::receipts::RecordedReceipt>)> {
         let mut body = format!(
             "Overall goal: {}\n\nTask: {}\n{}\n\nAcceptance criteria:\n{}",
             run.goal,
@@ -164,6 +165,7 @@ impl Engine {
         let mut receipts = vec![];
         for key in &task.spec.depends_on {
             if let Some(prerequisite) = run.tasks.iter().find(|t| t.spec.key == *key) {
+                unchanged(key, &prerequisite.attachments)?;
                 body.push_str(&format!(
                     "\n\nAccepted prerequisite {key}:\n{}\nMaster's review: {}",
                     prerequisite.result.as_deref().unwrap_or(""),
@@ -174,7 +176,7 @@ impl Engine {
             }
         }
         body.push_str("\n\nUse sbot result only when this execution is complete. Progress replies and questions do not finish this task. The parent task will review your result. You may create subtasks with sbot orchestration; wait for their results before finishing.");
-        (body, files, receipts)
+        Ok((body, files, receipts))
     }
 
     pub(super) fn dispatch_orchestration(&self, id: &str) -> Result<()> {
@@ -203,7 +205,7 @@ impl Engine {
     }
 
     fn dispatch_orchestration_task(&self, run: &Orchestration, task: &orch::Task) -> Result<Option<Routed>> {
-        let (body, files, receipts) = self.task_brief(run, task);
+        let (body, files, receipts) = self.task_brief(run, task)?;
         // Required inputs are checked before the workflow helper's best-effort attachment copying.
         let checked = attachments::check(&files, Path::new("/")).map_err(Refusal::Attachment)?;
         match &task.assignment {
@@ -321,7 +323,7 @@ impl Engine {
         let run = self.store.get_orchestration(id)?;
         let mut evidence = self.prepare_evidence(&run.session_id, files, None)?;
         let message = self.finish_orchestration_evidence(id, revision, report, &evidence.files, answered, &[])?;
-        evidence.retain_referenced(&self.store, Some(&message.id), &run.session_id);
+        evidence.retain_referenced(&self.store);
         Ok(message)
     }
 
@@ -568,7 +570,7 @@ impl Engine {
                             &evidence.receipts,
                         ) {
                             Ok(message) => {
-                                evidence.retain_referenced(&self.store, Some(&message.id), &caller.session_id);
+                                evidence.retain_referenced(&self.store);
                                 let mut response =
                                     BridgeResponse::output("Task result already recorded. End your turn.");
                                 response.message_id = Some(message.id);
@@ -610,6 +612,25 @@ impl Engine {
             Err(e) => refuse(ErrorCode::BadRequest, e.to_string()),
         }
     }
+}
+
+/// Refuses a prerequisite's file that is no longer the one the parent accepted. Results collected before the engine
+/// kept its own snapshot name the parent's inbox copies, which the parent can edit or delete.
+fn unchanged(key: &str, files: &[Attachment]) -> Result<()> {
+    for file in files {
+        let path = Path::new(&file.path);
+        let same = match &file.sha256 {
+            Some(hash) => attachments::hash_file(path).is_ok_and(|now| now == *hash),
+            None => path.is_file(),
+        };
+        if !same {
+            return Err(invalid(format!(
+                "A file from prerequisite {key} changed after it was accepted: {}.",
+                file.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn is_event(message: &Message) -> bool {

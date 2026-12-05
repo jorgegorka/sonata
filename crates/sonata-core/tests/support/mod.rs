@@ -398,3 +398,24 @@ pub const TICKET_WORKFLOW: &str = "Workflow: Example review workflow\nWhen: A re
 ## Review\nBot: @review\napproved -> Test\nchanges requested -> Implement\n\nReview the result.\n\n\
 ## Test\nBot: @testing\npassed -> Open MR\nfailed -> Implement\n\nCheck the acceptance criteria.\n\n\
 ## Open MR\nBot: @feature\n-> Done\n\nReport the result.\n";
+
+/// Writes one row in which only `table.column` names `path`, shaped as the engine stores that column.
+/// Every column of `sonata_core::store::EVIDENCE_DOCUMENTS` has a case; the rows skip foreign keys.
+pub fn name_only_in(db: &rusqlite::Connection, (table, column): (&str, &str), path: &str) {
+    const FILE: &str = "json_object('name', 'spec.md', 'sha256', 'aa', 'path', ?1)";
+    const RECEIPT: &str = "json_array(json_object('id', 'r', 'artifacts', json_array(json_object('reference', 'spec.md', 'attachment', json_object('name', 'spec.md', 'sha256', 'aa', 'path', ?1)))))";
+    let id = "lower(hex(randomblob(8)))";
+    let sql = match (table, column) {
+        ("messages", "attachments") => format!("INSERT INTO messages (id, thread_id, sender, recipient, kind, body, status, chain_id, hop, created_at, attachments) VALUES ({id}, 't', 'user', 'user', 'text', '', 'delivered', 'c', 0, '2026', json_array({FILE}))"),
+        ("messages", "receipts") => format!("INSERT INTO messages (id, thread_id, sender, recipient, kind, body, status, chain_id, hop, created_at, receipts) VALUES ({id}, 't', 'user', 'user', 'text', '', 'delivered', 'c', 0, '2026', {RECEIPT})"),
+        ("work_item_pending_results", "files") => format!("INSERT INTO work_item_pending_results (session_id, body, files, created_at) VALUES ({id}, '', json_array({FILE}), '2026')"),
+        ("work_item_pending_results", "receipts") => format!("INSERT INTO work_item_pending_results (session_id, body, files, created_at, receipts) VALUES ({id}, '', '[]', '2026', {RECEIPT})"),
+        ("orchestrations", "data") => format!("INSERT INTO orchestrations (id, project_id, session_id, request_message_id, status, data) VALUES ({id}, 'default', {id}, {id}, 'completed', json_object('final_files', json_array({FILE})))"),
+        ("work_items", "execution") => format!("INSERT INTO work_items (id, project_id, title, state, created_at, execution) VALUES ({id}, 'default', 'Task', 'finished', '2026', json_object('attachments', json_array({FILE})))"),
+        ("workflow_runs", "request_files") => format!("INSERT INTO workflow_runs (id, name, definition, request, request_files, status, created_at) VALUES ({id}, 'Flow', '{{}}', '', json_array(?1), 'finished', '2026')"),
+        ("workflow_approvals", "artifacts") => format!("INSERT INTO workflow_approvals (id, run_id, visit_id, step_id, artifacts, status, created_at) VALUES ({id}, {id}, {id}, 'approve', json_array({FILE}), 'approved', '2026')"),
+        _ => panic!("no case names a snapshot in {table}.{column}; add one"),
+    };
+    db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    db.execute(&sql, [path]).unwrap();
+}
