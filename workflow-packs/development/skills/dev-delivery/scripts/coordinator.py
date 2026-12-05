@@ -106,6 +106,31 @@ def snapshot(repository):
             "index": digest(git(repository, "ls-files", "--stage", "-z")), "files": files}
 
 
+REQUIREMENT = re.compile(r"- \*\*(R[0-9][A-Za-z0-9]*):\*\*")
+REQUIREMENT_LIKE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(?:\*\*)?\s*[Rr][0-9]")
+
+
+def requirement_ids(text):
+    """IDs of `- **R1:** ...` lines under the exact Acceptance Criteria heading. tests/spec_requirements.json pins these rules."""
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    start = next((n for n, line in enumerate(lines) if line.rstrip() == "## Acceptance Criteria"), None)
+    if start is None:
+        require(not any(re.fullmatch(r"##\s+acceptance criteria\s*", line, re.IGNORECASE) for line in lines),
+                "Use the exact heading '## Acceptance Criteria' for the requirements section.")
+        return []
+    ids = []
+    for number, line in enumerate(lines[start + 1:], start + 2):
+        if line.startswith("## "):
+            break
+        match = REQUIREMENT.match(line)
+        require(match or not REQUIREMENT_LIKE.match(line),
+                f"Line {number} looks like a requirement but is not in the canonical form: {line!r}. Write it as '- **R1:** ...'.")
+        if match:
+            require(match.group(1) not in ids, f"Duplicate requirement ID {match.group(1)} on line {number}.")
+            ids.append(match.group(1))
+    return ids
+
+
 def family(bot):
     fixed = {"claude": "anthropic", "codex": "openai", "grok": "xai"}
     if bot["provider"] in fixed:
@@ -113,6 +138,13 @@ def family(bot):
     model = (bot.get("model") or "").lower()
     vendor = model.split("/", 1)[0] if "/" in model else ""
     return {"anthropic": "anthropic", "openai": "openai", "xai": "xai", "google": "google"}.get(vendor)
+
+
+VENDOR_MODEL = "set the model as vendor/model (anthropic/..., openai/..., xai/... or google/...)"
+
+
+def describe(bot):
+    return f"{bot['handle']} ({bot['provider']}, model {bot.get('model') or 'none'})"
 
 
 def catalog_checks(catalog):
@@ -128,12 +160,30 @@ def catalog_checks(catalog):
                 len(step["arrows"]) == 1 and step["arrows"][0]["to"] == "done" and not step["arrows"][0].get("outcome"), f"Stage must end unconditionally and preserve parent review: {name}")
         require(step["bot_id"] in bots, f"Missing assigned bot: {name}")
         resolved[stage] = bots[step["bot_id"]]
-    for stage, writing_stage in (("review_spec", "define_spec"), ("review_change", "implement_change")):
-        writer = resolved[writing_stage]
-        reviewer = resolved[stage]
-        require(family(writer) and family(reviewer) and family(writer) != family(reviewer),
-                f"Writer and {stage} require identifiable different model families; configure the current bots.")
+    problems = []
+    # Final verification independently reviews the implementation too.
+    for stage, writing_stage in (("review_spec", "define_spec"), ("review_change", "implement_change"), ("verify_completion", "implement_change")):
+        writer, reviewer = resolved[writing_stage], resolved[stage]
+        for name, bot in ((writing_stage, writer), (stage, reviewer)):
+            if not family(bot):
+                problems.append(f"Cannot identify the model vendor of {describe(bot)} for {STAGES[name]}. "
+                                f"Use provider claude, codex or grok, or {VENDOR_MODEL}.")
+        if family(writer) and family(writer) == family(reviewer):
+            problems.append(f"{describe(writer)} for {STAGES[writing_stage]} and {describe(reviewer)} for {STAGES[stage]} are both "
+                            f"{family(writer)}. Writer and reviewers must use different vendors. "
+                            f"Change the reviewer's provider, or for other providers {VENDOR_MODEL}.")
+    require(not problems, "\n".join(dict.fromkeys(problems)))
     return resolved
+
+
+def unknown_task(key):
+    return f"No task with key '{key}' in this batch; run inspect to list tasks."
+
+
+def find_task(graph, key):
+    found = next((t for t in graph["tasks"] if t["spec"]["key"] == key), None)
+    require(found, unknown_task(key))
+    return found
 
 
 def review_key(scope, number):
@@ -169,11 +219,14 @@ class Coordinator:
     def save(self):
         atomic(self.path, self.state)
 
+    def context(self, key):
+        require(key in self.state["contexts"], unknown_task(key))
+        return self.state["contexts"][key]
+
     def mutate(self, args, body, on_success=None):
+        """on_success is {"key", "context", optional "head_sha"}: merged into contexts only when the engine applies the operation."""
         require(not self.state.get("pending"), "An operation is unresolved. Run recover before continuing.")
-        operation = f"start:{args[args.index('--key') + 1]}" if args[0] == "start" else f"update:{args[1]}:{args[args.index('--key') + 1]}"
-        observation = bridge(["lookup", "--key", operation])
-        self.state["pending"] = {"args": args, "body": body, "on_success": on_success, "engine_instance": observation["engine_instance"]}
+        self.state["pending"] = {"args": args, "body": body, "on_success": on_success}
         self.save()
         return self.recover()
 
@@ -195,7 +248,9 @@ class Coordinator:
             self.state.setdefault("recovery_decisions", []).append({"action": "abandon", "reference": reference, "operation": pending})
             if args[0] == "update" and key.startswith("dispatch-"):
                 task_key = key.removeprefix("dispatch-")
-                context = self.state["contexts"].pop(task_key, None)
+                # Older helpers saved the context before sending it; it never reached the engine either.
+                legacy = self.state["contexts"].pop(task_key, None)
+                context = pending["on_success"]["context"] if pending.get("on_success") else legacy
                 if context:
                     self.state.setdefault("abandoned_contexts", []).append({"key": task_key, "reference": reference, "context": context})
             self.state.pop("pending")
@@ -219,8 +274,9 @@ class Coordinator:
             raise
         transition = pending.get("on_success")
         if transition:
-            self.state["head_sha"] = transition["head_sha"]
-            self.state["contexts"][transition["key"]].update(transition["context"])
+            if "head_sha" in transition:
+                self.state["head_sha"] = transition["head_sha"]
+            self.state["contexts"].setdefault(transition["key"], {}).update(transition["context"])
         if pending["args"][0] == "start":
             self.state["orchestration_id"] = result["id"]
         self.state.pop("pending")
@@ -262,7 +318,11 @@ class Coordinator:
             self.state["created"] = True
             self.save()
         Path(config["evidence_dir"]).mkdir(parents=True, exist_ok=True)
-        bridge(["track", "--state", str(self.path)])
+        try:
+            bridge(["track", "--state", str(self.path)])
+        except (Blocked, OSError, ValueError) as error:
+            return {**self.inspect(), "dashboard_tracking_error": f"The batch is ready, but it is not shown on the project Overview because "
+                    f"tracking failed: {error}. Re-run the same init command to retry tracking; it reuses this state and worktree."}
         return self.inspect()
 
     def identity(self, allow_new_head=False):
@@ -308,9 +368,8 @@ class Coordinator:
             relative = path.relative_to(tree).as_posix()
             require(git(tree, "show", f"HEAD:{relative}") == data, "Commit the exact spec before using it.")
             sha = digest(data)
-            section = re.search(r"(?ms)^## Acceptance Criteria\s*\n(.*?)(?=^## |\Z)", data.decode())
-            ids = re.findall(r"(?m)^- \*\*(R[0-9][A-Za-z0-9]*):\*\*", section.group(1)) if section else []
-            require(len(ids) == len(set(ids)), "Duplicate requirement IDs.")
+            try: ids = requirement_ids(data.decode())
+            except Blocked as error: raise Blocked(f"Spec {spec_id}: {error}") from None
             require(ids, f"Spec {spec_id} has no numbered requirements.")
             if approved:
                 require(self.state["approvals"].get(spec_id, {}).get("sha256") == sha,
@@ -367,7 +426,9 @@ class Coordinator:
                 require(correction in s["contexts"] and s["contexts"][correction].get("root_key") == correction, "correction_of must name the original implementation root.")
                 root_key = correction
             else:
-                roots = [k for k, ctx in s["contexts"].items() if ctx.get("root_key") == k]
+                # A context whose dispatch never reached the engine (only a held placeholder, or no task) is not a scope yet.
+                dispatched = {t["spec"]["key"] for t in graph["tasks"] if not t["spec"].get("manual_start")}
+                roots = [k for k, ctx in s["contexts"].items() if ctx.get("root_key") == k and k in dispatched]
                 for root in roots:
                     scope = f"{config['batch_id']}:task:{root}"
                     reviews = [t for t in graph["tasks"] if s["contexts"].get(t["spec"]["key"], {}).get("scope_key") == scope]
@@ -408,14 +469,14 @@ class Coordinator:
             atomic(context_path, context)
         context["context_sha256"] = digest(context_path.read_bytes())
         context["context_path"] = str(context_path)
-        s["contexts"][key] = context
-        self.save()
         task = {"key": key, "title": request["title"], "executor": executor,
                 "instructions": request["instructions"] + "\nRead the attached development context. Work only in " + s["worktree"] +
                 " on branch " + config["branch"] + "; original repository " + s["repository"] + ".\nContext:\n" + encoded(read(context_path)).decode(),
                 "acceptance_criteria": request["acceptance_criteria"] + ["Return a receipt for this exact context and attached evidence; " + ", ".join(requirements)],
                 "depends_on": request.get("depends_on", []), "files": [str(context_path)] + [sp["file"] for sp in specs], "manual_start": False}
-        graph = self.mutate(["update", s["orchestration_id"], "--revision", str(graph["revision"]), "--key", "dispatch-" + key], {"replace" if existing else "add": [task]})
+        # The context joins the batch state atomically with the engine applying this dispatch, never before.
+        graph = self.mutate(["update", s["orchestration_id"], "--revision", str(graph["revision"]), "--key", "dispatch-" + key],
+                            {"replace" if existing else "add": [task]}, {"key": key, "context": context})
         actual = self.graph()
         saved = next((t for t in actual["tasks"] if t["spec"]["key"] == key), None)
         require(saved and {k: v for k, v in saved["spec"].items() if k != "files"} == {k: v for k, v in task.items() if k != "files"}, "Task readback differs; inspect before continuing.")
@@ -423,11 +484,11 @@ class Coordinator:
         return actual
 
     def verify(self, key):
-        context = self.state["contexts"][key]
+        context = self.context(key)
         current = catalog_checks(bridge(["catalog"]))["verify_completion" if context["stage"] == "qa_probe" else context["stage"]]
         require(current == context["executor"], "Executor configuration changed since dispatch; inspect before accepting.")
         graph = self.graph()
-        task = next(t for t in graph["tasks"] if t["spec"]["key"] == key)
+        task = find_task(graph, key)
         require(task["state"] in {"awaiting_review", "succeeded"}, "Task has no reviewable result.")
         snapshots = {a["sha256"]: a for a in task["inputs"] if a.get("sha256")}
         require(context["context_sha256"] in snapshots, "Engine did not record the expected dispatch context.")
@@ -475,9 +536,9 @@ class Coordinator:
     def accept(self, key, explanation):
         require(explanation.strip(), "Parent acceptance needs an evidence-based explanation.")
         graph = self.graph()
-        task = next(t for t in graph["tasks"] if t["spec"]["key"] == key)
+        task = find_task(graph, key)
         if task["state"] == "succeeded":
-            context = self.state["contexts"][key]
+            context = self.context(key)
             if not context.get("accepted_head"):
                 lookup = bridge(["lookup", "--key", f"update:{self.state['orchestration_id']}:accept-{key}"])
                 checked = self.verify(key)
@@ -499,17 +560,17 @@ class Coordinator:
     def reject(self, key, explanation):
         require(explanation.strip(), "Explain the rejection.")
         graph = self.graph()
-        task = next(t for t in graph["tasks"] if t["spec"]["key"] == key)
+        task = find_task(graph, key)
         require(task["state"] == "awaiting_review", "Only a completed execution awaiting review can be rejected.")
         return self.mutate(["update", graph["id"], "--revision", str(graph["revision"]), "--key", "reject-" + key],
                            {"reviews": [{"task": key, "succeeded": False, "explanation": explanation}]})
 
     def adopt_head(self, key, reference):
         require(reference.strip(), "Record the explicit recovery decision and reason to retain these changes.")
-        require(self.state["contexts"][key]["stage"] in WRITERS, "Only writer-stage candidates can be adopted. Preserve and resolve unexpected read-only-stage changes explicitly.")
+        require(self.context(key)["stage"] in WRITERS, "Only writer-stage candidates can be adopted. Preserve and resolve unexpected read-only-stage changes explicitly.")
         graph = self.graph()
         require(all(t["state"] in TERMINAL for t in graph["tasks"]), "Resolve all children before adopting a candidate.")
-        task = next(t for t in graph["tasks"] if t["spec"]["key"] == key)
+        task = find_task(graph, key)
         require(task["state"] in {"failed", "cancelled", "blocked"}, "Adoption is for an unsuccessful child, not acceptance.")
         candidate = self.identity(allow_new_head=True)
         self.state.setdefault("recovery_decisions", []).append({"action": "adopt_head", "task": key, "reference": reference, "previous_head": self.state["head_sha"], "candidate": candidate})
@@ -585,7 +646,10 @@ def main():
     args.state.parent.mkdir(parents=True, exist_ok=True)
     try:
         with args.state.with_suffix(".lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Blocked("Another coordinator command is running for this batch. Wait for it to finish, then retry.") from None
             coordinator = Coordinator(args.state)
             if args.action == "init": result = coordinator.init(read(args.config))
             else:
@@ -602,7 +666,7 @@ def main():
                 else: result = coordinator.inspect()
             print(json.dumps(result, indent=2))
     except (Blocked, OSError, ValueError, KeyError, StopIteration, IndexError, TypeError) as error:
-        print(json.dumps({"status": "blocked", "reason": str(error)}), file=sys.stderr)
+        print(json.dumps({"status": "blocked", "reason": str(error) or f"{type(error).__name__}: {error!r}"}), file=sys.stderr)
         return 2
     return 0
 

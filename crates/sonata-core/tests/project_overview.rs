@@ -53,6 +53,59 @@ fn git(path: &Path, args: &[&str]) -> String {
 }
 
 #[tokio::test]
+async fn connected_ordinary_specs_and_workflow_assessments_keep_their_actual_results_and_snapshots() {
+    let h = harness_after(|_| {});
+    let (bot, _) = bot_with_delivered(&h, "Write specifications").await;
+    let master = h.engine.sessions_of(&bot.id).unwrap().remove(0);
+    let spec = h.paths.data_dir.join("specification.md");
+    std::fs::write(&spec, "# Existing specification").unwrap();
+    let flow = workflow(&h, &bot, "Dev: Deliver batch");
+    let coordinator = h.engine.start_workflow(&flow.id, "Assess next steps", &[]).unwrap();
+    h.engine.pump_session(&coordinator.id).await;
+    for (session, body) in
+        [(&master, "The specification is approved."), (&coordinator, "Next: prepare an implementation plan.")]
+    {
+        let response = h
+            .engine
+            .handle_bridge(request(
+                &pane(&h, session),
+                BridgeCommand::Result {
+                    body: body.into(),
+                    files: vec![spec.display().to_string()],
+                    outcome: None,
+                    receipt: None,
+                },
+            ))
+            .await;
+        assert!(response.ok, "{response:?}");
+    }
+    let items = h.engine.list_work_items().await.unwrap();
+    let root = items.iter().find(|w| w.primary_session_id.as_deref() == Some(&master.id)).unwrap();
+    h.engine
+        .connect_delivery(DeliveryLink {
+            root_task_id: root.id.clone(),
+            title: "Specifications".into(),
+            task_ids: items.iter().map(|w| w.id.clone()).collect(),
+            state_path: None,
+        })
+        .unwrap();
+    let view = h.engine.project_overview().await.unwrap();
+    assert_eq!(view.deliveries.len(), 1);
+    assert!(view.deliveries[0].specs.is_empty(), "Human reports are not hash-bound approval records");
+    for (stage, body) in
+        [(None, "The specification is approved."), (Some(Stage::DeliverBatch), "Next: prepare an implementation plan.")]
+    {
+        let task = view.tasks.iter().find(|t| t.stage == stage).unwrap();
+        assert!(task.receipts.is_empty());
+        let result = task.result.as_ref().unwrap();
+        assert_eq!(result.body, body);
+        assert_eq!(result.attachments.len(), 1);
+        assert_ne!(result.attachments[0].path, spec.display().to_string());
+        assert_eq!(std::fs::read_to_string(&result.attachments[0].path).unwrap(), "# Existing specification");
+    }
+}
+
+#[tokio::test]
 async fn discovers_saved_stage_runs_and_keeps_each_delivery_separate_after_archiving() {
     let h = harness();
     let bot = h.engine.create_bot(claude_bot("Writer")).unwrap();
@@ -60,16 +113,20 @@ async fn discovers_saved_stage_runs_and_keeps_each_delivery_separate_after_archi
     for name in ["Notes", "Search"] {
         let session = h.engine.start_workflow(&flow.id, name, &[]).unwrap();
         h.engine.pump_session(&session.id).await;
+        let spec = h.paths.data_dir.join(format!("{name}.md"));
+        std::fs::write(&spec, format!("# {name}")).unwrap();
+        let spec = spec.display().to_string();
         let report: Receipt = serde_json::from_value(json!({"version":1,"stage":"define_spec","verdict":"passed",
             "candidate":{"repository":"/repo","worktree":"/tree","branch":"feature","base_sha":"a".repeat(40),"head_sha":"b".repeat(40),"dirty":false},
-            "specs":[],"checks":[],"coverage":[],"limitations":[]})).unwrap();
+            "specs":[{"id":name.to_lowercase(),"file":spec}],
+            "checks":[{"name":"Spec drafted","status":"passed","evidence":[spec]}],"coverage":[],"limitations":[]})).unwrap();
         let result = h
             .engine
             .handle_bridge(request(
                 &pane(&h, &session),
                 BridgeCommand::Result {
                     body: "Draft complete".into(),
-                    files: vec![],
+                    files: vec![spec.clone()],
                     outcome: None,
                     receipt: Some(report),
                 },
@@ -280,4 +337,72 @@ async fn nested_deliveries_keep_their_own_tasks_without_double_counting_the_pare
     let mut link = child_view.link.clone();
     link.task_ids = vec![child.id];
     h.engine.connect_delivery(link).unwrap();
+}
+
+#[test]
+fn spec_requirements_follow_the_rules_shared_with_the_coordinator() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../workflow-packs/development/tests/spec_requirements.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let parsed = sonata_core::development::requirement_ids(case["spec"].as_str().unwrap());
+        if case["error"] == json!(true) {
+            assert!(parsed.is_err(), "{name}: expected an error, got {parsed:?}");
+        } else {
+            let expected: Vec<String> = serde_json::from_value(case["requirements"].clone()).unwrap();
+            assert_eq!(parsed, Ok(expected), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_completed_delivery_keeps_its_recorded_result_after_its_worktree_is_removed() {
+    let h = harness_after(|_| {});
+    let (bot, message) = bot_with_delivered(&h, "Deliver notes").await;
+    let session = h.engine.sessions_of(&bot.id).unwrap().remove(0);
+    let task = TaskSpec {
+        key: "draft".into(),
+        title: "Define notes".into(),
+        instructions: "Draft notes".into(),
+        acceptance_criteria: vec!["Specification".into()],
+        executor: Executor::Bot { handle: bot.handle.clone() },
+        depends_on: vec![],
+        files: vec![],
+        manual_start: false,
+    };
+    let plan = Plan { title: "Notes".into(), goal: "Deliver notes".into(), tasks: vec![task] };
+    let run = h.engine.start_orchestration(&session.id, &message.id, "notes", plan).unwrap();
+    let tree = h.paths.data_dir.join("tree");
+    std::fs::create_dir_all(tree.join(".sonata/specs")).unwrap();
+    let spec = tree.join(".sonata/specs/notes.md");
+    std::fs::write(&spec, "# Notes\n\n## Acceptance Criteria\n\n- **R1:** Notes are listed.\n").unwrap();
+    git(&tree, &["init", "-b", "feature"]);
+    git(&tree, &["add", "."]);
+    git(&tree, &["-c", "commit.gpgsign=false", "commit", "-m", "Spec"]);
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    let state_path = h.paths.data_dir.join("state.json");
+    let state = json!({"version":1,"config":{"title":"Notes","branch":"feature","publication":null},"worktree":tree,"head_sha":head,"orchestration_id":run.id,
+        "approvals":{"notes":{"sha256":format!("{:x}",Sha256::digest(std::fs::read(&spec).unwrap())),"reference":"User approved this snapshot"}},"contexts":{}});
+    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let command = BridgeCommand::OrchestrationTrack { state_path: state_path.display().to_string() };
+    assert!(h.engine.handle_bridge(request(&pane(&h, &session), command)).await.ok);
+    let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&child.id).await;
+    let result = BridgeCommand::Result { body: "Drafted".into(), files: vec![], outcome: None, receipt: None };
+    assert!(h.engine.handle_bridge(request(&pane(&h, &child), result)).await.ok);
+    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
+    let review =
+        sonata_core::orchestration::Review { task: "draft".into(), succeeded: true, explanation: "Checked".into() };
+    let update = sonata_core::orchestration::Update { reviews: vec![review], ..Default::default() };
+    h.engine.update_orchestration(&run.id, loaded.revision, "accept", update, None).unwrap();
+    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
+    h.engine.finish_orchestration(&run.id, loaded.revision, "Delivered notes.", &[], None).unwrap();
+    std::fs::remove_dir_all(&tree).unwrap();
+    let view = h.engine.project_overview().await.unwrap();
+    let delivery = &view.deliveries[0];
+    assert!(delivery.settled);
+    assert_eq!(delivery.source_error, None);
+    assert!(delivery.candidate_current);
+    assert!(delivery.specs[0].current && delivery.specs[0].approved);
 }

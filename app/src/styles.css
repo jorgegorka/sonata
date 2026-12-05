@@ -675,6 +675,8 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-next h3 { font-size: 15px; margin-top: 16px; }
 .delivery-next p { color: var(--muted); margin: 8px 0 20px; max-width: 65ch; }
 .delivery-next .overview-note { margin: 16px 0 0; font-size: 12px; }
+.overview-existing { margin-top: 20px; }
+.overview-existing > summary { cursor: pointer; font-size: 13px; font-weight: 550; }
 .project-roadmap { list-style: none; padding: 0; margin: 24px 0 0; }
 .roadmap-phase { display: grid; grid-template-columns: 30px minmax(0,1fr); column-gap: 14px; position: relative; padding-bottom: 8px; }
 .roadmap-phase:not(:last-child)::before { content: ""; position: absolute; top: 30px; bottom: -3px; left: 14px; width: 1px; background: var(--border); }

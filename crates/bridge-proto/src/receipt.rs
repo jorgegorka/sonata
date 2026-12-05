@@ -145,6 +145,12 @@ impl Receipt {
             if check.status == CheckStatus::Passed && check.exit_code.is_some_and(|code| code != 0) {
                 return Err("A passing check cannot have a nonzero exit code.".into());
             }
+            if check.status == CheckStatus::Failed
+                && check.exit_code == Some(0)
+                && check.reason.as_ref().is_none_or(|s| s.trim().is_empty())
+            {
+                return Err("A failed check whose command exited 0 must explain the failure in reason.".into());
+            }
         }
         let mut coverage = std::collections::HashSet::new();
         for item in &self.coverage {
@@ -165,6 +171,11 @@ impl Receipt {
         {
             return Err("A passed verdict cannot include failed or blocked checks/coverage.".into());
         }
+        if self.verdict == Verdict::Passed
+            && !self.checks.iter().any(|c| c.status == CheckStatus::Passed && c.evidence.iter().any(|e| !external(e)))
+        {
+            return Err("A passed verdict needs at least one passed check backed by an attached local file.".into());
+        }
         Ok(())
     }
     pub fn evidence(&self) -> impl Iterator<Item = &str> {
@@ -174,6 +185,10 @@ impl Receipt {
             .chain(self.checks.iter().flat_map(|c| c.evidence.iter().map(String::as_str)))
             .chain(self.coverage.iter().flat_map(|c| c.evidence.iter().map(String::as_str)))
     }
+}
+/// HTTP(S) evidence is kept as an unverified external link rather than an attached file.
+pub fn external(reference: &str) -> bool {
+    reference.starts_with("https://") || reference.starts_with("http://")
 }
 fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
@@ -189,4 +204,137 @@ fn status(status: CheckStatus, reason: Option<&str>, evidence: &[String]) -> Res
         return Err("Evidence references cannot be empty.".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn check(status: CheckStatus, evidence: &[&str]) -> Check {
+        Check {
+            name: "unit tests".into(),
+            command: Some("npm test".into()),
+            exit_code: Some(if status == CheckStatus::Failed { 1 } else { 0 }),
+            status,
+            reason: None,
+            evidence: evidence.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn receipt(stage: Stage, verdict: Verdict, checks: Vec<Check>) -> Receipt {
+        Receipt {
+            version: RECEIPT_VERSION,
+            stage,
+            verdict,
+            candidate: Candidate {
+                repository: "/repo".into(),
+                worktree: "/repo-wt".into(),
+                branch: "feature/notes".into(),
+                base_sha: SHA.into(),
+                head_sha: SHA.into(),
+                dirty: false,
+            },
+            specs: vec![SpecReference { id: "notes".into(), file: "/evidence/notes.md".into() }],
+            scope_key: stage.is_review().then(|| "batch:task:notes".into()),
+            review_round: stage.is_review().then_some(1),
+            checks,
+            coverage: vec![],
+            limitations: vec![],
+        }
+    }
+
+    fn passed() -> Receipt {
+        receipt(Stage::ImplementChange, Verdict::Passed, vec![check(CheckStatus::Passed, &["/evidence/test.log"])])
+    }
+
+    #[test]
+    fn passed_verdict_with_a_locally_evidenced_passing_check_is_valid() {
+        assert_eq!(passed().validate(), Ok(()));
+    }
+
+    #[test]
+    fn passed_verdict_requires_at_least_one_check() {
+        let receipt = receipt(Stage::ImplementChange, Verdict::Passed, vec![]);
+        assert!(receipt.validate().unwrap_err().contains("passed verdict needs"));
+    }
+
+    #[test]
+    fn passed_verdict_cannot_rest_only_on_external_links() {
+        let receipt = receipt(
+            Stage::VerifyCompletion,
+            Verdict::Passed,
+            vec![check(CheckStatus::Passed, &["https://ci.example.com/run/1"])],
+        );
+        assert!(receipt.validate().unwrap_err().contains("passed verdict needs"));
+    }
+
+    #[test]
+    fn passed_verdict_cannot_rest_only_on_skipped_checks() {
+        let mut skipped = check(CheckStatus::Skipped, &[]);
+        skipped.exit_code = None;
+        skipped.reason = Some("No browser available".into());
+        let receipt = receipt(Stage::ImplementChange, Verdict::Passed, vec![skipped]);
+        assert!(receipt.validate().unwrap_err().contains("passed verdict needs"));
+    }
+
+    #[test]
+    fn non_passing_verdicts_may_report_without_checks() {
+        for verdict in [Verdict::ChangesNeeded, Verdict::Blocked, Verdict::Failed] {
+            assert_eq!(receipt(Stage::ReviewChange, verdict, vec![]).validate(), Ok(()), "{verdict:?}");
+        }
+    }
+
+    #[test]
+    fn failed_check_whose_command_exited_zero_must_explain_the_failure() {
+        let mut failed = check(CheckStatus::Failed, &["/evidence/test.log"]);
+        failed.exit_code = Some(0);
+        let unexplained = receipt(Stage::ReviewChange, Verdict::ChangesNeeded, vec![failed.clone()]);
+        assert!(unexplained.validate().unwrap_err().contains("exited 0"));
+        failed.reason = Some("The command succeeded but listed the wrong notes.".into());
+        assert_eq!(receipt(Stage::ReviewChange, Verdict::ChangesNeeded, vec![failed]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn passing_check_cannot_have_a_nonzero_exit_code() {
+        let mut receipt = passed();
+        receipt.checks[0].exit_code = Some(2);
+        assert!(receipt.validate().is_err());
+    }
+
+    #[test]
+    fn passed_verdict_cannot_include_failed_checks() {
+        let mut receipt = passed();
+        receipt.checks.push(check(CheckStatus::Failed, &["/evidence/other.log"]));
+        assert!(receipt.validate().is_err());
+    }
+
+    #[test]
+    fn review_rounds_are_limited_to_review_stages_and_one_to_three() {
+        let mut review = receipt(Stage::ReviewChange, Verdict::ChangesNeeded, vec![]);
+        review.review_round = Some(4);
+        assert!(review.validate().is_err());
+        review.review_round = Some(0);
+        assert!(review.validate().is_err());
+        let mut implement = passed();
+        implement.scope_key = Some("batch:task:notes".into());
+        implement.review_round = Some(1);
+        assert!(implement.validate().is_err());
+    }
+
+    #[test]
+    fn coverage_requires_a_referenced_spec_and_an_r_number() {
+        for (spec, rid) in [("notes", "1"), ("notes", "Rx"), ("notes", "R1-a"), ("other", "R1")] {
+            let mut receipt = receipt(Stage::ReviewChange, Verdict::ChangesNeeded, vec![]);
+            receipt.coverage.push(Coverage {
+                spec_id: spec.into(),
+                requirement_id: rid.into(),
+                status: CheckStatus::Failed,
+                reason: None,
+                evidence: vec![],
+            });
+            assert!(receipt.validate().is_err(), "{spec}:{rid}");
+        }
+    }
 }

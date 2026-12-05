@@ -278,15 +278,40 @@ pub(super) fn task_request_receipts(conn: &Connection, session: &str) -> Result<
     Ok(json.map(|json| serde_json::from_str(&json)).transpose()?.unwrap_or_default())
 }
 
+/// The verdict of the latest receipt submitted by one of this task's own sessions.
+/// Receipts handed over from prerequisites or children describe someone else's work.
+pub(super) fn own_verdict(
+    conn: &Connection,
+    session: &str,
+    receipts: &[crate::receipts::RecordedReceipt],
+) -> Result<Option<bridge_proto::receipt::Verdict>> {
+    let Some(item) = owner(conn, session)? else { return Ok(None) };
+    let sessions = conn
+        .prepare("SELECT session_id FROM work_item_sessions WHERE work_item_id=?1")?
+        .query_map([&item], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    Ok(receipts
+        .iter()
+        .filter(|r| sessions.contains(&r.session_id))
+        .max_by(|a, b| a.submitted_at.cmp(&b.submitted_at))
+        .map(|r| r.report.verdict))
+}
+
 pub(super) fn complete(conn: &Connection, session: &str, result: &Message) -> Result<()> {
+    use bridge_proto::receipt::Verdict;
     let Some(id) = owner(conn, session)? else { return Ok(()) };
     let unresolved: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))", [&id], |r| r.get(0))?;
     if unresolved {
         return Err(invalid("This task still has unfinished children or reviews."));
     }
+    let outcome = match own_verdict(conn, session, &result.receipts)? {
+        Some(Verdict::Blocked) => "blocked",
+        Some(Verdict::Failed) => "failed",
+        _ => "succeeded",
+    };
     conn.execute(
-        "UPDATE work_items SET state='finished', outcome='succeeded', result_message_id=?2, finished_at=?3 WHERE id=?1",
-        params![id, result.id, now()],
+        "UPDATE work_items SET state='finished', outcome=?4, result_message_id=?2, finished_at=?3 WHERE id=?1",
+        params![id, result.id, now(), outcome],
     )?;
     conn.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [session])?;
     Ok(())

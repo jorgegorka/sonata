@@ -54,7 +54,15 @@ tracked coordinators retain separate roadmaps, including nested deliveries.
 Previously installed copies of the helper need the updated pack installed through
 the existing replacement preview. Older work can instead be connected manually.
 Without a coordinator state file, the dashboard shows recorded task progress and
-asks for review rather than assuming a specification was approved. Status refreshes
+keeps approval separate from task completion. Connected ordinary conversations
+without phase records show **Continue existing work** and **Not recorded**, rather
+than sending finished specification work back to the beginning. Their human
+results and attachments are available under **Existing work**. Expand the desired
+phase, such as **Plan implementation**, to prepare a message with those results
+and snapshots in the linked coordinator conversation (or a new delivery task if
+no coordinator is available). Existing approvals are reused after verification;
+choosing a phase does not itself approve or execute it. **Ready to start** means a
+recorded phase can begin, not that it is already complete. Status refreshes
 on app events, window focus and every 15 seconds while visible; **Refresh project
 status** also rereads external spec, state and Git changes. Unavailable state or a
 failed refresh is shown explicitly.

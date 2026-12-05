@@ -91,29 +91,8 @@ fn current_spec(tree: &str, id: &str, hash: &str) -> Option<Vec<String>> {
     if format!("{:x}", Sha256::digest(&bytes)) != hash {
         return None;
     }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    let mut section = false;
-    let mut requirements = Vec::new();
-    for line in text.lines() {
-        if line.trim_end() == "## Acceptance Criteria" {
-            section = true;
-            continue;
-        }
-        if section && line.starts_with("## ") {
-            break;
-        }
-        if section {
-            if let Some(id) = line.strip_prefix("- **").and_then(|line| line.split_once(":**").map(|(id, _)| id)) {
-                if id.starts_with('R')
-                    && id.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-                    && id.bytes().all(|b| b.is_ascii_alphanumeric())
-                {
-                    requirements.push(id.to_string());
-                }
-            }
-        }
-    }
-    Some(requirements)
+    // A malformed requirement list cannot be approved, so it is shown as unavailable.
+    requirement_ids(std::str::from_utf8(&bytes).ok()?).ok()
 }
 
 fn descendants(items: &[crate::work_items::WorkItem], roots: &[String]) -> Vec<String> {
@@ -228,9 +207,26 @@ impl Engine {
         let mut tasks = Vec::new();
         for item in &items {
             let mut receipts = item.execution.as_ref().map(|e| e.receipts.clone()).unwrap_or_default();
-            if let Some(id) = &item.result_message_id {
-                if let Some(message) = self.store.get_message(id)? {
-                    crate::receipts::extend_unique(&mut receipts, &message.receipts);
+            let mut result =
+                item.result_message_id.as_deref().map(|id| self.store.get_message(id)).transpose()?.flatten();
+            if let Some(message) = &result {
+                crate::receipts::extend_unique(&mut receipts, &message.receipts);
+            }
+            // A completed workflow's work item can point to an empty finish marker.
+            // Read its actual step result, including snapshots, instead of losing the handoff.
+            if result.as_ref().is_some_and(|m| m.body.trim().is_empty() && m.attachments.is_empty()) {
+                if let Some(run) = &item.workflow_run_id {
+                    for visit in self.store.run_visits(run)?.into_iter().rev() {
+                        if let Some(message) =
+                            visit.result_message.as_deref().map(|id| self.store.get_message(id)).transpose()?.flatten()
+                        {
+                            if !message.body.trim().is_empty() || !message.attachments.is_empty() {
+                                crate::receipts::extend_unique(&mut receipts, &message.receipts);
+                                result = Some(message);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             receipts.retain(|r| item.session_ids.contains(&r.session_id));
@@ -247,7 +243,16 @@ impl Engine {
                 });
             let stage = name.as_deref().and_then(workflow_stage).or_else(|| receipts.last().map(|r| r.report.stage));
             receipts.retain(|r| Some(r.report.stage) == stage);
-            tasks.push(DevelopmentTask { task_id: item.id.clone(), stage, receipts });
+            tasks.push(DevelopmentTask {
+                task_id: item.id.clone(),
+                stage,
+                receipts,
+                result: result.map(|m| DevelopmentResult {
+                    message_id: m.id,
+                    body: m.body,
+                    attachments: m.attachments,
+                }),
+            });
         }
         let links = self.store.delivery_links()?;
         let mut deliveries = Vec::new();
@@ -291,6 +296,7 @@ impl Engine {
                 specs: vec![],
                 contexts: BTreeMap::new(),
                 head_sha: None,
+                settled: false,
                 candidate_current: false,
                 publication_requested: false,
                 source_error: None,
@@ -302,6 +308,10 @@ impl Engine {
                             state.orchestration_id.as_deref().map(|id| self.store.get_orchestration(id)).transpose();
                         match owner {
                             Ok(run) if run.as_ref().is_none_or(|r| root.session_ids.contains(&r.session_id)) => {
+                                // A finished batch is history: show what was recorded at completion.
+                                let settled =
+                                    run.as_ref().is_some_and(|r| r.status == crate::orchestration::Status::Completed);
+                                entry.settled = settled;
                                 if let Some(run) = run {
                                     entry.owner_session_id = Some(run.session_id);
                                 }
@@ -353,7 +363,7 @@ impl Engine {
                                 }
                                 for (id, hash) in hashes {
                                     let requirements = current_spec(&state.worktree, &id, &hash);
-                                    let current = requirements.is_some();
+                                    let current = settled || requirements.is_some();
                                     let approval = state.approvals.get(&id);
                                     entry.specs.push(SpecProgress {
                                         id,
@@ -364,14 +374,16 @@ impl Engine {
                                         reference: approval.map(|a| a.reference.clone()),
                                     });
                                 }
-                                let (head, branch, dirty) = tokio::join!(
-                                    git(&state.worktree, &["rev-parse", "HEAD"]),
-                                    git(&state.worktree, &["branch", "--show-current"]),
-                                    git(&state.worktree, &["status", "--porcelain", "--untracked-files=all"])
-                                );
-                                entry.candidate_current = head.as_deref() == Some(state.head_sha.as_str())
-                                    && branch.as_deref() == Some(state.config.branch.as_str())
-                                    && dirty.as_deref() == Some("");
+                                entry.candidate_current = settled || {
+                                    let (head, branch, dirty) = tokio::join!(
+                                        git(&state.worktree, &["rev-parse", "HEAD"]),
+                                        git(&state.worktree, &["branch", "--show-current"]),
+                                        git(&state.worktree, &["status", "--porcelain", "--untracked-files=all"])
+                                    );
+                                    head.as_deref() == Some(state.head_sha.as_str())
+                                        && branch.as_deref() == Some(state.config.branch.as_str())
+                                        && dirty.as_deref() == Some("")
+                                };
                                 entry.head_sha = Some(state.head_sha);
                                 entry.publication_requested = state.config.publication.is_some();
                                 if state.pending.is_some() {

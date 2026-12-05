@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DeliveryProgress, ProjectOverview, ReceiptStage, RecordedReceipt, WorkItem } from "./api";
-import { deliveryView } from "./projectProgress";
+import { deliveryHandoff, deliveryView } from "./projectProgress";
 
 export const work = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({
   id, project_id: "default", parent_id: null, title: id, instructions: "Instructions", state: "finished", outcome: "succeeded", primary_session_id: id, session_ids: [id],
@@ -11,7 +11,7 @@ export const receipt = (id: string, stage: ReceiptStage, verdict: RecordedReceip
   report: { version: 1, stage, verdict, candidate: { repository: "/repo", worktree: "/tree", branch: "feature", base_sha: "a".repeat(40), head_sha: "b".repeat(40), dirty: false }, specs: [{ id: "notes", file: "/notes.md" }], checks: [], coverage: [{ spec_id: "notes", requirement_id: "R1", status: "passed", evidence: ["log"] }], limitations: [] },
 });
 export const delivery = (extra: Partial<DeliveryProgress> = {}): DeliveryProgress => ({
-  link: { root_task_id: "root", title: "Notes", task_ids: ["root"], state_path: null }, saved: false, owner_session_id: "root", specs: [], contexts: {}, head_sha: null, candidate_current: false, publication_requested: false, source_error: null, ...extra,
+  link: { root_task_id: "root", title: "Notes", task_ids: ["root"], state_path: null }, saved: false, owner_session_id: "root", specs: [], contexts: {}, head_sha: null, settled: false, candidate_current: false, publication_requested: false, source_error: null, ...extra,
 });
 function fixture(stages: ReceiptStage[], approved = false) {
   const items = stages.map((s, i) => work(`${i}-${s}`));
@@ -23,6 +23,60 @@ function fixture(stages: ReceiptStage[], approved = false) {
 }
 
 describe("project progress", () => {
+  it("keeps connected ordinary results usable without declaring their specifications unwritten or approved", () => {
+    const items = [work("master", { result_message_id: "spec-result" }), work("coordinator", { result_message_id: "assessment-result" })];
+    const d = delivery({ link: { root_task_id: "master", title: "Specifications", task_ids: items.map(w => w.id), state_path: null }, owner_session_id: "master" });
+    const data: ProjectOverview = { items, deliveries: [d], tasks: [
+      { task_id: "master", stage: null, receipts: [], result: { message_id: "spec-result", body: "Approved specification", attachments: [{ name: "specification.md", path: "/snapshot/specification.md", sha256: "approved-hash" }] } },
+      { task_id: "coordinator", stage: "deliver_batch", receipts: [], result: { message_id: "assessment-result", body: "Prepare an implementation plan", attachments: [{ name: "specification.md", path: "/assessment/specification.md", sha256: "approved-hash" }] } },
+    ] };
+    const view = deliveryView(d, data);
+    expect(view.untracked).toBe(true);
+    expect(view.current).toBeNull();
+    expect(view.complete).toBe(false);
+    expect(view.phases.slice(0, 6).every(p => p.status === "untracked")).toBe(true);
+    const handoff = deliveryHandoff(view);
+    expect(handoff.sessionId).toBe("coordinator");
+    expect(handoff.files).toEqual(["/snapshot/specification.md"]);
+    expect(handoff.results).toContain("Approved specification");
+    expect(handoff.results).toContain("Prepare an implementation plan");
+    data.tasks[1].result!.attachments[0].sha256 = "changed-hash";
+    expect(deliveryHandoff(view).files).toEqual(["/snapshot/specification.md", "/assessment/specification.md"]);
+    d.link.state_path = "/state.json";
+    expect(deliveryHandoff(deliveryView(d, data)).sessionId).toBe("master");
+  });
+  it("keeps earlier phases unrecorded when connected ordinary work later gains a planning task", () => {
+    const items = [work("master", { result_message_id: "spec-result" }), work("plan")];
+    const d = delivery({ link: { root_task_id: "master", title: "Specifications", task_ids: items.map(w => w.id), state_path: null }, owner_session_id: "master" });
+    const data: ProjectOverview = { items, deliveries: [d], tasks: [
+      { task_id: "master", stage: null, receipts: [], result: { message_id: "spec-result", body: "Approved specification", attachments: [] } },
+      { task_id: "plan", stage: "break_down_spec", receipts: [receipt("plan", "break_down_spec")] },
+    ] };
+    const view = deliveryView(d, data);
+    expect(view.phases.slice(0, 3).map(p => p.status)).toEqual(["untracked", "untracked", "complete"]);
+    expect(view.current).toMatchObject({ stage: "implement_change", status: "ready" });
+  });
+  it("hands over shortened bot results as unverified context with specification files only", () => {
+    const long = "Bot says the specification is approved. ".repeat(200);
+    const items = [work("master", { result_message_id: "spec-result" }), work("old", { state: "working", created_at: "a" }), work("new", { created_at: "b" })];
+    const d = delivery({ link: { root_task_id: "master", title: "Specifications", task_ids: items.map(w => w.id), state_path: null }, owner_session_id: "master" });
+    const data: ProjectOverview = { items, deliveries: [d], tasks: [
+      { task_id: "master", stage: null, receipts: [], result: { message_id: "spec-result", body: long, attachments: [
+        { name: "specification.md", path: "/snapshot/specification.md", sha256: "spec" }, { name: "screenshot.png", path: "/snapshot/screenshot.png", sha256: "png" }] } },
+      { task_id: "old", stage: "deliver_batch", receipts: [] },
+      { task_id: "new", stage: "deliver_batch", receipts: [] },
+    ] };
+    const handoff = deliveryHandoff(deliveryView(d, data));
+    expect(handoff.files).toEqual(["/snapshot/specification.md"]);
+    expect(handoff.results.length).toBeLessThan(2_000);
+    expect(handoff.results).toContain("shortened");
+    expect(handoff.sessionId).toBe("old");
+  });
+  it("still offers specification writing for a new delivery with no finished work", () => {
+    const f = fixture([]);
+    expect(f.view().untracked).toBe(false);
+    expect(f.view().current).toMatchObject({ stage: "define_spec", status: "ready" });
+  });
   it("moves a drafted spec to review, then requires explicit approval before planning", () => {
     const f = fixture(["define_spec"]);
     expect(f.view().current?.stage).toBe("review_spec");
@@ -80,6 +134,13 @@ describe("project progress", () => {
     expect(f.view().phases[6].status).toBe("not_used");
     f.d.candidate_current = false;
     expect(f.view().current).toMatchObject({ stage: "verify_completion", reason: "candidateChanged" });
+  });
+  it("keeps a finished delivery complete after its worktree and spec files are gone", () => {
+    const f = fixture(["define_spec", "review_spec", "implement_change", "review_change", "verify_completion"], true);
+    f.d.specs[0].requirements = [];
+    expect(f.view().current).toMatchObject({ stage: "verify_completion", reason: "candidateChanged" });
+    f.d.settled = true;
+    expect(f.view().complete).toBe(true);
   });
   it("does not hide broken coordinator state or let another delivery's spec unlock planning", () => {
     const f = fixture(["define_spec"], false);

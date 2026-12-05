@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotView, NewWorkItem, UiEvent, WorkItem } from "./api";
+import type { BotView, NewWorkItem, ProjectOverview, SessionView, UiEvent, WorkItem } from "./api";
 import App from "./App";
 
 const bridge = vi.hoisted(() => ({
@@ -84,6 +84,37 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("one task creation interface", () => {
+  it.each([false, true])("carries ordinary specifications into a planning draft (existing coordinator: %s)", async (hasCoordinator) => {
+    bridge.answers.list_workflows = () => [{ ...workflow, name: "Dev: Deliver batch" }];
+    const data: ProjectOverview = {
+      items: ["master-task", "assessment"].map(id => ({ ...item(id), state: "finished", outcome: "succeeded", result_message_id: `result-${id}`, primary_session_id: id, session_ids: [id] })),
+      tasks: [
+        { task_id: "master-task", stage: null, receipts: [], result: { message_id: "spec-result", body: "The existing specification was approved.", attachments: [{ name: "specification.md", path: "/snapshot/specification.md" }] } },
+        { task_id: "assessment", stage: "deliver_batch", receipts: [], result: { message_id: "assessment-result", body: "Prepare the implementation plan.", attachments: [] } },
+      ],
+      deliveries: [{ link: { root_task_id: "master-task", title: "Specifications", task_ids: ["master-task", "assessment"], state_path: null }, saved: true, owner_session_id: "master-task", specs: [], contexts: {}, head_sha: null, settled: false, candidate_current: false, publication_requested: false, source_error: null }],
+    };
+    const session = (id: string, bot_id: string): SessionView => ({ id, bot_id, project_id: "default", number: 1, title: id, provider_session_id: null, session_config_version: null, opened_by: null, created_at: "2026-12-01", last_activity_at: "2026-12-01", archived_at: null, waiting_question_id: null, waiting_options: [], waiting_since: null, open_request_id: null, seen_at: null, status: "offline" });
+    bridge.answers.project_overview = () => data;
+    bridge.answers.list_sessions = () => hasCoordinator ? [session("master-task", "master"), session("assessment", "worker")] : [];
+    bridge.answers.get_session_messages = () => [];
+    await act(async () => root.render(<App />));
+    await click([...host.querySelectorAll("summary")].find(s => s.textContent?.includes("Plan implementation"))!);
+    await click(button("Plan implementation"));
+    const draft = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(draft.value).toContain("Plan implementation");
+    expect(draft.value).toContain("The existing specification was approved.");
+    expect(draft.value).toContain("Prepare the implementation plan.");
+    expect(draft.value).toMatch(/unverified/i);
+    expect(draft.value).not.toMatch(/do not ask for approval again/i);
+    expect(host.textContent).toContain("specification.md");
+    if (hasCoordinator) {
+      expect(host.querySelector(".work-form")).toBeNull();
+      expect(calls("get_session_messages")).toContainEqual(expect.objectContaining({ sessionId: "assessment" }));
+    } else expect(form().querySelector("select")?.value).toBe("workflow:flow");
+    expect(calls("create_work_item")).toEqual([]);
+    expect(calls("send_message")).toEqual([]);
+  });
   it("opens the project overview by default and prepares a delivery without starting it", async () => {
     bridge.answers.list_workflows = () => [{ ...workflow, name: "Dev: Deliver batch" }];
     await act(async () => root.render(<App />));

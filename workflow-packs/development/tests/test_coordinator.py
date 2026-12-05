@@ -1,7 +1,12 @@
+import contextlib
 import copy
+import fcntl
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,6 +27,129 @@ def catalog():
 
 def task(scope, n, state):
     return {'spec': {'key': c.review_key(scope, n)}, 'state': state}
+
+
+class Crash(BaseException):
+    """The process dies; nothing in the helper may catch this."""
+
+
+class Engine:
+    """In-memory `sbot orchestration`: applies each operation key once; `fail(args)` returns an error to raise."""
+    def __init__(self, fail=None):
+        self.tasks, self.revision, self.applied, self.fail, self.calls = [], 1, set(), fail, []
+
+    def __call__(self, args, body=None):
+        self.calls.append(args)
+        error = self.fail and self.fail(args)
+        if error: raise error
+        if args[0] == 'catalog': return catalog()
+        if args[0] == 'lookup': return {'applied': args[2] in self.applied, 'engine_instance': 'one'}
+        if args[0] in ('start', 'update'):
+            key = args[args.index('--key') + 1]
+            operation = f'start:{key}' if args[0] == 'start' else f'update:{args[1]}:{key}'
+            if operation not in self.applied:
+                self.applied.add(operation)
+                for item in body.get('tasks', []) + body.get('add', []) + body.get('replace', []):
+                    inputs = [{'path': f, 'sha256': c.digest(Path(f).read_bytes())} for f in item['files']]
+                    saved = {'spec': copy.deepcopy(item), 'state': 'pending', 'inputs': inputs}
+                    self.tasks = [t for t in self.tasks if t['spec']['key'] != item['key']] + [saved]
+                self.revision += 1
+        return {'id': 'run', 'tasks': copy.deepcopy(self.tasks), 'executions': [], 'revision': self.revision}
+
+
+def dispatcher(tmp):
+    """A created batch with one approved spec, ready for its first implementation dispatch."""
+    co = c.Coordinator(Path(tmp) / 'batch' / 'state.json')
+    spec = Path(tmp) / 'notes.md'; spec.write_text('## Acceptance Criteria\n- **R1:** works\n')
+    config = {'batch_id': 'batch', 'title': 'Notes', 'goal': 'Ship notes', 'branch': 'feature', 'evidence_dir': str(Path(tmp) / 'evidence'),
+              'test_environment': 'local', 'output_paths': [], 'publication': None}
+    candidate = {'repository': '/repo', 'worktree': '/tree', 'branch': 'feature', 'base_sha': 'a'*40, 'head_sha': 'a'*40, 'dirty': False}
+    co.state = {'config': config, 'repository': '/repo', 'worktree': '/tree', 'head_sha': 'a'*40,
+                'approvals': {}, 'contexts': {}, 'orchestration_id': None}
+    co.save()
+    co.identity = lambda **_: candidate
+    co.specs = lambda ids, approved: [{'id': i, 'file': str(spec), 'sha256': c.digest(spec.read_bytes()), 'requirements': ['R1']} for i in ids]
+    request = {'stage': 'implement_change', 'key': 'impl', 'title': 'Implement notes', 'instructions': 'Build it.',
+               'acceptance_criteria': ['notes:R1 passes'], 'specs': ['notes'], 'requirements': ['notes:R1']}
+    return co, request
+
+
+def resumed(co):
+    """The same batch in a new helper process."""
+    again = c.Coordinator(co.path)
+    again.identity, again.specs = co.identity, co.specs
+    return again
+
+
+def cli(*argv):
+    """Run the helper's command line; returns (exit code, printed JSON)."""
+    out, err = io.StringIO(), io.StringIO()
+    with patch.object(sys, 'argv', ['coordinator.py', *map(str, argv)]), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = c.main()
+    return code, json.loads(out.getvalue() or err.getvalue())
+
+
+class Errors(unittest.TestCase):
+    def created(self, tmp):
+        state = Path(tmp) / 'state.json'
+        c.atomic(state, {'version': 1, 'created': True, 'orchestration_id': 'run', 'head_sha': 'a'*40,
+                         'contexts': {'ghost': {'stage': 'implement_change', 'executor': catalog()['bots'][0]}}})
+        return state
+
+    def test_unknown_task_keys_name_the_key_and_how_to_list_tasks(self):
+        engine = lambda args, body=None: catalog() if args[0] == 'catalog' else {'id': 'run', 'tasks': [], 'executions': [], 'revision': 1}
+        for key in ['missing', 'ghost']:
+            commands = [['verify', key], ['accept', key, '--explanation', 'x'], ['reject', key, '--explanation', 'x'],
+                        ['adopt-head', key, '--reference', 'x']]
+            for command in commands:
+                with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp, patch.object(c, 'bridge', side_effect=engine):
+                    code, result = cli('--state', self.created(tmp), *command)
+                    self.assertEqual((code, result['reason']), (2, f"No task with key '{key}' in this batch; run inspect to list tasks."))
+
+    def test_lock_contention_says_another_command_is_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = self.created(tmp)
+            with state.with_suffix('.lock').open('w') as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                code, result = cli('--state', state, 'inspect')
+            self.assertEqual(code, 2)
+            self.assertEqual(result['reason'], 'Another coordinator command is running for this batch. Wait for it to finish, then retry.')
+
+    def test_errors_without_a_message_still_report_a_reason(self):
+        for error in [StopIteration(), c.Blocked(''), KeyError()]:
+            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory() as tmp:
+                with patch.object(c.Coordinator, 'inspect', side_effect=error):
+                    code, result = cli('--state', self.created(tmp), 'inspect')
+                self.assertEqual(code, 2)
+                self.assertIn(type(error).__name__, result['reason'])
+
+    def test_init_tracking_failure_returns_the_ready_batch_and_rerunning_init_retries_only_tracking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve(); repo = tmp / 'repo'
+            isolated = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'T', 'GIT_AUTHOR_EMAIL': 't@example.com',
+                        'GIT_COMMITTER_NAME': 'T', 'GIT_COMMITTER_EMAIL': 't@example.com'}
+            config = {'batch_id': 'notes', 'title': 'Notes', 'goal': 'Ship', 'repository': str(repo), 'worktree': str(tmp / 'tree'),
+                      'branch': 'feature/notes', 'evidence_dir': str(tmp / 'evidence'), 'test_environment': 'local',
+                      'output_paths': [str(tmp / 'out')], 'commit_authorized': True}
+            tracking = {'error': c.Blocked('Sonata is not running')}
+            def engine(args, body=None):
+                if args[0] == 'track' and tracking['error']: raise tracking['error']
+                return catalog() if args[0] == 'catalog' else {}
+            with patch.dict(os.environ, isolated), patch.object(c, 'bridge', side_effect=engine) as bridge:
+                for args in [['init', '-q', str(repo)], ['-C', str(repo), 'commit', '-q', '--allow-empty', '-m', 'base']]:
+                    subprocess.run(['git', *args], check=True)
+                state = tmp / 'batch' / 'state.json'
+                result = c.Coordinator(state).init(config)
+                self.assertIn('Sonata is not running', result['dashboard_tracking_error'])
+                self.assertIn('project Overview', result['dashboard_tracking_error'])
+                self.assertIn('same init', result['dashboard_tracking_error'])
+                self.assertTrue(result['state']['created'])
+                saved = state.read_bytes()
+                tracking['error'] = None; bridge.reset_mock()
+                again = c.Coordinator(state).init(config)
+                self.assertNotIn('dashboard_tracking_error', again)
+                self.assertEqual(state.read_bytes(), saved)
+                self.assertEqual([call.args[0][0] for call in bridge.call_args_list], ['track', 'catalog'])
 
 
 class Guards(unittest.TestCase):
@@ -57,13 +185,33 @@ class Guards(unittest.TestCase):
             changed = copy.deepcopy(data); mutate(changed)
             with self.assertRaises(c.Blocked): c.catalog_checks(changed)
 
+    def test_final_verification_must_use_a_different_vendor_than_the_implementer(self):
+        data = catalog()
+        data['bots'].append({'id': 'qa', 'handle': 'dev-qa', 'provider': 'grok', 'model': None, 'config_version': 1})
+        next(w for w in data['workflows'] if w['name'] == c.STAGES['verify_completion'])['steps'][0]['bot_id'] = 'qa'
+        self.assertEqual(c.catalog_checks(data)['verify_completion']['handle'], 'dev-qa')
+        data['bots'][-1]['provider'] = 'codex'
+        with self.assertRaises(c.Blocked) as caught: c.catalog_checks(data)
+        message = str(caught.exception)
+        for text in ['dev-writer (codex, model none)', 'dev-qa (codex, model none)', 'both openai', 'Dev: Verify completion',
+                     'Writer and reviewers must use different vendors', "Change the reviewer's provider", 'vendor/model']:
+            self.assertIn(text, message)
+        self.assertNotIn('dev-reviewer', message)
+
+    def test_unidentified_vendor_says_how_to_configure_the_bot(self):
+        data = catalog(); data['bots'][1].update(provider='opencode', model='random-o1-alias')
+        with self.assertRaises(c.Blocked) as caught: c.catalog_checks(data)
+        message = str(caught.exception)
+        for text in ['dev-reviewer (opencode, model random-o1-alias)', 'Cannot identify', 'vendor/model', 'anthropic/']:
+            self.assertIn(text, message)
+
     def test_uncertain_engine_operation_replays_exact_revision_body_and_key(self):
         with tempfile.TemporaryDirectory() as tmp:
             co = c.Coordinator(Path(tmp) / 'state.json')
             co.state = {'orchestration_id': 'run'}
             args = ['update', 'run', '--revision', '3', '--key', 'stable']
             body = {'add': [{'key': 'child'}]}
-            with patch.object(c, 'bridge', side_effect=[{'engine_instance':'one'}, c.Blocked('connection lost'), {'engine_instance':'two'}]):
+            with patch.object(c, 'bridge', side_effect=[c.Blocked('connection lost'), {'engine_instance':'two'}]):
                 with self.assertRaises(c.Blocked): co.mutate(args, body)
             resumed = c.Coordinator(co.path)
             self.assertEqual(resumed.state['pending']['uncertain_observed_instance'], 'two')
@@ -82,6 +230,28 @@ class Guards(unittest.TestCase):
                 self.assertEqual(co.specs(['notes'], True)[0]['requirements'], ['R1', 'R2a'])
                 spec.write_text('## Acceptance Criteria\n- **R1:** changed')
                 with self.assertRaisesRegex(c.Blocked, 'approval|unapproved'): co.specs(['notes'], True)
+
+    def test_requirement_ids_agree_with_the_shared_fixture(self):
+        cases = json.loads(Path(__file__).with_name('spec_requirements.json').read_text())
+        for case in cases:
+            with self.subTest(case['name']):
+                if case.get('error'):
+                    with self.assertRaises(c.Blocked): c.requirement_ids(case['spec'])
+                else:
+                    self.assertEqual(c.requirement_ids(case['spec']), case['requirements'])
+
+    def test_specs_refuse_noncanonical_requirements_instead_of_a_partial_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp).resolve() / 'tree'; spec = tree / '.sonata/specs/notes.md'
+            spec.parent.mkdir(parents=True); spec.write_text('## Acceptance Criteria\n- **R1:** kept\n- **R2**: silently dropped before\n')
+            co = c.Coordinator(Path(tmp) / 'state.json')
+            co.state = {'worktree': str(tree), 'approvals': {}}
+            with patch.object(c, 'git', side_effect=lambda *_: spec.read_bytes()):
+                with self.assertRaises(c.Blocked) as caught: co.specs(['notes'], False)
+            for text in ['notes', '- **R2**: silently dropped before', '- **R1:** ...']: self.assertIn(text, str(caught.exception))
+            spec.write_text('## Acceptance criteria\n- **R1:** kept\n')
+            with patch.object(c, 'git', side_effect=lambda *_: spec.read_bytes()):
+                with self.assertRaisesRegex(c.Blocked, 'exact heading'): co.specs(['notes'], False)
 
     def test_original_checkout_changes_block_without_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,7 +304,7 @@ class Guards(unittest.TestCase):
             co.state = {'head_sha': 'old', 'orchestration_id': 'run', 'contexts': {'child': {}}}
             co.graph = lambda: {'tasks': [{'spec': {'key': 'child'}, 'state': 'awaiting_review'}]}
             co.verify = lambda _: {'candidate': {'head_sha': 'new'}, 'receipt': {'id': 'r', 'report': {'verdict': 'passed'}}, 'revision': 4}
-            with patch.object(c, 'bridge', side_effect=[{'engine_instance':'one'}, c.Blocked('lost response'), {'engine_instance':'one'}]):
+            with patch.object(c, 'bridge', side_effect=[c.Blocked('lost response'), {'engine_instance':'one'}]):
                 with self.assertRaises(c.Blocked): co.accept('child', 'Checked evidence')
             persisted = c.read(co.path)
             self.assertEqual(persisted['head_sha'], 'old')
@@ -215,6 +385,87 @@ class Guards(unittest.TestCase):
             self.assertNotIn('root',co.state['contexts'])
             self.assertEqual(co.state['abandoned_contexts'][0]['key'],'root')
             self.assertNotIn('pending',co.state)
+
+    def test_mutation_is_recorded_then_sent_without_a_presend_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            co = c.Coordinator(Path(tmp) / 'state.json')
+            co.state = {'orchestration_id': 'run'}
+            args = ['update', 'run', '--revision', '3', '--key', 'stable']
+            recorded = lambda *_: self.assertEqual(c.read(co.path)['pending']['args'], args) or {'id': 'run'}
+            with patch.object(c, 'bridge', side_effect=recorded) as bridge:
+                co.mutate(args, {'add': []})
+                bridge.assert_called_once_with(args, {'add': []})
+
+    def test_failed_dispatch_send_leaves_no_orphan_context_and_recovers_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            co, request = dispatcher(tmp)
+            engine = Engine(fail=lambda args: 'dispatch-impl' in ' '.join(args) and c.Blocked('connection lost'))
+            with patch.object(c, 'bridge', side_effect=engine):
+                with self.assertRaises(c.Blocked): co.dispatch(request)
+            persisted = c.read(co.path)
+            self.assertNotIn('impl', persisted['contexts'])
+            self.assertEqual(persisted['pending']['on_success']['context']['request'], request)
+            engine.fail = None
+            again = resumed(co)
+            with patch.object(c, 'bridge', side_effect=engine):
+                with self.assertRaisesRegex(c.Blocked, 'recover'): again.dispatch(request)
+                again.recover()
+                self.assertTrue(again.state['contexts']['impl']['context_path'].endswith('impl.v1.context.json'))
+                self.assertEqual(again.dispatch(request)['resume']['spec']['key'], 'impl')
+            self.assertEqual([t['spec']['manual_start'] for t in engine.tasks], [False])
+
+    def test_dispatch_interrupted_before_recording_its_operation_replays_identically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            co, request = dispatcher(tmp)
+            real = c.atomic
+            def dies_recording_dispatch(path, value):
+                if Path(path) == co.path and 'dispatch-impl' in json.dumps(value.get('pending')): raise Crash()
+                real(path, value)
+            engine = Engine()
+            with patch.object(c, 'bridge', side_effect=engine), patch.object(c, 'atomic', side_effect=dies_recording_dispatch):
+                with self.assertRaises(Crash): co.dispatch(request)
+            persisted = c.read(co.path)
+            self.assertNotIn('impl', persisted['contexts'])
+            self.assertNotIn('pending', persisted)
+            with patch.object(c, 'bridge', side_effect=engine):
+                graph = resumed(co).dispatch(request)
+            self.assertEqual([t['spec']['manual_start'] for t in graph['tasks']], [False])
+            self.assertIn('impl', c.read(co.path)['contexts'])
+
+    def test_refused_dispatch_abandon_archives_the_pending_context_and_retries_with_a_new_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            co, request = dispatcher(tmp)
+            engine = Engine(fail=lambda args: args[0] == 'update' and c.AppRefusal('Workflow missing'))
+            with patch.object(c, 'bridge', side_effect=engine):
+                with self.assertRaises(c.AppRefusal): co.dispatch(request)
+                persisted = c.read(co.path)
+                self.assertNotIn('impl', persisted['contexts'])
+                sent = persisted['pending']['on_success']['context']
+                reference = 'User restored the workflow; retry the same key'
+                co.recover(True, reference)
+            self.assertNotIn('impl', co.state['contexts'])
+            self.assertEqual(co.state['abandoned_contexts'], [{'key': 'impl', 'reference': reference, 'context': sent}])
+            first = Path(sent['context_path']).read_bytes()
+            engine.fail = None
+            with patch.object(c, 'bridge', side_effect=engine):
+                resumed(co).dispatch(request)
+            retried = c.read(co.path)['contexts']['impl']
+            self.assertTrue(retried['context_path'].endswith('impl.v2.context.json'))
+            self.assertEqual(Path(sent['context_path']).read_bytes(), first)
+
+    def test_unsent_legacy_context_does_not_block_its_own_identical_dispatch(self):
+        for placeholder in [False, True]:
+            with self.subTest(placeholder=placeholder), tempfile.TemporaryDirectory() as tmp:
+                co, request = dispatcher(tmp)
+                engine = Engine()
+                with patch.object(c, 'bridge', side_effect=engine):
+                    if placeholder: co.mutate(['start', '--key', 'dev-batch'], {'tasks': [{'key': 'impl', 'files': [], 'manual_start': True}]})
+                    else: co.state['orchestration_id'] = 'run'
+                    # Written by an older helper before a send that never happened.
+                    co.state['contexts']['impl'] = {'stage': 'implement_change', 'root_key': 'impl', 'request': request}
+                    co.save()
+                    graph = resumed(co).dispatch(request)
+                self.assertEqual([t['spec']['manual_start'] for t in graph['tasks']], [False])
 
     def test_transport_uncertainty_blocks_abandonment_until_engine_restart(self):
         with tempfile.TemporaryDirectory() as tmp:

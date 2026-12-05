@@ -15,7 +15,7 @@ const workflow: Workflow = { id: "flow", project_id: "default", name: "Dev: Deli
 function fixture(): OverviewData {
   return { items: [rootItem], tasks: [{ task_id: "root", stage: "deliver_batch", receipts: [] }], deliveries: [{
     link: { root_task_id: "root", title: "Notes feature", task_ids: ["root"], state_path: "/state.json" }, saved: true, owner_session_id: "owner",
-    specs: [{ id: "notes", sha256: "hash", requirements: ["R1"], current: true, approved: true, reference: "User approved" }], contexts: {}, head_sha: "a".repeat(40), candidate_current: true, publication_requested: false, source_error: null,
+    specs: [{ id: "notes", sha256: "hash", requirements: ["R1"], current: true, approved: true, reference: "User approved" }], contexts: {}, head_sha: "a".repeat(40), settled: false, candidate_current: true, publication_requested: false, source_error: null,
   }] };
 }
 let root: Root, host: HTMLElement, data: OverviewData;
@@ -38,6 +38,23 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("project overview interactions", () => {
+  it("shows ordinary results and lets existing work continue into planning without a new specification run", async () => {
+    data.items[0] = { ...rootItem, state: "finished", outcome: "succeeded", result_message_id: "result" };
+    data.tasks[0] = { task_id: "root", stage: null, receipts: [], result: { message_id: "result", body: "The specification is approved.", attachments: [{ name: "specification.md", path: "/spec.md" }] } };
+    data.deliveries[0].link.state_path = null; data.deliveries[0].specs = [];
+    scoped.receiptRecords = async () => [];
+    await render();
+    expect(host.querySelector(".delivery-next")?.textContent).toContain("Continue existing work");
+    expect(host.querySelector(".delivery-next")?.textContent).not.toContain("Write specifications");
+    expect(host.querySelector(".project-roadmap")?.textContent).not.toContain("Not started");
+    await click(buttons("View result")[0]);
+    expect(host.querySelector(".overview-results")?.textContent).toContain("The specification is approved.");
+    expect(buttons("specification.md")).toHaveLength(1);
+    const planning = [...host.querySelectorAll("summary")].find(s => s.textContent?.includes("Plan implementation"))!;
+    await click(planning);
+    await click(buttons("Plan implementation")[0]);
+    expect(onContinue).toHaveBeenCalledWith(expect.objectContaining({ untracked: true }), expect.objectContaining({ stage: "break_down_spec" }));
+  });
   it("offers planning after approval, expands the evidence and routes the action to the owning delivery", async () => {
     await render();
     expect(host.querySelector(".delivery-next")?.textContent).toContain("Plan implementation");
@@ -47,6 +64,17 @@ describe("project overview interactions", () => {
     expect(approval.parentElement?.textContent).toContain("User approved");
     await click(buttons("Plan implementation")[0]);
     expect(onContinue).toHaveBeenCalledWith(expect.objectContaining({ delivery: expect.objectContaining({ owner_session_id: "owner" }) }), expect.objectContaining({ stage: "break_down_spec" }));
+  });
+  it("coalesces bursts of conversation activity into one refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      await render();
+      const before = read.mock.calls.length;
+      await act(async () => { for (let i = 0; i < 5; i++) listener({ type: "message_added" } as unknown as UiEvent); });
+      expect(read.mock.calls.length).toBe(before);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+      expect(read.mock.calls.length).toBe(before + 1);
+    } finally { vi.useRealTimers(); }
   });
   it("includes a changed specification in attention counts even when no task is waiting", async () => {
     await render();

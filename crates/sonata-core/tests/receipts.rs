@@ -731,3 +731,142 @@ async fn coordinating_workflow_step_releases_held_receipts_into_later_steps() {
     let final_message = db.get_message(item.result_message_id.as_deref().unwrap()).unwrap().unwrap();
     assert_eq!(final_message.receipts, combined);
 }
+
+fn with_verdict(mut report: Receipt, verdict: &str) -> Receipt {
+    use bridge_proto::receipt::{CheckStatus, Verdict};
+    report.verdict = serde_json::from_value(json!(verdict)).unwrap();
+    let status = match report.verdict {
+        Verdict::Blocked => CheckStatus::Blocked,
+        Verdict::Failed | Verdict::ChangesNeeded => CheckStatus::Failed,
+        Verdict::Passed => CheckStatus::Passed,
+    };
+    for check in &mut report.checks {
+        check.status = status;
+        if status == CheckStatus::Blocked {
+            check.command = None;
+            check.exit_code = None;
+            check.reason = Some("Synthetic unavailable tool".into());
+        } else if status == CheckStatus::Failed {
+            check.exit_code = Some(1);
+        }
+    }
+    for item in &mut report.coverage {
+        item.status = status;
+        if status == CheckStatus::Blocked {
+            item.reason = Some("Synthetic unavailable tool".into());
+        }
+    }
+    report
+}
+
+#[tokio::test]
+async fn board_tasks_finish_with_the_outcome_of_their_own_receipt_verdict() {
+    for (verdict, outcome) in
+        [("passed", "succeeded"), ("changes_needed", "succeeded"), ("blocked", "blocked"), ("failed", "failed")]
+    {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+        let session = root(&h, &bot).await;
+        let (files, report) = evidence(&h, verdict);
+        let response = submit(&h, &session, verdict, &files, &with_verdict(report, verdict)).await;
+        assert!(response.ok, "{verdict}: {response:?}");
+        let item = h
+            .engine
+            .list_work_items()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.primary_session_id.as_deref() == Some(session.id.as_str()))
+            .unwrap();
+        assert_eq!(item.state, "finished", "{verdict}");
+        assert_eq!(item.outcome.as_deref(), Some(outcome), "{verdict}");
+    }
+}
+
+#[tokio::test]
+async fn parents_cannot_accept_a_blocked_or_failed_child_result_as_succeeded() {
+    for verdict in ["blocked", "failed"] {
+        let h = harness_after(|_| {});
+        let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+        let parent = root(&h, &bot).await;
+        let msg = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+        let run = h
+            .engine
+            .start_orchestration(
+                &parent.id,
+                &msg.id,
+                "gate",
+                Plan { title: "Gate".into(), goal: "Check".into(), tasks: vec![task(&bot)] },
+            )
+            .unwrap();
+        let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+        h.engine.pump_session(&child.id).await;
+        let (files, report) = evidence(&h, verdict);
+        assert!(submit(&h, &child, verdict, &files, &with_verdict(report, verdict)).await.ok);
+        let review = |succeeded: bool| {
+            let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
+            h.engine.update_orchestration(
+                &run.id,
+                loaded.revision,
+                &format!("review-{succeeded}"),
+                Update {
+                    reviews: vec![Review { task: "child".into(), succeeded, explanation: "Checked".into() }],
+                    ..Update::default()
+                },
+                None,
+            )
+        };
+        let refused = review(true).unwrap_err().to_string();
+        assert!(refused.contains(verdict), "{verdict}: {refused}");
+        assert_eq!(h.engine.orchestration_view(&run.id).unwrap().run.tasks[0].state, TaskState::AwaitingReview);
+        review(false).unwrap();
+        assert_eq!(h.engine.orchestration_view(&run.id).unwrap().run.tasks[0].state, TaskState::Failed);
+    }
+}
+
+#[tokio::test]
+async fn a_coordinator_outcome_ignores_receipts_reported_by_its_children() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let parent = root(&h, &bot).await;
+    let msg = h.engine.session_messages(&parent.id).unwrap().into_iter().find(|m| m.sender == USER).unwrap();
+    let run = h
+        .engine
+        .start_orchestration(
+            &parent.id,
+            &msg.id,
+            "children",
+            Plan { title: "Children".into(), goal: "Check".into(), tasks: vec![task(&bot)] },
+        )
+        .unwrap();
+    let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&child.id).await;
+    let (files, report) = evidence(&h, "child");
+    assert!(submit(&h, &child, "Blocked", &files, &with_verdict(report, "blocked")).await.ok);
+    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
+    h.engine
+        .update_orchestration(
+            &run.id,
+            loaded.revision,
+            "reject-child",
+            Update {
+                reviews: vec![Review { task: "child".into(), succeeded: false, explanation: "Blocked".into() }],
+                ..Update::default()
+            },
+            None,
+        )
+        .unwrap();
+    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
+    let finished = h.engine.finish_orchestration(&run.id, loaded.revision, "Reported the blocked child.", &[], None);
+    finished.unwrap();
+    let item = h
+        .engine
+        .list_work_items()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|w| w.primary_session_id.as_deref() == Some(parent.id.as_str()))
+        .unwrap();
+    assert_eq!(item.state, "finished");
+    assert_eq!(item.outcome.as_deref(), Some("succeeded"));
+}

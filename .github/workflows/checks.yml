@@ -32,6 +32,7 @@ jobs:
           SONATA_HERDR_BIN="$runtime" cargo test --locked --workspace
       - run: brew install minisign
       - run: python3 -m unittest discover -s scripts/tests -v
+      - run: python3 -m unittest discover -s workflow-packs/development/tests -v
       - run: python3 scripts/release.py check-version
   linux:
     strategy:

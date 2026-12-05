@@ -132,6 +132,7 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
         let final_message = store.get_message(item.result_message_id.as_deref().unwrap()).unwrap().unwrap();
         assert_eq!(final_message.receipts.len(), 1);
         assert_eq!(final_message.receipts[0].report.verdict, bridge_proto::receipt::Verdict::Blocked);
+        assert_eq!(item.outcome.as_deref(), Some("blocked"), "{}", flow.name);
         assert_eq!(
             h.engine.get_workflow_run(item.workflow_run_id.as_deref().unwrap()).unwrap().run.status,
             RunStatus::Finished

@@ -1,0 +1,92 @@
+[
+  {
+    "name": "canonical bullets",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **R1:** First.\n- **R2a:** Second.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "requirements": [
+      "R1",
+      "R2a"
+    ]
+  },
+  {
+    "name": "prose and ordinary bullets are ignored",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **R1:** First.\nRequirements R1 and R2 are independent.\n- Note: checks run locally.\n### Detail\n- **R3:** Third.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "requirements": [
+      "R1",
+      "R3"
+    ]
+  },
+  {
+    "name": "heading with trailing spaces",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria  \n\n- **R1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "requirements": [
+      "R1"
+    ]
+  },
+  {
+    "name": "windows line endings",
+    "spec": "# Notes\r\n\r\n## Goal & Context\r\n\r\nText mentioning R9 in prose.\r\n\r\n## Acceptance Criteria\r\n\r\n- **R1:** First.\r\n\r\nKeep IDs stable when editing.\r\n\r\n## Boundaries\r\n\r\n- **R9:** outside the section is ignored.\r\n",
+    "requirements": [
+      "R1"
+    ]
+  },
+  {
+    "name": "missing section has no requirements",
+    "spec": "# Notes\n\n## Goal & Context\n\nNothing yet.\n",
+    "requirements": []
+  },
+  {
+    "name": "colon outside bold",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **R1**: First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "star bullet",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n* **R1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "plus bullet",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n+ **R1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "numbered bullet",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n1. **R1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "indented bullet",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n  - **R1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "unbolded identifier",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- R1: First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "lowercase identifier",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **r1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "identifier with punctuation",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **R1-a:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "mixed formats never parse partially",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **R1:** First.\n- **R2**: Second.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "duplicate identifiers",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance Criteria\n\n- **R1:** First.\n- **R1:** Again.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  },
+  {
+    "name": "heading in a different case",
+    "spec": "# Notes\n\n## Goal & Context\n\nText mentioning R9 in prose.\n\n## Acceptance criteria\n\n- **R1:** First.\n\nKeep IDs stable when editing.\n\n## Boundaries\n\n- **R9:** outside the section is ignored.\n",
+    "error": true
+  }
+]

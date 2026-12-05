@@ -47,7 +47,7 @@ impl Engine {
         let mut references = Vec::new();
         if let Some(receipt) = &receipt {
             for reference in receipt.evidence() {
-                if reference.starts_with("https://") || reference.starts_with("http://") {
+                if bridge_proto::receipt::external(reference) {
                     if receipt.specs.iter().any(|s| s.file == reference) {
                         return Err(invalid("Specs must be attached files."));
                     }

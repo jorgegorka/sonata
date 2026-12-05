@@ -3,6 +3,10 @@
 Sonata remains the orchestrator. Its existing parent review (`awaiting_review` and
 `reviews`) decides whether a child is accepted. A receipt records evidence; it is
 not a second acceptance decision and its verdict does not advance a workflow.
+Two engine rules follow from the child's own latest receipt (never one inherited
+from a prerequisite or child): a parent cannot accept a `blocked` or `failed`
+result as succeeded, only reject it; and a board task or standalone workflow whose
+own receipt is `blocked` or `failed` finishes with that outcome instead of success.
 
 ## Submission and identity
 
@@ -28,7 +32,7 @@ Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
 claims. The parent checks the actual repository before acceptance and rejects a
 receipt for another worktree, branch, revision, or spec snapshot. The core does
-not execute Git or execute receipt commands.
+not execute receipt commands; it only reads Git state to display Overview progress.
 Both paths must be absolute. Commit hashes contain exactly 40 or 64 hexadecimal
 characters. The CLI uses bridge protocol 2 for receipt submissions, so an older
 app refuses them instead of silently dropping the evidence; calls without a
@@ -41,7 +45,9 @@ A coverage entry records `spec_id`, `requirement_id`, status and evidence. IDs
 are qualified by spec: `delivery:R1` and `login:R1` are different requirements.
 A pass must have evidence; a skipped/blocked item explains why it was not run.
 An executed command (passed or failed) requires `exit_code`; a passing command
-must exit with 0. Requirement IDs start with `R`, then a digit, then optional
+must exit with 0. A failed check whose command exited 0 explains the failure in
+`reason`. A `passed` verdict needs at least one passed check backed by an attached
+local file; links alone or skipped checks cannot make a receipt pass. Requirement IDs start with `R`, then a digit, then optional
 letters or digits (for example `R1`, `R12`, `R2a`).
 
 Local evidence references must resolve to a file supplied with `--file`. They

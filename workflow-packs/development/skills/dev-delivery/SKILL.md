@@ -50,7 +50,8 @@ Never pass `--outcome`: these stage workflows have one unconditional end.
 A completed review can report `changes_needed`, `blocked`, or `failed`.
 The parent checks the receipt and uses Sonata's existing review decision.
 
-Record actual commands, exit codes and limitations. A browser check requires
+Record actual commands, exit codes and limitations. A passed receipt needs at
+least one passed check that cites an attached local file. A browser check requires
 real interactions and observed results; HTTP requests and unit tests are
 supporting evidence. If a required tool is unavailable, return a blocked receipt.
 Never infer another bot's tools from its provider or name.

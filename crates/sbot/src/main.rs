@@ -808,7 +808,7 @@ fn read_receipt(path: Option<PathBuf>) -> Result<Option<bridge_proto::receipt::R
         receipt.validate()?;
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let resolve = |reference: &mut String| {
-            if !reference.starts_with("https://") && !reference.starts_with("http://") {
+            if !bridge_proto::receipt::external(reference) {
                 *reference = cwd.join(&*reference).to_string_lossy().into_owned();
             }
         };

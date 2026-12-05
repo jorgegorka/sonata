@@ -20,7 +20,9 @@ baseline mismatch by reverting the user's main checkout.
 
 Check all required workflow names exist, because imports can rename workflows.
 Check actual writer/reviewer bot provider and model configuration at batch start
-and again before each review. Use different model families. Before implementation that requires special acceptance tools, schedule a real
+and again before each review. Use different model families. Verify completion
+also reviews the implementation independently, so its QA bot must use a
+different model family from the Implement change writer. Before implementation that requires special acceptance tools, schedule a real
 QA probe using an authorized local fixture/environment named in its task. A probe
 uses stage qa_probe and no review round. If blocked, report the missing capability
 and ask the user for a configured tool/bot or a scope decision. Do not retry the
@@ -179,7 +181,8 @@ operation was never applied. A failed lookup or an applied operation blocks
 abandonment. Normal `recover` replays the exact request. Start keys also replay
 across later turns in the same conversation; changed input remains refused.
 Acceptance advances the helper's head only after the engine records its review,
-with the pending transition saved atomically before submission.
+with the pending transition saved atomically before submission. A dispatch's
+context likewise joins the batch state only when the engine applies it.
 
 Use `reject KEY --explanation '...'` for a result awaiting parent review. Rejection
 uses the existing engine review and the same durable operation mechanism. If a
@@ -202,6 +205,8 @@ Use `--unreviewed` only with a reference to the user's existing authority to use
 an already approved spec without a new review. It is not an implicit default.
 Requirement IDs are read from the template's Acceptance Criteria bullets, such
 as `- **R2a:** ...`, using the same ID alphabet as the receipt contract.
+Requirement-like bullets in any other form (`* **R1:**`, `1. **R1:**`,
+`- **R1**:`, indented) or a differently cased heading are refused, not skipped.
 
 Run `ready` immediately before any successful local-only `orchestration finish`
 and before publication. It requires resolved children, an accepted passed review

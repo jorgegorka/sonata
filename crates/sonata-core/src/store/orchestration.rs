@@ -435,6 +435,21 @@ impl Store {
             if task.state != TaskState::AwaitingReview || review.explanation.trim().is_empty() {
                 return Err(invalid("Review requires a completed execution and a nonempty explanation."));
             }
+            if review.succeeded {
+                use bridge_proto::receipt::Verdict;
+                let session = task.session_id.as_deref().unwrap_or_default();
+                let reported = match work_items::own_verdict(&tx, session, &task.receipts)? {
+                    Some(Verdict::Blocked) => Some("blocked"),
+                    Some(Verdict::Failed) => Some("failed"),
+                    _ => None,
+                };
+                if let Some(verdict) = reported {
+                    return Err(invalid(format!(
+                        "This result reports a {verdict} verdict and cannot be accepted as succeeded. \
+                         Reject it with an explanation, then schedule the work it needs."
+                    )));
+                }
+            }
             task.state = if review.succeeded { TaskState::Succeeded } else { TaskState::Failed };
             task.review = Some(review.explanation.clone());
         }

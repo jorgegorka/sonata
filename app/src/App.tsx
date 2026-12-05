@@ -3,7 +3,7 @@ import UpdatePrompt from "./components/UpdatePrompt";
 import { useUpdates, updateIsVisible } from "./updates";
 import ProjectsView from "./components/ProjectsView";
 import ProjectOverview from "./components/ProjectOverview";
-import type { DeliveryView, PhaseProgress } from "./projectProgress";
+import { deliveryHandoff, type DeliveryView, type PhaseProgress } from "./projectProgress";
 import { ProjectApiContext, ProjectContext } from "./projectContext";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -398,19 +398,20 @@ export default function App() {
     setCreation({ id: ++creationSequence.current, executor: { kind: "workflow", id: flow.id }, instructions, files });
   };
   const continueDelivery = (view: DeliveryView, phase: PhaseProgress | null) => {
-    const owner = state.sessions.find(s => s.id === view.delivery.owner_session_id);
-    if (owner && (phase?.status === "working" || view.delivery.link.state_path || view.records.some(r => r.task_id === view.delivery.link.root_task_id && r.stage === "deliver_batch"))) {
+    const { files, results, sessionId } = deliveryHandoff(view);
+    const phaseName = phase ? t(`overview.phase.${phase.stage}.title`) : t("overview.continueExisting");
+    const context = results ? `\n\n${results}` : "";
+    const owner = state.sessions.find(s => s.id === (sessionId ?? (phase?.status === "working" ? view.delivery.owner_session_id : null)));
+    if (owner) {
       if (phase?.status !== "working") updateDraft(owner.id, draft => draft.text ? draft : {
-        ...draft, text: t("overview.continuePrompt", { title: view.delivery.link.title, phase: t(`overview.phase.${phase?.stage ?? "define_spec"}.title`) }),
+        ...draft, text: t("overview.continuePrompt", { title: view.delivery.link.title, phase: phaseName }) + context,
+        files: [...new Set([...draft.files, ...files])],
       });
       navigate({ kind: "session", id: owner.id });
       return;
     }
     const references = view.items.map(w => w.title).join("; ");
-    const files = [...new Set(view.records.flatMap(record => record.receipts.flatMap(receipt => receipt.artifacts
-      .filter(artifact => receipt.report.specs.some(spec => spec.file === artifact.reference)).map(artifact => artifact.attachment.path))))];
-    const results = view.items.filter(w => w.execution?.result).map(w => `${w.title}\n${w.execution!.result}`).join("\n\n");
-    beginDelivery(t("overview.adoptPrompt", { title: view.delivery.link.title, tasks: references, phase: t(`overview.phase.${phase?.stage ?? "define_spec"}.title`) }) + (results ? `\n\n${results}` : ""), files);
+    beginDelivery(t("overview.adoptPrompt", { title: view.delivery.link.title, tasks: references, phase: phaseName }) + context, files);
   };
   const skillsTab: Page = { kind: "settings", tab: "skills" };
 

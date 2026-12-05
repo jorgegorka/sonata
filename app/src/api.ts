@@ -222,12 +222,15 @@ export interface NewWorkItem {
 }
 
 export interface DeliveryLink { root_task_id: string; title: string; task_ids: string[]; state_path: string | null }
-export interface DevelopmentTask { task_id: string; stage: ReceiptStage | null; receipts: RecordedReceipt[] }
+export interface DevelopmentTask {
+  task_id: string; stage: ReceiptStage | null; receipts: RecordedReceipt[];
+  result?: { message_id: string; body: string; attachments: Attachment[] } | null;
+}
 export interface DeliveryProgress {
   link: DeliveryLink; saved: boolean; owner_session_id: string | null;
   specs: { id: string; sha256: string; requirements: string[]; current: boolean; approved: boolean; reference: string | null }[];
   contexts: Record<string, { stage: ReceiptStage | null; root_key: string | null; scope_key: string | null; accepted_verdict: string | null }>;
-  head_sha: string | null; candidate_current: boolean; publication_requested: boolean; source_error: string | null;
+  head_sha: string | null; settled: boolean; candidate_current: boolean; publication_requested: boolean; source_error: string | null;
 }
 export interface ProjectOverview { items: WorkItem[]; tasks: DevelopmentTask[]; deliveries: DeliveryProgress[] }
 
