@@ -571,7 +571,36 @@
     "zoomIn": "Vergrößern",
     "zoomOut": "Verkleinern",
     "fitView": "An Ansicht anpassen",
-    "handle": "Ziehen, um einen Pfeil zu zeichnen"
+    "handle": "Ziehen, um einen Pfeil zu zeichnen",
+    "who": "Wer erledigt diesen Schritt",
+    "whoBot": "Ein Bot",
+    "whoApproval": "Du gibst frei",
+    "approvalHint": "Erreicht der Lauf diesen Schritt, wartet die Aufgabe unter „Braucht dich“ auf dich. Gib die Arbeit frei oder fordere Änderungen an, um sie zurückzuschicken.",
+    "whatToCheck": "Was zu prüfen ist (optional)",
+    "whatToCheckHint": "Du siehst das neben der Arbeit, wenn du sie freigibst.",
+    "checks": "Prüfungen",
+    "reportsVerdict": "Meldet ein Urteil (Bestanden, Änderungen erforderlich, Blockiert, Fehlgeschlagen)",
+    "requiresEvidence": "Erfordert Testnachweise (für Codeänderungen)",
+    "reviews": "Prüft einen anderen Schritt",
+    "reviewsNone": "—",
+    "maxRounds": "Runden, bevor du gefragt wirst",
+    "independentOf": "Muss ein anderes KI-Unternehmen nutzen als",
+    "companyOf": "KI-Unternehmen: {{company}}",
+    "companyUnknown": "KI-Unternehmen: unbekannt",
+    "arrowFor": "Pfeil für",
+    "arrowNone": "—",
+    "arrowVerdictHint": "Dieser Schritt meldet ein Urteil. Wähle das Urteil, das diesem Pfeil folgt. Ein Urteil ohne Pfeil hält den Lauf an und fragt dich.",
+    "arrowApprovalHint": "Dieser Schritt ist deine Freigabe. Wähle, ob dieser Pfeil gilt, wenn du freigibst oder wenn du Änderungen anforderst."
+  },
+  "verdict": {
+    "passed": "Bestanden",
+    "changes_needed": "Änderungen erforderlich",
+    "blocked": "Blockiert",
+    "failed": "Fehlgeschlagen"
+  },
+  "approval": {
+    "approved": "Freigegeben",
+    "changes_requested": "Änderungen angefordert"
   },
   "workflowTransfer": {
     "title": "Workflow importieren",

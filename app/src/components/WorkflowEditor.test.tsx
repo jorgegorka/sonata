@@ -2,9 +2,10 @@
 import { act, createElement, Fragment, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotView, NewWorkflow, Workflow } from "../api";
+import type { BotView, NewWorkflow, Provider, Workflow, WorkflowStep } from "../api";
 import i18n from "../i18n";
 import WorkflowEditor from "./WorkflowEditor";
+import { nodeTypes } from "./WorkflowMap";
 
 const tauri = vi.hoisted(() => ({ invoked: [] as [string, unknown][] }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -88,13 +89,14 @@ vi.mock("@xyflow/react", () => {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const bot = (id: string, handle: string): BotView => ({ project_id: "default",
+const bot = (id: string, handle: string, provider: Provider = "claude", model: string | null = null): BotView => ({
+  project_id: "default",
   id,
   handle,
   display_name: handle,
   color: "#2563eb",
-  provider: "claude",
-  model: null,
+  provider,
+  model,
   instructions: "",
   config_version: 1,
   skill_ids: [],
@@ -102,7 +104,12 @@ const bot = (id: string, handle: string): BotView => ({ project_id: "default",
   updated_at: "t",
   status: "idle",
 });
-const bots = [bot("b-plan", "plan"), bot("b-feature", "feature")];
+const bots = [
+  bot("b-plan", "plan"),
+  bot("b-feature", "feature"),
+  bot("b-review", "review", "codex"),
+  bot("b-any", "any", "cursor", "auto"),
+];
 
 const arrow = (to: string) => ({ to, outcome: null });
 const shipIt: Workflow = { project_id: "default",
@@ -121,6 +128,65 @@ const shipIt: Workflow = { project_id: "default",
   },
   created_at: "t",
   updated_at: "t",
+};
+
+/** A spec Review checks for up to 3 rounds on another AI company, then you approve; as the engine sends it. */
+const reviewed: WorkflowStep = {
+  id: "review",
+  name: "Review",
+  bot_id: "b-review",
+  instructions: "Review it.",
+  arrows: [
+    { to: "approve", outcome: "passed" },
+    { to: "write", outcome: "changes_needed" },
+  ],
+  pos: null,
+  verdict: { evidence: "receipt" },
+  review: { maker: "write", max_rounds: 3 },
+  independent_of: ["write"],
+};
+const spec: Workflow = {
+  project_id: "default",
+  id: "w2",
+  name: "Spec",
+  when_to_use: "A spec to write.",
+  def: {
+    version: 2,
+    start: "write",
+    steps: [
+      { id: "write", name: "Write", bot_id: "b-plan", instructions: "Write it.", arrows: [arrow("review")], pos: null },
+      reviewed,
+      {
+        id: "approve",
+        name: "Approve",
+        bot_id: "",
+        instructions: "Scope and R-IDs.",
+        arrows: [
+          { to: "done", outcome: "approved" },
+          { to: "write", outcome: "changes_requested" },
+        ],
+        pos: null,
+        kind: "approval",
+      },
+    ],
+    start_pos: null,
+    done_pos: null,
+  },
+  created_at: "t",
+  updated_at: "t",
+};
+/** Write, then Review: neither reviews nor approves anything yet. */
+const plain: Workflow = {
+  ...spec,
+  id: "w3",
+  def: {
+    ...spec.def,
+    version: 1,
+    steps: [
+      spec.def.steps[0],
+      { id: "review", name: "Review", bot_id: "b-plan", instructions: "Review it.", arrows: [arrow("done")], pos: null },
+    ],
+  },
 };
 
 const handlers = { onSaved: vi.fn(), onCancel: vi.fn() };
@@ -142,6 +208,11 @@ const button = (text: string) => {
   return found!;
 };
 const node = (id: string) => host.querySelector<HTMLButtonElement>(`[data-node="${id}"]`);
+const labelled = (label: string) =>
+  [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label));
+const panel = () => host.querySelector<HTMLElement>(".wf-panel")!;
+const edgeLabels = () => [...host.querySelectorAll(".wf-edge-label")].map((l) => l.textContent);
+const options = (select: HTMLSelectElement) => [...select.options].map((o) => [o.value, o.textContent]);
 const edge = (id: string) => host.querySelector<HTMLButtonElement>(`[data-edge="${id}"]`);
 const field = <T extends HTMLElement>(label: string) => {
   const found = [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label));
@@ -319,6 +390,210 @@ describe("the workflow editor", () => {
     await type(outcome, "planned");
     await click(button("Save"));
     expect(saved("update_workflow").def.steps[0].arrows).toEqual([{ to: "build", outcome: "planned" }]);
+  });
+
+  it("You approve clears the bot and the checks, and labels or adds both arrows", async () => {
+    await mount(shipIt);
+    await click(node("build")!);
+    expect(field<HTMLInputElement>("A bot").checked).toBe(true);
+    await click(field<HTMLInputElement>("You approve"));
+    expect(field<HTMLInputElement>("You approve").checked).toBe(true);
+    expect(labelled("Bot")).toBeUndefined();
+    expect(labelled("Reports a verdict")).toBeUndefined();
+    expect(labelled("Instructions")).toBeUndefined();
+    expect(field<HTMLTextAreaElement>("What to check (optional)").value).toBe("Build it.");
+    expect(panel().textContent).toContain("waits for you in Needs you");
+    expect(edgeLabels()).toEqual(["Approved", "Changes requested"]);
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+
+    expect(saved("update_workflow").def.steps[1]).toEqual({
+      id: "build",
+      name: "Build",
+      bot_id: "",
+      instructions: "Build it.",
+      arrows: [
+        { to: "done", outcome: "approved" },
+        { to: "plan", outcome: "changes_requested" },
+      ],
+      pos: expect.objectContaining({ x: expect.any(Number) }),
+      kind: "approval",
+    });
+  });
+
+  it("the canvas shows a person on an approval step", async () => {
+    const step = nodeTypes.step as unknown as ComponentType<Props>;
+    const data = { name: "Approve", handle: "", color: "", problem: false, approval: true };
+    await act(async () => root.render(createElement(step, { data })));
+    expect(host.querySelector("svg")).not.toBeNull();
+    expect(host.textContent).toBe("ApproveYou approve");
+    await act(async () => root.render(createElement(step, { data: { ...data, handle: "plan", approval: false } })));
+    expect(host.querySelector("svg")).toBeNull();
+    expect(host.textContent).toBe("Approve@plan");
+  });
+
+  it("Reviews another step adds the loop arrow, labels Passed and turns on the verdict and the other company", async () => {
+    await mount(plain);
+    await click(node("review")!);
+    expect(options(field<HTMLSelectElement>("Reviews another step"))).toEqual([
+      ["", "—"],
+      ["write", "Write"],
+    ]);
+    expect(labelled("Rounds before asking you")).toBeUndefined();
+    await choose(field<HTMLSelectElement>("Reviews another step"), "write");
+
+    expect(field<HTMLInputElement>("Reports a verdict").checked).toBe(true);
+    expect(field<HTMLInputElement>("Reports a verdict").disabled).toBe(true);
+    expect(field<HTMLInputElement>("Write").checked).toBe(true);
+    expect(edgeLabels()).toEqual(["Passed", "Changes needed"]);
+    expect(field<HTMLSelectElement>("Rounds before asking you").value).toBe("3");
+    expect(options(field<HTMLSelectElement>("Rounds before asking you")).map(([v]) => v)).toEqual([
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+    await choose(field<HTMLSelectElement>("Rounds before asking you"), "5");
+    await choose(field<HTMLSelectElement>("Bot"), "b-review");
+    await click(button("Save"));
+
+    expect(saved("update_workflow").def.steps[1]).toEqual({
+      id: "review",
+      name: "Review",
+      bot_id: "b-review",
+      instructions: "Review it.",
+      arrows: [
+        { to: "done", outcome: "passed" },
+        { to: "write", outcome: "changes_needed" },
+      ],
+      pos: expect.objectContaining({ x: expect.any(Number) }),
+      verdict: { evidence: "none" },
+      review: { maker: "write", max_rounds: 5 },
+      independent_of: ["write"],
+    });
+  });
+
+  it("Reports a verdict can ask for test evidence", async () => {
+    await mount(plain);
+    await click(node("review")!);
+    expect(labelled("Requires test evidence")).toBeUndefined();
+    await click(field<HTMLInputElement>("Reports a verdict"));
+    await click(field<HTMLInputElement>("Requires test evidence"));
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1].verdict).toEqual({ evidence: "receipt" });
+  });
+
+  it("warns inline when both steps use the same AI company, or one is unknown", async () => {
+    await mount(plain);
+    await click(node("review")!);
+    expect(panel().textContent).toContain("AI company: Anthropic");
+    await choose(field<HTMLSelectElement>("Reviews another step"), "write");
+    const same = "Review and Write must use different AI companies, but both bots use Anthropic.";
+    expect(labelled("Write")?.textContent).toContain("AI company: Anthropic");
+    expect(panel().textContent).toContain(same);
+    expect(button("Save").disabled).toBe(true);
+
+    await choose(field<HTMLSelectElement>("Bot"), "b-review");
+    expect(panel().textContent).toContain("AI company: OpenAI");
+    expect(host.textContent).not.toContain(same);
+    expect(button("Save").disabled).toBe(false);
+
+    await choose(field<HTMLSelectElement>("Bot"), "b-any");
+    expect(panel().textContent).toContain("AI company: unknown");
+    expect(panel().textContent).toContain("Sonata can't tell which AI company @any uses (step Review).");
+    expect(button("Save").disabled).toBe(true);
+
+    await click(field<HTMLInputElement>("Write"));
+    expect(host.textContent).not.toContain("Sonata can't tell");
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("verdict and approval arrows take a word from a list instead of free text", async () => {
+    await mount(spec);
+    await click(edge("review:0")!);
+    expect(host.querySelector(".wf-edge-label input")).toBeNull();
+    expect(panel().textContent).toContain("This step reports a verdict.");
+    expect(options(field<HTMLSelectElement>("Arrow for"))).toEqual([
+      ["passed", "Passed"],
+      ["changes_needed", "Changes needed"],
+      ["blocked", "Blocked"],
+      ["failed", "Failed"],
+    ]);
+    await choose(field<HTMLSelectElement>("Arrow for"), "blocked");
+    expect(edgeLabels()[0]).toBe("Blocked");
+
+    await click(edge("approve:1")!);
+    expect(panel().textContent).toContain("This step is your approval.");
+    expect(field<HTMLSelectElement>("Arrow for").value).toBe("changes_requested");
+    expect(options(field<HTMLSelectElement>("Arrow for"))).toEqual([
+      ["approved", "Approved"],
+      ["changes_requested", "Changes requested"],
+    ]);
+
+    await click(edge("write:0")!);
+    expect(labelled("Arrow for")).toBeUndefined();
+    expect(host.querySelector(".wf-edge-label input")).not.toBeNull();
+  });
+
+  it("an arrow with another word shows it until a word from the list is picked", async () => {
+    const odd = { ...reviewed, arrows: [{ to: "approve", outcome: "ok" }, reviewed.arrows[1]] };
+    await mount({ ...spec, def: { ...spec.def, steps: [spec.def.steps[0], odd, spec.def.steps[2]] } });
+    expect(host.textContent).toContain("The arrow ok of step Review must be Passed, Changes needed, Blocked or Failed");
+    expect(edge("review:0")?.classList.contains("wf-problem")).toBe(true);
+    await click(edge("review:0")!);
+    expect(field<HTMLSelectElement>("Arrow for").value).toBe("ok");
+    await choose(field<HTMLSelectElement>("Arrow for"), "passed");
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("shows the arrow words in the user's language", async () => {
+    try {
+      await act(async () => void (await i18n.changeLanguage("es")));
+      await mount(spec);
+      expect(edgeLabels()).toEqual(["Correcto", "Requiere cambios", "Aprobado", "Cambios solicitados"]);
+    } finally {
+      await act(async () => void (await i18n.changeLanguage("en")));
+    }
+  });
+
+  it("a gated workflow comes back unchanged after an unrelated edit", async () => {
+    await mount(spec);
+    await type(field<HTMLInputElement>("Name"), "Spec it");
+    await click(node("write")!);
+    await type(field<HTMLTextAreaElement>("Instructions"), "Write it well.");
+    await click(button("Tidy up"));
+    await click(button("Save"));
+
+    const input = saved("update_workflow");
+    expect(input.name).toBe("Spec it");
+    const unplaced = input.def.steps.map((s) => ({ ...s, pos: null }));
+    expect(unplaced).toStrictEqual([
+      { ...spec.def.steps[0], instructions: "Write it well." },
+      spec.def.steps[1],
+      spec.def.steps[2],
+    ]);
+    expect(input.def.version).toBe(2);
+  });
+
+  it("a step whose checks are turned off again saves today's shape", async () => {
+    await mount(plain);
+    await click(node("review")!);
+    await choose(field<HTMLSelectElement>("Reviews another step"), "write");
+    await choose(field<HTMLSelectElement>("Reviews another step"), "");
+    await click(field<HTMLInputElement>("Write"));
+    await click(field<HTMLInputElement>("Reports a verdict"));
+    await click(field<HTMLInputElement>("You approve"));
+    await click(field<HTMLInputElement>("A bot"));
+    await choose(field<HTMLSelectElement>("Bot"), "b-plan");
+    await type(field<HTMLTextAreaElement>("Instructions"), "Review it.");
+    await click(button("Save"));
+
+    const steps = saved("update_workflow").def.steps;
+    expect(steps.map((s) => Object.keys(s).sort())).toEqual([
+      ["arrows", "bot_id", "id", "instructions", "name", "pos"],
+      ["arrows", "bot_id", "id", "instructions", "name", "pos"],
+    ]);
   });
 
   it("Delete or Backspace removes the selection, but not while typing", async () => {

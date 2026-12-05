@@ -3,6 +3,7 @@ import type { Edge, Node } from "@xyflow/react";
 import type {
   BotView,
   NewWorkflow,
+  Provider,
   RunGlance,
   Visit,
   WorkflowArrow,
@@ -20,11 +21,140 @@ export const LIMITS = {
   arrows: 6,
   outcome: 60,
   visitCap: 3,
+  reviewRounds: 5,
 };
 
-const FORMAT = 1;
+const FORMAT = 2;
 const START = "start";
 const DONE = "done";
+const REVIEW_ROUNDS_DEFAULT = 3;
+
+const VERDICTS = ["passed", "changes_needed", "blocked", "failed"] as const;
+const APPROVAL_WORDS = ["approved", "changes_requested"] as const;
+const [PASSED, CHANGES_NEEDED] = VERDICTS;
+const [APPROVED, CHANGES_REQUESTED] = APPROVAL_WORDS;
+
+/** The AI companies Sonata recognizes, with the names the user sees
+ * (`gates.rs` COMPANIES). */
+const COMPANIES: [string, string][] = [
+  ["anthropic", "Anthropic"],
+  ["openai", "OpenAI"],
+  ["xai", "xAI"],
+  ["google", "Google"],
+];
+
+/** Model name prefixes that give their company away
+ * (`gates.rs` MODEL_PREFIXES). */
+const MODEL_PREFIXES: [string, string][] = [
+  ["claude", "anthropic"],
+  ["gpt", "openai"],
+  ["o1", "openai"],
+  ["o3", "openai"],
+  ["o4", "openai"],
+  ["grok", "xai"],
+  ["gemini", "google"],
+];
+
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** The AI company behind a bot, or null when Sonata can't tell: the port of
+ * `gates::vendor`. Claude, Codex and Grok bots run their maker's models.
+ * Cursor and OpenCode bots are told by their model: `company/model`,
+ * `gateway/company/model`, or a model name such as `gpt-5`. */
+export function vendorOf(
+  provider: Provider,
+  model: string | null,
+): string | null {
+  if (provider === "claude") return "anthropic";
+  if (provider === "codex") return "openai";
+  if (provider === "grok") return "xai";
+  if (model === null) return null;
+  const m = asciiLower(model.trim());
+  const cut = m.lastIndexOf("/");
+  const path = cut < 0 ? "" : m.slice(0, cut);
+  const name = cut < 0 ? m : m.slice(cut + 1);
+  for (const part of path.split("/")) {
+    const id = part === "x-ai" ? "xai" : part;
+    if (COMPANIES.some(([c]) => c === id)) return id;
+  }
+  const prefix = MODEL_PREFIXES.find(([p]) => name.startsWith(p));
+  return prefix?.[1] ?? null;
+}
+
+/** The name the user sees for a company `vendorOf` returned. */
+export function vendorName(vendor: string): string {
+  return COMPANIES.find(([id]) => id === vendor)?.[1] ?? vendor;
+}
+
+/** The bots a definition may use, keyed by the id its steps hold
+ * (`gates::Roster`). */
+export type Roster = Map<string, { handle: string; vendor: string | null }>;
+
+export function rosterOf(
+  bots: Pick<BotView, "id" | "handle" | "provider" | "model">[],
+): Roster {
+  return new Map(
+    bots.map((b) => [
+      b.id,
+      { handle: b.handle, vendor: vendorOf(b.provider, b.model) },
+    ]),
+  );
+}
+
+export const isApproval = (s: WorkflowStep) => s.kind === "approval";
+
+/** A step reports a verdict when it says so or reviews another step. */
+export const reportsVerdict = (s: WorkflowStep) =>
+  s.verdict != null || s.review != null;
+
+/** The only words the arrows of `s` may carry, or null for free text. */
+export function arrowWords(s: WorkflowStep): readonly string[] | null {
+  if (isApproval(s)) return APPROVAL_WORDS;
+  return reportsVerdict(s) ? VERDICTS : null;
+}
+
+const label = (a: WorkflowArrow) => (a.outcome ?? "").trim();
+const labeled = (a: WorkflowArrow, word: string) =>
+  asciiLower(label(a)) === word;
+
+/** The allowed word an arrow of `s` carries, matched like the engine does. */
+export function arrowWord(
+  s: WorkflowStep,
+  a: WorkflowArrow,
+): string | undefined {
+  return arrowWords(s)?.find((w) => labeled(a, w));
+}
+
+/** Where a verdict step goes on `verdict` (`gates::follow_verdict`); null:
+ * the run stops for the user. */
+function followVerdict(s: WorkflowStep, verdict: string): string | null {
+  const arrow = s.arrows.find((a) => labeled(a, verdict));
+  if (arrow) return arrow.to;
+  if (verdict !== PASSED) return null;
+  if (s.arrows.length === 0) return DONE;
+  if (s.arrows.length === 1 && label(s.arrows[0]) === "") return s.arrows[0].to;
+  return null;
+}
+
+/** The bot step `id` names, unless it is `s` itself. */
+function otherBotStep(
+  def: WorkflowDef,
+  s: WorkflowStep,
+  id: string,
+): WorkflowStep | undefined {
+  return def.steps.find((o) => o.id === id && o.id !== s.id && !isApproval(o));
+}
+
+/** Drops the fields that stand for no gate, so a step without gates keeps
+ * the shape it had before gates. */
+export function withoutEmptyGates(s: WorkflowStep): WorkflowStep {
+  const out = { ...s };
+  if (out.kind !== "approval") delete out.kind;
+  if (out.verdict == null) delete out.verdict;
+  if (out.review == null) delete out.review;
+  if (!out.independent_of?.length) delete out.independent_of;
+  return out;
+}
 
 const STEP_W = 200;
 const STEP_H = 64;
@@ -45,7 +175,7 @@ export interface WorkflowProblem {
 
 export function workflowProblems(
   input: NewWorkflow,
-  botIds: Set<string>,
+  roster: Roster,
   otherNames: string[],
 ): WorkflowProblem[] {
   const out: WorkflowProblem[] = [];
@@ -62,7 +192,7 @@ export function workflowProblems(
   };
   const def = input.def;
   const ids = new Set<string>();
-  let badDefinition = def.version !== FORMAT;
+  let badDefinition = !(def.version >= 1 && def.version <= FORMAT);
   for (const s of def.steps) {
     if (s.id === "" || s.id === START || s.id === DONE || ids.has(s.id))
       badDefinition = true;
@@ -102,8 +232,9 @@ export function workflowProblems(
         add("workflowStepNameTaken", { name: n }, s.id);
       names.add(n.toLowerCase());
     }
-    if (!botIds.has(s.bot_id)) add("workflowStepNoBot", { step: n }, s.id);
-    if (s.instructions.trim() === "")
+    if (!isApproval(s) && !roster.has(s.bot_id))
+      add("workflowStepNoBot", { step: n }, s.id);
+    if (!isApproval(s) && s.instructions.trim() === "")
       add("workflowStepInstructionsRequired", { step: n }, s.id);
     s.arrows.forEach((a, i) => {
       if (a.to !== DONE && !ids.has(a.to))
@@ -134,6 +265,7 @@ export function workflowProblems(
         { step: n, max: String(LIMITS.arrows) },
         s.id,
       );
+    for (const p of gateProblems(def, s)) out.push(p);
   }
 
   const first = def.steps.find((s) => s.id === def.start);
@@ -141,6 +273,7 @@ export function workflowProblems(
     add("workflowNoStart");
     return out;
   }
+  if (isApproval(first)) add("workflowApprovalStart", {}, first.id);
   const seen = new Set<string>([first.id]);
   const queue = [first];
   for (let s = queue.shift(); s; s = queue.shift()) {
@@ -156,7 +289,101 @@ export function workflowProblems(
     if (!seen.has(s.id))
       add("workflowUnreachable", { step: s.name.trim() }, s.id);
   }
+  for (const s of def.steps) out.push(...companyProblems(def, roster, s));
   return out;
+}
+
+/** The gate rules of one step, after its common checks
+ * (`gates::check_step`). */
+function gateProblems(def: WorkflowDef, s: WorkflowStep): WorkflowProblem[] {
+  const out: WorkflowProblem[] = [];
+  const step = s.name.trim();
+  const add = (
+    code: string,
+    params: Record<string, string>,
+    arrowIndex?: number,
+  ) => {
+    const p: WorkflowProblem = { code, params, stepId: s.id };
+    if (arrowIndex !== undefined) p.arrowIndex = arrowIndex;
+    out.push(p);
+  };
+  if (isApproval(s)) {
+    if (s.bot_id !== "" || reportsVerdict(s) || s.independent_of?.length) {
+      add("workflowBadDefinition", {});
+      return out;
+    }
+    const approved = s.arrows.findIndex((a) => labeled(a, APPROVED));
+    const changes = s.arrows.findIndex((a) => labeled(a, CHANGES_REQUESTED));
+    if (s.arrows.length === 2 && approved >= 0 && changes >= 0) {
+      if (s.arrows[changes].to === DONE)
+        add("workflowApprovalToDone", { step }, changes);
+      return out;
+    }
+    const strays = s.arrows.flatMap((a, i) =>
+      APPROVAL_WORDS.some((w) => labeled(a, w)) ? [] : [i],
+    );
+    if (strays.length === 0) add("workflowApprovalArrows", { step });
+    for (const i of strays) add("workflowApprovalArrows", { step }, i);
+    return out;
+  }
+  const passedAlone = s.arrows.length === 1 && label(s.arrows[0]) === "";
+  if (reportsVerdict(s) && !passedAlone) {
+    s.arrows.forEach((a, i) => {
+      const outcome = label(a);
+      // An unnamed arrow among several already has its own problem.
+      if (outcome === "" && s.arrows.length > 1) return;
+      if (!VERDICTS.some((v) => labeled(a, v)))
+        add("workflowVerdictArrow", { step, outcome }, i);
+    });
+  }
+  if (s.review) {
+    const maker = otherBotStep(def, s, s.review.maker);
+    if (!maker) add("workflowReviewTarget", { step });
+    else if (
+      followVerdict(s, PASSED) === null ||
+      followVerdict(s, CHANGES_NEEDED) !== maker.id
+    )
+      add("workflowReviewArrows", { step, maker: maker.name.trim() });
+    const rounds = s.review.max_rounds;
+    if (!Number.isInteger(rounds) || rounds < 1 || rounds > LIMITS.reviewRounds)
+      add("workflowReviewRounds", { step, max: String(LIMITS.reviewRounds) });
+  }
+  if ((s.independent_of ?? []).some((id) => !otherBotStep(def, s, id)))
+    add("workflowIndependentTarget", { step });
+  return out;
+}
+
+/** What the "different AI company" rule of `s` breaks, with the bots as
+ * `roster` has them (`gates::check_pairs`). A pair whose step has a problem
+ * of its own, a missing bot or a target that is not another bot step, is
+ * left to that problem. */
+export function companyProblems(
+  def: WorkflowDef,
+  roster: Roster,
+  s: WorkflowStep,
+): WorkflowProblem[] {
+  const mine = roster.get(s.bot_id);
+  if (isApproval(s) || !mine) return [];
+  const others = (s.independent_of ?? []).flatMap((id) => {
+    const other = otherBotStep(def, s, id);
+    const member = other && roster.get(other.bot_id);
+    return other && member ? [{ other, member }] : [];
+  });
+  if (others.length === 0) return [];
+  const step = s.name.trim();
+  const unknown = (of: WorkflowStep, bot: string): WorkflowProblem => ({
+    code: "workflowVendorUnknown",
+    params: { step: of.name.trim(), bot },
+    stepId: of.id,
+  });
+  if (mine.vendor === null) return [unknown(s, mine.handle)];
+  return others.flatMap(({ other, member }): WorkflowProblem[] => {
+    if (member.vendor === null) return [unknown(other, member.handle)];
+    if (member.vendor !== mine.vendor) return [];
+    const vendor = vendorName(mine.vendor);
+    const params = { step, other: other.name.trim(), vendor };
+    return [{ code: "workflowSameVendor", params, stepId: s.id }];
+  });
 }
 
 export function newStepId(def: WorkflowDef): string {
@@ -194,9 +421,44 @@ export function connect(
     steps: def.steps.map((s) =>
       s.id !== from || s.arrows.some((a) => a.to === to)
         ? s
-        : { ...s, arrows: [...s.arrows, { to, outcome: null }] },
+        : { ...s, arrows: [...s.arrows, { to, outcome: newWord(def, s, to) }] },
     ),
   };
+}
+
+/** The ids of the steps with an arrow into `id`. */
+function leadingTo(def: WorkflowDef, id: string): string[] {
+  return def.steps
+    .filter((p) => p.id !== id && p.arrows.some((a) => a.to === id))
+    .map((p) => p.id);
+}
+
+/** The word a new arrow of `s` to `to` gets: an arrow back, to the step that
+ * made the work, asks for changes; any other takes the first word still free.
+ * Null for free text, or when every word is taken. */
+function newWord(
+  def: WorkflowDef,
+  s: WorkflowStep,
+  to: string,
+): string | null {
+  const words = arrowWords(s);
+  if (!words) return null;
+  const free = words.filter((w) => !s.arrows.some((a) => labeled(a, w)));
+  const back = isApproval(s) ? CHANGES_REQUESTED : CHANGES_NEEDED;
+  const isBack =
+    to !== DONE &&
+    (s.review?.maker === to || leadingTo(def, s.id).includes(to));
+  if (isBack && free.includes(back)) return back;
+  return free.find((w) => !(w === CHANGES_REQUESTED && to === DONE)) ?? null;
+}
+
+/** `s` without the checks that name step `id`. */
+function forgetting(s: WorkflowStep, id: string): WorkflowStep {
+  if (s.review?.maker !== id && !s.independent_of?.includes(id)) return s;
+  const independent_of = s.independent_of?.filter((x) => x !== id);
+  const out = { ...s, independent_of };
+  if (out.review?.maker === id) delete out.review;
+  return withoutEmptyGates(out);
 }
 
 export function removeStep(def: WorkflowDef, id: string): WorkflowDef {
@@ -205,7 +467,103 @@ export function removeStep(def: WorkflowDef, id: string): WorkflowDef {
     start: def.start === id ? null : def.start,
     steps: def.steps
       .filter((s) => s.id !== id)
-      .map((s) => ({ ...s, arrows: s.arrows.filter((a) => a.to !== id) })),
+      .map((s) =>
+        forgetting({ ...s, arrows: s.arrows.filter((a) => a.to !== id) }, id),
+      ),
+  };
+}
+
+/** Who does step `id`: a bot, or the user, who approves. "You approve" clears
+ * the bot and the checks, and labels the arrows Approved and Changes
+ * requested: an arrow back to a step before asks for changes, and one back
+ * there is added when no arrow fits. */
+export function setWho(
+  def: WorkflowDef,
+  id: string,
+  who: "bot" | "approval",
+): WorkflowDef {
+  const s = def.steps.find((x) => x.id === id);
+  if (!s) return def;
+  if (who === "bot") {
+    const { kind: _, ...bot } = s;
+    return { ...def, steps: def.steps.map((x) => (x.id === id ? bot : x)) };
+  }
+  const before = leadingTo(def, id);
+  const arrows = s.arrows.map((a) => ({ ...a }));
+  const wordAt = (i: number) =>
+    APPROVAL_WORDS.find((w) => labeled(arrows[i], w));
+  let approved = arrows.findIndex((_, i) => wordAt(i) === APPROVED);
+  let changes = arrows.findIndex((_, i) => wordAt(i) === CHANGES_REQUESTED);
+  const free = (i: number) =>
+    i !== approved && i !== changes && wordAt(i) === undefined;
+  if (changes < 0)
+    changes = arrows.findIndex((a, i) => free(i) && before.includes(a.to));
+  if (approved < 0) approved = arrows.findIndex((_, i) => free(i));
+  if (changes < 0)
+    changes = arrows.findIndex((a, i) => free(i) && a.to !== DONE);
+  if (approved >= 0) arrows[approved].outcome = APPROVED;
+  if (changes >= 0) arrows[changes].outcome = CHANGES_REQUESTED;
+  else if (before.length > 0)
+    arrows.push({ to: before[0], outcome: CHANGES_REQUESTED });
+  const {
+    automatic_child_review: _a,
+    verdict: _v,
+    review: _r,
+    independent_of: _i,
+    ...rest
+  } = s;
+  const approval: WorkflowStep = {
+    ...rest,
+    bot_id: "",
+    arrows,
+    kind: "approval",
+  };
+  return {
+    ...def,
+    steps: def.steps.map((x) => (x.id === id ? approval : forgetting(x, id))),
+  };
+}
+
+/** Step `id` reviews step `maker`, or nothing. Choosing a step adds or moves
+ * the Changes needed arrow back to it, labels the way on Passed, turns on the
+ * verdict and asks for another AI company than it. */
+export function applyReview(
+  def: WorkflowDef,
+  id: string,
+  maker: string | null,
+): WorkflowDef {
+  return {
+    ...def,
+    steps: def.steps.map((s) => {
+      if (s.id !== id) return s;
+      if (maker === null) {
+        const { review: _, ...rest } = s;
+        return rest;
+      }
+      const arrows = s.arrows.map((a) => ({ ...a }));
+      const back = arrows.findIndex((a) => a.to === maker);
+      const loop = arrows.findIndex((a) => labeled(a, CHANGES_NEEDED));
+      if (back >= 0) {
+        arrows[back].outcome = CHANGES_NEEDED;
+        if (loop >= 0 && loop !== back) arrows.splice(loop, 1);
+      } else if (loop >= 0) arrows[loop].to = maker;
+      else arrows.push({ to: maker, outcome: CHANGES_NEEDED });
+      if (!arrows.some((a) => labeled(a, PASSED))) {
+        const ahead = arrows.find(
+          (a) => a.to !== maker && !VERDICTS.some((v) => labeled(a, v)),
+        );
+        if (ahead) ahead.outcome = PASSED;
+      }
+      const others = s.independent_of ?? [];
+      const max_rounds = s.review?.max_rounds ?? REVIEW_ROUNDS_DEFAULT;
+      return {
+        ...s,
+        arrows,
+        verdict: s.verdict ?? { evidence: "none" },
+        review: { maker, max_rounds },
+        independent_of: others.includes(maker) ? others : [...others, maker],
+      };
+    }),
   };
 }
 
@@ -457,12 +815,22 @@ export interface FlowNodeData extends Record<string, unknown> {
   handle: string;
   color: string;
   problem: boolean;
+  approval: boolean;
+}
+
+/** The words of an approval or verdict arrow in the user's language; any
+ * other outcome as written. */
+function arrowLabel(s: WorkflowStep, a: WorkflowArrow, t?: Translate): string {
+  const word = t && arrowWord(s, a);
+  if (!word) return a.outcome ?? "";
+  return t(isApproval(s) ? `approval.${word}` : `verdict.${word}`);
 }
 
 export function toFlow(
   def: WorkflowDef,
   bots: BotView[],
   problems: WorkflowProblem[],
+  t?: Translate,
 ): { nodes: Node<FlowNodeData>[]; edges: Edge[] } {
   const bad = new Set(
     problems
@@ -474,7 +842,7 @@ export function toFlow(
     id,
     type: id,
     position: pos ?? zero,
-    data: { name: "", handle: "", color: "", problem: false },
+    data: { name: "", handle: "", color: "", problem: false, approval: false },
   });
   const nodes: Node<FlowNodeData>[] = [
     end(START, def.start_pos),
@@ -491,6 +859,7 @@ export function toFlow(
         handle: bot?.handle ?? "",
         color: bot?.color ?? "",
         problem: bad.has(s.id),
+        approval: isApproval(s),
       },
     });
   }
@@ -500,7 +869,7 @@ export function toFlow(
   for (const s of def.steps) {
     s.arrows.forEach((a, i) => {
       const edge: Edge = { id: `${s.id}:${i}`, source: s.id, target: a.to };
-      if (a.outcome) edge.label = a.outcome;
+      if (a.outcome) edge.label = arrowLabel(s, a, t);
       edges.push(edge);
     });
   }

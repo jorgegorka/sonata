@@ -301,6 +301,20 @@ export interface WorkflowArrow {
   outcome: string | null;
 }
 
+export type StepKind = "bot" | "approval";
+
+/** A verdict step's rule: `receipt` moves the run on only with test evidence. */
+export interface VerdictRule {
+  evidence: "none" | "receipt";
+}
+
+/** The step a review step checks, and the rounds before the run asks the user. */
+export interface ReviewLoop {
+  maker: string;
+  max_rounds: number;
+}
+
+/** The gate fields are absent on a step without gates; an approval step has `bot_id` "". */
 export interface WorkflowStep {
   automatic_child_review?: boolean;
   id: string;
@@ -309,6 +323,10 @@ export interface WorkflowStep {
   instructions: string;
   arrows: WorkflowArrow[];
   pos: WorkflowPos | null;
+  kind?: StepKind;
+  verdict?: VerdictRule | null;
+  review?: ReviewLoop | null;
+  independent_of?: string[];
 }
 
 export interface WorkflowDef {

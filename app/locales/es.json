@@ -571,7 +571,36 @@
     "zoomIn": "Acercar",
     "zoomOut": "Alejar",
     "fitView": "Ajustar a la vista",
-    "handle": "Arrastra para dibujar una flecha"
+    "handle": "Arrastra para dibujar una flecha",
+    "who": "Quién hace este paso",
+    "whoBot": "Un bot",
+    "whoApproval": "Lo apruebas tú",
+    "approvalHint": "Cuando la ejecución llega aquí, la tarea te espera en Te necesitan. Aprueba el trabajo o solicita cambios para devolverlo.",
+    "whatToCheck": "Qué revisar (opcional)",
+    "whatToCheckHint": "Lo verás junto al trabajo cuando lo apruebes.",
+    "checks": "Comprobaciones",
+    "reportsVerdict": "Informa de un veredicto (Correcto, Requiere cambios, Bloqueado, Fallido)",
+    "requiresEvidence": "Requiere evidencia de pruebas (para cambios de código)",
+    "reviews": "Revisa otro paso",
+    "reviewsNone": "—",
+    "maxRounds": "Rondas antes de preguntarte",
+    "independentOf": "Debe usar una empresa de IA distinta de la de",
+    "companyOf": "Empresa de IA: {{company}}",
+    "companyUnknown": "Empresa de IA: desconocida",
+    "arrowFor": "Flecha para",
+    "arrowNone": "—",
+    "arrowVerdictHint": "Este paso informa de un veredicto. Elige el veredicto que sigue esta flecha. Un veredicto sin flecha detiene la ejecución y te pregunta.",
+    "arrowApprovalHint": "Este paso es tu aprobación. Elige si esta flecha se sigue cuando apruebas o cuando solicitas cambios."
+  },
+  "verdict": {
+    "passed": "Correcto",
+    "changes_needed": "Requiere cambios",
+    "blocked": "Bloqueado",
+    "failed": "Fallido"
+  },
+  "approval": {
+    "approved": "Aprobado",
+    "changes_requested": "Cambios solicitados"
   },
   "workflowTransfer": {
     "title": "Importar un flujo de trabajo",

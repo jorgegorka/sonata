@@ -126,6 +126,20 @@ describe("the Workflows page", () => {
     host.remove();
   });
 
+  it("does not ask an approval step for a bot", async () => {
+    const approve: WorkflowStep = {
+      ...step("approve", "Approve", "", "done"),
+      arrows: [
+        { to: "done", outcome: "approved" },
+        { to: "plan", outcome: "changes_requested" },
+      ],
+      kind: "approval",
+    };
+    await mount([workflow("w3", "Approved plan", "", [step("plan", "Plan", "b-plan", "approve"), approve])]);
+    expect(rows()[0].textContent).toContain("Plan → Approve");
+    expect(rows()[0].textContent).not.toContain("has no bot");
+  });
+
   it("it lists the rows", async () => {
     await mount([ticket, quick]);
     const [first, second] = rows();

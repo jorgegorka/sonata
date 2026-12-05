@@ -25,6 +25,7 @@ const paths = {
   external: "M11 3h6v6 M17 3l-9 9 M8 4H3v13h13v-5",
   target: "M10 1v4 M10 15v4 M1 10h4 M15 10h4 M10 5a5 5 0 100 10 5 5 0 000-10",
   skill: "M10 2l2.5 5.5L18 10l-5.5 2.5L10 18l-2.5-5.5L2 10l5.5-2.5z",
+  person: "M10 3a3.5 3.5 0 100 7 3.5 3.5 0 000-7 M3.5 17.5a6.5 6.5 0 0113 0",
 } as const;
 
 export type IconName = keyof typeof paths;

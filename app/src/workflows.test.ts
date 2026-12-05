@@ -4,9 +4,11 @@ import de from "../locales/de.json";
 import en from "../locales/en.json";
 import es from "../locales/es.json";
 import fr from "../locales/fr.json";
+import vendors from "../../crates/sonata-core/tests/fixtures/vendors.json";
 import type {
   BotView,
   NewWorkflow,
+  Provider,
   RunGlance,
   Visit,
   WorkflowDef,
@@ -14,6 +16,8 @@ import type {
 } from "./api";
 import {
   addStep,
+  applyReview,
+  companyProblems,
   connect,
   glanceLine,
   LIMITS,
@@ -25,12 +29,17 @@ import {
   placeMissing,
   removeArrow,
   removeStep,
+  rosterOf,
   runMapState,
   setOutcome,
+  setWho,
   stepCentre,
   tidy,
   toFlow,
+  vendorName,
+  vendorOf,
   workflowProblems,
+  type Roster,
 } from "./workflows";
 
 let t: TFunction;
@@ -89,7 +98,51 @@ const ticket = (): NewWorkflow => ({
     done_pos: null,
   },
 });
-const BOTS = new Set(["b-plan", "b-feature", "b-review", "b-testing"]);
+/** Plan and Implement run on Anthropic, Review on OpenAI, Test on xAI;
+ * @cursor's company is unknown. */
+const BOTS: Roster = new Map(
+  (
+    [
+      ["b-plan", "anthropic"],
+      ["b-feature", "anthropic"],
+      ["b-review", "openai"],
+      ["b-testing", "xai"],
+      ["b-cursor", null],
+    ] as const
+  ).map(([id, vendor]) => [id, { handle: id.slice(2), vendor }]),
+);
+
+/** The ticket with gates: Review checks Implement for up to 3 rounds on
+ * another AI company, and the user approves before Test. */
+const gated = (w: NewWorkflow) => {
+  const review = w.def.steps[2];
+  review.arrows = [
+    arrow("approve", "passed"),
+    arrow("implement", "changes_needed"),
+  ];
+  review.verdict = { evidence: "none" };
+  review.review = { maker: "implement", max_rounds: 3 };
+  review.independent_of = ["implement"];
+  w.def.steps.push({
+    ...step("approve", "Approve", "", [
+      arrow("test", "approved"),
+      arrow("implement", "changes_requested"),
+    ]),
+    kind: "approval",
+    instructions: "",
+  });
+};
+const gatedTicket = () => {
+  const w = ticket();
+  gated(w);
+  return w;
+};
+const review = (w: NewWorkflow) => w.def.steps[2];
+const approve = (w: NewWorkflow) => w.def.steps[4];
+const first = (w: NewWorkflow) => {
+  const [p] = workflowProblems(w, BOTS, []);
+  return p && { code: p.code, params: p.params };
+};
 
 describe("workflowProblems", () => {
   it("passes the ticket workflow", () => {
@@ -184,7 +237,8 @@ describe("workflowProblems", () => {
         "workflowUnreachable",
         "lonely",
       ],
-      [(w) => (w.def.version = 2), "workflowBadDefinition", undefined],
+      [(w) => (w.def.version = 0), "workflowBadDefinition", undefined],
+      [(w) => (w.def.version = 3), "workflowBadDefinition", undefined],
       [(w) => (w.def.steps[1].id = "done"), "workflowBadDefinition", undefined],
       [(w) => (w.def.steps[1].id = ""), "workflowBadDefinition", undefined],
     ];
@@ -238,7 +292,465 @@ describe("workflowProblems", () => {
       arrows: 6,
       outcome: 60,
       visitCap: 3,
+      reviewRounds: 5,
     });
+  });
+
+  it("passes both definition formats", () => {
+    for (const version of [1, 2]) {
+      const w = gatedTicket();
+      w.def.version = version;
+      expect(workflowProblems(w, BOTS, []), `version ${version}`).toEqual([]);
+    }
+  });
+});
+
+describe("workflowProblems with gates", () => {
+  it("passes the ticket with gates", () => {
+    const w = gatedTicket();
+    const problems = () => workflowProblems(w, BOTS, []);
+    expect(problems()).toEqual([]);
+    review(w).verdict = null;
+    expect(problems(), "a review step reports a verdict anyway").toEqual([]);
+    w.def.steps[0].verdict = { evidence: "none" };
+    expect(problems(), "one unlabeled arrow is the passed arrow").toEqual([]);
+    w.def.steps[3].verdict = { evidence: "receipt" };
+    w.def.steps[3].arrows[1].outcome = " Failed ";
+    expect(problems(), "verdicts are matched like outcomes").toEqual([]);
+  });
+
+  it("asks an approval step for neither a bot nor instructions", () => {
+    const w = gatedTicket();
+    expect(approve(w)).toMatchObject({ bot_id: "", instructions: "" });
+    const codes = workflowProblems(w, BOTS, []).map((p) => p.code);
+    expect(codes).not.toContain("workflowStepNoBot");
+    expect(codes).not.toContain("workflowStepInstructionsRequired");
+  });
+
+  it("each gate rule has the engine's first refusal", () => {
+    type Change = (w: NewWorkflow) => void;
+    const approveStep = { step: "Approve" };
+    const reviewStep = { step: "Review" };
+    const cases: [Change, string, Record<string, string>, string?][] = [
+      [
+        (w) => (w.def.start = "approve"),
+        "workflowApprovalStart",
+        {},
+        "approve",
+      ],
+      [
+        (w) => approve(w).arrows.pop(),
+        "workflowApprovalArrows",
+        approveStep,
+        "approve",
+      ],
+      [
+        (w) => (approve(w).arrows[0].outcome = "ok"),
+        "workflowApprovalArrows",
+        approveStep,
+        "approve",
+      ],
+      [
+        (w) => (approve(w).arrows[1].to = "done"),
+        "workflowApprovalToDone",
+        approveStep,
+        "approve",
+      ],
+      [
+        (w) => (approve(w).bot_id = "b-plan"),
+        "workflowBadDefinition",
+        {},
+        "approve",
+      ],
+      [
+        (w) => (approve(w).verdict = { evidence: "none" }),
+        "workflowBadDefinition",
+        {},
+      ],
+      [
+        (w) => (approve(w).independent_of = ["plan"]),
+        "workflowBadDefinition",
+        {},
+      ],
+      [
+        (w) => (review(w).arrows[0].outcome = "approved"),
+        "workflowVerdictArrow",
+        { step: "Review", outcome: "approved" },
+        "review",
+      ],
+      [
+        (w) => {
+          w.def.steps[0].verdict = { evidence: "none" };
+          w.def.steps[0].arrows[0].outcome = "planned";
+        },
+        "workflowVerdictArrow",
+        { step: "Plan", outcome: "planned" },
+        "plan",
+      ],
+      [
+        (w) => (review(w).review!.maker = "nope"),
+        "workflowReviewTarget",
+        reviewStep,
+        "review",
+      ],
+      [
+        (w) => (review(w).review!.maker = "review"),
+        "workflowReviewTarget",
+        reviewStep,
+      ],
+      [
+        (w) => (review(w).review!.maker = "approve"),
+        "workflowReviewTarget",
+        reviewStep,
+      ],
+      [
+        (w) => (review(w).arrows[1].to = "plan"),
+        "workflowReviewArrows",
+        { step: "Review", maker: "Implement" },
+        "review",
+      ],
+      [
+        (w) => review(w).arrows.shift(),
+        "workflowReviewArrows",
+        { step: "Review", maker: "Implement" },
+      ],
+      [
+        (w) => (review(w).review!.max_rounds = 0),
+        "workflowReviewRounds",
+        { step: "Review", max: "5" },
+        "review",
+      ],
+      [
+        (w) => (review(w).review!.max_rounds = 6),
+        "workflowReviewRounds",
+        { step: "Review", max: "5" },
+      ],
+      [
+        (w) => (review(w).independent_of = ["nope"]),
+        "workflowIndependentTarget",
+        reviewStep,
+        "review",
+      ],
+      [
+        (w) => (review(w).independent_of = ["review"]),
+        "workflowIndependentTarget",
+        reviewStep,
+      ],
+      [
+        (w) => (review(w).independent_of = ["approve"]),
+        "workflowIndependentTarget",
+        reviewStep,
+      ],
+      [
+        (w) => (review(w).bot_id = "b-cursor"),
+        "workflowVendorUnknown",
+        { step: "Review", bot: "cursor" },
+        "review",
+      ],
+      [
+        (w) => (w.def.steps[1].bot_id = "b-cursor"),
+        "workflowVendorUnknown",
+        { step: "Implement", bot: "cursor" },
+        "implement",
+      ],
+      [
+        (w) => (review(w).bot_id = "b-plan"),
+        "workflowSameVendor",
+        { step: "Review", other: "Implement", vendor: "Anthropic" },
+        "review",
+      ],
+    ];
+    cases.forEach(([change, code, params, stepId], i) => {
+      const w = gatedTicket();
+      change(w);
+      expect(first(w), `case ${i} ${code}`).toEqual({ code, params });
+      if (stepId) {
+        const found = workflowProblems(w, BOTS, []).find(
+          (p) => p.code === code,
+        );
+        expect(found?.stepId, `case ${i}`).toBe(stepId);
+      }
+    });
+  });
+
+  it("outlines each arrow of a verdict step that is not a verdict", () => {
+    const w = gatedTicket();
+    review(w).arrows = [
+      arrow("approve", "ok"),
+      arrow("implement", "changes_needed"),
+      arrow("done", "nope"),
+    ];
+    const found = workflowProblems(w, BOTS, []).filter(
+      (p) => p.code === "workflowVerdictArrow",
+    );
+    expect(found.map((p) => [p.arrowIndex, p.params.outcome])).toEqual([
+      [0, "ok"],
+      [2, "nope"],
+    ]);
+  });
+
+  it("names an unnamed arrow of a verdict step only once", () => {
+    const w = gatedTicket();
+    review(w).arrows[0].outcome = null;
+    expect(workflowProblems(w, BOTS, []).map((p) => p.code)).toEqual([
+      "workflowOutcomeRequired",
+      "workflowReviewArrows",
+    ]);
+  });
+
+  it("checks the AI companies last, and each pair once", () => {
+    const w = gatedTicket();
+    review(w).bot_id = "b-plan";
+    w.def.steps[0].name = "";
+    expect(workflowProblems(w, BOTS, []).map((p) => p.code)).toEqual([
+      "workflowStepNameRequired",
+      "workflowSameVendor",
+    ]);
+    const unknown = gatedTicket();
+    review(unknown).bot_id = "b-cursor";
+    review(unknown).independent_of = ["implement", "plan"];
+    expect(workflowProblems(unknown, BOTS, [])).toEqual([
+      {
+        code: "workflowVendorUnknown",
+        params: { step: "Review", bot: "cursor" },
+        stepId: "review",
+      },
+    ]);
+  });
+
+  it("leaves the AI companies of a step without a bot to its own problem", () => {
+    const w = gatedTicket();
+    review(w).bot_id = "gone";
+    expect(workflowProblems(w, BOTS, []).map((p) => p.code)).toEqual([
+      "workflowStepNoBot",
+    ]);
+  });
+
+  it("companyProblems lists what a step's own rule breaks", () => {
+    const w = gatedTicket();
+    expect(companyProblems(w.def, BOTS, review(w))).toEqual([]);
+    review(w).bot_id = "b-plan";
+    review(w).independent_of = ["implement", "test"];
+    expect(companyProblems(w.def, BOTS, review(w))).toEqual([
+      {
+        code: "workflowSameVendor",
+        params: { step: "Review", other: "Implement", vendor: "Anthropic" },
+        stepId: "review",
+      },
+    ]);
+    w.def.steps[3].bot_id = "b-cursor";
+    const params = companyProblems(w.def, BOTS, review(w)).map((p) => p.params);
+    expect(params).toEqual([
+      { step: "Review", other: "Implement", vendor: "Anthropic" },
+      { step: "Test", bot: "cursor" },
+    ]);
+  });
+});
+
+describe("AI companies", () => {
+  it("vendorOf matches the engine on the shared cases", () => {
+    expect(vendors.length).toBeGreaterThan(30);
+    for (const c of vendors) {
+      const vendor = vendorOf(c.provider as Provider, c.model);
+      expect(vendor, JSON.stringify(c)).toBe(c.vendor);
+    }
+  });
+
+  it("vendorName gives the names the user sees", () => {
+    expect(["anthropic", "openai", "xai", "google"].map(vendorName)).toEqual([
+      "Anthropic",
+      "OpenAI",
+      "xAI",
+      "Google",
+    ]);
+  });
+
+  it("rosterOf keys each bot's handle and company by its id", () => {
+    const bots = [
+      { id: "b1", handle: "writer", provider: "claude", model: null },
+      { id: "b2", handle: "any", provider: "cursor", model: "auto" },
+    ] as BotView[];
+    expect([...rosterOf(bots)]).toEqual([
+      ["b1", { handle: "writer", vendor: "anthropic" }],
+      ["b2", { handle: "any", vendor: null }],
+    ]);
+  });
+});
+
+describe("gate editing", () => {
+  const write = (): WorkflowDef => ({
+    version: 1,
+    start: "write",
+    steps: [
+      step("write", "Write", "b-plan", [arrow("review")]),
+      step("review", "Review", "b-review", [arrow("done")]),
+    ],
+    start_pos: null,
+    done_pos: null,
+  });
+  const named = (def: WorkflowDef): NewWorkflow => ({
+    name: "W",
+    when_to_use: "",
+    def,
+  });
+
+  it("applyReview loops back to the reviewed step, labels the way on Passed, and turns on the verdict and the other company", () => {
+    const next = applyReview(write(), "review", "write");
+    expect(next.steps[1]).toEqual({
+      ...write().steps[1],
+      arrows: [arrow("done", "passed"), arrow("write", "changes_needed")],
+      verdict: { evidence: "none" },
+      review: { maker: "write", max_rounds: 3 },
+      independent_of: ["write"],
+    });
+    expect(next.steps[0]).toEqual(write().steps[0]);
+    expect(workflowProblems(named(next), BOTS, [])).toEqual([]);
+  });
+
+  it("applyReview relabels an arrow already back to the reviewed step", () => {
+    const next = applyReview(ticket().def, "review", "implement");
+    expect(next.steps[2]).toMatchObject({
+      arrows: [arrow("test", "passed"), arrow("implement", "changes_needed")],
+      review: { maker: "implement", max_rounds: 3 },
+    });
+    expect(workflowProblems({ ...ticket(), def: next }, BOTS, [])).toEqual([]);
+  });
+
+  it("applyReview moves the loop to another step and keeps the rounds, the evidence and the ticks", () => {
+    const def = applyReview(write(), "review", "write");
+    def.steps[1] = {
+      ...def.steps[1],
+      verdict: { evidence: "receipt" },
+      review: { maker: "write", max_rounds: 5 },
+    };
+    def.steps.push(step("plan", "Plan", "b-feature", [arrow("write")]));
+    const next = applyReview(def, "review", "plan");
+    expect(next.steps[1]).toMatchObject({
+      arrows: [arrow("done", "passed"), arrow("plan", "changes_needed")],
+      verdict: { evidence: "receipt" },
+      review: { maker: "plan", max_rounds: 5 },
+      independent_of: ["write", "plan"],
+    });
+  });
+
+  it("applyReview with no step stops the review and keeps the rest", () => {
+    const def = applyReview(write(), "review", "write");
+    const next = applyReview(def, "review", null);
+    expect(next.steps[1]).not.toHaveProperty("review");
+    expect(next.steps[1]).toMatchObject({
+      arrows: def.steps[1].arrows,
+      verdict: { evidence: "none" },
+      independent_of: ["write"],
+    });
+  });
+
+  it("setWho approval clears the bot and the checks, and labels or adds the two arrows", () => {
+    const def = applyReview(write(), "review", "write");
+    def.steps[1].automatic_child_review = true;
+    const next = setWho(def, "review", "approval");
+    expect(next.steps[1]).toEqual({
+      id: "review",
+      name: "Review",
+      bot_id: "",
+      instructions: "Do it.",
+      arrows: [arrow("done", "approved"), arrow("write", "changes_requested")],
+      pos: null,
+      kind: "approval",
+    });
+
+    const fresh = setWho(write(), "review", "approval");
+    expect(fresh.steps[1].arrows).toEqual([
+      arrow("done", "approved"),
+      arrow("write", "changes_requested"),
+    ]);
+    expect(workflowProblems(named(fresh), BOTS, [])).toEqual([]);
+  });
+
+  it("setWho approval reuses an arrow back to the step before for Changes requested", () => {
+    const def = write();
+    def.steps[1].arrows = [arrow("write", "redo"), arrow("done", "ok")];
+    expect(setWho(def, "review", "approval").steps[1].arrows).toEqual([
+      arrow("write", "changes_requested"),
+      arrow("done", "approved"),
+    ]);
+  });
+
+  it("setWho approval leaves a step nothing leads to without new arrows", () => {
+    const def = write();
+    def.steps.push(step("lone", "Lone", "b-plan"));
+    expect(setWho(def, "lone", "approval").steps[2].arrows).toEqual([]);
+  });
+
+  it("setWho approval drops the step from the checks of other steps", () => {
+    const def = applyReview(write(), "review", "write");
+    const next = setWho(def, "write", "approval");
+    expect(next.steps[1]).not.toHaveProperty("review");
+    expect(next.steps[1]).not.toHaveProperty("independent_of");
+    expect(next.steps[1].verdict).toEqual({ evidence: "none" });
+  });
+
+  it("setWho bot makes an approval a bot step again, keeping its arrows", () => {
+    const def = setWho(write(), "review", "approval");
+    const next = setWho(def, "review", "bot");
+    expect(next.steps[1]).not.toHaveProperty("kind");
+    expect(next.steps[1].arrows).toEqual(def.steps[1].arrows);
+  });
+
+  it("connect names a new arrow of an approval step", () => {
+    const def = write();
+    def.steps.push(step("ship", "Ship", "b-feature", [arrow("done")]));
+    def.steps[1] = {
+      ...def.steps[1],
+      kind: "approval",
+      bot_id: "",
+      arrows: [],
+    };
+    const back = connect(def, "review", "write");
+    expect(back.steps[1].arrows).toEqual([arrow("write", "changes_requested")]);
+    expect(connect(back, "review", "ship").steps[1].arrows).toEqual([
+      arrow("write", "changes_requested"),
+      arrow("ship", "approved"),
+    ]);
+    const on = connect(def, "review", "ship");
+    expect(on.steps[1].arrows).toEqual([arrow("ship", "approved")]);
+    expect(connect(on, "review", "write").steps[1].arrows[1]).toEqual(
+      arrow("write", "changes_requested"),
+    );
+  });
+
+  it("connect names a new arrow of a verdict step", () => {
+    const def = applyReview(write(), "review", "write");
+    def.steps[1].arrows = [];
+    const back = connect(def, "review", "write");
+    expect(back.steps[1].arrows).toEqual([arrow("write", "changes_needed")]);
+    expect(connect(back, "review", "done").steps[1].arrows[1]).toEqual(
+      arrow("done", "passed"),
+    );
+    const plain = write();
+    plain.steps[0].verdict = { evidence: "none" };
+    plain.steps[0].arrows = [];
+    expect(connect(plain, "write", "review").steps[0].arrows).toEqual([
+      arrow("review", "passed"),
+    ]);
+  });
+
+  it("removeStep drops the step from the checks of other steps", () => {
+    const def = applyReview(write(), "review", "write");
+    const next = removeStep(def, "write");
+    expect(next.steps[0]).not.toHaveProperty("review");
+    expect(next.steps[0]).not.toHaveProperty("independent_of");
+  });
+
+  it("moving, tidying and placing keep the gates", () => {
+    const w = gatedTicket();
+    const gates = (def: WorkflowDef) =>
+      def.steps.map((s) => [s.kind, s.verdict, s.review, s.independent_of]);
+    const moved = movedTo(w.def, "review", { x: 1, y: 2 });
+    expect(gates(tidy(w.def))).toEqual(gates(w.def));
+    expect(gates(placeMissing(tidy(w.def)))).toEqual(gates(w.def));
+    expect(gates(moved)).toEqual(gates(w.def));
+    expect(gates(setOutcome(w.def, "test", 0, "ok"))).toEqual(gates(w.def));
+    expect(gates(removeArrow(w.def, "test", 1))).toEqual(gates(w.def));
   });
 });
 
@@ -487,6 +999,28 @@ describe("toFlow", () => {
       label: "approved",
     });
     expect(edges.find((x) => x.id === "test:0")!.target).toBe("done");
+    expect(plan.data.approval).toBe(false);
+  });
+
+  it("shows the words of approval and verdict arrows in the user's language", () => {
+    const w = gatedTicket();
+    const label = (t?: TFunction) => {
+      const { edges } = toFlow(w.def, bots, [], t);
+      return (id: string) => edges.find((e) => e.id === id)!.label;
+    };
+    const es = label(tEs);
+    const ids = ["review:0", "review:1", "approve:0", "approve:1"];
+    expect(ids.map(es)).toEqual([
+      "Correcto",
+      "Requiere cambios",
+      "Aprobado",
+      "Cambios solicitados",
+    ]);
+    expect(es("test:0"), "other steps keep their own words").toBe("passed");
+    expect(label(t)("review:1")).toBe("Changes needed");
+    expect(label()("review:1")).toBe("changes_needed");
+    const { nodes } = toFlow(w.def, bots, []);
+    expect(nodes.find((n) => n.id === "approve")!.data.approval).toBe(true);
   });
 });
 

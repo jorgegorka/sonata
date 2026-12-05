@@ -571,7 +571,36 @@
     "zoomIn": "Zoom avant",
     "zoomOut": "Zoom arrière",
     "fitView": "Ajuster à la vue",
-    "handle": "Faites glisser pour tracer une flèche"
+    "handle": "Faites glisser pour tracer une flèche",
+    "who": "Qui fait cette étape",
+    "whoBot": "Un bot",
+    "whoApproval": "Vous approuvez",
+    "approvalHint": "Quand l'exécution arrive ici, la tâche vous attend dans « Besoin de vous ». Approuvez le travail ou demandez des modifications pour le renvoyer.",
+    "whatToCheck": "Ce qu'il faut vérifier (facultatif)",
+    "whatToCheckHint": "Vous le voyez à côté du travail quand vous l'approuvez.",
+    "checks": "Vérifications",
+    "reportsVerdict": "Rend un verdict (Réussi, Modifications requises, Bloqué, Échec)",
+    "requiresEvidence": "Exige des preuves de test (pour les modifications de code)",
+    "reviews": "Revoit une autre étape",
+    "reviewsNone": "—",
+    "maxRounds": "Tours avant de vous demander",
+    "independentOf": "Doit utiliser une autre entreprise d'IA que",
+    "companyOf": "Entreprise d'IA : {{company}}",
+    "companyUnknown": "Entreprise d'IA : inconnue",
+    "arrowFor": "Flèche pour",
+    "arrowNone": "—",
+    "arrowVerdictHint": "Cette étape rend un verdict. Choisissez le verdict qui suit cette flèche. Un verdict sans flèche arrête l'exécution et vous le demande.",
+    "arrowApprovalHint": "Cette étape est votre approbation. Choisissez si cette flèche est suivie quand vous approuvez ou quand vous demandez des modifications."
+  },
+  "verdict": {
+    "passed": "Réussi",
+    "changes_needed": "Modifications requises",
+    "blocked": "Bloqué",
+    "failed": "Échec"
+  },
+  "approval": {
+    "approved": "Approuvé",
+    "changes_requested": "Modifications demandées"
   },
   "workflowTransfer": {
     "title": "Importer un workflow",

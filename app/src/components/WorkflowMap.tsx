@@ -34,6 +34,7 @@ import {
   type FlowNodeData,
   type MapBox,
 } from "../workflows";
+import { Icon } from "./ui";
 
 export interface StepNodeData extends FlowNodeData {
   visits?: number;
@@ -127,7 +128,16 @@ function StepNode({ data }: NodeProps<FlowNode>) {
       <Handle type="target" position={Position.Top} />
       <span className="wf-step-name">{data.name.trim() || t("workflowEditor.unnamed")}</span>
       <span className="wf-step-bot" style={{ color }}>
-        {data.handle ? `@${data.handle}` : t("workflowEditor.noBot")}
+        {data.approval ? (
+          <>
+            <Icon name="person" />
+            {t("workflowEditor.whoApproval")}
+          </>
+        ) : data.handle ? (
+          `@${data.handle}`
+        ) : (
+          t("workflowEditor.noBot")
+        )}
       </span>
       {data.visits ? (
         <span className="wf-visits" title={t("workflowEditor.visits", { n: data.visits })}>
@@ -229,7 +239,7 @@ export default function WorkflowMap({ def, bots, state, onOpenStep }: Props) {
   const current = state ? Object.keys(state.steps).find((id) => state.steps[id].current) : undefined;
   const focus = current === undefined ? null : stepCentre(laid, current);
   const flow = useMemo(() => {
-    const { nodes, edges } = toFlow(laid, bots, []);
+    const { nodes, edges } = toFlow(laid, bots, [], t);
     return {
       nodes: nodes.map((n): FlowNode => {
         const step = state?.steps[n.id];
@@ -237,7 +247,7 @@ export default function WorkflowMap({ def, bots, state, onOpenStep }: Props) {
       }),
       edges: edges.map((e) => arrowEdge(e, state?.taken.has(e.id) ? "taken" : null)),
     };
-  }, [laid, bots, state]);
+  }, [laid, bots, state, t]);
   const nodes = useMemo(() => measured(flow.nodes), [measured, flow.nodes]);
   const labels = useMemo(() => flowLabels(t), [t]);
   return (

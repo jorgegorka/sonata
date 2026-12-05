@@ -6,6 +6,7 @@ import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { type BotView, type SentMessage, type Workflow, type WorkflowFileEntry } from "../api";
 import { errorMessage } from "../errors";
 import { exportFileName, workflowExportFileName } from "../configImport";
+import { isApproval } from "../workflows";
 import WorkflowImportPanel from "./WorkflowImportPanel";
 import BuiltinPackInstaller from "./BuiltinPackInstaller";
 
@@ -154,7 +155,7 @@ export default function WorkflowsView({ workflows, bots, onNew, onEdit, onRun, o
       {workflows.length === 0 && <p className="empty-state">{t("workflows.empty")}</p>}
       <ul className="resource-list">
         {workflows.map((workflow) => {
-          const botless = workflow.def.steps.filter((s) => !bots.some((b) => b.id === s.bot_id));
+          const botless = workflow.def.steps.filter((s) => !isApproval(s) && !bots.some((b) => b.id === s.bot_id));
           return (
             <li key={workflow.id} className="task-row">
               <strong>{workflow.name}</strong>

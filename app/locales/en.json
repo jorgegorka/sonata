@@ -571,7 +571,36 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "fitView": "Fit to view",
-    "handle": "Drag to draw an arrow"
+    "handle": "Drag to draw an arrow",
+    "who": "Who does this step",
+    "whoBot": "A bot",
+    "whoApproval": "You approve",
+    "approvalHint": "When the run gets here, the task waits for you in Needs you. Approve the work, or request changes to send it back.",
+    "whatToCheck": "What to check (optional)",
+    "whatToCheckHint": "You see this next to the work when you approve it.",
+    "checks": "Checks",
+    "reportsVerdict": "Reports a verdict (Passed, Changes needed, Blocked, Failed)",
+    "requiresEvidence": "Requires test evidence (for code changes)",
+    "reviews": "Reviews another step",
+    "reviewsNone": "—",
+    "maxRounds": "Rounds before asking you",
+    "independentOf": "Must use a different AI company than",
+    "companyOf": "AI company: {{company}}",
+    "companyUnknown": "AI company: unknown",
+    "arrowFor": "Arrow for",
+    "arrowNone": "—",
+    "arrowVerdictHint": "This step reports a verdict. Choose the verdict that takes this arrow. A verdict without an arrow stops the run and asks you.",
+    "arrowApprovalHint": "This step is your approval. Choose whether this arrow is taken when you approve or when you request changes."
+  },
+  "verdict": {
+    "passed": "Passed",
+    "changes_needed": "Changes needed",
+    "blocked": "Blocked",
+    "failed": "Failed"
+  },
+  "approval": {
+    "approved": "Approved",
+    "changes_requested": "Changes requested"
   },
   "workflowTransfer": {
     "title": "Import a workflow",

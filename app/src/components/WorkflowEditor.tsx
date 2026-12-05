@@ -22,15 +22,25 @@ import {
 import { errorMessage } from "../errors";
 import {
   addStep,
+  applyReview,
+  arrowWord,
+  arrowWords,
+  companyProblems,
   connect,
+  isApproval,
   LIMITS,
   movedTo,
   newStepId,
   removeArrow,
   removeStep,
+  reportsVerdict,
+  rosterOf,
   setOutcome,
+  setWho,
   tidy,
   toFlow,
+  vendorName,
+  withoutEmptyGates,
   workflowProblems,
 } from "../workflows";
 import {
@@ -102,11 +112,13 @@ function cleaned(draft: NewWorkflow): NewWorkflow {
     when_to_use: draft.when_to_use.trim(),
     def: {
       ...draft.def,
-      steps: draft.def.steps.map((s) => ({
-        ...s,
-        name: s.name.trim(),
-        arrows: s.arrows.map((a) => ({ ...a, outcome: a.outcome?.trim() || null })),
-      })),
+      steps: draft.def.steps.map((s) =>
+        withoutEmptyGates({
+          ...s,
+          name: s.name.trim(),
+          arrows: s.arrows.map((a) => ({ ...a, outcome: a.outcome?.trim() || null })),
+        }),
+      ),
     },
   };
 }
@@ -139,11 +151,12 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
   );
 
   const botIds = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
-  const problems = useMemo(() => workflowProblems(draft, botIds, otherNames), [draft, botIds, otherNames]);
+  const roster = useMemo(() => rosterOf(bots), [bots]);
+  const problems = useMemo(() => workflowProblems(draft, roster, otherNames), [draft, roster, otherNames]);
   const problemTexts = [...new Set(problems.map((p) => t(`errors.${p.code}`, p.params)))];
 
   const flow = useMemo(() => {
-    const { nodes, edges } = toFlow(def, bots, problems);
+    const { nodes, edges } = toFlow(def, bots, problems, t);
     const noStart = problems.some((p) => p.code === "workflowNoStart");
     const bad = new Set(
       problems.flatMap((p) =>
@@ -161,20 +174,23 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
       ),
       edges: edges.map((e): ArrowEdge => {
         const at = arrowAt(e.id);
+        const from = at && def.steps.find((s) => s.id === at.from);
+        // Approval and verdict arrows take their word from the list in the side panel, not as free text.
+        const free = from ? arrowWords(from) === null : false;
         return {
           ...arrowEdge(e, bad.has(e.id) ? "problem" : null),
           selected: selected?.kind === "edge" && selected.id === e.id,
           data: at
             ? {
-                outcome: def.steps.find((s) => s.id === at.from)?.arrows[at.index]?.outcome ?? "",
-                onOutcome: (text: string) => editDef((d) => setOutcome(d, at.from, at.index, text)),
+                outcome: from?.arrows[at.index]?.outcome ?? "",
+                onOutcome: free ? (text: string) => editDef((d) => setOutcome(d, at.from, at.index, text)) : undefined,
                 onSelect: () => setSelected({ kind: "edge", id: e.id }),
               }
             : {},
         };
       }),
     };
-  }, [def, bots, problems, selected, editDef]);
+  }, [def, bots, problems, selected, editDef, t]);
   const nodes = useMemo(() => measured(flow.nodes), [measured, flow.nodes]);
   const labels = useMemo(() => flowLabels(t), [t]);
 
@@ -268,6 +284,228 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
         ? t("workflowEditor.done")
         : def.steps.find((s) => s.id === id)?.name.trim() || t("workflowEditor.unnamed");
   const arrow = selected?.kind === "edge" ? flow.edges.find((e) => e.id === selected.id) : undefined;
+  const companyOf = (botId: string) => {
+    const member = roster.get(botId);
+    if (!member) return null;
+    return member.vendor
+      ? t("workflowEditor.companyOf", { company: vendorName(member.vendor) })
+      : t("workflowEditor.companyUnknown");
+  };
+  const wordText = (s: WorkflowStep, word: string) => t(isApproval(s) ? `approval.${word}` : `verdict.${word}`);
+
+  function stepPanel(step: WorkflowStep) {
+    const approval = isApproval(step);
+    const botSteps = def.steps.filter((s) => s.id !== step.id && !isApproval(s));
+    // Steps a check names that are not bot steps stay listed, so the check can be undone.
+    const listed = (ids: string[]) => [
+      ...botSteps.map((s) => s.id),
+      ...ids.filter((id) => !botSteps.some((s) => s.id === id)),
+    ];
+    const makers = listed(step.review ? [step.review.maker] : []);
+    const ticked = step.independent_of ?? [];
+    const others = listed(ticked);
+    const rounds = Array.from({ length: LIMITS.reviewRounds }, (_, i) => i + 1);
+    if (step.review && !rounds.includes(step.review.max_rounds)) rounds.push(step.review.max_rounds);
+    const warnings = [
+      ...new Set(companyProblems(def, roster, step).map((p) => t(`errors.${p.code}`, p.params))),
+    ];
+    const company = companyOf(step.bot_id);
+    return (
+      <>
+        <label>
+          {t("workflowEditor.stepName")}
+          <input value={step.name} onChange={(e) => editStep(step.id, { name: e.target.value })} />
+        </label>
+        <fieldset>
+          <legend>{t("workflowEditor.who")}</legend>
+          <label className="work-check">
+            <input
+              type="radio"
+              name={`wf-who-${step.id}`}
+              checked={!approval}
+              onChange={() => editDef((d) => setWho(d, step.id, "bot"))}
+            />
+            {t("workflowEditor.whoBot")}
+          </label>
+          <label className="work-check">
+            <input
+              type="radio"
+              name={`wf-who-${step.id}`}
+              checked={approval}
+              onChange={() => editDef((d) => setWho(d, step.id, "approval"))}
+            />
+            {t("workflowEditor.whoApproval")}
+          </label>
+          {approval && <p className="muted wf-hint">{t("workflowEditor.approvalHint")}</p>}
+        </fieldset>
+        {!approval && (
+          <>
+            <label>
+              {t("workflowEditor.bot")}
+              <select value={step.bot_id} onChange={(e) => editStep(step.id, { bot_id: e.target.value })}>
+                {!botIds.has(step.bot_id) && <option value={step.bot_id}>{t("workflowEditor.noBot")}</option>}
+                {bots.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.display_name} (@{b.handle})
+                  </option>
+                ))}
+              </select>
+              {company && <span className="muted">{company}</span>}
+            </label>
+            <fieldset>
+              <legend>{t("workflowEditor.checks")}</legend>
+              <label className="work-check">
+                <input
+                  type="checkbox"
+                  checked={step.automatic_child_review ?? false}
+                  onChange={(e) => editStep(step.id, { automatic_child_review: e.target.checked })}
+                />
+                {t("work.automaticReview")}
+              </label>
+              <label className="work-check">
+                <input
+                  type="checkbox"
+                  checked={reportsVerdict(step)}
+                  disabled={step.review != null}
+                  onChange={(e) => editStep(step.id, { verdict: e.target.checked ? { evidence: "none" } : null })}
+                />
+                {t("workflowEditor.reportsVerdict")}
+              </label>
+              {reportsVerdict(step) && (
+                <label className="work-check wf-nested">
+                  <input
+                    type="checkbox"
+                    checked={step.verdict?.evidence === "receipt"}
+                    onChange={(e) =>
+                      editStep(step.id, { verdict: { evidence: e.target.checked ? "receipt" : "none" } })
+                    }
+                  />
+                  {t("workflowEditor.requiresEvidence")}
+                </label>
+              )}
+              <label>
+                {t("workflowEditor.reviews")}
+                <select
+                  value={step.review?.maker ?? ""}
+                  onChange={(e) => editDef((d) => applyReview(d, step.id, e.target.value || null))}
+                >
+                  <option value="">{t("workflowEditor.reviewsNone")}</option>
+                  {makers.map((id) => (
+                    <option key={id} value={id}>
+                      {nodeName(id)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {step.review && (
+                <label className="wf-nested">
+                  {t("workflowEditor.maxRounds")}
+                  <select
+                    value={String(step.review.max_rounds)}
+                    onChange={(e) =>
+                      editStep(step.id, { review: { maker: step.review!.maker, max_rounds: Number(e.target.value) } })
+                    }
+                  >
+                    {rounds.map((n) => (
+                      <option key={n} value={String(n)}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {others.length > 0 && (
+                <fieldset>
+                  <legend>{t("workflowEditor.independentOf")}</legend>
+                  {others.map((id) => {
+                    const otherCompany = companyOf(def.steps.find((s) => s.id === id)?.bot_id ?? "");
+                    return (
+                      <label key={id} className="work-check">
+                        <input
+                          type="checkbox"
+                          checked={ticked.includes(id)}
+                          onChange={(e) =>
+                            editStep(step.id, {
+                              independent_of: e.target.checked ? [...ticked, id] : ticked.filter((x) => x !== id),
+                            })
+                          }
+                        />
+                        <span className="wf-check-text">
+                          {nodeName(id)}
+                          {otherCompany && <span className="muted">{otherCompany}</span>}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </fieldset>
+              )}
+              {warnings.map((text) => (
+                <p key={text} className="error-text" role="status">
+                  {text}
+                </p>
+              ))}
+            </fieldset>
+          </>
+        )}
+        <label className="wf-instructions">
+          {t(approval ? "workflowEditor.whatToCheck" : "workflowEditor.instructions")}
+          <textarea
+            value={step.instructions}
+            onChange={(e) => editStep(step.id, { instructions: e.target.value })}
+            rows={approval ? 6 : 12}
+          />
+          <span className="muted">
+            {t(approval ? "workflowEditor.whatToCheckHint" : "workflowEditor.instructionsHint")}
+          </span>
+        </label>
+        <div className="actions start">
+          <button className="danger" onClick={removeSelection}>
+            {t("workflowEditor.deleteStep")}
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  function arrowPanel(edge: ArrowEdge) {
+    const at = arrowAt(edge.id);
+    const from = at ? def.steps.find((s) => s.id === at.from) : undefined;
+    const outcome = from && at ? from.arrows[at.index] : undefined;
+    const words = from ? arrowWords(from) : null;
+    const hint =
+      edge.source === START
+        ? "workflowEditor.startArrowHint"
+        : !from || !words
+          ? "workflowEditor.arrowHint"
+          : isApproval(from)
+            ? "workflowEditor.arrowApprovalHint"
+            : "workflowEditor.arrowVerdictHint";
+    const current = from && outcome ? (arrowWord(from, outcome) ?? outcome.outcome?.trim() ?? "") : "";
+    return (
+      <>
+        <h2>{t("workflowEditor.arrowTitle", { from: nodeName(edge.source), to: nodeName(edge.target) })}</h2>
+        {from && at && words && (
+          <label>
+            {t("workflowEditor.arrowFor")}
+            <select value={current} onChange={(e) => editDef((d) => setOutcome(d, at.from, at.index, e.target.value))}>
+              {!words.includes(current) && <option value={current}>{current || t("workflowEditor.arrowNone")}</option>}
+              {words.map((w) => (
+                <option key={w} value={w}>
+                  {wordText(from, w)}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <p className="muted">{t(hint)}</p>
+        <div className="actions start">
+          <button className="danger" onClick={removeSelection}>
+            {t("workflowEditor.deleteArrow")}
+          </button>
+        </div>
+      </>
+    );
+  }
 
   return (
     <div className="wf-editor">
@@ -346,50 +584,9 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
         </div>
         <aside className="wf-panel">
           {step ? (
-            <>
-              <label>
-                {t("workflowEditor.stepName")}
-                <input value={step.name} onChange={(e) => editStep(step.id, { name: e.target.value })} />
-              </label>
-              <label>
-                {t("workflowEditor.bot")}
-                <select value={step.bot_id} onChange={(e) => editStep(step.id, { bot_id: e.target.value })}>
-                  {!botIds.has(step.bot_id) && <option value={step.bot_id}>{t("workflowEditor.noBot")}</option>}
-                  {bots.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.display_name} (@{b.handle})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="work-check"><input type="checkbox" checked={step.automatic_child_review ?? false} onChange={(e) => editStep(step.id, { automatic_child_review: e.target.checked })} />{t("work.automaticReview")}</label>
-              <label className="wf-instructions">
-                {t("workflowEditor.instructions")}
-                <textarea
-                  value={step.instructions}
-                  onChange={(e) => editStep(step.id, { instructions: e.target.value })}
-                  rows={12}
-                />
-                <span className="muted">{t("workflowEditor.instructionsHint")}</span>
-              </label>
-              <div className="actions start">
-                <button className="danger" onClick={removeSelection}>
-                  {t("workflowEditor.deleteStep")}
-                </button>
-              </div>
-            </>
+            stepPanel(step)
           ) : arrow ? (
-            <>
-              <h2>{t("workflowEditor.arrowTitle", { from: nodeName(arrow.source), to: nodeName(arrow.target) })}</h2>
-              <p className="muted">
-                {arrow.source === START ? t("workflowEditor.startArrowHint") : t("workflowEditor.arrowHint")}
-              </p>
-              <div className="actions start">
-                <button className="danger" onClick={removeSelection}>
-                  {t("workflowEditor.deleteArrow")}
-                </button>
-              </div>
-            </>
+            arrowPanel(arrow)
           ) : (
             <p className="muted">{t("workflowEditor.panelHint")}</p>
           )}
