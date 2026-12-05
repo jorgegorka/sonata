@@ -1,6 +1,7 @@
 //! The user's approvals in a workflow run: asking, answering, and what later steps are told.
 use super::workflows::{forget_copies, step_name};
 use super::*;
+use crate::envelope::quoted;
 use crate::store::{Answered, ApprovalOpen, RunThen};
 use crate::workflow;
 use crate::workflow::gates::{self, Ask, Gate, Next, StepReport};
@@ -217,10 +218,10 @@ pub(super) fn settled(run: &WorkflowRun, ledger: &Ledger) -> Settled {
     }
 }
 
-/// A question as later steps read it: the step whose result asked it, and the question.
+/// A question as later steps read it: the step whose result asked it, and the bot's question, quoted.
 fn asked_by(run: &WorkflowRun, visits: &[Visit], d: &Decision) -> String {
     let step = visits.iter().find(|v| v.id == d.visit_id).map(|v| step_name(run, &v.step_id));
-    format!("{} asked: {}", step.unwrap_or_default(), d.question)
+    format!("{} asked: {}", step.unwrap_or_default(), quoted(&d.question))
 }
 
 /// An approval as later steps read it: the files with their hashes, else the result it approved.

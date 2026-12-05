@@ -47,11 +47,21 @@ pub(super) fn ask_options(options: Vec<String>) -> std::result::Result<Vec<Strin
     Ok(options)
 }
 
-/// The question a step's result asks the user, trimmed, with options as `sbot ask` takes them.
+/// The most characters a `--decision` question takes.
+const QUESTION_MAX: usize = 300;
+
+/// The question a step's result asks the user, trimmed and on one line, with options as `sbot ask` takes them.
 fn decision_of(request: DecisionRequest) -> std::result::Result<DecisionRequest, String> {
     let question = request.question.trim();
     if question.is_empty() {
         return Err("The --decision question is empty. Write the question only the user can answer.".into());
+    }
+    if question.contains('\n') || question.contains('\r') {
+        return Err("The --decision question has a line break; keep the question on one line.".into());
+    }
+    let n = question.chars().count();
+    if n > QUESTION_MAX {
+        return Err(format!("The --decision question is {n} characters long; keep it to {QUESTION_MAX} characters."));
     }
     Ok(DecisionRequest { question: question.to_string(), options: ask_options(request.options)? })
 }

@@ -93,8 +93,8 @@ pub fn agents_md(bot: &Bot, language_name: &str, skills: &[SkillCopy], adapter: 
   for questions and updates; it does not end the request. When the work is done, send the final
   result with `sbot result`.
 - In a workflow step (your message's header starts with \"[Workflow\"), finish the step with
-  `sbot result`, adding `--outcome \"<outcome>\"` when the step names outcomes. The app then moves
-  the work to the next step.
+  `sbot result`, adding `--outcome \"<outcome>\"` when the step names outcomes, or `--verdict` when
+  the step reports a verdict. The app then moves the work to the next step.
 - Every task needs an explicit final `sbot result`, including tasks requested directly by the user.
   Going idle, `sbot reply`, and `sbot send` do not complete a task.
 - Any task can create subtasks with `sbot orchestration start --key <stable-key>` and JSON on stdin.
@@ -316,8 +316,8 @@ mod tests {
         assert!(md.contains(
             "result with `sbot result`.\n\
              - In a workflow step (your message's header starts with \"[Workflow\"), finish the step with\n  \
-             `sbot result`, adding `--outcome \"<outcome>\"` when the step names outcomes. The app then moves\n  \
-             the work to the next step.\n"
+             `sbot result`, adding `--outcome \"<outcome>\"` when the step names outcomes, or `--verdict` when\n  \
+             the step reports a verdict. The app then moves the work to the next step.\n"
         ));
     }
 
