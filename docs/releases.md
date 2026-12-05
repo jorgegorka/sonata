@@ -11,7 +11,7 @@ Debian 12, or a compatible system with WebKitGTK 4.1. There is no headless editi
 Version 1.0.17 is signed, notarized and distributed through GitHub Pages. It adds the project Overview
 dashboard, per-delivery roadmaps, approval freshness checks, next-step actions
 and connections for existing work. The macOS download and update feed offer
-1.0.17. Omarchy remains 1.0.15.
+1.0.17. The x86_64 Omarchy package is also 1.0.17.
 
 The verified installer is `release-dist/1.0.17/artifacts/Sonata_1.0.17.dmg`.
 That directory also contains its checksum and matching signed updater archive;
@@ -183,7 +183,7 @@ previous site.
 Omarchy installs an Arch package named `sonata-$(uname -m).pkg.tar.zst`. Publish
 that file on a GitHub release whose tag does not match `v<version>`. A `v*` tag
 starts the desktop workflow above, which expects the Mac DMG and the Linux
-AppImage and DEB packages. The 1.0.15 Omarchy release uses the tag `omarchy-1.0.15`
+AppImage and DEB packages. The 1.0.17 Omarchy release uses the tag `omarchy-1.0.17`
 and ships `sonata-x86_64.pkg.tar.zst`.
 
 The homepage reads the latest GitHub release when Pages deploys. A release with
@@ -194,9 +194,9 @@ Build the package from a checkout with `pkg/PKGBUILD` (`SONATA_SRC` must point
 at the source tree), then upload the archive under the stable asset name:
 
 ```sh
-cp sonata-1.0.15-1-x86_64.pkg.tar.zst sonata-x86_64.pkg.tar.zst
-gh release create omarchy-1.0.15 sonata-x86_64.pkg.tar.zst \
-  --target master --title "Sonata 1.0.15" --notes-file /tmp/omarchy-notes.md
+cp sonata-1.0.17-1-x86_64.pkg.tar.zst sonata-x86_64.pkg.tar.zst
+gh release create omarchy-1.0.17 sonata-x86_64.pkg.tar.zst \
+  --target master --title "Sonata 1.0.17" --notes-file /tmp/omarchy-notes.md
 ```
 
 Quit Sonata before upgrading an existing install with `sudo pacman -U`.

@@ -6,7 +6,8 @@
 
 Signed and notarized Apple Silicon macOS app and DMG with the project Overview
 dashboard. The homepage download and signed update feed offer 1.0.17.
-The Omarchy package remains 1.0.15.
+The x86_64 Omarchy package offers 1.0.17. Quit Sonata before upgrading; saved
+data stays in place. AppImage and DEB packages are still pending.
 
 ### Project overview
 
