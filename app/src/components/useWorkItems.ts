@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { WorkItem } from "../api";
+import { ofOtherProject, type WorkItem } from "../api";
 import { useProjectApi } from "../projectContext";
 
 const empty = { items: [] as WorkItem[], loaded: false, error: null as unknown };
@@ -31,6 +31,7 @@ export function useWorkItems() {
     setState({ ...empty, api });
     void refresh();
     api.onUiEvent((event) => {
+      if (ofOtherProject(event, api.projectId)) return;
       if (["work_items_changed", "orchestration_changed", "workflow_run_changed", "session_added", "session_updated", "session_removed", "session_status", "message_added", "message_updated"].includes(event.type)) void refresh();
     }).then((stop) => { if (disposed) stop(); else unlisten = stop; }).catch((error) => {
       if (!disposed) setState((previous) => ({ ...previous, error }));

@@ -347,6 +347,7 @@ mod tests {
 
     fn run_changed(status: RunStatus, pause: Option<PauseReason>, step: Option<&str>) -> UiEvent {
         UiEvent::WorkflowRunChanged {
+            project_id: None,
             run_id: "r1".into(),
             name: "Ticket to MR".into(),
             status,

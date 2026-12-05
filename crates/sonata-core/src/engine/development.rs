@@ -169,7 +169,7 @@ impl Engine {
             }
         }
         self.store.save_delivery_link(&link)?;
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         Ok(())
     }
 
@@ -198,7 +198,7 @@ impl Engine {
         }
         link.state_path = Some(path.into());
         self.store.save_delivery_link(&link)?;
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         Ok(())
     }
 

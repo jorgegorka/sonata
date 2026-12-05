@@ -6,12 +6,19 @@ use crate::workflow::gates::StepReport;
 use crate::workflow::prompts::code_section;
 
 impl Engine {
+    /// Tells the UI that tasks of this engine's project changed. An engine with no project reads and
+    /// changes the tasks of every project, so its event names none.
+    pub(super) fn emit_work_items(&self) {
+        let project_id = self.store.is_scoped().then(|| self.store.project_key().to_string());
+        self.emit(UiEvent::WorkItemsChanged { project_id });
+    }
+
     pub fn archive_work_item(&self, id: &str, archived: bool) -> Result<()> {
         for session in self.store.archive_work_item(id, archived)? {
             self.emit(UiEvent::SessionUpdated { session: self.session_view(session) });
         }
         self.tidy_copies_after("archive");
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         Ok(())
     }
 
@@ -65,7 +72,7 @@ impl Engine {
             }
         }
         self.tidy_copies_after("cancel");
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         Ok(())
     }
 
@@ -149,7 +156,7 @@ impl Engine {
             }
         }
         self.tidy_copies()?;
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         Ok(())
     }
 
@@ -281,7 +288,7 @@ impl Engine {
         } else if !item.manual_start {
             self.start_work_item(&item.id)?;
         }
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         self.store.list_work_items()?.into_iter().find(|w| w.id == item.id).ok_or_else(|| invalid("Task not found."))
     }
 
@@ -372,7 +379,7 @@ impl Engine {
         } else {
             self.store.release_pending_work_item(id)?;
             if self.paused()? {
-                self.emit(UiEvent::WorkItemsChanged);
+                self.emit_work_items();
                 return Ok(());
             }
             let task = item.execution.as_ref().ok_or_else(|| invalid("Task has no executor."))?;
@@ -381,12 +388,12 @@ impl Engine {
                 Ok(Workspace::None) => None,
                 Ok(Workspace::Ready(brief)) => Some(brief),
                 Ok(Workspace::Creating) => {
-                    self.emit(UiEvent::WorkItemsChanged);
+                    self.emit_work_items();
                     return Ok(());
                 }
                 Err(e @ CoreError::Refused(Refusal::DeliveryCopyFailed { .. })) => {
                     self.store.fail_pending_work_item(id, &e.to_string())?;
-                    self.emit(UiEvent::WorkItemsChanged);
+                    self.emit_work_items();
                     return Err(e);
                 }
                 Err(e) => return Err(e),
@@ -460,7 +467,7 @@ impl Engine {
                 tokio::spawn(self.pump_session(&routed.session.id));
             }
         }
-        self.emit(UiEvent::WorkItemsChanged);
+        self.emit_work_items();
         Ok(())
     }
 }

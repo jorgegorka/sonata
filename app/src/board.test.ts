@@ -388,6 +388,7 @@ describe("workflow runs", () => {
     expect(
       activityTargets({
         type: "workflow_run_changed",
+        project_id: "default",
         run_id: "r1",
         name: "Ticket to merge request",
         status: "paused",

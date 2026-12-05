@@ -912,6 +912,7 @@ impl Engine {
             Ok((visits, session_ids, question)) => {
                 let step = run_step(run, &visits).map(|s| s.name.trim().to_string());
                 self.emit(UiEvent::WorkflowRunChanged {
+                    project_id: Some(run.project_id.clone()),
                     run_id: run.id.clone(),
                     name: run.name.clone(),
                     status: run.status,

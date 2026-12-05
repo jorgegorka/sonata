@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ProjectOverview } from "../api";
+import { ofOtherProject, type ProjectOverview } from "../api";
 import { useProjectApi } from "../projectContext";
 
 const STRUCTURAL = ["work_items_changed", "orchestration_changed", "workflow_run_changed", "session_removed"];
@@ -36,6 +36,7 @@ export function useProjectOverview() {
     setState({ api, data: null, error: null, refreshing: true });
     request();
     api.onUiEvent(event => {
+      if (ofOtherProject(event, api.projectId)) return;
       if (STRUCTURAL.includes(event.type)) request();
       else if (ACTIVITY.includes(event.type)) later();
     }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(error => { if (!disposed) setState(s => ({ ...s, error })); });

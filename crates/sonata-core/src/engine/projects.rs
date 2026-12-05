@@ -243,6 +243,9 @@ impl Engine {
     pub fn event_project(&self, event: &UiEvent) -> Option<String> {
         let target = match event {
             UiEvent::OrchestrationChanged { project_id, .. } => return Some(project_id.clone()),
+            UiEvent::WorkItemsChanged { project_id } | UiEvent::WorkflowRunChanged { project_id, .. } => {
+                return project_id.clone()
+            }
             UiEvent::BotAdded { bot } | UiEvent::BotUpdated { bot } => return Some(bot.bot.project_id.clone()),
             UiEvent::SessionAdded { session } | UiEvent::SessionUpdated { session } => {
                 return Some(session.session.project_id.clone())
@@ -253,7 +256,6 @@ impl Engine {
             UiEvent::BotStatus { bot_id, .. }
             | UiEvent::SessionStatus { bot_id, .. }
             | UiEvent::SessionRemoved { bot_id, .. } => ("bots", bot_id.as_str()),
-            UiEvent::WorkflowRunChanged { run_id, .. } => ("workflow_runs", run_id.as_str()),
             _ => return None,
         };
         self.store.entity_project(target.0, target.1).ok().flatten()

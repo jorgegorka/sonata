@@ -376,17 +376,28 @@ describe("the setup check", () => {
     await render();
     await type(control("Test command"), "make test");
     current = view(saved, { check: checked("passed", [item("repository", "passed"), item("tests", "passed")]) });
-    await emit({ type: "work_items_changed" });
+    await emit({ type: "work_items_changed", project_id: "shop" });
     expect(calls("get_delivery_settings")).toHaveLength(2);
     expect(status()).toBe("The setup passed its check.");
     expect(control("Test command").value).toBe("make test");
-    await emit({ type: "work_items_changed" });
+    await emit({ type: "work_items_changed", project_id: "shop" });
     expect(calls("get_delivery_settings")).toHaveLength(2);
+  });
+
+  it("reads the check again only for its own project's task changes or changes that may touch any project", async () => {
+    current = view(saved, { check: checked("checking", [item("repository", "passed")]) });
+    await render();
+    await emit({ type: "work_items_changed", project_id: "other" });
+    expect(calls("get_delivery_settings")).toHaveLength(1);
+    await emit({ type: "work_items_changed", project_id: null });
+    expect(calls("get_delivery_settings")).toHaveLength(2);
+    await emit({ type: "work_items_changed", project_id: "shop" });
+    expect(calls("get_delivery_settings")).toHaveLength(3);
   });
 
   it("does not read the check again while none runs", async () => {
     await render();
-    await emit({ type: "work_items_changed" });
+    await emit({ type: "work_items_changed", project_id: "shop" });
     expect(calls("get_delivery_settings")).toHaveLength(1);
   });
 });

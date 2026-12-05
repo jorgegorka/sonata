@@ -275,7 +275,8 @@ export interface DeliveryView {
   settings: DeliverySettings | null; problems: DeliveryProblem[]; check: SetupCheck; copies: number;
 }
 
-export type UiEvent = { project_id?: string } & (
+/** `project_id` names the project an event belongs to; it is null or absent when the event may touch any project. */
+export type UiEvent = { project_id?: string | null } & (
   | { type: "message_added"; message: Message }
   | { type: "message_updated"; message: Message }
   | { type: "bot_status"; bot_id: string; status: BotStatus }
@@ -291,10 +292,11 @@ export type UiEvent = { project_id?: string } & (
   | { type: "bot_updated"; bot: BotView }
   | { type: "tasks_changed" }
   | { type: "workflows_changed" }
-  | { type: "work_items_changed" }
+  | { type: "work_items_changed"; project_id: string | null }
   | { type: "orchestration_changed"; project_id: string; run_id: string }
   | {
       type: "workflow_run_changed";
+      project_id: string | null;
       run_id: string;
       name: string;
       status: RunStatus;
@@ -306,6 +308,11 @@ export type UiEvent = { project_id?: string } & (
     }
 
 );
+
+/** Whether `event` belongs to a project other than `projectId`. An event with no project may touch any project. */
+export function ofOtherProject(event: UiEvent, projectId: string | undefined): boolean {
+  return !!projectId && !!event.project_id && event.project_id !== projectId;
+}
 
 export interface Task {
   project_id: string;
@@ -774,6 +781,8 @@ export function projectApi(projectId?: string) {
   const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
     tauriInvoke<T>(command, { ...(projectId ? { projectId } : {}), ...args });
   return {
+  /** The project these calls read and change; undefined when they name none. */
+  projectId,
   getOnboarding: () => invoke<OnboardingState>("get_onboarding"),
   saveOnboarding: (progress: OnboardingProgress) => invoke<OnboardingState>("save_onboarding", { progress }),
   generateOnboarding: () => invoke<OnboardingState>("generate_onboarding"),

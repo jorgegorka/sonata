@@ -1,9 +1,12 @@
 mod support;
 
+use serde_json::json;
 use sonata_core::engine::UiEvent;
 use sonata_core::model::*;
+use sonata_core::orchestration::Executor;
 use sonata_core::runtime::{AgentState, RuntimeError, RuntimeEvent};
 use sonata_core::store::Store;
+use sonata_core::work_items::NewWorkItem;
 use sonata_core::{CoreError, Refusal};
 use support::*;
 
@@ -288,4 +291,76 @@ async fn a_glance_skips_a_session_whose_screen_cannot_be_read() {
     let (bot, _) = bot_with_delivered(&h, "hello").await;
     h.rt.state().snapshot_failures.push_back(RuntimeError::Other("herdr did not answer".into()));
     assert!(h.engine.session_glances(&[latest_session(&h, &bot.id)]).await.is_empty());
+}
+
+/// The project each task change `rx` got names.
+fn task_changes(rx: &mut tokio::sync::broadcast::Receiver<UiEvent>) -> Vec<Option<String>> {
+    events(rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            UiEvent::WorkItemsChanged { project_id } => Some(project_id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn second_project(h: &Harness, checkout: &std::path::Path) -> Project {
+    let input = ProjectInput {
+        name: "Shop".into(),
+        default_directory: Some(checkout.display().to_string()),
+        default_provider: Provider::Claude,
+    };
+    h.engine.create_project(input).unwrap()
+}
+
+#[tokio::test]
+async fn a_task_change_names_its_project() {
+    let h = harness_after(|_| {});
+    let checkout = tempfile::tempdir().unwrap();
+    let project = second_project(&h, checkout.path());
+    let shop = h.engine.for_project(&project.id).unwrap();
+    let bot = shop.create_bot(claude_bot("Writer")).unwrap();
+    let mut rx = h.engine.subscribe_ui();
+    let item = shop
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: "Task".into(),
+            instructions: "Do it".into(),
+            executor: Executor::Bot { handle: bot.handle.clone() },
+            manual_start: true,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    shop.start_work_item(&item.id).unwrap();
+    settle().await;
+    shop.cancel_work_item(&item.id).await.unwrap();
+    shop.archive_work_item(&item.id, true).unwrap();
+    let named = task_changes(&mut rx);
+    assert!(named.len() >= 4, "{named:?}");
+    assert!(named.iter().all(|p| p.as_deref() == Some(project.id.as_str())), "{named:?}");
+    let event = UiEvent::WorkItemsChanged { project_id: Some(project.id.clone()) };
+    assert_eq!(h.engine.event_project(&event), Some(project.id.clone()), "the desktop forwards it to that project");
+}
+
+#[tokio::test]
+async fn a_task_change_that_may_touch_any_project_names_none() {
+    let h = harness_after(|_| {});
+    let checkout = tempfile::tempdir().unwrap();
+    second_project(&h, checkout.path());
+    let mut rx = h.engine.subscribe_ui();
+    h.engine.recover().await.unwrap();
+    h.engine.set_paused(true).await.unwrap();
+    h.engine.set_paused(false).await.unwrap();
+    let named = task_changes(&mut rx);
+    assert_eq!(named, vec![None, None], "startup recovery and resuming all bots");
+    assert_eq!(h.engine.event_project(&UiEvent::WorkItemsChanged { project_id: None }), None);
+}
+
+#[test]
+fn a_task_change_tells_the_ui_its_project_or_null() {
+    let named = UiEvent::WorkItemsChanged { project_id: Some("shop".into()) };
+    assert_eq!(serde_json::to_value(named).unwrap(), json!({"type": "work_items_changed", "project_id": "shop"}));
+    let any = UiEvent::WorkItemsChanged { project_id: None };
+    assert_eq!(serde_json::to_value(any).unwrap(), json!({"type": "work_items_changed", "project_id": null}));
 }

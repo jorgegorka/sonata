@@ -58,7 +58,7 @@ async function project(id: string) {
   await act(async () => { const select = host.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
     select.value = id; select.dispatchEvent(new Event("change", { bubbles: true })); });
 }
-const refresh = () => act(async () => { bridge.listeners.forEach((fn) => fn({ payload: { type: "work_items_changed" } })); });
+const refresh = () => act(async () => { bridge.listeners.forEach((fn) => fn({ payload: { type: "work_items_changed", project_id: null } })); });
 const deferred = <T,>() => { let resolve!: (value: T) => void, reject!: (error: Error) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 

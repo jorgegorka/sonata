@@ -80,10 +80,30 @@ describe("project overview interactions", () => {
       expect(read.mock.calls.length).toBe(before + 1);
     } finally { vi.useRealTimers(); }
   });
+  it("refreshes for its own project's changes and changes that may touch any project, not another project's", async () => {
+    vi.useFakeTimers();
+    try {
+      scoped = { ...scoped, projectId: "shop" };
+      await render();
+      const before = read.mock.calls.length;
+      const hear = (event: UiEvent) => act(async () => { listener(event); await vi.advanceTimersByTimeAsync(1_500); });
+      await hear({ type: "work_items_changed", project_id: "other" });
+      await hear({ type: "workflow_run_changed", project_id: "other", run_id: "r9", name: "Spec", status: "running", pause: null, step: null, session_ids: [] });
+      await hear({ type: "orchestration_changed", project_id: "other", run_id: "o9" });
+      await hear({ type: "session_status", project_id: "other", session_id: "s9", bot_id: "b9", status: "working" });
+      expect(read.mock.calls.length).toBe(before);
+      await hear({ type: "work_items_changed", project_id: "shop" });
+      expect(read.mock.calls.length).toBe(before + 1);
+      await hear({ type: "workflow_run_changed", project_id: "shop", run_id: "r1", name: "Spec", status: "paused", pause: null, step: null, session_ids: [] });
+      expect(read.mock.calls.length).toBe(before + 2);
+      await hear({ type: "work_items_changed", project_id: null });
+      expect(read.mock.calls.length).toBe(before + 3);
+    } finally { vi.useRealTimers(); }
+  });
   it("includes a changed specification in attention counts even when no task is waiting", async () => {
     await render();
     data = fixture(); data.deliveries[0].specs[0].current = false; data.deliveries[0].specs[0].approved = false;
-    await act(async () => listener({ type: "work_items_changed" }));
+    await act(async () => listener({ type: "work_items_changed", project_id: "default" }));
     expect(host.querySelector(".overview-summary .has-attention strong")?.textContent).toBe("1");
     expect(host.querySelector(".overview-attention")?.textContent).toContain("A specification changed");
     expect(host.querySelector(".delivery-next")?.textContent).toContain("Review & approve specifications");

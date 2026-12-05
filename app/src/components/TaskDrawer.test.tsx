@@ -319,6 +319,7 @@ describe("a workflow run in the drawer", () => {
   };
   const changed = (run_id: string): UiEvent => ({
     type: "workflow_run_changed",
+    project_id: "default",
     run_id,
     name: "Ticket to merge request",
     status: "running",

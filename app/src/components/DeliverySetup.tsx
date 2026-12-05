@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { BotView, DeliveryProblem, DeliveryView, Forge, Project, Workflow } from "../api";
+import { ofOtherProject, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Workflow } from "../api";
 import { ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetOf, type DeliveryDraft } from "../delivery";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
@@ -67,7 +67,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
     let disposed = false;
     let stop: (() => void) | undefined;
     api.onUiEvent((event) => {
-      if (event.type !== "work_items_changed" || (event.project_id && event.project_id !== project.id)) return;
+      if (event.type !== "work_items_changed" || ofOtherProject(event, project.id)) return;
       const read = ++reads.current;
       api.getDeliverySettings()
         .then((next) => { if (mounted.current && read === reads.current) setView(next); })

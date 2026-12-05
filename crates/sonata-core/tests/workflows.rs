@@ -1775,6 +1775,47 @@ async fn every_move_tells_the_ui() {
 }
 
 #[tokio::test]
+async fn a_run_change_names_the_runs_project() {
+    let h = harness_after(|_| {});
+    let checkout = tempfile::tempdir().unwrap();
+    let input = ProjectInput {
+        name: "Shop".into(),
+        default_directory: Some(checkout.path().display().to_string()),
+        default_provider: Provider::Claude,
+    };
+    let project = h.engine.create_project(input).unwrap();
+    let shop = h.engine.for_project(&project.id).unwrap();
+    let writer = shop.create_bot(claude_bot("Writer")).unwrap();
+    let wf = shop.create_workflow(flow(&[&writer])).unwrap();
+    let mut rx = h.engine.subscribe_ui();
+    let root = shop.start_workflow(&wf.id, "Write the notes", &[]).unwrap();
+    settle().await;
+    let (run, _) = run_of(&h, &root);
+    // An engine with no project still names the run's own.
+    h.engine.stop_run(&run.id).await.unwrap();
+    let named: Vec<_> = events(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            UiEvent::WorkflowRunChanged { project_id, status, .. } => Some((project_id, status)),
+            _ => None,
+        })
+        .collect();
+    let shop_id = Some(project.id.clone());
+    assert_eq!(named, vec![(shop_id.clone(), RunStatus::Running), (shop_id.clone(), RunStatus::Stopped)]);
+    let event = UiEvent::WorkflowRunChanged {
+        project_id: shop_id.clone(),
+        run_id: "gone".into(),
+        name: "Flow".into(),
+        status: RunStatus::Stopped,
+        pause: None,
+        step: None,
+        session_ids: vec![],
+        question: None,
+    };
+    assert_eq!(h.engine.event_project(&event), shop_id, "the desktop forwards it to that project");
+}
+
+#[tokio::test]
 async fn pausing_and_resuming_a_run_tell_the_ui() {
     let h = harness_after(|_| {});
     let t = ticket(&h);

@@ -121,12 +121,17 @@ pub enum UiEvent {
     ProjectsChanged,
     TasksChanged,
     WorkflowsChanged,
-    WorkItemsChanged,
+    WorkItemsChanged {
+        /// `None` when the change may touch any project.
+        project_id: Option<String>,
+    },
     OrchestrationChanged {
         project_id: String,
         run_id: String,
     },
     WorkflowRunChanged {
+        /// The run's project. `None` when the change may touch any project.
+        project_id: Option<String>,
         run_id: String,
         name: String,
         status: RunStatus,
