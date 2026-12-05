@@ -253,7 +253,7 @@ function RunPanel({
       unlisten?.();
     };
   }, [runId]);
-  const state = useMemo(() => view && runMapState(view.run.def, view.visits), [view]);
+  const state = useMemo(() => view && runMapState(view.run.def, view.visits, view.overrides), [view]);
   const openStep = (stepId: string) => {
     let latest: Visit | null = null;
     for (const v of view?.visits ?? []) {

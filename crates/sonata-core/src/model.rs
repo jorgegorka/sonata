@@ -929,6 +929,22 @@ pub enum PauseReason {
     },
 }
 
+impl PauseReason {
+    /// The step the run waits at.
+    pub fn step_id(&self) -> &str {
+        match self {
+            PauseReason::VisitCap { step_id }
+            | PauseReason::NoResult { step_id }
+            | PauseReason::BotMissing { step_id }
+            | PauseReason::Approval { step_id }
+            | PauseReason::Decision { step_id, .. }
+            | PauseReason::Verdict { step_id, .. }
+            | PauseReason::ReviewRounds { step_id, .. }
+            | PauseReason::NotIndependent { step_id, .. } => step_id,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowRun {
     pub project_id: String,
@@ -960,7 +976,7 @@ pub struct RunGlance {
     pub holder: Option<String>,
     /// The open or held step reports a verdict, which the user cannot pick for it.
     pub gated: bool,
-    /// The review loop's round while the loop runs or waits on its rounds.
+    /// The round of the review loop the run is in, while it works at the loop's steps or waits there for the user.
     pub round: Option<RoundView>,
     /// The two steps that must use different AI companies while the run waits on them.
     pub independence: Option<IndependenceView>,
@@ -984,8 +1000,8 @@ pub struct DecisionView {
 
 /// An approval the run waits for: the approval step's name and what to check, the request message whose
 /// attachments are `artifacts` in the same order, the files that changed since the user last approved them, those
-/// removed from the code since, and the step whose result is approved. No artifacts: the user approves the result's
-/// text.
+/// removed from the code since, and the step whose result is approved and that result's message. No artifacts: the
+/// user approves the result's text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApprovalView {
     pub approval_id: String,
@@ -996,6 +1012,7 @@ pub struct ApprovalView {
     pub changed: Vec<String>,
     pub removed: Vec<String>,
     pub source_step: Option<String>,
+    pub result_message_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1113,20 +1130,35 @@ pub struct RoundView {
 }
 
 /// A step that cannot open on its bot's AI company: the step and the one it must differ from, by name, their
-/// bots' handles, and the company both use, None when Sonata can't tell one of them.
+/// bots' handles, and where the two bots stand now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IndependenceView {
     pub step: String,
     pub other: String,
     pub bot: String,
     pub other_bot: String,
-    pub vendor: Option<String>,
+    pub now: IndependenceNow,
 }
 
+/// Where two bots that must use different AI companies stand now, with the bots as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IndependenceNow {
+    /// Both still use `vendor`, by the name the user sees.
+    SameCompany { vendor: String },
+    /// Sonata can't tell the AI company of the bot with this handle; empty for a removed bot.
+    Unknown { bot: String },
+    /// They use different AI companies now: Check again will open the step.
+    Fixed,
+}
+
+/// A run with its visits, in order, and the visits of the review steps the user let the run go on past with
+/// Continue anyway, by id.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunView {
     pub run: WorkflowRun,
     pub visits: Vec<Visit>,
+    pub overrides: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

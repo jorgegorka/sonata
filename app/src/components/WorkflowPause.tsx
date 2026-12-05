@@ -149,25 +149,17 @@ function useChatText(
   return found?.key === key && found.text !== "" ? found.text : null;
 }
 
-/** The result an approval asks about: the run's last result before the request in the source step's chat. */
-function sourceResult(messages: Message[], runId: string, requestId: string): Message | undefined {
-  const at = messages.findIndex((m) => m.id === requestId);
-  return messages
-    .slice(0, at < 0 ? messages.length : at)
-    .reverse()
-    .find((m) => m.workflow_mark?.run_id === runId && m.workflow_mark.role === "result");
-}
-
 function ApprovalBlock({ glance, api, busy, act, onError, stop, view }: Acting & { view: ApprovalView }) {
   const { t } = useTranslation();
   const [note, setNote] = useState("");
   const comment = note.trim();
   const files = view.artifacts;
+  const result = view.result_message_id;
   const text = useChatText(
     api,
-    files.length === 0 ? glance.holder : null,
-    (messages) => sourceResult(messages, glance.run_id, view.request_message_id),
-    view.request_message_id,
+    files.length === 0 && result !== null ? glance.holder : null,
+    (messages) => messages.find((m) => m.id === result),
+    result ?? "",
     onError,
   );
   const answer = (decided: "approved" | "changes_requested", said: string | null) =>

@@ -459,9 +459,12 @@ export interface Visit {
   ended_at: string | null;
 }
 
+/** A run with its visits, in order, and the ids of the review visits the
+ * user went on past with Continue anyway. */
 export interface RunView {
   run: WorkflowRun;
   visits: Visit[];
+  overrides: string[];
 }
 
 /** A review loop's round; `step` is the review step's name. */
@@ -471,15 +474,23 @@ export interface RoundView {
   max: number;
 }
 
+/** Where two bots that must use different AI companies stand now: both
+ * still use `vendor`; Sonata can't tell the company of the bot with handle
+ * `bot` ("" for a removed bot); or they differ now and Check again will open
+ * the step. */
+export type IndependenceNow =
+  | { kind: "same_company"; vendor: string }
+  | { kind: "unknown"; bot: string }
+  | { kind: "fixed" };
+
 /** Two steps that must use different AI companies, by name; their bots'
- * handles ("" for a removed bot) and the company both use, null when Sonata
- * can't tell. */
+ * handles ("" for a removed bot) and where they stand now. */
 export interface IndependenceView {
   step: string;
   other: string;
   bot: string;
   other_bot: string;
-  vendor: string | null;
+  now: IndependenceNow;
 }
 
 export interface ApprovedFile {
@@ -490,7 +501,7 @@ export interface ApprovedFile {
 /** What the user approves: `artifacts` are the attachments of
  * `request_message_id`, in order; `changed` names the files that changed
  * since the user last approved them, and `removed` those removed from the
- * code since. No artifacts: the result's text. */
+ * code since. No artifacts: the text of the result `result_message_id`. */
 export interface ApprovalView {
   approval_id: string;
   step: string;
@@ -500,6 +511,7 @@ export interface ApprovalView {
   changed: string[];
   removed: string[];
   source_step: string | null;
+  result_message_id: string | null;
 }
 
 /** A question a step's result asked the user; the result explains it. */

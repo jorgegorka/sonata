@@ -7,8 +7,8 @@ use bridge_proto::DecisionRequest;
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
 use crate::model::{
-    Approval, ApprovalStatus, Arrow, Attachment, Bot, Evidence, PauseReason, Provider, ReviewLoop, RunStatus, Step,
-    Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
+    Approval, ApprovalStatus, Arrow, Attachment, Bot, Evidence, IndependenceNow, PauseReason, Provider, ReviewLoop,
+    Step, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
 };
 use crate::receipts::RecordedReceipt;
 use crate::Refusal;
@@ -369,26 +369,23 @@ fn max_rounds(run: &WorkflowRun, review: &Step) -> Option<u32> {
     review.review.as_ref().map(|r| r.max_rounds + extra)
 }
 
-/// The review loop a run is in and its round: while the run waits on the review step's rounds, while the
-/// review step works, or while its maker works on the changes it asked for.
+/// The review loop a run is in and its round, while the run works at one of the loop's steps or waits there for
+/// the user, whatever it waits for: at the review step, the round of its last visit, or of its next one when the
+/// run's last visit is another step's; at the maker, the round it works on once the review step's changes_needed
+/// sent the work back. Any other arrow out of the loop, Continue anyway's included, leaves it.
 pub fn loop_round<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<(&'a Step, Round)> {
-    match (run.status, &run.pause) {
-        (RunStatus::Paused, Some(PauseReason::ReviewRounds { step_id, rounds })) => {
-            let review = step(&run.def, step_id)?;
-            Some((review, Round { round: *rounds, max: max_rounds(run, review)? }))
-        }
-        (RunStatus::Running, _) => {
-            let open = &visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id;
-            let reviewed = |s: &Step| round(run, visits, s).is_some_and(|r| r.round > 1);
-            let review = run
-                .def
-                .steps
-                .iter()
-                .find(|s| s.review.as_ref().is_some_and(|r| s.id == *open || (r.maker == *open && reviewed(s))))?;
-            Some((review, round(run, visits, review)?))
-        }
-        _ => None,
+    let at = super::run_step(run, visits)?;
+    if at.review.is_some() {
+        let before = match visits.split_last() {
+            Some((last, before)) if last.step_id == at.id => before,
+            _ => visits,
+        };
+        return Some((at, round(run, before, at)?));
     }
+    let sent_back = pass(run, visits).iter().rev().find(|v| v.step_id != at.id)?;
+    let review = step(&run.def, &sent_back.step_id)
+        .filter(|s| s.review.as_ref().is_some_and(|r| r.maker == at.id) && loops_back(s, sent_back.verdict))?;
+    Some((review, round(run, visits, review)?))
 }
 
 /// Checks 2 and 3: where `report` leads from `step`; None is Done.
@@ -582,10 +579,21 @@ fn check_pair(s: &Step, other: &Step, roster: &Roster) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The AI company the bots of `s` and `other` both use, if Sonata knows it.
-pub fn shared_vendor(roster: &Roster, s: &Step, other: &Step) -> Option<&'static str> {
-    let vendor = |s: &Step| roster.get(&s.bot_id).and_then(|m| m.vendor);
-    vendor(s).filter(|v| vendor(other) == Some(v))
+/// Where the bots of `s` and `other` stand on their AI companies, with the bots as `roster` has them now, in the
+/// order `check_pair` checks them: a bot whose company Sonata can't tell, the company both use, or Fixed.
+pub fn companies_now(roster: &Roster, s: &Step, other: &Step) -> IndependenceNow {
+    let member = |s: &Step| roster.get(&s.bot_id);
+    let vendor = |s: &Step| member(s).and_then(|m| m.vendor);
+    match (vendor(s), vendor(other)) {
+        (Some(mine), Some(theirs)) if mine == theirs => {
+            IndependenceNow::SameCompany { vendor: vendor_name(mine).to_string() }
+        }
+        (Some(_), Some(_)) => IndependenceNow::Fixed,
+        (mine, _) => {
+            let unknown = if mine.is_none() { s } else { other };
+            IndependenceNow::Unknown { bot: member(unknown).map_or_else(String::new, |m| m.handle.clone()) }
+        }
+    }
 }
 
 fn known_vendor(s: &Step, roster: &Roster) -> Result<&'static str, Refusal> {
@@ -601,7 +609,7 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::model::{StepKind, VerdictRule, WORKFLOW_FORMAT};
+    use crate::model::{RunStatus, StepKind, VerdictRule, WORKFLOW_FORMAT};
 
     #[derive(Deserialize)]
     struct Case {
@@ -1575,20 +1583,135 @@ mod tests {
         loop_round(run, visits).map(|(step, round)| (step.id.clone(), round.round, round.max))
     }
 
+    const CN: Verdict = Verdict::ChangesNeeded;
+
+    /// Visits of `steps` that each handed in a result, those of Review and Check with `verdicts` in order.
+    fn judged(steps: &[&str], verdicts: &[Verdict]) -> Vec<Visit> {
+        let mut visits = history(steps);
+        let reviews = visits.iter_mut().filter(|v| v.step_id == "review" || v.step_id == "check");
+        for (v, verdict) in reviews.zip(verdicts) {
+            v.verdict = Some(*verdict);
+        }
+        visits
+    }
+
+    /// `visits` with the last one open, handing its result in.
+    fn opened(mut visits: Vec<Visit>) -> Vec<Visit> {
+        if let Some(open) = visits.last_mut() {
+            (open.result_message, open.ended_at, open.verdict) = (None, None, None);
+        }
+        visits
+    }
+
+    fn paused_at(run: &WorkflowRun, pause: PauseReason) -> WorkflowRun {
+        WorkflowRun { status: RunStatus::Paused, pause: Some(pause), ..run.clone() }
+    }
+
     #[test]
     fn a_run_shows_its_round_while_the_loop_runs_or_waits_on_its_rounds() {
         let mut run = loop_run();
         let review = |round, max| Some(("review".to_string(), round, max));
         assert_eq!(shown(&run, &handing_in(&["write"])), None, "no round before the first review");
         assert_eq!(shown(&run, &handing_in(&["write", "review"])), review(1, 3));
-        assert_eq!(shown(&run, &handing_in(&["write", "review", "write"])), review(2, 3), "the maker works on round 2");
-        assert_eq!(shown(&run, &handing_in(&["write", "review", "ship"])), None, "the loop is over");
-        run.status = crate::model::RunStatus::Paused;
+        let sent_back = opened(judged(&["write", "review", "write"], &[CN]));
+        assert_eq!(shown(&run, &sent_back), review(2, 3), "the maker works on round 2");
+        let passed = opened(judged(&["write", "review", "ship"], &[Verdict::Passed]));
+        assert_eq!(shown(&run, &passed), None, "the loop is over");
+        run.status = RunStatus::Paused;
         run.pause = Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 });
         assert_eq!(shown(&run, &history(&THREE_ROUNDS)), review(3, 3));
         run.extra_visits.insert("review".into(), 2);
         assert_eq!(shown(&run, &history(&THREE_ROUNDS)), review(3, 5), "max counts the rounds the user allowed");
         run.pause = Some(PauseReason::NoResult { step_id: "review".into() });
-        assert_eq!(shown(&run, &handing_in(&["write", "review"])), None);
+        assert_eq!(shown(&run, &handing_in(&["write", "review"])), review(1, 5), "Review ended without its result");
+    }
+
+    #[test]
+    fn a_run_waiting_at_a_review_step_shows_the_round_of_its_visit_whatever_it_waits_for() {
+        let run = loop_run();
+        let review = |round| Some(("review".to_string(), round, 3));
+        let twice = ["write", "review", "write", "review"];
+        let blocked = paused_at(&run, PauseReason::Verdict { step_id: "review".into(), verdict: Verdict::Blocked });
+        assert_eq!(shown(&blocked, &judged(&twice, &[CN, Verdict::Blocked])), review(2), "a verdict without an arrow");
+        let asked = paused_at(&run, PauseReason::Decision { step_id: "review".into(), decision_id: "d1".into() });
+        assert_eq!(shown(&asked, &judged(&twice, &[CN, CN])), review(2), "a question");
+        let pair = PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() };
+        let not_independent = paused_at(&run, pair);
+        assert_eq!(shown(&not_independent, &history(&["write"])), review(1), "before its first visit opens");
+        let rewritten = judged(&["write", "review", "write"], &[CN]);
+        assert_eq!(shown(&not_independent, &rewritten), review(2), "before its next visit opens");
+        let missing = paused_at(&run, PauseReason::BotMissing { step_id: "review".into() });
+        assert_eq!(shown(&missing, &opened(judged(&twice, &[CN]))), review(2), "its visit still open");
+    }
+
+    #[test]
+    fn a_run_waiting_at_the_maker_shows_the_round_it_works_on_once_the_review_sent_the_work_back() {
+        let run = loop_run();
+        let review = |round| Some(("review".to_string(), round, 3));
+        let no_result = paused_at(&run, PauseReason::NoResult { step_id: "write".into() });
+        assert_eq!(shown(&no_result, &opened(judged(&["write", "review", "write"], &[CN]))), review(2));
+        assert_eq!(shown(&no_result, &handing_in(&["write"])), None, "before the first review");
+        let asked = paused_at(&run, PauseReason::Decision { step_id: "write".into(), decision_id: "d1".into() });
+        assert_eq!(shown(&asked, &judged(&["write", "review", "write"], &[CN])), review(2), "the maker's question");
+        let pair = PauseReason::NotIndependent { step_id: "write".into(), other_step_id: "review".into() };
+        assert_eq!(shown(&paused_at(&run, pair), &judged(&["write", "review"], &[CN])), review(2), "before it opens");
+        let capped = paused_at(&run, PauseReason::VisitCap { step_id: "write".into() });
+        let shipped = judged(&["write", "review", "ship"], &[Verdict::Passed]);
+        assert_eq!(shown(&capped, &shipped), None, "Ship sent the work back, not Review");
+        let approval = paused_at(&run, PauseReason::Approval { step_id: "approve".into() });
+        assert_eq!(shown(&approval, &opened(judged(&["write", "review", "approve"], &[Verdict::Passed]))), None);
+        let finished = WorkflowRun { status: RunStatus::Finished, ..run.clone() };
+        assert_eq!(shown(&finished, &judged(&["write", "review"], &[CN])), None);
+    }
+
+    /// The loop run where Review's passed goes to Check, which reviews Write again for up to 2 rounds: passed → Ship.
+    fn two_loops() -> WorkflowRun {
+        let mut run = loop_run();
+        run.def.steps[1].arrows = vec![arrow("check", Some("passed")), arrow("write", Some("changes_needed"))];
+        let check = with_arrows(vec![arrow("ship", Some("passed")), arrow("write", Some("changes_needed"))]);
+        run.def.steps.push(Step {
+            id: "check".into(),
+            name: "Check".into(),
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }),
+            ..check
+        });
+        run
+    }
+
+    #[test]
+    fn after_continue_anyway_a_run_shows_a_round_only_while_it_is_in_a_loop() {
+        // Review's third changes_needed was overridden: the run went on along its passed arrow.
+        let steps = |more: &[&'static str]| [&THREE_ROUNDS[..], more].concat();
+        let run = two_loops();
+        let check = |round| Some(("check".to_string(), round, 2));
+        assert_eq!(shown(&run, &opened(judged(&steps(&["check"]), &[CN; 3]))), check(1));
+        let pair = PauseReason::NotIndependent { step_id: "check".into(), other_step_id: "write".into() };
+        assert_eq!(shown(&paused_at(&run, pair), &judged(&THREE_ROUNDS, &[CN; 3])), check(1), "Check can't open yet");
+        let sent_back = opened(judged(&steps(&["check", "write"]), &[CN; 4]));
+        assert_eq!(shown(&run, &sent_back), check(2), "Write works on Check's changes, not Review's");
+        assert_eq!(shown(&run, &opened(judged(&steps(&["check", "write", "check"]), &[CN; 4]))), check(2));
+        let passed = [CN, CN, CN, CN, Verdict::Passed];
+        let shipped = opened(judged(&steps(&["check", "write", "check", "ship"]), &passed));
+        assert_eq!(shown(&run, &shipped), None, "the run left the loops");
+
+        let mut run = loop_run();
+        run.def.steps[2].arrows = vec![arrow("write", None)];
+        assert_eq!(shown(&run, &opened(judged(&steps(&["ship"]), &[CN; 3]))), None, "the run left the loop for Ship");
+        let rewritten = opened(judged(&steps(&["ship", "write"]), &[CN; 3]));
+        assert_eq!(shown(&run, &rewritten), None, "Ship sent the work back, not Review");
+    }
+
+    #[test]
+    fn the_companies_now_name_a_bot_sonata_cant_tell_before_a_company_both_use() {
+        let run = gated_run();
+        let (write, review) = (&run.def.steps[0], &run.def.steps[1]);
+        let now = |roster: &Roster| companies_now(roster, review, write);
+        assert_eq!(now(&roster_of(&ALL)), IndependenceNow::SameCompany { vendor: "Anthropic".into() });
+        assert_eq!(now(&roster_with("b-review", Some("openai"))), IndependenceNow::Fixed);
+        assert_eq!(now(&roster_with("b-write", None)), IndependenceNow::Unknown { bot: "b-write".into() });
+        let mut neither = roster_with("b-write", None);
+        neither.insert("b-review".into(), Member { handle: "b-review".into(), vendor: None });
+        assert_eq!(now(&neither), IndependenceNow::Unknown { bot: "b-review".into() }, "the step's own bot first");
+        assert_eq!(now(&Roster::new()), IndependenceNow::Unknown { bot: String::new() }, "a removed bot");
     }
 }

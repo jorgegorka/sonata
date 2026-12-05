@@ -316,6 +316,7 @@ describe("a workflow run in the drawer", () => {
       ended_at: null,
     },
     visits: [visit("v1", 1, "s1", "m"), visit("v2", 2, "s2", "t"), visit("v3", 3, "s1", "f")],
+    overrides: [],
   };
   const changed = (run_id: string): UiEvent => ({
     type: "workflow_run_changed",
@@ -582,6 +583,7 @@ describe("a workflow run in the drawer", () => {
         changed: [],
         removed: [],
         source_step: "Implement",
+        result_message_id: null,
       },
     });
     const [held] = buildTasks({

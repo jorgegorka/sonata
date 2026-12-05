@@ -394,6 +394,7 @@ const approval = (): RunGlance =>
       changed: [],
       removed: [],
       source_step: "Implement",
+      result_message_id: null,
     },
   });
 

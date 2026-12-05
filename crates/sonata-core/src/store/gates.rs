@@ -254,6 +254,18 @@ impl Store {
         Ok(overrides)
     }
 
+    /// The visits whose review the user let a run go on past with Continue anyway, by id, oldest first.
+    pub fn run_overridden_visits(&self, run_id: &str) -> Result<Vec<String>> {
+        self.check_owner("workflow_runs", run_id)?;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT visit_id FROM workflow_decisions \
+             WHERE run_id = ?1 AND kind = 'override' AND status = 'answered' ORDER BY created_at, rowid",
+        )?;
+        let visits = stmt.query_map(params![run_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(visits)
+    }
+
     /// The questions the steps of a run asked the user, oldest first.
     pub fn run_decisions(&self, run_id: &str) -> Result<Vec<Decision>> {
         self.check_owner("workflow_runs", run_id)?;

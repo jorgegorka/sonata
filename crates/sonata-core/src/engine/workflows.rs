@@ -12,7 +12,7 @@ use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, Ru
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{code_section, finished_body, latest_results, reminder_body, visit_body, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
-use crate::workflow::{self, check_workflow};
+use crate::workflow::{self, check_workflow, run_step};
 
 struct Earlier {
     step: String,
@@ -891,7 +891,8 @@ impl Engine {
     pub fn get_workflow_run(&self, run_id: &str) -> Result<RunView> {
         let run = self.run_by_id(run_id)?;
         let visits = self.store.run_visits(run_id)?;
-        Ok(RunView { run, visits })
+        let overrides = self.store.run_overridden_visits(run_id)?;
+        Ok(RunView { run, visits, overrides })
     }
 
     fn emit_run(&self, run: &WorkflowRun) {
@@ -986,7 +987,9 @@ impl Engine {
         })
     }
 
-    /// The two steps a run paused on their AI companies waits on, with their bots as they are now.
+    /// The two steps a run paused on their AI companies waits on, with their bots as they are now. Check again checks
+    /// every step the paused one must differ from, so the other step is the first it still doesn't differ from, or
+    /// the one it paused on once they all differ.
     fn independence_of(&self, run: &WorkflowRun) -> Result<Option<IndependenceView>> {
         let Some(PauseReason::NotIndependent { step_id, other_step_id }) = &run.pause else { return Ok(None) };
         let (Some(s), Some(other)) = (workflow::step(&run.def, step_id), workflow::step(&run.def, other_step_id))
@@ -994,13 +997,14 @@ impl Engine {
             return Ok(None);
         };
         let roster = self.roster(&run.def)?;
+        let other = gates::check_pairs(&run.def, &roster, s).err().map_or(other, |(failing, _)| failing);
         let handle = |s: &Step| roster.get(&s.bot_id).map_or_else(String::new, |m| m.handle.clone());
         Ok(Some(IndependenceView {
             step: s.name.trim().to_string(),
             other: other.name.trim().to_string(),
             bot: handle(s),
             other_bot: handle(other),
-            vendor: gates::shared_vendor(&roster, s, other).map(|v| gates::vendor_name(v).to_string()),
+            now: gates::companies_now(&roster, s, other),
         }))
     }
 
@@ -1104,27 +1108,6 @@ impl Engine {
             }
         }
     }
-}
-
-fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
-    let id = match (run.status, &run.pause) {
-        (
-            RunStatus::Paused,
-            Some(
-                PauseReason::VisitCap { step_id }
-                | PauseReason::NoResult { step_id }
-                | PauseReason::BotMissing { step_id }
-                | PauseReason::Verdict { step_id, .. }
-                | PauseReason::ReviewRounds { step_id, .. }
-                | PauseReason::NotIndependent { step_id, .. }
-                | PauseReason::Approval { step_id }
-                | PauseReason::Decision { step_id, .. },
-            ),
-        ) => step_id.as_str(),
-        (RunStatus::Running, _) => visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id.as_str(),
-        _ => return None,
-    };
-    workflow::step(&run.def, id)
 }
 
 pub(super) fn step_name(run: &WorkflowRun, step_id: &str) -> String {

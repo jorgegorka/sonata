@@ -1,7 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use crate::model::{
-    Arrow, NewWorkflow, PauseReason, Step, Visit, WorkflowDef, WorkflowRun, DONE, START, WORKFLOW_FORMAT,
+    Arrow, NewWorkflow, PauseReason, RunStatus, Step, Visit, WorkflowDef, WorkflowRun, DONE, START, WORKFLOW_FORMAT,
 };
 use crate::Refusal;
 use gates::{Next, Roster};
@@ -138,6 +138,16 @@ fn check_reachable(def: &WorkflowDef) -> Result<(), Refusal> {
 
 pub fn step<'a>(def: &'a WorkflowDef, id: &str) -> Option<&'a Step> {
     def.steps.iter().find(|s| s.id == id)
+}
+
+/// The step a run is at: the one it waits at while paused, the one its open visit is for while it runs.
+pub fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
+    let id = match (run.status, &run.pause) {
+        (RunStatus::Paused, Some(pause)) => pause.step_id(),
+        (RunStatus::Running, _) => visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id.as_str(),
+        _ => return None,
+    };
+    step(&run.def, id)
 }
 
 pub fn outcomes(step: &Step) -> Vec<String> {

@@ -9,6 +9,8 @@ import type {
   BotView,
   DeliveryRoles,
   DeliverySettings,
+  IndependenceNow,
+  IndependenceView,
   NewWorkflow,
   Provider,
   RunGlance,
@@ -1212,13 +1214,17 @@ describe("runMapState", () => {
 
   it("runMapState counts visits and marks the open one", () => {
     const def = ticket().def;
-    const state = runMapState(def, [
-      visit(1, "plan", 1, null, true),
-      visit(2, "implement", 1, null, true),
-      visit(3, "review", 1, "changes requested", true),
-      visit(4, "implement", 2, null, true),
-      visit(5, "review", 2, null, false),
-    ]);
+    const state = runMapState(
+      def,
+      [
+        visit(1, "plan", 1, null, true),
+        visit(2, "implement", 1, null, true),
+        visit(3, "review", 1, "changes requested", true),
+        visit(4, "implement", 2, null, true),
+        visit(5, "review", 2, null, false),
+      ],
+      [],
+    );
     expect(state.steps).toEqual({
       plan: { visits: 1, current: false },
       implement: { visits: 2, current: false },
@@ -1233,36 +1239,40 @@ describe("runMapState", () => {
   });
 
   it("marks the arrow into Done once the last visit ends with it", () => {
-    const state = runMapState(ticket().def, [
-      visit(1, "test", 1, "passed", true),
-    ]);
+    const state = runMapState(
+      ticket().def,
+      [visit(1, "test", 1, "passed", true)],
+      [],
+    );
     expect(state.taken.has("test:0")).toBe(true);
   });
 
+  /** Write → Review (passed → Done, changes_needed → Write). */
+  const reviewed: WorkflowDef = {
+    version: 2,
+    start: "write",
+    steps: [
+      step("write", "Write", "b-plan", [arrow("review")]),
+      {
+        ...step("review", "Review", "b-review", [
+          arrow("done", "passed"),
+          arrow("write", "changes_needed"),
+        ]),
+        verdict: { evidence: "none" },
+      },
+    ],
+    start_pos: null,
+    done_pos: null,
+  };
+  const judged = (
+    ord: number,
+    step_id: string,
+    verdict: Visit["verdict"],
+  ): Visit => ({ ...visit(ord, step_id, 1, null, true), verdict });
+
   it("follows the verdict a verdict step reported", () => {
-    const def: WorkflowDef = {
-      version: 2,
-      start: "write",
-      steps: [
-        step("write", "Write", "b-plan", [arrow("review")]),
-        {
-          ...step("review", "Review", "b-review", [
-            arrow("done", "passed"),
-            arrow("write", "changes_needed"),
-          ]),
-          verdict: { evidence: "none" },
-        },
-      ],
-      start_pos: null,
-      done_pos: null,
-    };
-    const judged = (
-      ord: number,
-      step_id: string,
-      verdict: Visit["verdict"],
-    ): Visit => ({ ...visit(ord, step_id, 1, null, true), verdict });
     const taken = (visits: Visit[]) =>
-      [...runMapState(def, visits).taken].sort();
+      [...runMapState(reviewed, visits, []).taken].sort();
     expect(
       taken([judged(1, "write", null), judged(2, "review", "blocked")]),
       "Blocked has no arrow: the run waits for the user",
@@ -1285,6 +1295,21 @@ describe("runMapState", () => {
       ]),
       "asked again: no arrow, then Passed into Done",
     ).toEqual(["review:0", "start:0", "write:0"]);
+  });
+
+  it("follows passed into Done from a review the user went on past with Continue anyway", () => {
+    const visits = [judged(1, "write", null), judged(2, "review", "changes_needed")];
+    const taken = (overrides: string[]) =>
+      [...runMapState(reviewed, visits, overrides).taken].sort();
+    expect(taken([]), "changes_needed has no arrow into Done").toEqual([
+      "start:0",
+      "write:0",
+    ]);
+    expect(taken(["v2"])).toEqual(["review:0", "start:0", "write:0"]);
+    expect(taken(["v1"]), "only the overridden review").toEqual([
+      "start:0",
+      "write:0",
+    ]);
   });
 });
 
@@ -1340,6 +1365,7 @@ describe("pauseText", () => {
     changed: [],
     removed: [],
     source_step: "Write spec",
+    result_message_id: "m0",
   };
   const question = {
     decision_id: "d1",
@@ -1349,13 +1375,13 @@ describe("pauseText", () => {
     options: [],
     result_message_id: "m2",
   };
-  const pair = {
+  const pair = (now: IndependenceNow): IndependenceView => ({
     step: "Review",
     other: "Write",
     bot: "reviewer",
     other_bot: "writer",
-    vendor: "Anthropic",
-  };
+    now,
+  });
 
   it("says what the run waits for, in the user's words", () => {
     const approval = paused(
@@ -1383,21 +1409,32 @@ describe("pauseText", () => {
     expect(pauseText(verdict, tEs)).toBe(
       "Implement informó el veredicto Bloqueado",
     );
-    const independence = paused(
-      { kind: "not_independent", step_id: "review", other_step_id: "write" },
-      { independence: pair },
-    );
-    expect(pauseText(independence, t)).toBe(
+  });
+
+  it("says where two steps that must use different AI companies stand now", () => {
+    const independence = (now: IndependenceNow) =>
+      paused(
+        { kind: "not_independent", step_id: "review", other_step_id: "write" },
+        { independence: pair(now) },
+      );
+    const same = independence({ kind: "same_company", vendor: "Anthropic" });
+    expect(pauseText(same, t)).toBe(
       "Review and Write both use Anthropic. They must use different AI companies. Change one of the bots, then check again.",
     );
-    const unknown = paused(
-      { kind: "not_independent", step_id: "review", other_step_id: "write" },
-      { independence: { ...pair, vendor: null } },
-    );
+    const unknown = independence({ kind: "unknown", bot: "writer" });
     expect(pauseText(unknown, t)).toBe(
-      "Sonata can't tell which AI companies Review and Write use. They must use different AI companies. Change one of the bots, then check again.",
+      "Sonata can't tell which AI company @writer uses, so it can't check that Review and Write use different ones. Choose a model for @writer, or another bot, then Check again.",
     );
-    expect(pauseText(unknown, tEs)).toContain("empresas de IA");
+    expect(pauseText(unknown, tEs)).toBe(
+      "Sonata no sabe qué empresa de IA usa @writer, así que no puede comprobar que Review y Write usen empresas distintas. Elige un modelo para @writer u otro bot y luego pulsa Comprobar de nuevo.",
+    );
+    const fixed = independence({ kind: "fixed" });
+    expect(pauseText(fixed, t)).toBe(
+      "Review and Write now use different AI companies. Choose Check again to go on.",
+    );
+    expect(pauseText(fixed, tEs)).toBe(
+      "Review y Write ya usan empresas de IA distintas. Elige Comprobar de nuevo para continuar.",
+    );
   });
 
   it("keeps the texts of the earlier pauses, and says nothing while the run goes on", () => {

@@ -122,7 +122,8 @@ because `development.rs` is retired (§3.13).
   approval asks about. `approval_view` (`engine/approvals.rs:240-271`) fills it from
   the approval's `source_visit_id`. The UI stops guessing it from chat messages
   (`app/src/components/WorkflowPause.tsx:152-159`).
-- `IndependenceView` (`model.rs:1118-1124`) replaces `vendor: Option<String>` with:
+- `IndependenceView` (`model.rs:1118-1124`) replaces `vendor: Option<String>` with
+  `now: IndependenceNow`:
 
   ```rust
   #[serde(tag = "kind", rename_all = "snake_case")]
@@ -133,6 +134,11 @@ because `development.rs` is retired (§3.13).
   }
   ```
 
+  `gates::companies_now` computes it in `check_pair`'s order. Check again checks every
+  step the paused one must differ from, so the view's `other` is the first of them it
+  still doesn't differ from (`gates::check_pairs`), and `Fixed` only once they all
+  differ.
+
   Today `independence_of` (`engine/workflows.rs:989-1004`) returns `vendor: None`
   both when a company is unknown and when the admin already fixed the bots, so the
   UI shows "Sonata can't tell which AI companies…" until **Check again**
@@ -141,7 +147,11 @@ because `development.rs` is retired (§3.13).
   (`workflow/gates.rs:374-392`) also returns the round while the run is paused at a
   loop's review or maker step (any pause kind), and after **Continue anyway**
   until the run leaves the loop. Today it returns a round only while the run is
-  running or paused on rounds.
+  running or paused on rounds. The step the run is at (`workflow::run_step`) decides:
+  at a review step, the round of its last visit, or of its next one before it
+  opens; at a maker, the loop whose review step's `changes_needed` sent the work
+  back, so a maker of two loops shows the round of the loop it works for. Any other
+  arrow out, Continue anyway's included, leaves the loop.
 
 ### 2.4 Receipt version 2 (`bridge-proto/src/receipt.rs`, `receipts.rs`)
 
@@ -819,6 +829,9 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
 - **Delivery setup:** `deliverySetup.usesRoles` = "Uses the bots chosen below".
 - **Run views:** `board.workflowPaused_not_independent_fixed` = "{{step}} and
   {{other}} now use different AI companies. Choose Check again to go on.";
+  `board.workflowPaused_not_independent_unknown` changes to "Sonata can't tell which
+  AI company @{{bot}} uses, so it can't check that {{step}} and {{other}} use
+  different ones. Choose a model for @{{bot}}, or another bot, then Check again.";
   `board.waitingTurn` = "Waits for its turn: parts of one delivery run one at a
   time because they share one copy of the code."; `receipt.recorded` = "Recorded by
   Sonata"; `receipt.reported` = "Reported by the bot".
@@ -894,15 +907,16 @@ suggestion in the form, saved only with **Save**).
 
 - The approval block shows the source result by `result_message_id` and drops
   `sourceResult` (`WorkflowPause.tsx:152-159`).
-- Independence uses `IndependenceNow`: same company, unknown, or fixed with "Choose
-  Check again".
+- Independence uses `IndependenceNow`: same company, unknown (the text names the
+  bot whose company Sonata can't tell), or fixed with "Choose Check again".
 - The review round shows whenever the run is in a loop (§2.3).
 - **Run map after Continue anyway.** `runMapState` (`app/src/workflows.ts:988-1038`)
   draws the arrow a visit took from its verdict. After **Continue anyway**, the last
   visit's verdict is `changes_needed` but the run went the passed way to Done, so no
   arrow is highlighted. It must use the `override` decision recorded for the run
-  (`store/gates.rs:195`) to highlight the passed arrow. The run view needs the
-  overrides in `RunView`, if it doesn't carry them yet.
+  (`store/gates.rs:195`) to highlight the passed arrow. `RunView` gains
+  `overrides: Vec<String>`, the ids of the review visits the user went on past with
+  Continue anyway (`Store::run_overridden_visits`), and `runMapState` takes them.
 - Bot-missing on a role step offers **Check again** (§3.2).
 - A part waiting for its turn shows `board.waitingTurn`.
 

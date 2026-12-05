@@ -267,6 +267,7 @@ impl Engine {
             changed: a.artifacts.iter().filter(|f| changed(f)).map(|f| f.name.clone()).collect(),
             removed,
             source_step: source.map(|v| step_name(run, &v.step_id)),
+            result_message_id: source.and_then(|v| v.result_message.clone()),
         }))
     }
 }

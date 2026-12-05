@@ -985,9 +985,13 @@ export function toFlow(
   return { nodes, edges };
 }
 
+/** What the run map highlights: each step's visits, and the arrows the run
+ * took. `overrides` are the review visits the user went on past with
+ * Continue anyway, which took their passed arrow. */
 export function runMapState(
   def: WorkflowDef,
   visits: Visit[],
+  overrides: string[],
 ): {
   steps: Record<string, { visits: number; current: boolean }>;
   taken: Set<string>;
@@ -996,14 +1000,14 @@ export function runMapState(
   const steps: Record<string, { visits: number; current: boolean }> = {};
   const taken = new Set<string>();
   /** `to` is the next visit's step, or Done after the last visit. A
-   * verdict takes its own arrow; when the user sent the run elsewhere, the
-   * arrow to where it went. */
+   * verdict takes its own arrow, passed after Continue anyway; when the user
+   * sent the run elsewhere, the arrow to where it went. */
   const arrowOf = (v: Visit, to: string, last: boolean): string | null => {
     const s = def.steps.find((x) => x.id === v.step_id);
     if (!s) return null;
     let i = -1;
     if (v.verdict != null) {
-      i = verdictArrow(s, v.verdict);
+      i = verdictArrow(s, overrides.includes(v.id) ? PASSED : v.verdict);
       if (i < 0 || s.arrows[i].to !== to)
         i = last ? -1 : s.arrows.findIndex((a) => a.to === to);
       return i < 0 ? null : `${s.id}:${i}`;
@@ -1082,12 +1086,18 @@ export function pauseText(g: RunGlance, t: Translate): string {
     case "not_independent": {
       const pair = g.independence;
       const names = { step: pair?.step ?? step, other: pair?.other ?? "" };
-      return pair?.vendor
-        ? t("board.workflowPaused_not_independent", {
-            ...names,
-            vendor: pair.vendor,
-          })
-        : t("board.workflowPaused_not_independent_unknown", names);
+      const now = pair?.now;
+      if (now?.kind === "same_company")
+        return t("board.workflowPaused_not_independent", {
+          ...names,
+          vendor: now.vendor,
+        });
+      if (now?.kind === "fixed")
+        return t("board.workflowPaused_not_independent_fixed", names);
+      return t("board.workflowPaused_not_independent_unknown", {
+        ...names,
+        bot: now?.bot ?? "",
+      });
     }
     default:
       return t(`board.workflowPaused_${pause.kind}`, {

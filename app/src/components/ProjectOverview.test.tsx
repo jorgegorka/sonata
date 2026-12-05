@@ -14,7 +14,8 @@ const rootItem: WorkItem = { id: "root", project_id: "default", parent_id: null,
 const waiting: RunGlance = { run_id: "r1", name: "Spec", status: "paused", step: "Approve spec", handle: null, visit: 1,
   pause: { kind: "approval", step_id: "approve" }, outcomes: [], holder: "writer", gated: false, round: null, independence: null, decision: null,
   approval: { approval_id: "a1", step: "Approve spec", instructions: "Check the scope.", request_message_id: "m1",
-    artifacts: [{ name: "spec.md", sha256: "1a2b" }], changed: [], removed: [], source_step: "Write spec" } };
+    artifacts: [{ name: "spec.md", sha256: "1a2b" }], changed: [], removed: [], source_step: "Write spec",
+    result_message_id: null } };
 const workflow: Workflow = { id: "flow", project_id: "default", name: "Dev: Deliver batch", when_to_use: "", def: { version: 1, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" };
 function fixture(): OverviewData {
   return { items: [rootItem], tasks: [{ task_id: "root", stage: "deliver_batch", receipts: [] }], deliveries: [{

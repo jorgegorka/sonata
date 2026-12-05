@@ -872,6 +872,79 @@ async fn continue_anyway_is_refused_unless_the_run_waits_on_its_rounds() {
     assert!(overrides(&h, &run.id).is_empty());
 }
 
+#[tokio::test]
+async fn the_glance_keeps_the_round_while_the_run_waits_at_the_review_step() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = looped(&h, &t, false);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(asks(&h, &review, Some(Verdict::ChangesNeeded)).await.ok);
+    let paused = glance(&h, &root).await;
+    assert!(matches!(paused.pause, Some(PauseReason::Decision { .. })), "{:?}", paused.pause);
+    assert_eq!(paused.round, round("Review", 1, 3), "a question");
+
+    let run_id = run_of(&h, &root).0.id;
+    let asked = decisions(&h, &run_id).remove(0);
+    h.engine.answer_decision(&run_id, &asked.id, "No").unwrap();
+    settle().await;
+    assert_eq!(glance(&h, &root).await.round, round("Review", 2, 3), "Write works on round 2");
+    assert!(hand_in(&h, &root, "Draft 2.", None).await.ok);
+    assert!(hand_in(&h, &review, "The staging site is down.", Some(Verdict::Blocked)).await.ok);
+    let paused = glance(&h, &root).await;
+    assert_eq!(paused.pause, Some(PauseReason::Verdict { step_id: "review".into(), verdict: Verdict::Blocked }));
+    assert_eq!(paused.round, round("Review", 2, 3), "a verdict without an arrow");
+}
+
+#[tokio::test]
+async fn after_continue_anyway_the_glance_shows_a_round_until_the_run_leaves_the_loops() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let reviewing = |id: &str, name: &str, bot: &Bot, passed: &str, max_rounds: u32| Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds }),
+        ..verdict_step(
+            id,
+            name,
+            bot,
+            vec![to(passed, Some("passed")), to("write", Some("changes_needed"))],
+            Evidence::None,
+        )
+    };
+    let wf = save(
+        &h,
+        "Reviewed and checked",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            reviewing("review", "Review", &t.reviewer, "check", 1),
+            reviewing("check", "Check", &checker, "ship", 2),
+            bot_step("ship", "Ship", &t.writer, vec![to(DONE, None)]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    assert!(hand_in(&h, &only_session(&h, &t.reviewer), "Tighten the intro.", Some(Verdict::ChangesNeeded)).await.ok);
+    let run = run_of(&h, &root).0;
+    assert_eq!(run.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 1 }));
+    assert_eq!(glance(&h, &root).await.round, round("Review", 1, 1));
+
+    h.engine.continue_anyway(&run.id, "The intro is fine.").unwrap();
+    settle().await;
+    assert_eq!(glance(&h, &root).await.round, round("Check", 1, 2), "the run went on into Check's loop");
+    let check = only_session(&h, &checker);
+    assert!(hand_in(&h, &check, "Add the dates.", Some(Verdict::ChangesNeeded)).await.ok);
+    assert_eq!(glance(&h, &root).await.round, round("Check", 2, 2), "Write works on Check's changes, not Review's");
+    assert!(hand_in(&h, &root, "Draft 2.", None).await.ok);
+    assert!(hand_in(&h, &only_session(&h, &t.reviewer), "Better.", Some(Verdict::Passed)).await.ok);
+    assert_eq!(glance(&h, &root).await.round, round("Check", 2, 2));
+    assert!(hand_in(&h, &check, "Good.", Some(Verdict::Passed)).await.ok);
+    let shipping = glance(&h, &root).await;
+    assert_eq!((shipping.step.as_deref(), shipping.round), (Some("Ship"), None), "the run left the loops");
+}
+
 fn independent_team(h: &Harness) -> Team {
     let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
     let reviewer = h.engine.create_bot(codex_bot("Reviewer")).unwrap();
@@ -904,9 +977,10 @@ async fn a_bot_edit_mid_run_pauses_the_step_until_check_again_finds_another_ai_c
             other: "Write".into(),
             bot: "reviewer".into(),
             other_bot: "writer".into(),
-            vendor: Some("Anthropic".into()),
+            now: IndependenceNow::SameCompany { vendor: "Anthropic".into() },
         })
     );
+    assert_eq!(paused.round, round("Review", 1, 3), "the run waits at the review step");
 
     assert_eq!(
         refusal(h.engine.retry_step(&run.id, None).unwrap_err()),
@@ -922,13 +996,19 @@ async fn a_bot_edit_mid_run_pauses_the_step_until_check_again_finds_another_ai_c
             NewBot { provider: Provider::Opencode, model: Some("ollama/llama3".into()), ..claude_bot("Reviewer") },
         )
         .unwrap();
-    assert_eq!(glance(&h, &root).await.independence.and_then(|view| view.vendor), None, "a company Sonata can't tell");
+    assert_eq!(
+        glance(&h, &root).await.independence.map(|view| view.now),
+        Some(IndependenceNow::Unknown { bot: "reviewer".into() }),
+        "a company Sonata can't tell"
+    );
     assert_eq!(
         refusal(h.engine.retry_step(&run.id, None).unwrap_err()),
         Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "reviewer".into() }
     );
 
     h.engine.update_bot(&t.reviewer.id, codex_bot("Reviewer")).unwrap();
+    let fixed = glance(&h, &root).await;
+    assert_eq!((fixed.pause, fixed.independence.map(|view| view.now)), (not_independent, Some(IndependenceNow::Fixed)));
     h.engine.retry_step(&run.id, None).unwrap();
     settle().await;
     let (run, visits) = run_of(&h, &root);
@@ -936,6 +1016,49 @@ async fn a_bot_edit_mid_run_pauses_the_step_until_check_again_finds_another_ai_c
     assert_eq!(run.extra_visits.get("review"), None, "checking again costs no visit");
     assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("review", 1, true)));
     assert_eq!(h.engine.sessions_of(&t.reviewer.id).unwrap().len(), 1);
+}
+
+fn opencode_bot(name: &str, model: &str) -> NewBot {
+    NewBot { provider: Provider::Opencode, model: Some(model.into()), ..claude_bot(name) }
+}
+
+#[tokio::test]
+async fn the_independence_view_reads_fixed_only_once_check_again_would_open_the_step() {
+    let h = harness_after(|_| {});
+    let t = independent_team(&h);
+    let shipper = h.engine.create_bot(opencode_bot("Shipper", "google/gemini-2.5-pro")).unwrap();
+    let review = Step {
+        independent_of: vec!["write".into(), "ship".into()],
+        ..verdict_step("review", "Review", &t.reviewer, vec![to("ship", Some("passed"))], Evidence::None)
+    };
+    let wf = save(
+        &h,
+        "Shipped",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            review,
+            bot_step("ship", "Ship", &shipper, vec![to(DONE, None)]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let now = |view: IndependenceView| (view.other, view.other_bot, view.now);
+    let anthropic = IndependenceNow::SameCompany { vendor: "Anthropic".into() };
+    assert_eq!(glance(&h, &root).await.independence.map(now), Some(("Write".into(), "writer".into(), anthropic)));
+
+    h.engine.update_bot(&t.reviewer.id, opencode_bot("Reviewer", "google/gemini-2.5-flash")).unwrap();
+    let google = IndependenceNow::SameCompany { vendor: "Google".into() };
+    assert_eq!(
+        glance(&h, &root).await.independence.map(now),
+        Some(("Ship".into(), "shipper".into(), google)),
+        "Write differs now, Ship doesn't"
+    );
+    assert_eq!(
+        refusal(h.engine.retry_step(&run_of(&h, &root).0.id, None).unwrap_err()),
+        Refusal::WorkflowSameVendor { step: "Review".into(), other: "Ship".into(), vendor: "Google".into() }
+    );
 }
 
 #[tokio::test]
@@ -1012,11 +1135,15 @@ async fn continue_anyway_past_the_last_review_finishes_the_task() {
     assert!(hand_in(&h, &root, "Draft.", None).await.ok);
     let review = only_session(&h, &t.reviewer);
     assert!(hand_in(&h, &review, "Tighten the intro.", Some(Verdict::ChangesNeeded)).await.ok);
-    let (run, _) = run_of(&h, &root);
+    let (run, visits) = run_of(&h, &root);
     assert_eq!(run.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 1 }));
+    assert_eq!(h.engine.get_workflow_run(&run.id).unwrap().overrides, Vec::<String>::new());
 
     h.engine.continue_anyway(&run.id, "The intro is fine.").unwrap();
-    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+    let view = h.engine.get_workflow_run(&run.id).unwrap();
+    assert_eq!(view.run.status, RunStatus::Finished);
+    assert_eq!(view.overrides, vec![visits[1].id.clone()], "the run map follows passed from the overridden review");
+    assert_eq!(view.visits.last().map(|v| v.verdict), Some(Some(Verdict::ChangesNeeded)));
     let item = h
         .engine
         .list_work_items()
@@ -1231,8 +1358,26 @@ async fn an_approval_step_pauses_the_run_on_snapshots_of_the_results_files() {
             changed: vec![],
             removed: vec![],
             source_step: Some("Write".into()),
+            result_message_id: write.result_message.clone(),
         })
     );
+}
+
+#[tokio::test]
+async fn an_approval_carries_the_id_of_the_result_it_asks_about() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = approved(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Scope: the API only.", None).await.ok);
+    let (_, visits) = run_of(&h, &root);
+    let approval = glance(&h, &root).await.approval.expect("the approval");
+    let id = approval.result_message_id.expect("the result's id");
+    assert_eq!(Some(&id), visits[0].result_message.as_ref());
+    let result =
+        h.engine.session_messages(&root.id).unwrap().into_iter().find(|m| m.id == id).expect("in Write's chat");
+    assert_eq!(result.body, "Scope: the API only.");
 }
 
 #[tokio::test]

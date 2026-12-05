@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { ApprovalView, DecisionView, Message, PauseReason, RunGlance } from "../api";
+import type { ApprovalView, DecisionView, IndependenceNow, Message, PauseReason, RunGlance } from "../api";
 import i18n from "../i18n";
 import WorkflowPause from "./WorkflowPause";
 
@@ -53,6 +53,7 @@ const approvalOf = (extra: Partial<ApprovalView> = {}): ApprovalView => ({
   changed: [],
   removed: [],
   source_step: "Write spec",
+  result_message_id: "m-result",
   ...extra,
 });
 const approval = (extra: Partial<ApprovalView> = {}) =>
@@ -223,11 +224,12 @@ describe("a paused run's block", () => {
       }
     });
 
-    it("shows the result to approve when it has no files", async () => {
+    it("shows the result to approve, found by its id, when it has no files", async () => {
       tauri.messages = [
         message("m-old", "An older draft.", { workflow_mark: mark("result", "Write spec") }),
         message("m-prompt", "Write the spec.", { workflow_mark: mark("request", "Write spec") }),
         message("m-result", "Notes are kept for 30 days after deletion.", { workflow_mark: mark("result", "Write spec") }),
+        message("m-other", "Another step's result in this chat.", { workflow_mark: mark("result", "Review spec") }),
         message("m-request", "", { kind: "system", system_code: "workflow_approval_requested" }),
         message("m-later", "Something later.", { workflow_mark: mark("result", "Write spec") }),
       ];
@@ -235,8 +237,17 @@ describe("a paused run's block", () => {
       expect(tauri.invoked).toContainEqual(["get_session_messages", { sessionId: "s-write" }]);
       expect(host.textContent).toContain("The result to approve");
       expect(host.textContent).toContain("Notes are kept for 30 days after deletion.");
+      expect(host.textContent).not.toContain("Another step's result in this chat.");
       expect(host.textContent).not.toContain("An older draft.");
       expect(host.textContent).not.toContain("Files to check");
+    });
+
+    it("shows no result text when the approval names no result, without reading the chat", async () => {
+      tauri.messages = [message("m-result", "A result the chat still has.", { workflow_mark: mark("result", "Write spec") })];
+      await mount(approval({ artifacts: [], result_message_id: null }));
+      expect(tauri.invoked.filter(([command]) => command === "get_session_messages")).toEqual([]);
+      expect(host.textContent).not.toContain("The result to approve");
+      expect(host.textContent).not.toContain("A result the chat still has.");
     });
   });
 
@@ -327,17 +338,18 @@ describe("a paused run's block", () => {
   });
 
   describe("two steps on one AI company", () => {
-    const pair = (vendor: string | null) =>
+    const anthropic: IndependenceNow = { kind: "same_company", vendor: "Anthropic" };
+    const pair = (now: IndependenceNow) =>
       paused(
         { kind: "not_independent", step_id: "review", other_step_id: "write" },
         {
           step: "Review",
-          independence: { step: "Review", other: "Write", bot: "reviewer", other_bot: "writer", vendor },
+          independence: { step: "Review", other: "Write", bot: "reviewer", other_bot: "writer", now },
         },
       );
 
     it("names the company, checks again and stops", async () => {
-      await mount(pair("Anthropic"));
+      await mount(pair(anthropic));
       expect(host.textContent).toContain(
         "Review and Write both use Anthropic. They must use different AI companies. Change one of the bots, then check again.",
       );
@@ -350,15 +362,25 @@ describe("a paused run's block", () => {
       ]);
     });
 
-    it("says when it can't tell a company", async () => {
-      await mount(pair(null));
-      expect(host.textContent).toContain("Sonata can't tell which AI companies Review and Write use.");
+    it("names the bot whose company it can't tell", async () => {
+      await mount(pair({ kind: "unknown", bot: "reviewer" }));
+      expect(host.textContent).toContain(
+        "Sonata can't tell which AI company @reviewer uses, so it can't check that Review and Write use different ones.",
+      );
+      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+    });
+
+    it("says when the bots use different companies now, and offers Check again", async () => {
+      await mount(pair({ kind: "fixed" }));
+      expect(host.textContent).toContain("Review and Write now use different AI companies. Choose Check again to go on.");
+      expect(host.textContent).not.toContain("Change one of the bots");
+      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
     });
 
     it("hands a refusal to onError", async () => {
       const refusal = { code: "workflowSameVendor", params: { step: "Review", other: "Write", vendor: "Anthropic" } };
       tauri.refusal = refusal;
-      await mount(pair("Anthropic"));
+      await mount(pair(anthropic));
       await press("Check again");
       expect(onError).toHaveBeenCalledWith(refusal);
       expect(button("Check again").disabled).toBe(false);
