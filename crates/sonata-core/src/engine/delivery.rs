@@ -9,6 +9,7 @@ use bridge_proto::receipt::{CheckStatus as Reported, Stage};
 use sha2::{Digest, Sha256};
 
 use super::git::{self, GitError};
+use super::tasks::stamp;
 use super::*;
 use crate::ids::now;
 use crate::orchestration::Executor;
@@ -49,6 +50,10 @@ const BROWSER: &str = "browser";
 const ITEMS: [&str; 6] = [REPOSITORY, COPY, ROLES, PUBLICATION, TESTS, BROWSER];
 /// The state of a task that is over: Done, failed or cancelled.
 const FINISHED: &str = "finished";
+/// After the first failed removal of a copy, the next pass waits this many minutes; each failure in a row doubles
+/// the wait, up to `RETRY_MAX_MINUTES`.
+const RETRY_FIRST_MINUTES: i64 = 1;
+const RETRY_MAX_MINUTES: i64 = 60;
 /// Who saved the leftovers: so a machine with no Git identity can save them too.
 const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "Sonata"),
@@ -474,19 +479,22 @@ impl Engine {
 
     /// Removes the copies of deliveries that are over: the task is finished or gone, and nothing below it still
     /// works. A copy's uncommitted work is saved first, under `refs/sonata/leftovers/<task>`, and a branch with
-    /// nothing on it goes too. A copy that can't be removed stays ready, with the error, for the next pass. Runs no
-    /// Git when no copy is due, and one pass at a time.
+    /// nothing on it goes too. A copy that can't be removed stays ready, with the error, and no pass tries it again
+    /// before a wait that doubles with each failure in a row (`retry_delay`). Runs no Git when no copy is due, and
+    /// one pass at a time.
     pub fn tidy_copies(&self) -> Result<()> {
         let _pass = self.inner.tidying.lock().unwrap();
-        for (row, title) in self.store.delivery_copies_to_tidy()? {
+        for (row, title) in self.store.delivery_copies_to_tidy(&stamp(self.now_utc()))? {
             match self.remove_copy(&row, &title) {
                 Ok(()) => {
                     self.store.delivery_copy_removed(&row.work_item_id)?;
                     tracing::info!(task = %row.work_item_id, branch = %row.branch, "removed the task's copy of the code");
                 }
                 Err(error) => {
-                    tracing::warn!(task = %row.work_item_id, error = %error, "could not remove the task's copy of the code; the next pass tries again");
-                    self.store.delivery_copy_error(&row.work_item_id, &error)?;
+                    let attempts = row.attempts + 1;
+                    let retry_at = stamp(self.now_utc() + retry_delay(attempts));
+                    tracing::warn!(task = %row.work_item_id, error = %error, attempts, %retry_at, "could not remove the task's copy of the code; a pass tries again after retry_at");
+                    self.store.delivery_copy_error(&row.work_item_id, &error, &retry_at)?;
                 }
             }
         }
@@ -502,8 +510,9 @@ impl Engine {
 
     /// At startup: undoes each copy that an earlier run claimed and did not finish making, so its task, still
     /// pending, gets a new one at its next start, and removes what a setup check left of its throwaway copy. A copy
-    /// this run is making is left alone.
+    /// this run is making is left alone. A copy an earlier run could not remove is tried again at once.
     pub(super) fn recover_copies(&self) -> Result<()> {
+        self.store.retry_delivery_copies_now()?;
         for project in self.store.list_projects()? {
             let engine = self.for_project(&project.id)?;
             let Some(settings) = engine.store.delivery_settings()? else { continue };
@@ -583,6 +592,8 @@ impl Engine {
             error: None,
             created_at: now(),
             removed_at: None,
+            attempts: 0,
+            retry_at: None,
         })
     }
 
@@ -940,7 +951,7 @@ impl Engine {
         let mut broken = Vec::new();
         for id in workflows {
             match self.store.get_workflow(id)?.filter(|w| w.project_id == self.store.project_key()) {
-                None => broken.push(Refusal::WorkflowNotFound(id.clone())),
+                None => broken.push(Refusal::DeliveryWorkflowGone),
                 Some(workflow) if self.prepares_own_copy(&workflow)? => {
                     broken.push(Refusal::DeliveryWorkflowOwnCopy { workflow: workflow.name })
                 }
@@ -963,15 +974,17 @@ impl Engine {
 
     fn role_rules(&self, roles: &DeliveryRoles) -> Result<Vec<Refusal>> {
         let mut broken = Vec::new();
-        let mut bot = |id: &Option<String>| -> Result<Option<Bot>> {
+        let mut bot = |role: DeliveryRole, id: &Option<String>| -> Result<Option<Bot>> {
             let Some(id) = id else { return Ok(None) };
             let found = self.store.get_bot(id)?.filter(|b| b.project_id == self.store.project_key());
             if found.is_none() {
-                broken.push(Refusal::DeliveryRoleMissing);
+                broken.push(Refusal::DeliveryRoleMissing { role });
             }
             Ok(found)
         };
-        let (writer, reviewer, qa) = (bot(&roles.writer)?, bot(&roles.reviewer)?, bot(&roles.qa)?);
+        let writer = bot(DeliveryRole::Writer, &roles.writer)?;
+        let reviewer = bot(DeliveryRole::Reviewer, &roles.reviewer)?;
+        let qa = bot(DeliveryRole::Qa, &roles.qa)?;
         if let Some(writer) = writer {
             let reviews = |vendor| Refusal::DeliveryReviewerSameVendor { vendor };
             let tests = |vendor| Refusal::DeliveryTesterSameVendor { vendor };
@@ -1228,6 +1241,13 @@ fn pair_rule(writer: &Bot, other: &Bot, same: impl Fn(String) -> Refusal) -> Opt
         (Err(unknown), _) | (_, Err(unknown)) => Some(unknown),
         (Ok(mine), Ok(theirs)) => (mine == theirs).then(|| same(vendor_name(mine).to_string())),
     }
+}
+
+/// How long a pass waits to try again to remove a copy after `attempts` removals failed in a row: a minute after
+/// the first, doubling with each, at most an hour.
+fn retry_delay(attempts: u32) -> chrono::Duration {
+    let doublings = attempts.saturating_sub(1).min(i64::BITS - 2);
+    chrono::Duration::minutes((RETRY_FIRST_MINUTES << doublings).min(RETRY_MAX_MINUTES))
 }
 
 /// `git version 2.39.3 (Apple Git-145)` → (2, 39).

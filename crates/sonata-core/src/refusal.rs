@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::attachments::AttachmentError;
+use crate::model::DeliveryRole;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Refusal {
@@ -228,10 +229,13 @@ pub enum Refusal {
     DeliveryBaseBranchUnknown { branch: String },
     #[error("{workflow} prepares its own copy of the code")]
     DeliveryWorkflowOwnCopy { workflow: String },
+    /// A ticked workflow is no longer in the project. `WorkflowNotFound` is for a workflow asked for by its id.
+    #[error("a workflow ticked in the delivery settings was deleted")]
+    DeliveryWorkflowGone,
     #[error("the test command has more than one line")]
     DeliveryTestCommandLines,
-    #[error("a delivery role names a bot that is not in this project")]
-    DeliveryRoleMissing,
+    #[error("the bot chosen for the delivery role {} is not in this project", .role.as_str())]
+    DeliveryRoleMissing { role: DeliveryRole },
     #[error("the AI company of @{bot} is unknown")]
     DeliveryRoleVendorUnknown { bot: String },
     #[error("the bots that write and review the code both use {vendor}")]
@@ -373,8 +377,9 @@ impl Refusal {
             Refusal::DeliveryRepositoryInsideSonata => "deliveryRepositoryInsideSonata",
             Refusal::DeliveryBaseBranchUnknown { .. } => "deliveryBaseBranchUnknown",
             Refusal::DeliveryWorkflowOwnCopy { .. } => "deliveryWorkflowOwnCopy",
+            Refusal::DeliveryWorkflowGone => "deliveryWorkflowGone",
             Refusal::DeliveryTestCommandLines => "deliveryTestCommandLines",
-            Refusal::DeliveryRoleMissing => "deliveryRoleMissing",
+            Refusal::DeliveryRoleMissing { .. } => "deliveryRoleMissing",
             Refusal::DeliveryRoleVendorUnknown { .. } => "deliveryRoleVendorUnknown",
             Refusal::DeliveryReviewerSameVendor { .. } => "deliveryReviewerSameVendor",
             Refusal::DeliveryTesterSameVendor { .. } => "deliveryTesterSameVendor",
@@ -470,6 +475,7 @@ impl Refusal {
             Refusal::DeliveryRepositoryNotGit { path } => json!({ "path": path }),
             Refusal::DeliveryBaseBranchUnknown { branch } => json!({ "branch": branch }),
             Refusal::DeliveryWorkflowOwnCopy { workflow } => json!({ "workflow": workflow }),
+            Refusal::DeliveryRoleMissing { role } => json!({ "role": role.as_str() }),
             Refusal::DeliveryRoleVendorUnknown { bot } => json!({ "bot": bot }),
             Refusal::DeliveryReviewerSameVendor { vendor } | Refusal::DeliveryTesterSameVendor { vendor } => {
                 json!({ "vendor": vendor })
@@ -600,8 +606,9 @@ impl Refusal {
             Refusal::DeliveryRepositoryInsideSonata,
             Refusal::DeliveryBaseBranchUnknown { branch: "develop".into() },
             Refusal::DeliveryWorkflowOwnCopy { workflow: "Dev: Deliver batch".into() },
+            Refusal::DeliveryWorkflowGone,
             Refusal::DeliveryTestCommandLines,
-            Refusal::DeliveryRoleMissing,
+            Refusal::DeliveryRoleMissing { role: DeliveryRole::Reviewer },
             Refusal::DeliveryRoleVendorUnknown { bot: "local".into() },
             Refusal::DeliveryReviewerSameVendor { vendor: "Anthropic".into() },
             Refusal::DeliveryTesterSameVendor { vendor: "Anthropic".into() },

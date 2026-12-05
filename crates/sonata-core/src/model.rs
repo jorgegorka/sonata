@@ -1219,6 +1219,26 @@ pub struct DeliveryRoles {
     pub qa: Option<String>,
 }
 
+/// A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryRole {
+    Writer,
+    Reviewer,
+    Qa,
+}
+
+impl DeliveryRole {
+    /// Its name in `DeliveryRoles` and in refusals, which the UI turns into the label of its picker.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeliveryRole::Writer => "writer",
+            DeliveryRole::Reviewer => "reviewer",
+            DeliveryRole::Qa => "qa",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Forge {
@@ -1403,4 +1423,8 @@ pub struct DeliveryWorkspace {
     pub error: Option<String>,
     pub created_at: String,
     pub removed_at: Option<String>,
+    /// Removals of the ready copy that failed in a row; each makes the next pass wait longer.
+    pub attempts: u32,
+    /// When a pass may try again to remove the ready copy, after a removal failed.
+    pub retry_at: Option<String>,
 }

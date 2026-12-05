@@ -186,9 +186,9 @@ describe("the Delivery setup screen", () => {
   });
 
   it("leaves a deleted workflow out of the save", async () => {
-    current = view({ ...saved, workflows: ["gone", "build"] }, { problems: [{ code: "workflowNotFound", params: {} }] });
+    current = view({ ...saved, workflows: ["gone", "build"] }, { problems: [{ code: "deliveryWorkflowGone", params: {} }] });
     await render();
-    expect(host.textContent).toContain("This workflow no longer exists.");
+    expect(host.textContent).toContain("A workflow ticked here was deleted. Tick the workflows again.");
     await click(button("Save"));
     expect(saves()[0].input.workflows).toEqual(["build"]);
   });
@@ -235,10 +235,10 @@ describe("the Delivery setup screen", () => {
   });
 
   it("shows a bot that left the project as unset, with the problem, so the admin chooses another", async () => {
-    current = view({ ...saved, roles: { writer: "deleted", reviewer: "critic", qa: null } }, { problems: [{ code: "deliveryRoleMissing", params: {} }] });
+    current = view({ ...saved, roles: { writer: "deleted", reviewer: "critic", qa: null } }, { problems: [{ code: "deliveryRoleMissing", params: { role: "writer" } }] });
     await render();
     expect(select("Writes the code").value).toBe("");
-    expect(host.textContent).toContain("A bot chosen in Delivery setup is no longer in this project. Choose another.");
+    expect(host.textContent).toContain("The bot chosen for “Writes the code” is no longer in this project. Choose another.");
     await click(button("Save"));
     expect(saves()[0].input.roles).toEqual({ writer: null, reviewer: "critic", qa: null });
   });

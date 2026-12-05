@@ -199,6 +199,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Sql(development::SCHEMA),
     Migration::Code(workflow_gates),
     Migration::Sql(delivery::SCHEMA),
+    Migration::Code(delivery::copy_retries),
 ];
 
 const GATES_SCHEMA: &str = "
@@ -237,16 +238,22 @@ fn workflow_gates(conn: &Connection) -> rusqlite::Result<()> {
         ("work_item_pending_results", "decision"),
     ];
     for (table, column) in added {
-        let has: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
-            params![table, column],
-            |r| r.get(0),
-        )?;
-        if !has {
-            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT;"))?;
-        }
+        add_column(conn, table, column, "TEXT")?;
     }
     conn.execute_batch(GATES_SCHEMA)
+}
+
+/// Adds `column` to `table` unless a database rewound to an older version has it already.
+fn add_column(conn: &Connection, table: &str, column: &str, definition: &str) -> rusqlite::Result<()> {
+    let has: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        params![table, column],
+        |r| r.get(0),
+    )?;
+    if !has {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition};"))?;
+    }
+    Ok(())
 }
 
 fn sessions_from_bots(conn: &Connection) -> rusqlite::Result<()> {
@@ -1501,13 +1508,17 @@ impl Store {
         Ok(get_workflow_conn(&conn, id)?)
     }
 
+    /// Deletes the workflow, and unticks it in its project's delivery settings.
     pub fn delete_workflow(&self, id: &str) -> Result<Option<Workflow>> {
         self.check_owner("workflows", id)?;
-        let conn = self.conn.lock().unwrap();
-        let Some(workflow) = get_workflow_conn(&conn, id)? else {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let Some(workflow) = get_workflow_conn(&tx, id)? else {
             return Ok(None);
         };
-        conn.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
+        delivery::untick_workflow_conn(&tx, &workflow.project_id, id)?;
+        tx.commit()?;
         Ok(Some(workflow))
     }
 

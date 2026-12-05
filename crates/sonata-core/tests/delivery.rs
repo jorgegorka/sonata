@@ -85,6 +85,9 @@ fn second_project(s: &Setup) -> Engine {
     s.h.engine.for_project(&project.id).unwrap()
 }
 
+/// The database version this build migrates to.
+const LATEST: i64 = 21;
+
 fn user_version(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
 }
@@ -317,12 +320,12 @@ fn a_workflow_that_prepares_its_own_copy_cannot_be_ticked() {
 }
 
 #[tokio::test]
-async fn an_unknown_workflow_and_an_archived_project_reuse_their_refusals() {
+async fn a_ticked_workflow_that_is_gone_is_refused_as_deleted_and_an_archived_project_reuses_its_refusal() {
     let s = setup();
     let second = second_project(&s);
     for workflows in [vec!["01JNOWORKFLOW".to_string()], vec![s.workflow.id.clone()]] {
         let input = DeliverySettingsInput { workflows, roles: DeliveryRoles::default(), ..valid(&s) };
-        assert_eq!(refused(second.save_delivery_settings(input)), refusal("workflowNotFound", json!({})));
+        assert_eq!(refused(second.save_delivery_settings(input)), refusal("deliveryWorkflowGone", json!({})));
     }
     let id = second.current_project().unwrap().id;
     s.h.engine.archive_project(&id).await.unwrap();
@@ -340,13 +343,22 @@ fn the_test_command_is_one_line() {
 }
 
 #[test]
-fn a_role_names_a_bot_of_this_project() {
+fn a_role_names_a_bot_of_this_project_and_the_refusal_names_the_role() {
     let s = setup();
     let stranger = second_project(&s).create_bot(codex_bot("Stranger")).unwrap();
     for id in ["01JNOBOT".to_string(), stranger.id] {
-        let roles = DeliveryRoles { qa: Some(id), ..valid(&s).roles };
-        let input = DeliverySettingsInput { roles, ..valid(&s) };
-        assert_eq!(refused(s.h.engine.save_delivery_settings(input)), refusal("deliveryRoleMissing", json!({})));
+        let base = valid(&s).roles;
+        for (roles, role) in [
+            (DeliveryRoles { writer: Some(id.clone()), ..base.clone() }, "writer"),
+            (DeliveryRoles { reviewer: Some(id.clone()), ..base.clone() }, "reviewer"),
+            (DeliveryRoles { qa: Some(id.clone()), ..base.clone() }, "qa"),
+        ] {
+            let input = DeliverySettingsInput { roles, ..valid(&s) };
+            assert_eq!(
+                refused(s.h.engine.save_delivery_settings(input)),
+                refusal("deliveryRoleMissing", json!({ "role": role }))
+            );
+        }
     }
 }
 
@@ -476,8 +488,54 @@ async fn problems_name_what_a_later_edit_broke_once_each() {
     s.h.engine.delete_bot(&s.qa.id).await.unwrap();
     assert_eq!(
         problems(&s.h.engine),
-        json!([{ "code": "workflowNotFound", "params": {} }, { "code": "deliveryRoleMissing", "params": {} }])
+        json!([{ "code": "deliveryRoleMissing", "params": { "role": "qa" } }]),
+        "deleting the workflow unticked it"
     );
+    s.h.engine.delete_bot(&s.reviewer.id).await.unwrap();
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([
+            { "code": "deliveryRoleMissing", "params": { "role": "reviewer" } },
+            { "code": "deliveryRoleMissing", "params": { "role": "qa" } },
+        ]),
+        "each role whose bot left is named"
+    );
+}
+
+#[test]
+fn deleting_a_ticked_workflow_unticks_it() {
+    let s = setup();
+    let named = |name: &str| NewWorkflow { name: name.into(), ..gated_workflow(&s.writer, &s.reviewer) };
+    let other = s.h.engine.create_workflow(named("Other")).unwrap();
+    let notes = s.h.engine.create_workflow(named("Notes")).unwrap();
+    let both = DeliverySettingsInput { workflows: vec![s.workflow.id.clone(), other.id.clone()], ..valid(&s) };
+    let saved = s.h.engine.save_delivery_settings(both).unwrap().settings.unwrap();
+
+    s.h.engine.delete_workflow(&s.workflow.id).unwrap();
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(view.settings, Some(DeliverySettings { workflows: vec![other.id.clone()], ..saved }));
+    assert_eq!(problems(&s.h.engine), json!([]));
+    let before = view.settings;
+    s.h.engine.delete_workflow(&notes.id).unwrap();
+    assert_eq!(s.h.engine.delivery_settings().unwrap().settings, before, "an unticked workflow changes nothing");
+}
+
+#[test]
+fn deleting_a_workflow_saves_no_delivery_setup_where_there_is_none() {
+    let s = setup();
+    s.h.engine.delete_workflow(&s.workflow.id).unwrap();
+    assert_eq!(s.h.engine.delivery_settings().unwrap().settings, None);
+}
+
+#[test]
+fn a_ticked_workflow_that_is_gone_shows_as_deleted() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    // An earlier version deleted workflows without unticking them.
+    let db = rusqlite::Connection::open(s.h.paths.db_path()).unwrap();
+    db.execute("DELETE FROM workflows WHERE id = ?1", [&s.workflow.id]).unwrap();
+    assert_eq!(problems(&s.h.engine), json!([{ "code": "deliveryWorkflowGone", "params": {} }]));
 }
 
 #[test]
@@ -492,7 +550,7 @@ fn a_version_19_database_gains_the_delivery_tables_without_a_backup() {
     drop(conn);
     let next = relaunch(&h);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
-    assert_eq!(user_version(&conn), 20);
+    assert_eq!(user_version(&conn), LATEST);
     for table in ["project_delivery_settings", "delivery_workspaces"] {
         assert!(has_table(&conn, table), "{table}");
     }
@@ -510,8 +568,83 @@ fn a_rewound_database_that_already_has_the_delivery_tables_still_opens() {
     let saved = s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     rusqlite::Connection::open(s.h.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=19;").unwrap();
     let next = relaunch(&s.h);
-    assert_eq!(user_version(&rusqlite::Connection::open(next.paths.db_path()).unwrap()), 20);
+    assert_eq!(user_version(&rusqlite::Connection::open(next.paths.db_path()).unwrap()), LATEST);
     assert_eq!(next.engine.delivery_settings().unwrap(), saved);
+    assert!(backups(&next.paths.data_dir).is_empty());
+}
+
+/// What migration 21 adds: how many removals of a copy failed in a row, and when to try again.
+const RETRY_COLUMNS: [&str; 2] = ["attempts", "retry_at"];
+
+fn columns(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
+    let mut statement = conn.prepare("SELECT name FROM pragma_table_info(?1)").unwrap();
+    let names = statement.query_map([table], |r| r.get(0)).unwrap();
+    names.map(Result::unwrap).collect()
+}
+
+#[test]
+fn a_new_database_records_when_to_try_removing_a_copy_again() {
+    let h = harness_after(|_| {});
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    assert_eq!(user_version(&conn), LATEST);
+    let columns = columns(&conn, "delivery_workspaces");
+    for column in RETRY_COLUMNS {
+        assert!(columns.iter().any(|c| c == column), "{column} in {columns:?}");
+    }
+}
+
+#[test]
+fn a_version_20_database_gains_the_copy_retry_columns_without_a_backup() {
+    let h = harness_after(|_| {});
+    let project = h.engine.current_project().unwrap().id;
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE delivery_workspaces DROP COLUMN attempts;
+         ALTER TABLE delivery_workspaces DROP COLUMN retry_at;
+         PRAGMA user_version=20;",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO delivery_workspaces (work_item_id, project_id, repository, path, branch, base_branch, base_sha, \
+         status, error, created_at) VALUES ('01JTASK', ?1, '/code/shop', '/data/deliveries/p/01JTASK/code', \
+         'sonata/add-csv-export-01jtas', 'main', 'abc123', 'ready', 'Git failed', '2026-01-01T00:00:00.000Z')",
+        [&project],
+    )
+    .unwrap();
+    drop(conn);
+
+    let next = relaunch(&h);
+
+    let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
+    assert_eq!(user_version(&conn), LATEST);
+    let row: (String, Option<String>, i64, Option<String>) = conn
+        .query_row(
+            "SELECT status, error, attempts, retry_at FROM delivery_workspaces WHERE work_item_id = '01JTASK'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("ready".into(), Some("Git failed".into()), 0, None), "the copy is kept, with no wait");
+    assert!(
+        backups(&next.paths.data_dir).is_empty(),
+        "added columns need no backup: {:?}",
+        backups(&next.paths.data_dir)
+    );
+}
+
+#[test]
+fn a_rewound_database_that_already_has_the_copy_retry_columns_still_opens() {
+    let h = harness_after(|_| {});
+    rusqlite::Connection::open(h.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=20;").unwrap();
+
+    let next = relaunch(&h);
+
+    let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
+    assert_eq!(user_version(&conn), LATEST);
+    let columns = columns(&conn, "delivery_workspaces");
+    for column in RETRY_COLUMNS {
+        assert_eq!(columns.iter().filter(|c| *c == column).count(), 1, "{column} in {columns:?}");
+    }
     assert!(backups(&next.paths.data_dir).is_empty());
 }
 

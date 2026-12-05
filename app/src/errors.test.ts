@@ -1,6 +1,7 @@
 import i18next, { type TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
 import en from "../locales/en.json";
+import es from "../locales/es.json";
 import { errorMessage, failUnless, isCommandError, systemParams } from "./errors";
 
 function english() {
@@ -12,6 +13,24 @@ describe("errorMessage", () => {
     const t = await english();
     expect(errorMessage(t, { code: "fileTooLarge", params: { path: "/a/b.pdf", mb: "120" } })).toBe(
       "/a/b.pdf is 120 MB. The limit is 100 MB per file.",
+    );
+  });
+
+  it("names the Delivery role a refusal is about as Delivery setup labels it", async () => {
+    const t = await english();
+    const missing = (role: string) => errorMessage(t, { code: "deliveryRoleMissing", params: { role } });
+    expect(missing("writer")).toBe("The bot chosen for “Writes the code” is no longer in this project. Choose another.");
+    expect(missing("reviewer")).toBe("The bot chosen for “Reviews the code” is no longer in this project. Choose another.");
+    expect(missing("qa")).toBe("The bot chosen for “Tests the result” is no longer in this project. Choose another.");
+    expect(missing("boss")).toBe("The bot chosen for “boss” is no longer in this project. Choose another.");
+  });
+
+  it("names the Delivery role in the user's language", async () => {
+    const t = await i18next.createInstance().init({
+      lng: "es", resources: { es: { translation: es } }, interpolation: { escapeValue: false },
+    });
+    expect(errorMessage(t, { code: "deliveryRoleMissing", params: { role: "qa" } })).toBe(
+      "El bot elegido para «Prueba el resultado» ya no está en este proyecto. Elige otro.",
     );
   });
 

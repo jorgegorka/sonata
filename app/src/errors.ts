@@ -15,9 +15,19 @@ export function failUnless(code: string, fail: (e: unknown) => void): (e: unknow
   };
 }
 
+/** The Delivery roles a refusal can name, as the Delivery setup labels their pickers. */
+const ROLE_LABELS = new Map([
+  ["writer", "deliverySetup.writer"],
+  ["reviewer", "deliverySetup.reviewer"],
+  ["qa", "deliverySetup.qa"],
+]);
+
 export function errorMessage(t: TFunction, e: unknown): string {
   if (isCommandError(e)) {
-    return t(`errors.${e.code}`, { ...(e.params ?? {}), defaultValue: t("errors.generic", { error: e.code }) });
+    const params = { ...(e.params ?? {}) };
+    const role = ROLE_LABELS.get(params.role);
+    if (role) params.role = t(role);
+    return t(`errors.${e.code}`, { ...params, defaultValue: t("errors.generic", { error: e.code }) });
   }
   return t("errors.generic", { error: String(e) });
 }

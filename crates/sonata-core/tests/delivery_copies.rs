@@ -5,6 +5,7 @@ use std::sync::{Arc, Barrier};
 
 use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest};
+use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use serde_json::json;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
@@ -1002,9 +1003,10 @@ async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_re
     d.h.engine.save_delivery_settings(settings).unwrap();
     let freed = task(&d, &d.code, "Add PDF export");
     settle().await;
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
     // Both end while the engine can't find Git, so neither copy can go yet.
-    let empty = tempfile::tempdir().unwrap();
-    d.h.engine.set_command_path(empty.path().display().to_string());
+    let empty = without_git(&d.h);
     for ended in [&stuck, &freed] {
         d.h.engine.cancel_work_item(&ended.id).await.unwrap();
     }
@@ -1013,11 +1015,14 @@ async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_re
         assert_eq!(row.status, WorkspaceStatus::Ready);
         assert!(row.error.as_deref().is_some_and(|e| e.contains("can't find Git")), "{row:?}");
     }
-    d.h.engine.set_command_path(std::env::var("PATH").unwrap());
+    drop(empty);
+    with_git(&d.h);
     let moved = tempfile::tempdir().unwrap();
     let away = moved.path().join("shop");
     std::fs::rename(d.repo.path(), &away).unwrap();
 
+    // A minute later both are tried again.
+    at(&d.h, now + Duration::minutes(1));
     d.h.engine.tidy_copies().unwrap();
 
     let row = copy_row(&d, &stuck.id).unwrap();
@@ -1027,6 +1032,8 @@ async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_re
     assert_removed_from(&other, &d, &freed);
 
     std::fs::rename(&away, d.repo.path()).unwrap();
+    // The second failure waits two minutes.
+    at(&d.h, now + Duration::minutes(3));
     d.h.engine.tidy_copies().unwrap();
     assert_removed(&d, &stuck);
 }
@@ -1073,6 +1080,114 @@ async fn a_copy_git_no_longer_knows_is_kept_with_its_work() {
     assert_eq!(row.error, Some(error));
     assert_eq!(std::fs::read_to_string(copy.join("draft.txt")).unwrap(), "not saved anywhere\n");
     assert_eq!(sonata_branches(&d.repo), vec![format!("refs/heads/{}", made.branch)]);
+}
+
+/// A time as the store writes times.
+fn stamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Sets the clock of `h`'s engine to `now`, a whole millisecond.
+fn at(h: &Harness, now: DateTime<Utc>) {
+    h.engine.set_clock(Arc::new(move || now));
+}
+
+/// How many removals of the task's copy failed in a row, and when the next pass may try again.
+fn retry(d: &Delivery, id: &str) -> (i64, Option<String>) {
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.query_row("SELECT attempts, retry_at FROM delivery_workspaces WHERE work_item_id = ?1", [id], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })
+    .unwrap()
+}
+
+/// The engine of `h` can't find Git while the folder this returns lives, so no copy can be removed.
+fn without_git(h: &Harness) -> tempfile::TempDir {
+    let empty = tempfile::tempdir().unwrap();
+    h.engine.set_command_path(empty.path().display().to_string());
+    empty
+}
+
+fn with_git(h: &Harness) {
+    h.engine.set_command_path(std::env::var("PATH").unwrap());
+}
+
+#[tokio::test]
+async fn a_copy_that_could_not_be_removed_is_not_tried_again_before_its_time() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let failed_at = Utc::now().trunc_subsecs(3);
+    at(&d.h, failed_at);
+    let _no_git = without_git(&d.h);
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+    let due = failed_at + Duration::minutes(1);
+    assert_eq!(retry(&d, &started.id), (1, Some(stamp(due))), "the first failure waits a minute");
+
+    with_git(&d.h);
+    for now in [failed_at, due - Duration::milliseconds(1)] {
+        at(&d.h, now);
+        d.h.engine.tidy_copies().unwrap();
+        let row = copy_row(&d, &started.id).unwrap();
+        assert_eq!(row.status, WorkspaceStatus::Ready, "not tried at {}", stamp(now));
+        assert!(row.error.as_deref().is_some_and(|e| e.contains("can't find Git")), "{row:?}");
+        assert_eq!(retry(&d, &started.id), (1, Some(stamp(due))));
+    }
+
+    at(&d.h, due);
+    d.h.engine.tidy_copies().unwrap();
+    assert_removed(&d, &started);
+    assert_eq!(retry(&d, &started.id), (0, None), "a removal clears the wait");
+}
+
+#[tokio::test]
+async fn each_failed_removal_doubles_the_wait_up_to_an_hour() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let mut now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+    let _no_git = without_git(&d.h);
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+    for (attempts, minutes) in [(1, 1), (2, 2), (3, 4), (4, 8), (5, 16), (6, 32), (7, 60), (8, 60)] {
+        let due = now + Duration::minutes(minutes);
+        assert_eq!(retry(&d, &started.id), (attempts, Some(stamp(due))), "after {attempts} failures");
+        now = due;
+        at(&d.h, now);
+        d.h.engine.tidy_copies().unwrap();
+    }
+    assert_eq!(copy_row(&d, &started.id).unwrap().status, WorkspaceStatus::Ready);
+}
+
+#[tokio::test]
+async fn a_launch_clears_the_wait_and_tries_again_at_once() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+    let _no_git = without_git(&d.h);
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+    at(&d.h, now + Duration::minutes(1));
+    d.h.engine.tidy_copies().unwrap();
+    assert_eq!(retry(&d, &started.id).0, 2);
+
+    // Sonata starts again while the repository is away: the copy is tried at once, and counted afresh.
+    let moved = tempfile::tempdir().unwrap();
+    let away = moved.path().join("shop");
+    std::fs::rename(d.repo.path(), &away).unwrap();
+    let next = relaunch(&d.h);
+    next.engine.recover().await.unwrap();
+    let (attempts, waits) = retry(&d, &started.id);
+    assert_eq!(attempts, 1, "tried at launch, counting from the start");
+    assert!(waits.is_some());
+    assert_eq!(copy_row(&d, &started.id).unwrap().status, WorkspaceStatus::Ready);
+
+    std::fs::rename(&away, d.repo.path()).unwrap();
+    let last = relaunch(&d.h);
+    last.engine.recover().await.unwrap();
+    assert_removed(&d, &started);
+    assert_eq!(retry(&d, &started.id), (0, None));
 }
 
 /// Write → Approve by the user (approved → Ship, changes requested → Write) → Ship → Done.

@@ -68,7 +68,7 @@ const ERROR_CODES = [
   "configExportTooLarge", "configBackupTooLarge", "skillSlugInvalid", "skillPathInvalid", "skillPathRepeated", "skillPathConflict", "skillFileContent",
   "skillNameNotSlug", "skillFolderTaken", "botColorInvalid", "providerUnknown", "skillUnknown", "importDependsOn",
   "deliveryGitMissing", "deliveryRepositoryNotGit", "deliveryRepositoryInsideSonata", "deliveryBaseBranchUnknown",
-  "deliveryWorkflowOwnCopy", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
+  "deliveryWorkflowOwnCopy", "deliveryWorkflowGone", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
   "deliveryReviewerSameVendor", "deliveryTesterSameVendor", "deliveryRemoteUnknown", "deliveryRemoteUnsupported",
   "deliveryTargetRequired", "deliveryCopyFailed", "deliveryNotSet", "deliveryCheckRunning", "deliveryCheckNoBot",
 ];
@@ -275,12 +275,18 @@ describe("the project folder hints", () => {
   });
 });
 
+describe("Delivery setup refusals", () => {
+  it("name the role whose bot left the project, and say a ticked workflow was deleted", () => {
+    expect(en.errors.deliveryRoleMissing).toBe("The bot chosen for “{{role}}” is no longer in this project. Choose another.");
+    expect(en.errors.deliveryWorkflowGone).toBe("A workflow ticked here was deleted. Tick the workflows again.");
+  });
+});
+
 describe("the Delivery setup's name", () => {
   for (const [code, file] of [["en", en], ["es", es], ["fr", fr], ["de", de]] as const) {
     it(`${code}.json gives the screen the name its errors use`, () => {
       const name = file.deliverySetup.title.toLocaleLowerCase(code);
       expect(file.projects.deliverySetup).toBe(file.deliverySetup.title);
-      expect(file.errors.deliveryRoleMissing.toLocaleLowerCase(code)).toContain(name);
       expect(file.errors.deliveryNotSet.toLocaleLowerCase(code)).toContain(name);
       expect(file.botForm.companyRuleUnknown.toLocaleLowerCase(code)).toContain(name);
       expect(file.botForm.deliveryRoleBreaks.toLocaleLowerCase(code)).toContain(name);

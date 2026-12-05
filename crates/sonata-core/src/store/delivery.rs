@@ -20,6 +20,14 @@ CREATE INDEX IF NOT EXISTS delivery_workspaces_open
   ON delivery_workspaces(status) WHERE status != 'removed';
 ";
 
+/// Migration 21 only adds the wait between tries at removing a copy: how many removals failed in a row, and when
+/// the next pass may try again. A database rewound to an older version may still have them, so it adds only what
+/// is missing.
+pub(super) fn copy_retries(conn: &Connection) -> rusqlite::Result<()> {
+    add_column(conn, "delivery_workspaces", "attempts", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "delivery_workspaces", "retry_at", "TEXT")
+}
+
 impl Store {
     pub fn delivery_settings(&self) -> Result<Option<DeliverySettings>> {
         let conn = self.conn.lock().unwrap();
@@ -52,7 +60,10 @@ impl Store {
     pub fn claim_delivery_copy(&self, copy: &DeliveryWorkspace) -> Result<Option<DeliveryWorkspace>> {
         let conn = self.conn.lock().unwrap();
         let claimed = conn.execute(
-            &format!("INSERT OR IGNORE INTO delivery_workspaces ({COPY_COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"),
+            &format!(
+                "INSERT OR IGNORE INTO delivery_workspaces ({COPY_COLUMNS}) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)"
+            ),
             params![
                 copy.work_item_id,
                 copy.project_id,
@@ -65,7 +76,9 @@ impl Store {
                 copy.leftovers,
                 copy.error,
                 copy.created_at,
-                copy.removed_at
+                copy.removed_at,
+                copy.attempts,
+                copy.retry_at
             ],
         )?;
         if claimed == 1 {
@@ -102,18 +115,19 @@ impl Store {
         Ok(())
     }
 
-    /// Every project's ready copies whose delivery is over, oldest first, each with its task's title: the task is
-    /// finished or gone, and no task below it is unfinished or has a chat whose workflow run or plan is still on.
-    pub fn delivery_copies_to_tidy(&self) -> Result<Vec<(DeliveryWorkspace, String)>> {
+    /// Every project's ready copies whose delivery is over and that may be tried at `now`, oldest first, each with
+    /// its task's title: the task is finished or gone, no task below it is unfinished or has a chat whose workflow
+    /// run or plan is still on, and no failed removal makes it wait past `now`.
+    pub fn delivery_copies_to_tidy(&self, now: &str) -> Result<Vec<(DeliveryWorkspace, String)>> {
         let conn = self.conn.lock().unwrap();
         let sql = format!(
             "{BUSY_DELIVERIES} SELECT {COPY_COLUMNS}, \
              COALESCE((SELECT w.title FROM work_items w WHERE w.id = work_item_id), work_item_id) \
-             FROM delivery_workspaces WHERE status = 'ready' AND work_item_id NOT IN (SELECT root FROM busy) \
-             ORDER BY created_at, work_item_id"
+             FROM delivery_workspaces WHERE status = 'ready' AND (retry_at IS NULL OR retry_at <= ?1) \
+             AND work_item_id NOT IN (SELECT root FROM busy) ORDER BY created_at, work_item_id"
         );
         let mut statement = conn.prepare(&sql)?;
-        let rows = statement.query_map([], |r| Ok((copy_from_row(r)?, r.get::<_, String>(12)?)))?;
+        let rows = statement.query_map([now], |r| Ok((copy_from_row(r)?, r.get::<_, String>(COPY_COUNT)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -137,11 +151,12 @@ impl Store {
         Ok(())
     }
 
-    /// A ready copy could not be removed this time; it stays ready for the next pass.
-    pub fn delivery_copy_error(&self, work_item: &str, error: &str) -> Result<()> {
+    /// A ready copy could not be removed this time; it stays ready, and no pass tries it again before `retry_at`.
+    pub fn delivery_copy_error(&self, work_item: &str, error: &str, retry_at: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE delivery_workspaces SET error = ?2 WHERE work_item_id = ?1 AND status = 'ready'",
-            params![work_item, error],
+            "UPDATE delivery_workspaces SET error = ?2, attempts = attempts + 1, retry_at = ?3 \
+             WHERE work_item_id = ?1 AND status = 'ready'",
+            params![work_item, error, retry_at],
         )?;
         Ok(())
     }
@@ -149,9 +164,19 @@ impl Store {
     /// A ready copy is removed from the repository and from Sonata's folder.
     pub fn delivery_copy_removed(&self, work_item: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(
-            "UPDATE delivery_workspaces SET status = 'removed', removed_at = ?2, error = NULL \
-             WHERE work_item_id = ?1 AND status = 'ready'",
+            "UPDATE delivery_workspaces SET status = 'removed', removed_at = ?2, error = NULL, attempts = 0, \
+             retry_at = NULL WHERE work_item_id = ?1 AND status = 'ready'",
             params![work_item, now()],
+        )?;
+        Ok(())
+    }
+
+    /// At startup, every project's ready copies may be tried again at once, and their failed removals count afresh.
+    pub fn retry_delivery_copies_now(&self) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_workspaces SET attempts = 0, retry_at = NULL \
+             WHERE status = 'ready' AND (attempts != 0 OR retry_at IS NOT NULL)",
+            [],
         )?;
         Ok(())
     }
@@ -233,6 +258,24 @@ impl Store {
     }
 }
 
+/// Unticks the workflow `id`, being deleted, in the delivery settings of `project`, when they tick it.
+pub(super) fn untick_workflow_conn(conn: &Connection, project: &str, id: &str) -> Result<()> {
+    let json: Option<String> = conn
+        .query_row("SELECT settings FROM project_delivery_settings WHERE project_id = ?1", [project], |r| r.get(0))
+        .optional()?;
+    let Some(json) = json else { return Ok(()) };
+    let mut settings: DeliverySettings = serde_json::from_str(&json)?;
+    if !settings.workflows.iter().any(|ticked| ticked == id) {
+        return Ok(());
+    }
+    settings.workflows.retain(|ticked| ticked != id);
+    conn.execute(
+        "UPDATE project_delivery_settings SET settings = ?2, updated_at = ?3 WHERE project_id = ?1",
+        params![project, serde_json::to_string(&settings)?, now()],
+    )?;
+    Ok(())
+}
+
 /// A task with no parent: a delivery when it runs a workflow the project's settings tick. The tasks below it,
 /// and the workflow runs they start, share its copy of the code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,7 +319,9 @@ fn copy_conn(conn: &Connection, work_item: &str) -> rusqlite::Result<Option<Deli
 }
 
 const COPY_COLUMNS: &str = "work_item_id, project_id, repository, path, branch, base_branch, base_sha, status, \
-                            leftovers, error, created_at, removed_at";
+                            leftovers, error, created_at, removed_at, attempts, retry_at";
+/// How many columns `COPY_COLUMNS` names.
+const COPY_COUNT: usize = 14;
 
 fn copy_from_row(r: &rusqlite::Row) -> rusqlite::Result<DeliveryWorkspace> {
     let status: String = r.get(7)?;
@@ -296,5 +341,7 @@ fn copy_from_row(r: &rusqlite::Row) -> rusqlite::Result<DeliveryWorkspace> {
         error: r.get(9)?,
         created_at: r.get(10)?,
         removed_at: r.get(11)?,
+        attempts: r.get(12)?,
+        retry_at: r.get(13)?,
     })
 }
