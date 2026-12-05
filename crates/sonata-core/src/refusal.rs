@@ -154,6 +154,8 @@ pub enum Refusal {
     WorkflowRunNotFound(String),
     #[error("the workflow run is not paused")]
     WorkflowRunNotPaused,
+    #[error("this step must report its own verdict")]
+    WorkflowOwnVerdict,
     #[error("{0} is not an outcome of the step")]
     WorkflowOutcomeUnknown(String),
     #[error("Master is gone, so no bot can design a workflow from a description")]
@@ -289,6 +291,7 @@ impl Refusal {
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
             Refusal::WorkflowRunNotFound(_) => "workflowRunNotFound",
             Refusal::WorkflowRunNotPaused => "workflowRunNotPaused",
+            Refusal::WorkflowOwnVerdict => "workflowOwnVerdict",
             Refusal::WorkflowOutcomeUnknown(_) => "workflowOutcomeUnknown",
             Refusal::MasterMissing => "masterMissing",
             Refusal::ConfigFileTooLarge { .. } => "configFileTooLarge",
@@ -483,6 +486,7 @@ impl Refusal {
             Refusal::WorkflowNotFound("01JWORKFLOW".into()),
             Refusal::WorkflowRunNotFound("01JRUN".into()),
             Refusal::WorkflowRunNotPaused,
+            Refusal::WorkflowOwnVerdict,
             Refusal::WorkflowOutcomeUnknown("maybe".into()),
             Refusal::MasterMissing,
             Refusal::ConfigFileTooLarge { mb: 256 },

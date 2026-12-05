@@ -34,6 +34,7 @@ async fn receipt_artifact_actions_resolve_only_recorded_files_in_the_message_pro
                 files: vec![log.clone()],
                 receipt: Some(report),
                 outcome: None,
+                verdict: None,
             },
         ))
         .await;

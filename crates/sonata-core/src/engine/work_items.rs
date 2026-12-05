@@ -1,6 +1,7 @@
 use super::*;
 use crate::orchestration::{self as orch, invalid, Assignment, TaskSpec};
 use crate::work_items::{NewWorkItem, WorkItem};
+use crate::workflow::gates::StepReport;
 
 impl Engine {
     pub fn archive_work_item(&self, id: &str, archived: bool) -> Result<()> {
@@ -69,14 +70,14 @@ impl Engine {
         session: &str,
         body: &str,
         files: &[Attachment],
-        outcome: Option<String>,
+        report: StepReport,
         receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<Message> {
         let s = self.store.get_session(session)?.ok_or_else(|| invalid("Task conversation not found."))?;
         let bot = self.store.get_bot(&s.bot_id)?.ok_or_else(|| invalid("Bot not found."))?;
         let stored = files.to_vec();
         if let Some((run, visit)) = self.store.open_visit_of_session(session)? {
-            self.move_on(&run, &visit, &bot, session, body.into(), stored, outcome, None, receipts.to_vec())?;
+            self.move_on(&run, &visit, &bot, session, body.into(), stored, report, None, receipts.to_vec())?;
             return self
                 .store
                 .get_message(
@@ -138,8 +139,8 @@ impl Engine {
             if ready.is_empty() {
                 break;
             }
-            for (session, body, files, outcome, receipts) in ready {
-                let message = self.finish_waiting_task(&session, &body, &files, outcome, &receipts)?;
+            for (session, body, files, report, receipts) in ready {
+                let message = self.finish_waiting_task(&session, &body, &files, report, &receipts)?;
                 self.emit_message(message);
             }
         }

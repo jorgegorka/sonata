@@ -1,8 +1,12 @@
+use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeResponse, ErrorCode};
 
 use super::messaging::{conversation_removed, file_error_code, internal, not_a_bot, refuse, Caller, PostKind, Target};
 use super::*;
 use crate::store::Question;
+use crate::workflow::gates::{self, StepReport};
+
+const NO_STEP_FOR_OUTCOME: &str = "--outcome is only for a workflow step, and this conversation has no open step.";
 
 pub(super) fn result_answers(
     request: &str,
@@ -63,6 +67,7 @@ impl Engine {
         body: String,
         files: Vec<String>,
         outcome: Option<String>,
+        verdict: Option<Verdict>,
         receipt: Option<bridge_proto::receipt::Receipt>,
     ) -> BridgeResponse {
         let Some((from, _)) = self.caller(pane_id).await else { return not_a_bot() };
@@ -74,7 +79,8 @@ impl Engine {
             }
             Err(e) => return internal(e),
         };
-        let response = self.bridge_result_inner(pane_id, body, &evidence.files, outcome, &evidence.receipts).await;
+        let response =
+            self.bridge_result_inner(pane_id, body, &evidence.files, outcome, verdict, &evidence.receipts).await;
         if response.ok {
             evidence.retain_referenced(&self.store, response.message_id.as_deref(), &from.session_id);
             if let Err(error) = self.reconcile_work_items() {
@@ -90,25 +96,34 @@ impl Engine {
         body: String,
         files: &[Attachment],
         outcome: Option<String>,
+        verdict: Option<Verdict>,
         receipts: &[crate::receipts::RecordedReceipt],
     ) -> BridgeResponse {
         let Some((from, flight)) = self.caller(pane_id).await else { return not_a_bot() };
         if body.trim().is_empty() {
             return refuse(ErrorCode::EmptyBody, "A final result is required.");
         }
-        if let Ok(Some((run, visit))) = self.store.open_visit_of_session(&from.session_id) {
-            if let Some(step) = crate::workflow::step(&run.def, &visit.step_id) {
-                if let Err(error) = crate::workflow::follow(step, outcome.as_deref()) {
-                    return refuse(ErrorCode::BadRequest, error);
+        let report = match self.store.open_visit_of_session(&from.session_id) {
+            Ok(Some((run, visit))) => match crate::workflow::step(&run.def, &visit.step_id) {
+                Some(step) => {
+                    let own = receipts.iter().rev().find(|r| r.session_id == from.session_id);
+                    match gates::report(step, outcome, verdict, own.map(|r| r.report.verdict)) {
+                        Ok(report) => report,
+                        Err(error) => return refuse(ErrorCode::BadRequest, error),
+                    }
                 }
+                None => StepReport { outcome, verdict },
+            },
+            _ if outcome.is_some() => return refuse(ErrorCode::BadRequest, NO_STEP_FOR_OUTCOME),
+            _ if verdict.is_some() => {
+                return refuse(
+                    ErrorCode::BadRequest,
+                    "--verdict is only for a workflow step, and this conversation has no open step.",
+                )
             }
-        } else if outcome.is_some() {
-            return refuse(
-                ErrorCode::BadRequest,
-                "--outcome is only for a workflow step, and this conversation has no open step.",
-            );
-        }
-        let staged = self.store.stage_work_item_result(&from.session_id, &body, files, outcome.as_deref(), receipts);
+            _ => StepReport::default(),
+        };
+        let staged = self.store.stage_work_item_result(&from.session_id, &body, files, Some(&report), receipts);
         match staged {
             Ok(true) => {
                 if let Some(f) = flight {
@@ -123,7 +138,7 @@ impl Engine {
         }
         match self.store.own_orchestration(&from.session_id) {
             Ok(own) if own.is_some() || self.store.session_is_task_followup(&from.session_id).unwrap_or(false) => {
-                return match self.finish_waiting_task(&from.session_id, &body, files, outcome, receipts) {
+                return match self.finish_waiting_task(&from.session_id, &body, files, report, receipts) {
                     Ok(message) => {
                         if let Some(f) = flight {
                             self.set_replied(&from.session_id, &f.message_id, true).await;
@@ -142,17 +157,14 @@ impl Engine {
         match self.store.open_visit_of_session(&from.session_id) {
             Ok(Some((run, visit))) => {
                 return self
-                    .step_result(&from, flight, run, visit, body, files.to_vec(), outcome, receipts.to_vec())
+                    .step_result(&from, flight, run, visit, body, files.to_vec(), report, receipts.to_vec())
                     .await;
             }
             Ok(None) => {}
             Err(e) => return internal(e),
         }
-        if outcome.is_some() {
-            return refuse(
-                ErrorCode::BadRequest,
-                "--outcome is only for a workflow step, and this conversation has no open step.",
-            );
+        if report.outcome.is_some() {
+            return refuse(ErrorCode::BadRequest, NO_STEP_FOR_OUTCOME);
         }
         let session = match self.store.get_session(&from.session_id) {
             Ok(Some(session)) => session,

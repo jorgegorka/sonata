@@ -192,7 +192,56 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
         );
     "#),
     Migration::Sql(development::SCHEMA),
+    Migration::Code(workflow_gates),
 ];
+
+const GATES_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS workflow_approvals (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  visit_id TEXT NOT NULL UNIQUE REFERENCES workflow_visits(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  source_visit_id TEXT REFERENCES workflow_visits(id) ON DELETE SET NULL,
+  artifacts TEXT NOT NULL DEFAULT '[]',
+  replaces TEXT REFERENCES workflow_approvals(id),
+  resume_to TEXT,
+  status TEXT NOT NULL CHECK (status IN ('waiting','approved','changes_requested','outdated','withdrawn')),
+  decided_by TEXT, decided_at TEXT, comment TEXT,
+  outdated_at TEXT, outdated_by TEXT,
+  created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS workflow_approvals_run ON workflow_approvals(run_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_approvals_waiting ON workflow_approvals(run_id) WHERE status='waiting';
+CREATE TABLE IF NOT EXISTS workflow_decisions (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+  visit_id TEXT NOT NULL REFERENCES workflow_visits(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'question' CHECK (kind IN ('question','override')),
+  question TEXT NOT NULL, options TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL CHECK (status IN ('open','answered','withdrawn')),
+  answer TEXT, answered_by TEXT, answered_at TEXT, created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_decisions_open ON workflow_decisions(run_id) WHERE status='open';
+";
+
+/// Migration 19 only adds: verdicts on visits and held results, a held decision, and the approval and decision
+/// tables. A database rewound to an older version may still have them, so it adds only what is missing.
+fn workflow_gates(conn: &Connection) -> rusqlite::Result<()> {
+    let added = [
+        ("workflow_visits", "verdict"),
+        ("work_item_pending_results", "verdict"),
+        ("work_item_pending_results", "decision"),
+    ];
+    for (table, column) in added {
+        let has: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            params![table, column],
+            |r| r.get(0),
+        )?;
+        if !has {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT;"))?;
+        }
+    }
+    conn.execute_batch(GATES_SCHEMA)
+}
 
 fn sessions_from_bots(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
@@ -291,7 +340,7 @@ const WORKFLOW_COLUMNS: &str = "id, name, when_to_use, definition, created_at, u
 const RUN_COLUMNS: &str = "id, workflow_id, name, definition, request, request_files, opener_session, root_session, \
      status, pause, extra_visits, created_at, ended_at, project_id";
 const VISIT_COLUMNS: &str = "id, run_id, ord, step_id, n, session_id, request_message, result_message, outcome, \
-     reminded, started_at, ended_at";
+     reminded, started_at, ended_at, verdict";
 const SKILL_COLUMNS: &str = "id, slug, name, description, source, created_at, updated_at";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -565,6 +614,7 @@ fn visit_from_row(r: &Row) -> rusqlite::Result<Visit> {
         request_message: r.get(6)?,
         result_message: r.get(7)?,
         outcome: r.get(8)?,
+        verdict: r.get::<_, Option<String>>(12)?.as_deref().and_then(crate::workflow::gates::verdict_of),
         reminded: r.get(9)?,
         started_at: r.get(10)?,
         ended_at: r.get(11)?,
@@ -613,7 +663,7 @@ fn open_visit_conn(conn: &Connection, run_id: &str, ord: i64, open: &VisitOpen) 
     )?;
     conn.execute(
         &format!(
-            "INSERT INTO workflow_visits ({VISIT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 0, ?8, NULL)"
+            "INSERT INTO workflow_visits ({VISIT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, 0, ?8, NULL, NULL)"
         ),
         params![open.visit_id, run_id, ord, open.step_id, open.n, session.id, open.message_id, now()],
     )?;
@@ -706,7 +756,7 @@ fn run_then_conn(
                 if let Some(primary) = primary {
                     let coordinated: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE workflow_run_id=?1 AND orchestration_id IS NOT NULL)", [run_id], |r| r.get(0))?;
                     if !coordinated {
-                        work_items::complete(conn, &primary, result)?;
+                        work_items::complete(conn, &primary, result, final_verdict_conn(conn, run_id)?)?;
                     }
                 }
             }
@@ -725,6 +775,19 @@ fn run_then_conn(
             (Some(Routed { message, session, created: false }), None)
         }
     })
+}
+
+/// The verdict the run's last closed visit reported.
+fn final_verdict_conn(conn: &Connection, run_id: &str) -> Result<Option<bridge_proto::receipt::Verdict>> {
+    let word: Option<String> = conn
+        .query_row(
+            "SELECT verdict FROM workflow_visits WHERE run_id = ?1 AND ended_at IS NOT NULL ORDER BY ord DESC LIMIT 1",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(word.as_deref().and_then(crate::workflow::gates::verdict_of))
 }
 
 fn stop_run_conn(conn: &Connection, run_id: &str, at: &str) -> Result<Option<WorkflowRun>> {
@@ -1101,6 +1164,7 @@ pub struct VisitClose {
     pub result: NewMessage,
     pub mark: WorkflowMark,
     pub outcome: Option<String>,
+    pub verdict: Option<bridge_proto::receipt::Verdict>,
     pub answered: Option<String>,
 }
 
@@ -1511,8 +1575,14 @@ impl Store {
             tx.execute("UPDATE messages SET answered_by = ?2 WHERE id = ?1", params![answered, close.result_id])?;
         }
         tx.execute(
-            "UPDATE workflow_visits SET result_message = ?2, outcome = ?3, ended_at = ?4 WHERE id = ?1",
-            params![visit.id, close.result_id, close.outcome, ended],
+            "UPDATE workflow_visits SET result_message = ?2, outcome = ?3, ended_at = ?4, verdict = ?5 WHERE id = ?1",
+            params![
+                visit.id,
+                close.result_id,
+                close.outcome,
+                ended,
+                close.verdict.map(crate::workflow::gates::verdict_word)
+            ],
         )?;
         tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [&visit.session_id])?;
         let (opened, finished) = run_then_conn(&tx, run_id, then, &ended)?;
@@ -2189,7 +2259,7 @@ impl Store {
         if !orchestration::result_conn(&tx, session_id, &message)? {
             let owner = work_items::owner(&tx, session_id)?;
             if owner.as_deref() == Some(session_id) {
-                work_items::complete(&tx, session_id, &message)?;
+                work_items::complete(&tx, session_id, &message, None)?;
             }
         }
         let message = get_message_conn(&tx, id)?.expect("result just inserted");

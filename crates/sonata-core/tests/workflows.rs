@@ -335,6 +335,7 @@ async fn a_run_starts_at_the_first_step_in_a_new_session() {
             visit: 1,
             role: MarkRole::Request,
             outcome: None,
+            verdict: None,
         }
     );
     assert_eq!(store.get_message(&request.id).unwrap().unwrap().workflow_mark, Some(mark));
@@ -482,6 +483,7 @@ fn master_run(store: &Store) -> (Bot, Session, RunMoved) {
             visit: 1,
             role: MarkRole::Request,
             outcome: None,
+            verdict: None,
         },
         seen_ord: 0,
     };
@@ -803,6 +805,7 @@ async fn a_results_files_reach_the_next_bot() {
         body: "LGTM, see the report.".into(),
         files: vec![report.clone()],
         outcome: Some("approved".into()),
+        verdict: None,
     };
     assert!(h.engine.handle_bridge(request(&pane(&h, &review), command)).await.ok);
     settle().await;
@@ -842,7 +845,7 @@ async fn a_result_file_survives_source_removal_before_the_next_visit() {
     settle().await;
     let with_file = |pane: &str, body: &str, file: &std::path::Path| {
         let files = vec![file.to_string_lossy().into_owned()];
-        request(pane, BridgeCommand::Result { receipt: None, body: body.into(), files, outcome: None })
+        request(pane, BridgeCommand::Result { receipt: None, body: body.into(), files, outcome: None, verdict: None })
     };
     let notes = h.paths.bot_dir("alpha").join("notes.md");
     std::fs::write(&notes, "# Notes").unwrap();
@@ -996,8 +999,13 @@ async fn a_late_result_clears_its_steps_pause() {
     std::fs::write(&report, "# Report").unwrap();
     let with_report = || {
         let files = vec![report.to_string_lossy().into_owned()];
-        let command =
-            BridgeCommand::Result { receipt: None, body: "LGTM".into(), files, outcome: Some("approved".into()) };
+        let command = BridgeCommand::Result {
+            receipt: None,
+            body: "LGTM".into(),
+            files,
+            outcome: Some("approved".into()),
+            verdict: None,
+        };
         request(&review_pane, command)
     };
 
@@ -1146,6 +1154,7 @@ async fn a_turn_without_a_result_is_reminded_once_then_pauses() {
             visit: 1,
             role: MarkRole::Reminder,
             outcome: None,
+            verdict: None,
         }
     );
     assert!(visits[2].reminded);
@@ -2004,6 +2013,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         body: "A first plan.".into(),
         files: vec![draft.to_string_lossy().into()],
         outcome: Some("check".into()),
+        verdict: None,
     };
     assert!(sbot(&h, &pane(&h, &step_one), first).await.ok);
     finish_turn(&h, &pane(&h, &step_one)).await;
@@ -2015,6 +2025,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         body: "Checked: fine.".into(),
         files: vec![notes.to_string_lossy().into()],
         outcome: None,
+        verdict: None,
     };
     assert!(sbot(&h, &pane(&h, &step_two), check).await.ok);
     finish_turn(&h, &pane(&h, &step_two)).await;
@@ -2043,6 +2054,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
             visit: 2,
             role: MarkRole::Finished,
             outcome: Some("done".into()),
+            verdict: None,
         })
     );
     let copy = h.paths.bot_dir("master").join("inbox").join(format!("{}-notes.md", finished.id));

@@ -1,8 +1,11 @@
-use bridge_proto::{BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode, RECEIPT_PROTOCOL_VERSION};
+use bridge_proto::{BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode, GATES_PROTOCOL_VERSION};
 
 use super::*;
 use crate::attachments::{self, AttachmentError};
 use crate::store::Route;
+
+/// The newest bridge protocol the app reads.
+const SUPPORTED_PROTOCOL_VERSION: u32 = GATES_PROTOCOL_VERSION;
 
 pub const MASTER_HOP_FACTOR: i64 = 5;
 
@@ -117,10 +120,10 @@ impl Engine {
     }
 
     async fn handle_project_bridge(&self, req: BridgeRequest) -> BridgeResponse {
-        if req.v < req.command.protocol_version() || req.v > RECEIPT_PROTOCOL_VERSION {
+        if req.v < req.command.protocol_version() || req.v > SUPPORTED_PROTOCOL_VERSION {
             return refuse(
                 ErrorCode::UnsupportedVersion,
-                format!("sbot speaks bridge protocol {}; this command requires {} and the app supports through {RECEIPT_PROTOCOL_VERSION}.", req.v, req.command.protocol_version()),
+                format!("sbot speaks bridge protocol {}; this command requires {} and the app supports through {SUPPORTED_PROTOCOL_VERSION}.", req.v, req.command.protocol_version()),
             );
         }
         if let Some(cli_id) = &req.cli_session_id {
@@ -160,8 +163,8 @@ impl Engine {
             BridgeCommand::Send { to, body, files } => self.bridge_send(&req.pane_id, &to, body, files).await,
             BridgeCommand::Bots => self.bridge_bots(&req.pane_id).await,
             BridgeCommand::Ask { body, files, options } => self.bridge_ask(&req.pane_id, body, files, options).await,
-            BridgeCommand::Result { body, files, outcome, receipt } => {
-                self.bridge_result(&req.pane_id, body, files, outcome, receipt).await
+            BridgeCommand::Result { body, files, outcome, verdict, receipt } => {
+                self.bridge_result(&req.pane_id, body, files, outcome, verdict, receipt).await
             }
             BridgeCommand::BotShow { handle } => self.bridge_bot_show(&req.pane_id, &handle).await,
             BridgeCommand::Skills => self.bridge_skills(&req.pane_id).await,

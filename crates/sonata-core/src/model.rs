@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use bridge_proto::receipt::Verdict;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -413,6 +414,35 @@ mod tests {
     }
 
     #[test]
+    fn a_verdict_pause_names_its_step_and_verdict() {
+        let reason = PauseReason::Verdict { step_id: "impl".into(), verdict: Verdict::Blocked };
+        let json = json!({"kind": "verdict", "step_id": "impl", "verdict": "blocked"});
+        assert_eq!(serde_json::to_value(&reason).unwrap(), json);
+        assert_eq!(serde_json::from_value::<PauseReason>(json).unwrap(), reason);
+    }
+
+    #[test]
+    fn a_mark_names_its_verdict_only_when_it_has_one() {
+        let mark = WorkflowMark {
+            run_id: "r".into(),
+            visit_id: "v".into(),
+            workflow: "Flow".into(),
+            step: "Review".into(),
+            visit: 1,
+            role: MarkRole::Result,
+            outcome: None,
+            verdict: None,
+        };
+        assert!(!serde_json::to_string(&mark).unwrap().contains("verdict"));
+        let old: WorkflowMark = serde_json::from_value(json!({"run_id": "r", "visit_id": "v", "workflow": "Flow",
+            "step": "Review", "visit": 1, "role": "result", "outcome": null}))
+        .unwrap();
+        assert_eq!(old, mark);
+        let judged = WorkflowMark { verdict: Some(Verdict::ChangesNeeded), ..mark };
+        assert_eq!(serde_json::to_value(&judged).unwrap()["verdict"], "changes_needed");
+    }
+
+    #[test]
     fn an_old_step_loads_without_gates() {
         let old = json!({"id": "s1", "name": "Plan", "bot_id": "b1", "instructions": "Plan it."});
         let step: Step = serde_json::from_value(old).unwrap();
@@ -734,6 +764,8 @@ pub struct WorkflowMark {
     pub role: MarkRole,
     #[serde(default)]
     pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -788,9 +820,20 @@ impl RunStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PauseReason {
-    VisitCap { step_id: String },
-    NoResult { step_id: String },
-    BotMissing { step_id: String },
+    VisitCap {
+        step_id: String,
+    },
+    NoResult {
+        step_id: String,
+    },
+    BotMissing {
+        step_id: String,
+    },
+    /// The step reported a verdict that has no arrow.
+    Verdict {
+        step_id: String,
+        verdict: Verdict,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -822,6 +865,8 @@ pub struct RunGlance {
     pub pause: Option<PauseReason>,
     pub outcomes: Vec<String>,
     pub holder: Option<String>,
+    /// The open or held step reports a verdict, which the user cannot pick for it.
+    pub gated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -841,6 +886,7 @@ pub struct Visit {
     pub request_message: String,
     pub result_message: Option<String>,
     pub outcome: Option<String>,
+    pub verdict: Option<Verdict>,
     pub reminded: bool,
     pub started_at: String,
     pub ended_at: Option<String>,

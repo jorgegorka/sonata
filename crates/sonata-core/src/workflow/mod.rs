@@ -4,7 +4,7 @@ use crate::model::{
     Arrow, NewWorkflow, PauseReason, Step, Visit, WorkflowDef, WorkflowRun, DONE, START, WORKFLOW_FORMAT,
 };
 use crate::Refusal;
-use gates::Roster;
+use gates::{Next, Roster};
 
 pub mod gates;
 pub mod prompts;
@@ -165,22 +165,17 @@ pub fn follow<'a>(step: &'a Step, outcome: Option<&str>) -> Result<Option<&'a Ar
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    Visit { step_id: String, n: u32 },
-    Pause(PauseReason),
-    Finish,
-}
-
-pub fn decide(run: &WorkflowRun, visits: &[Visit], to: Option<&str>, bot_exists: impl Fn(&str) -> bool) -> Decision {
-    let Some(to) = to.filter(|to| *to != DONE) else { return Decision::Finish };
+/// Pipeline check 6: the target an arrow or the user picked. Done finishes; a step past its visits or
+/// without its bot pauses the run.
+pub fn decide(run: &WorkflowRun, visits: &[Visit], to: Option<&str>, bot_exists: impl Fn(&str) -> bool) -> Next {
+    let Some(to) = to.filter(|to| *to != DONE) else { return Next::Finish };
     let made = visits.iter().filter(|v| v.step_id == to).count() as u32;
     if made >= VISIT_CAP + run.extra_visits.get(to).copied().unwrap_or(0) {
-        return Decision::Pause(PauseReason::VisitCap { step_id: to.to_string() });
+        return Next::Pause(PauseReason::VisitCap { step_id: to.to_string() });
     }
     match step(&run.def, to) {
-        Some(s) if bot_exists(&s.bot_id) => Decision::Visit { step_id: to.to_string(), n: made + 1 },
-        _ => Decision::Pause(PauseReason::BotMissing { step_id: to.to_string() }),
+        Some(s) if bot_exists(&s.bot_id) => Next::Visit { step_id: to.to_string(), n: made + 1 },
+        _ => Next::Pause(PauseReason::BotMissing { step_id: to.to_string() }),
     }
 }
 
@@ -589,6 +584,7 @@ mod tests {
                     request_message: format!("m{i}"),
                     result_message: None,
                     outcome: None,
+                    verdict: None,
                     reminded: false,
                     started_at: String::new(),
                     ended_at: None,
@@ -597,8 +593,8 @@ mod tests {
             .collect()
     }
 
-    fn to_visit(step: &str, n: u32) -> Decision {
-        Decision::Visit { step_id: step.into(), n }
+    fn to_visit(step: &str, n: u32) -> Next {
+        Next::Visit { step_id: step.into(), n }
     }
 
     #[test]
@@ -613,22 +609,22 @@ mod tests {
     fn decide_finishes_at_done_or_without_an_arrow() {
         let run = run_of(ticket());
         let so_far = visits(&["plan"]);
-        assert_eq!(decide(&run, &so_far, None, |_| true), Decision::Finish);
-        assert_eq!(decide(&run, &so_far, Some(DONE), |_| false), Decision::Finish);
+        assert_eq!(decide(&run, &so_far, None, |_| true), Next::Finish);
+        assert_eq!(decide(&run, &so_far, Some(DONE), |_| false), Next::Finish);
     }
 
     #[test]
     fn decide_pauses_past_the_cap_unless_another_round_was_allowed() {
         let mut run = run_of(ticket());
         let so_far = visits(&["plan", "implement", "review", "implement", "review", "implement", "review"]);
-        let cap = Decision::Pause(PauseReason::VisitCap { step_id: "implement".into() });
+        let cap = Next::Pause(PauseReason::VisitCap { step_id: "implement".into() });
         assert_eq!(decide(&run, &so_far, Some("implement"), |_| true), cap);
         assert_eq!(decide(&run, &so_far, Some("implement"), |_| false), cap);
         run.extra_visits.insert("implement".into(), 1);
         assert_eq!(decide(&run, &so_far, Some("implement"), |_| true), to_visit("implement", 4));
         assert_eq!(
             decide(&run, &so_far, Some("review"), |_| true),
-            Decision::Pause(PauseReason::VisitCap { step_id: "review".into() })
+            Next::Pause(PauseReason::VisitCap { step_id: "review".into() })
         );
     }
 
@@ -638,7 +634,7 @@ mod tests {
         let so_far = visits(&["plan", "implement", "review"]);
         assert_eq!(
             decide(&run, &so_far, Some("test"), |id| id != "b-testing"),
-            Decision::Pause(PauseReason::BotMissing { step_id: "test".into() })
+            Next::Pause(PauseReason::BotMissing { step_id: "test".into() })
         );
     }
 }

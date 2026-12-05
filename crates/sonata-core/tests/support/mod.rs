@@ -211,13 +211,22 @@ pub fn ask_with(pane: &str, body: &str, options: &[&str]) -> BridgeRequest {
 }
 
 pub fn result(pane: &str, body: &str) -> BridgeRequest {
-    request(pane, BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: None })
+    request(
+        pane,
+        BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: None, verdict: None },
+    )
 }
 
 pub fn result_with(pane: &str, body: &str, outcome: &str) -> BridgeRequest {
     request(
         pane,
-        BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: Some(outcome.into()) },
+        BridgeCommand::Result {
+            receipt: None,
+            body: body.into(),
+            files: vec![],
+            outcome: Some(outcome.into()),
+            verdict: None,
+        },
     )
 }
 

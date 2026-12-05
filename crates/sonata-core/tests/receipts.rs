@@ -89,6 +89,7 @@ async fn receipt_results_retry_by_content_and_refuse_changed_evidence_or_reports
                 body: "Complete".into(),
                 files: files.clone(),
                 outcome: None,
+                verdict: None,
                 receipt: Some(report),
             },
         };
@@ -127,6 +128,7 @@ async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_
         body: "Done".into(),
         files: vec![],
         outcome: None,
+        verdict: None,
         receipt: Some(receipt("/missing", "/missing")),
     };
     let mut old = request(&pane(&h, &parent), command);
@@ -147,6 +149,7 @@ async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_
                     body: "Done".into(),
                     files: vec![path.display().to_string()],
                     outcome: None,
+                    verdict: None,
                     receipt: None,
                 },
             ))
@@ -183,6 +186,7 @@ async fn held_receipt_preserves_copied_bytes_and_submitter_across_restart_and_ar
                 body: "Reviewed candidate".into(),
                 files: files.clone(),
                 outcome: None,
+                verdict: None,
                 receipt: Some(receipt(&files[0], &files[1])),
             },
         ))
@@ -267,7 +271,13 @@ async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
             .engine
             .handle_bridge(request(
                 &pane(&h, &session),
-                BridgeCommand::Result { body: "Invalid".into(), files, outcome: None, receipt: Some(report) },
+                BridgeCommand::Result {
+                    body: "Invalid".into(),
+                    files,
+                    outcome: None,
+                    verdict: None,
+                    receipt: Some(report),
+                },
             ))
             .await;
         assert!(!response.ok, "{variant}");
@@ -283,6 +293,7 @@ async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
                 body: "Valid".into(),
                 files: vec![spec.clone(), evidence.clone()],
                 outcome: None,
+                verdict: None,
                 receipt: Some(receipt(&spec, &evidence)),
             },
         ))
@@ -309,7 +320,7 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
-            if blocked { 16 } else { 18 }
+            if blocked { 16 } else { 19 }
         );
         if !blocked {
             let old = rusqlite::Connection::open(&backup).unwrap();
@@ -368,7 +379,13 @@ async fn a_single_review_stage_exposes_its_receipt_to_the_parent_review() {
         .engine
         .handle_bridge(request(
             &pane(&h, &session),
-            BridgeCommand::Result { body: "Changes needed".into(), files, outcome: None, receipt: Some(report) },
+            BridgeCommand::Result {
+                body: "Changes needed".into(),
+                files,
+                outcome: None,
+                verdict: None,
+                receipt: Some(report),
+            },
         ))
         .await;
     assert!(response.ok, "{response:?}");
@@ -406,6 +423,7 @@ async fn submit(
                 body: label.into(),
                 files: files.to_vec(),
                 outcome: None,
+                verdict: None,
                 receipt: Some(report.clone()),
             },
         ))

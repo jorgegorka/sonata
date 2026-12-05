@@ -1,6 +1,7 @@
 use super::*;
 use crate::orchestration::{self as orch, invalid, Orchestration, TaskState};
 use crate::work_items::WorkItem;
+use crate::workflow::gates::{verdict_of, verdict_word, StepReport};
 
 pub(super) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(r#"
@@ -297,14 +298,25 @@ pub(super) fn own_verdict(
         .map(|r| r.report.verdict))
 }
 
-pub(super) fn complete(conn: &Connection, session: &str, result: &Message) -> Result<()> {
+/// Finishes the task `session` belongs to with `result`. Its outcome follows the verdict a workflow's
+/// last step `reported`, else the task's own latest receipt.
+pub(super) fn complete(
+    conn: &Connection,
+    session: &str,
+    result: &Message,
+    reported: Option<bridge_proto::receipt::Verdict>,
+) -> Result<()> {
     use bridge_proto::receipt::Verdict;
     let Some(id) = owner(conn, session)? else { return Ok(()) };
     let unresolved: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))", [&id], |r| r.get(0))?;
     if unresolved {
         return Err(invalid("This task still has unfinished children or reviews."));
     }
-    let outcome = match own_verdict(conn, session, &result.receipts)? {
+    let verdict = match reported {
+        Some(verdict) => Some(verdict),
+        None => own_verdict(conn, session, &result.receipts)?,
+    };
+    let outcome = match verdict {
         Some(Verdict::Blocked) => "blocked",
         Some(Verdict::Failed) => "failed",
         _ => "succeeded",
@@ -510,7 +522,7 @@ impl Store {
         session: &str,
         body: &str,
         files: &[Attachment],
-        outcome: Option<&str>,
+        report: Option<&StepReport>,
         receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<bool> {
         self.check_owner("sessions", session)?;
@@ -530,7 +542,9 @@ impl Store {
             if unsuccessful {
                 return Err(invalid("A child finished unsuccessfully. Wait for the remaining children, assess their outcomes, and submit a fresh result."));
             }
-            tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?])?;
+            let outcome = report.and_then(|r| r.outcome.as_deref());
+            let verdict = report.and_then(|r| r.verdict).map(verdict_word);
+            tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts,verdict) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts,verdict=excluded.verdict",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?,verdict])?;
         }
         tx.commit()?;
         Ok(waiting)
@@ -538,9 +552,9 @@ impl Store {
 
     pub fn ready_work_item_results(
         &self,
-    ) -> Result<Vec<(String, String, Vec<Attachment>, Option<String>, Vec<crate::receipts::RecordedReceipt>)>> {
+    ) -> Result<Vec<(String, String, Vec<Attachment>, StepReport, Vec<crate::receipts::RecordedReceipt>)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
+        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts,p.verdict FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
         let rows = stmt
             .query_map([&self.project_id], |r| {
                 Ok((
@@ -549,11 +563,12 @@ impl Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|(id, body, files, outcome, receipts)| {
+            .map(|(id, body, files, outcome, receipts, verdict)| {
                 // Pre-receipt held results retain their legacy, unverified paths.
                 let attachments = serde_json::from_str::<Vec<Attachment>>(&files).or_else(|_| {
                     serde_json::from_str::<Vec<String>>(&files).map(|paths| {
@@ -562,7 +577,8 @@ impl Store {
                         )
                     })
                 })?;
-                Ok((id, body, attachments, outcome, serde_json::from_str(&receipts)?))
+                let report = StepReport { outcome, verdict: verdict.as_deref().and_then(verdict_of) };
+                Ok((id, body, attachments, report, serde_json::from_str(&receipts)?))
             })
             .collect()
     }
@@ -817,7 +833,7 @@ impl Store {
         };
         let m = insert_message_conn(&tx, &new_id(), &m)?;
         if !orchestration::result_conn(&tx, session, &m)? {
-            complete(&tx, session, &m)?;
+            complete(&tx, session, &m, None)?;
         }
         tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [session])?;
         tx.execute("UPDATE sessions SET open_request_id=NULL WHERE id=?1", [session])?;

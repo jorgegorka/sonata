@@ -3,8 +3,12 @@ use std::collections::HashMap;
 
 use bridge_proto::receipt::Verdict;
 
-use super::{step, REVIEW_ROUNDS_MAX};
-use crate::model::{Arrow, Bot, Provider, ReviewLoop, Step, WorkflowDef, APPROVED, CHANGES_REQUESTED, DONE};
+use super::prompts::Finish;
+use super::{decide, step, REVIEW_ROUNDS_MAX};
+use crate::model::{
+    Arrow, Bot, Evidence, PauseReason, Provider, ReviewLoop, Step, Visit, WorkflowDef, WorkflowRun, APPROVED,
+    CHANGES_REQUESTED, DONE,
+};
 use crate::Refusal;
 
 /// The AI companies Sonata recognizes, with the names the user sees.
@@ -22,7 +26,7 @@ const MODEL_PREFIXES: [(&str, &str); 7] = [
     ("gemini", "google"),
 ];
 
-const VERDICTS: [Verdict; 4] = [Verdict::Passed, Verdict::ChangesNeeded, Verdict::Blocked, Verdict::Failed];
+pub(crate) const VERDICTS: [Verdict; 4] = [Verdict::Passed, Verdict::ChangesNeeded, Verdict::Blocked, Verdict::Failed];
 
 /// The bots a definition may use, keyed by the id its steps hold.
 pub type Roster = HashMap<String, Member>;
@@ -78,6 +82,11 @@ pub fn verdict_word(verdict: Verdict) -> &'static str {
     }
 }
 
+/// The verdict a stored word names; None for any other word.
+pub fn verdict_of(word: &str) -> Option<Verdict> {
+    VERDICTS.into_iter().find(|v| verdict_word(*v) == word)
+}
+
 fn label(arrow: &Arrow) -> &str {
     arrow.outcome.as_deref().unwrap_or("").trim()
 }
@@ -98,6 +107,136 @@ pub fn follow_verdict(step: &Step, verdict: Verdict) -> Option<&str> {
         [only] if label(only).is_empty() => Some(&only.to),
         _ => None,
     }
+}
+
+/// What a step's result reports once the submission checks accepted it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepReport {
+    /// The arrow a step without a verdict picked, as the bot wrote it.
+    pub outcome: Option<String>,
+    pub verdict: Option<Verdict>,
+}
+
+/// Where the pipeline of `next` starts.
+#[derive(Debug, Clone, Copy)]
+pub enum Gate<'a> {
+    /// A visit of `step` closed with `report`: every check runs.
+    Result { step: &'a Step, report: &'a StepReport },
+    /// A user's action chose the step to go to: only the target check runs.
+    Target(&'a str),
+}
+
+/// What the run does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    Visit { step_id: String, n: u32 },
+    Pause(PauseReason),
+    Finish,
+}
+
+/// The pipeline that moves a run on, check by check; each check passes or stops the run:
+/// 1. decision: the report asks the user a question (added with decisions);
+/// 2. verdict: the step reports a verdict that has no arrow;
+/// 3. arrow: the verdict's arrow, or the outcome's for a step without a verdict;
+/// 4. rounds: a review loop has used its rounds (added with review loops);
+/// 5. freshness: the result changes an approved file (added with approvals);
+/// 6. target: `decide`, which approvals and independence of AI companies join later.
+pub fn next(run: &WorkflowRun, visits: &[Visit], roster: &Roster, from: Gate) -> Next {
+    let to = match from {
+        Gate::Result { step, report } => match arrow(step, report) {
+            Ok(to) => to,
+            Err(reason) => return Next::Pause(reason),
+        },
+        Gate::Target(to) => Some(to),
+    };
+    decide(run, visits, to, |id| roster.contains_key(id))
+}
+
+/// Checks 2 and 3: where `report` leads from `step`; None is Done.
+fn arrow<'a>(step: &'a Step, report: &StepReport) -> Result<Option<&'a str>, PauseReason> {
+    let no_result = || PauseReason::NoResult { step_id: step.id.clone() };
+    if !reports_verdict(step) {
+        let arrow = super::follow(step, report.outcome.as_deref()).map_err(|_| no_result())?;
+        return Ok(arrow.map(|a| a.to.as_str()));
+    }
+    let verdict = report.verdict.ok_or_else(no_result)?;
+    match follow_verdict(step, verdict) {
+        Some(to) => Ok(Some(to)),
+        None => Err(PauseReason::Verdict { step_id: step.id.clone(), verdict }),
+    }
+}
+
+/// The submission checks a step's result passes before the run can hold or route it. `flag` is the
+/// verdict the bot sent with `--verdict`; `receipt` is the verdict of the step's own receipt in this
+/// submission. Err is the English refusal the bot fixes in its turn.
+pub fn report(
+    step: &Step,
+    outcome: Option<String>,
+    flag: Option<Verdict>,
+    receipt: Option<Verdict>,
+) -> Result<StepReport, String> {
+    let name = step.name.trim();
+    if !reports_verdict(step) {
+        if flag.is_some() {
+            let finish = super::prompts::finish_line(&super::outcomes(step));
+            return Err(format!("Step \"{name}\" does not report a verdict. {finish}"));
+        }
+        super::follow(step, outcome.as_deref())?;
+        return Ok(StepReport { outcome, verdict: None });
+    }
+    if outcome.is_some() {
+        return Err(format!(
+            "Step \"{name}\" reports a verdict, not an outcome. Use --verdict passed, changes_needed, blocked or failed."
+        ));
+    }
+    if let (Some(flag), Some(receipt)) = (flag, receipt) {
+        if flag != receipt {
+            let (flag, receipt) = (verdict_word(flag), verdict_word(receipt));
+            return Err(format!("--verdict {flag} differs from the receipt's verdict {receipt}. Send one verdict."));
+        }
+    }
+    let Some(verdict) = receipt.or(flag) else {
+        return Err(format!(
+            "Step \"{name}\" needs a verdict. Add --verdict with one of: passed, changes_needed, blocked, failed."
+        ));
+    };
+    if evidence(step) == Evidence::Receipt && receipt.is_none() && follow_verdict(step, verdict).is_some() {
+        return Err(format!(
+            "Step \"{name}\" moves on only with an evidence receipt. Attach it with --receipt <file> and its --file \
+             attachments; its verdict is the step's verdict."
+        ));
+    }
+    Ok(StepReport { outcome: None, verdict: Some(verdict) })
+}
+
+/// The outcome a visit of `step` records for `report`: the verdict word when a labeled arrow takes the
+/// verdict, else the label of the arrow a step with several arrows takes. Err: the outcome names no arrow.
+pub fn visit_outcome(step: &Step, report: &StepReport) -> Result<Option<String>, String> {
+    if reports_verdict(step) {
+        let word = report.verdict.map(verdict_word).filter(|word| step.arrows.iter().any(|a| labeled(a, word)));
+        return Ok(word.map(str::to_string));
+    }
+    let arrow = super::follow(step, report.outcome.as_deref())?;
+    Ok(arrow.filter(|_| step.arrows.len() > 1).and_then(|a| a.outcome.as_deref()).map(|o| o.trim().to_string()))
+}
+
+/// How a visit of `step` is finished, for its prompts: what each verdict does, or its outcomes.
+pub fn finish(def: &WorkflowDef, step: &Step) -> Finish {
+    if !reports_verdict(step) {
+        return Finish::Outcomes(super::outcomes(step));
+    }
+    let name = |to: &str| (to != DONE).then(|| super::step(def, to).map_or_else(|| to.to_string(), name_of));
+    let arrows = VERDICTS.into_iter().filter_map(|v| follow_verdict(step, v).map(|to| (v, name(to)))).collect();
+    Finish::Verdict { arrows, evidence: evidence(step) }
+}
+
+fn evidence(step: &Step) -> Evidence {
+    step.verdict.as_ref().map(|rule| rule.evidence).unwrap_or_default()
+}
+
+/// A step reports a verdict when it says so or reviews another step.
+pub fn reports_verdict(step: &Step) -> bool {
+    step.verdict.is_some() || step.review.is_some()
 }
 
 /// The oldest definition format that holds `def`: 2 once a step has a gate, else 1, so
@@ -243,6 +382,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_stored_word_reads_back_as_its_verdict() {
+        for v in VERDICTS {
+            assert_eq!(verdict_of(verdict_word(v)), Some(v));
+        }
+        assert_eq!(verdict_of("approved"), None);
+    }
+
     fn arrow(to: &str, outcome: Option<&str>) -> Arrow {
         Arrow { to: to.into(), outcome: outcome.map(Into::into) }
     }
@@ -302,5 +449,281 @@ mod tests {
         for gate in gates {
             assert_eq!(required_format(&def(vec![plain.clone(), gate.clone()])), 2, "{gate:?}");
         }
+    }
+
+    /// Write → Review (a verdict: passed → Ship, changes_needed → Write) → Ship → Done,
+    /// and Last, a verdict step without arrows.
+    fn gated_run() -> WorkflowRun {
+        let write = Step { arrows: vec![arrow("review", None)], ..Step::bot("write", "Write", "b-write") };
+        let review = with_arrows(vec![arrow("ship", Some("passed")), arrow("write", Some("changes_needed"))]);
+        let ship = Step { arrows: vec![arrow("last", None)], ..Step::bot("ship", "Ship", "b-ship") };
+        let last = Step { verdict: Some(VerdictRule::default()), ..Step::bot("last", "Last", "b-ship") };
+        let review = Step { bot_id: "b-review".into(), ..review };
+        WorkflowRun {
+            project_id: "default".into(),
+            id: "run".into(),
+            workflow_id: None,
+            name: "Flow".into(),
+            def: def(vec![write, review, ship, last]),
+            request: "Go.".into(),
+            request_files: vec![],
+            opener_session: None,
+            root_session: None,
+            status: crate::model::RunStatus::Running,
+            pause: None,
+            extra_visits: Default::default(),
+            created_at: String::new(),
+            ended_at: None,
+        }
+    }
+
+    fn roster_of(bots: &[&str]) -> Roster {
+        bots.iter().map(|id| (id.to_string(), Member { handle: id.to_string(), vendor: Some("anthropic") })).collect()
+    }
+
+    fn visits_of(steps: &[&str]) -> Vec<Visit> {
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| Visit {
+                id: format!("v{i}"),
+                run_id: "run".into(),
+                ord: i as i64 + 1,
+                step_id: step.to_string(),
+                n: steps[..=i].iter().filter(|s| *s == step).count() as u32,
+                session_id: None,
+                request_message: format!("m{i}"),
+                result_message: None,
+                outcome: None,
+                verdict: None,
+                reminded: false,
+                started_at: String::new(),
+                ended_at: None,
+            })
+            .collect()
+    }
+
+    fn after(run: &WorkflowRun, step_id: &str, report: StepReport, visits: &[&str], bots: &[&str]) -> Next {
+        let step = step(&run.def, step_id).unwrap();
+        next(run, &visits_of(visits), &roster_of(bots), Gate::Result { step, report: &report })
+    }
+
+    fn verdict(v: Verdict) -> StepReport {
+        StepReport { outcome: None, verdict: Some(v) }
+    }
+
+    const ALL: [&str; 3] = ["b-write", "b-review", "b-ship"];
+
+    fn visit(step: &str, n: u32) -> Next {
+        Next::Visit { step_id: step.into(), n }
+    }
+
+    #[test]
+    fn a_verdict_with_an_arrow_follows_it() {
+        let run = gated_run();
+        let so_far = ["write", "review"];
+        assert_eq!(after(&run, "review", verdict(Verdict::Passed), &so_far, &ALL), visit("ship", 1));
+        assert_eq!(after(&run, "review", verdict(Verdict::ChangesNeeded), &so_far, &ALL), visit("write", 2));
+    }
+
+    #[test]
+    fn a_verdict_without_an_arrow_pauses_for_the_user() {
+        let run = gated_run();
+        for v in [Verdict::Blocked, Verdict::Failed] {
+            assert_eq!(
+                after(&run, "review", verdict(v), &["write", "review"], &ALL),
+                Next::Pause(PauseReason::Verdict { step_id: "review".into(), verdict: v })
+            );
+        }
+        let last = ["write", "review", "ship", "last"];
+        assert_eq!(
+            after(&run, "last", verdict(Verdict::ChangesNeeded), &last, &ALL),
+            Next::Pause(PauseReason::Verdict { step_id: "last".into(), verdict: Verdict::ChangesNeeded })
+        );
+    }
+
+    #[test]
+    fn a_single_unlabeled_arrow_takes_passed_only() {
+        let mut run = gated_run();
+        run.def.steps[0].verdict = Some(VerdictRule::default());
+        assert_eq!(after(&run, "write", verdict(Verdict::Passed), &["write"], &ALL), visit("review", 1));
+        assert_eq!(
+            after(&run, "write", verdict(Verdict::Blocked), &["write"], &ALL),
+            Next::Pause(PauseReason::Verdict { step_id: "write".into(), verdict: Verdict::Blocked })
+        );
+    }
+
+    #[test]
+    fn passed_without_arrows_finishes() {
+        let run = gated_run();
+        assert_eq!(
+            after(&run, "last", verdict(Verdict::Passed), &["write", "review", "ship", "last"], &[]),
+            Next::Finish
+        );
+    }
+
+    #[test]
+    fn a_step_without_a_verdict_follows_its_outcome_as_before() {
+        let mut run = gated_run();
+        run.def.steps[1].verdict = None;
+        let picked = |outcome: &str| StepReport { outcome: Some(outcome.into()), verdict: None };
+        assert_eq!(after(&run, "review", picked(" Passed "), &["write", "review"], &ALL), visit("ship", 1));
+        assert_eq!(after(&run, "write", StepReport::default(), &["write"], &ALL), visit("review", 1));
+    }
+
+    #[test]
+    fn a_verdict_step_without_a_verdict_waits_for_its_result() {
+        let run = gated_run();
+        assert_eq!(
+            after(&run, "review", StepReport::default(), &["write", "review"], &ALL),
+            Next::Pause(PauseReason::NoResult { step_id: "review".into() })
+        );
+    }
+
+    #[test]
+    fn the_target_pauses_without_its_bot_or_past_its_visits() {
+        let run = gated_run();
+        assert_eq!(
+            after(&run, "review", verdict(Verdict::Passed), &["write", "review"], &["b-write", "b-review"]),
+            Next::Pause(PauseReason::BotMissing { step_id: "ship".into() })
+        );
+        let thrice = ["write", "review", "write", "review", "write", "review"];
+        assert_eq!(
+            after(&run, "review", verdict(Verdict::ChangesNeeded), &thrice, &ALL),
+            Next::Pause(PauseReason::VisitCap { step_id: "write".into() })
+        );
+    }
+
+    fn evidenced(arrows: Vec<Arrow>) -> Step {
+        Step { verdict: Some(VerdictRule { evidence: Evidence::Receipt }), ..with_arrows(arrows) }
+    }
+
+    fn passed_or_back() -> Vec<Arrow> {
+        vec![arrow("ship", Some("passed")), arrow("write", Some("changes_needed"))]
+    }
+
+    #[test]
+    fn a_verdict_step_reports_a_verdict_and_no_outcome() {
+        let review = with_arrows(passed_or_back());
+        assert_eq!(
+            report(&review, Some("passed".into()), None, None),
+            Err("Step \"Review\" reports a verdict, not an outcome. Use --verdict passed, changes_needed, blocked or \
+                 failed."
+                .into())
+        );
+        let needs =
+            "Step \"Review\" needs a verdict. Add --verdict with one of: passed, changes_needed, blocked, failed.";
+        assert_eq!(report(&review, None, None, None), Err(needs.into()));
+        let reviewing =
+            Step { verdict: None, review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }), ..review.clone() };
+        assert_eq!(report(&reviewing, None, None, None), Err(needs.into()), "a review step reports a verdict");
+        for v in VERDICTS {
+            assert_eq!(
+                report(&review, None, Some(v), None),
+                Ok(verdict(v)),
+                "a verdict without an arrow is reported too"
+            );
+            assert_eq!(report(&review, None, None, Some(v)), Ok(verdict(v)), "the receipt's verdict is the step's");
+        }
+    }
+
+    #[test]
+    fn a_flag_and_a_receipt_send_one_verdict() {
+        let review = with_arrows(passed_or_back());
+        assert_eq!(
+            report(&review, None, Some(Verdict::ChangesNeeded), Some(Verdict::Passed)),
+            Err("--verdict changes_needed differs from the receipt's verdict passed. Send one verdict.".into())
+        );
+        assert_eq!(report(&review, None, Some(Verdict::Passed), Some(Verdict::Passed)), Ok(verdict(Verdict::Passed)));
+    }
+
+    #[test]
+    fn an_evidence_step_moves_on_only_with_its_receipt() {
+        let implement = evidenced(passed_or_back());
+        let missing =
+            "Step \"Review\" moves on only with an evidence receipt. Attach it with --receipt <file> and its \
+                       --file attachments; its verdict is the step's verdict.";
+        for v in [Verdict::Passed, Verdict::ChangesNeeded] {
+            assert_eq!(report(&implement, None, Some(v), None), Err(missing.into()), "{v:?} has an arrow");
+            assert_eq!(report(&implement, None, None, Some(v)), Ok(verdict(v)));
+        }
+        for v in [Verdict::Blocked, Verdict::Failed] {
+            assert_eq!(
+                report(&implement, None, Some(v), None),
+                Ok(verdict(v)),
+                "{v:?} stops the run without a receipt"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_without_a_verdict_checks_its_outcome_as_before_and_refuses_a_verdict() {
+        let mut plan = Step::bot("plan", "Plan", "b");
+        plan.arrows = vec![arrow("write", Some("ready")), arrow("ask", Some("unclear"))];
+        assert_eq!(
+            report(&plan, Some("ready".into()), None, None),
+            Ok(StepReport { outcome: Some("ready".into()), verdict: None })
+        );
+        assert_eq!(
+            report(&plan, Some("maybe".into()), None, None),
+            Err(super::super::follow(&plan, Some("maybe")).unwrap_err())
+        );
+        assert_eq!(
+            report(&plan, None, Some(Verdict::Passed), None),
+            Err(format!(
+                "Step \"Plan\" does not report a verdict. {}",
+                crate::workflow::prompts::finish_line(&super::super::outcomes(&plan))
+            ))
+        );
+        let unpicked = super::super::follow(&plan, None).unwrap_err();
+        assert_eq!(report(&plan, None, None, Some(Verdict::Passed)), Err(unpicked), "a receipt is no outcome");
+    }
+
+    #[test]
+    fn a_visit_records_the_verdict_word_of_a_labeled_arrow_and_an_outcome_as_before() {
+        let review = with_arrows(vec![arrow("ship", Some(" Passed ")), arrow("write", Some("changes_needed"))]);
+        assert_eq!(visit_outcome(&review, &verdict(Verdict::Passed)), Ok(Some("passed".into())));
+        assert_eq!(visit_outcome(&review, &verdict(Verdict::ChangesNeeded)), Ok(Some("changes_needed".into())));
+        assert_eq!(visit_outcome(&review, &verdict(Verdict::Blocked)), Ok(None), "no arrow takes it");
+        let one = with_arrows(vec![arrow("ship", None)]);
+        assert_eq!(visit_outcome(&one, &verdict(Verdict::Passed)), Ok(None), "the arrow is unlabeled");
+
+        let mut plan = Step::bot("plan", "Plan", "b");
+        plan.arrows = vec![arrow("write", Some(" Ready ")), arrow("ask", Some("unclear"))];
+        let picked = |o: &str| StepReport { outcome: Some(o.into()), verdict: None };
+        assert_eq!(visit_outcome(&plan, &picked("ready")), Ok(Some("Ready".into())));
+        assert!(visit_outcome(&plan, &picked("maybe")).is_err());
+        plan.arrows.pop();
+        assert_eq!(visit_outcome(&plan, &picked("anything")), Ok(None), "one arrow has no outcome to record");
+    }
+
+    #[test]
+    fn a_verdict_steps_finish_names_where_each_verdict_leads() {
+        let run = gated_run();
+        let finish_of = |id: &str| finish(&run.def, step(&run.def, id).unwrap());
+        let ship = Some("Ship".to_string());
+        assert_eq!(
+            finish_of("review"),
+            Finish::Verdict {
+                arrows: vec![(Verdict::Passed, ship), (Verdict::ChangesNeeded, Some("Write".into()))],
+                evidence: Evidence::None
+            }
+        );
+        assert_eq!(
+            finish_of("last"),
+            Finish::Verdict { arrows: vec![(Verdict::Passed, None)], evidence: Evidence::None }
+        );
+        assert_eq!(finish_of("write"), Finish::Outcomes(vec![]));
+    }
+
+    #[test]
+    fn a_users_target_runs_only_the_target_check() {
+        let mut run = gated_run();
+        let so_far = visits_of(&["write", "review"]);
+        assert_eq!(next(&run, &so_far, &roster_of(&ALL), Gate::Target("review")), visit("review", 2));
+        assert_eq!(next(&run, &so_far, &roster_of(&ALL), Gate::Target(DONE)), Next::Finish);
+        run.extra_visits.insert("review".into(), 1);
+        let thrice = visits_of(&["write", "review", "write", "review", "write", "review"]);
+        assert_eq!(next(&run, &thrice, &roster_of(&ALL), Gate::Target("review")), visit("review", 4));
     }
 }

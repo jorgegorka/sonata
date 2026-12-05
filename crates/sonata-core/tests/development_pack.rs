@@ -116,6 +116,7 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
                     body: "Blocked: unavailable tool".into(),
                     files: vec![],
                     outcome: None,
+                    verdict: None,
                     receipt: Some(report),
                 },
             ))

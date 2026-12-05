@@ -4,10 +4,13 @@ pub mod receipt;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
+/// A result that reports a workflow step's verdict. An older app must refuse it rather than drop the verdict.
+pub const GATES_PROTOCOL_VERSION: u32 = 3;
 
 impl BridgeCommand {
     pub fn protocol_version(&self) -> u32 {
         match self {
+            Self::Result { verdict: Some(_), .. } => GATES_PROTOCOL_VERSION,
             Self::OrchestrationCatalog
             | Self::OrchestrationTrack { .. }
             | Self::OrchestrationLookup { .. }
@@ -96,6 +99,8 @@ pub enum BridgeCommand {
         files: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<receipt::Verdict>,
     },
     BotShow {
         handle: String,

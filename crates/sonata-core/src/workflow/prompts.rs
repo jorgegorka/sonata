@@ -1,3 +1,8 @@
+use bridge_proto::receipt::Verdict;
+
+use super::gates::{verdict_word, VERDICTS};
+use crate::model::Evidence;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen<'a> {
     pub step: &'a str,
@@ -10,7 +15,39 @@ pub struct Seen<'a> {
 const ON_YOUR_OWN: &str =
     "Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in this chat.";
 
-pub fn finish_line(outcomes: &[String]) -> String {
+/// How a step is finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Finish {
+    /// With an outcome when the step has several arrows, else with a plain result.
+    Outcomes(Vec<String>),
+    /// With a verdict. `arrows` names the step each verdict leads to, None for Done; a verdict
+    /// left out stops the run for the user.
+    Verdict { arrows: Vec<(Verdict, Option<String>)>, evidence: Evidence },
+}
+
+impl From<&[String]> for Finish {
+    fn from(outcomes: &[String]) -> Self {
+        Finish::Outcomes(outcomes.to_vec())
+    }
+}
+
+impl From<&Vec<String>> for Finish {
+    fn from(outcomes: &Vec<String>) -> Self {
+        Finish::Outcomes(outcomes.clone())
+    }
+}
+
+impl<const N: usize> From<&[String; N]> for Finish {
+    fn from(outcomes: &[String; N]) -> Self {
+        Finish::Outcomes(outcomes.to_vec())
+    }
+}
+
+pub fn finish_line(finish: impl Into<Finish>) -> String {
+    let outcomes = match finish.into() {
+        Finish::Outcomes(outcomes) => outcomes,
+        Finish::Verdict { arrows, evidence } => return verdict_line(&arrows, evidence),
+    };
     if outcomes.is_empty() {
         return "When the step is done, send its result with `sbot result`.".to_string();
     }
@@ -21,15 +58,57 @@ pub fn finish_line(outcomes: &[String]) -> String {
     )
 }
 
-pub fn reminder_body(step: &str, outcomes: &[String]) -> String {
-    format!("Step \"{step}\" is still open: your turn ended without its result. {}", finish_line(outcomes))
+fn verdict_line(arrows: &[(Verdict, Option<String>)], evidence: Evidence) -> String {
+    let mut effects: Vec<String> = arrows.iter().map(|(verdict, to)| effect(*verdict, to.as_deref())).collect();
+    let stops: Vec<&str> =
+        VERDICTS.iter().filter(|v| !arrows.iter().any(|(a, _)| a == *v)).map(|v| verdict_word(*v)).collect();
+    if !stops.is_empty() {
+        effects.push(format!("{} stops the run for the user", or_list(&stops)));
+    }
+    let effects = format!("The verdict decides what happens next: {}.", effects.join("; "));
+    match evidence {
+        Evidence::None => format!(
+            "When the step is done, send its result with `sbot result --verdict <verdict>`, where <verdict> is one of: \
+             passed, changes_needed, blocked, failed. {effects}"
+        ),
+        Evidence::Receipt => {
+            let alone =
+                if stops.is_empty() { "" } else { " A verdict that stops the run may come with `--verdict` alone." };
+            format!(
+                "When the step is done, send its result with its evidence receipt: `sbot result --receipt <file> --file \
+                 <evidence>`; the receipt's verdict is the step's verdict. {effects}{alone}"
+            )
+        }
+    }
 }
 
-pub fn open_step_line(workflow: &str, step: &str, outcomes: &[String]) -> String {
-    format!("You are still working on step \"{step}\" of the workflow \"{workflow}\". {}", finish_line(outcomes))
+fn effect(verdict: Verdict, to: Option<&str>) -> String {
+    let word = verdict_word(verdict);
+    match (verdict, to) {
+        (_, None) => format!("{word} finishes the workflow"),
+        (Verdict::Passed, Some(to)) => format!("{word} moves on to {to}"),
+        (Verdict::ChangesNeeded, Some(to)) => format!("{word} sends the work back to {to}"),
+        (_, Some(to)) => format!("{word} goes to {to}"),
+    }
 }
 
-pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, outcomes: &[String]) -> String {
+fn or_list(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+pub fn reminder_body(step: &str, finish: impl Into<Finish>) -> String {
+    format!("Step \"{step}\" is still open: your turn ended without its result. {}", finish_line(finish))
+}
+
+pub fn open_step_line(workflow: &str, step: &str, finish: impl Into<Finish>) -> String {
+    format!("You are still working on step \"{step}\" of the workflow \"{workflow}\". {}", finish_line(finish))
+}
+
+pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, finish: impl Into<Finish>) -> String {
     let mut sections: Vec<String> = Vec::new();
     if let Some(request) = request.map(str::trim).filter(|r| !r.is_empty()) {
         sections.push(format!("Request:\n{request}"));
@@ -41,7 +120,7 @@ pub fn visit_body(request: Option<&str>, results: &[Seen], instructions: &str, o
     if !instructions.is_empty() {
         sections.push(format!("Your step:\n{instructions}"));
     }
-    sections.push(format!("{ON_YOUR_OWN}\n{}", finish_line(outcomes)));
+    sections.push(format!("{ON_YOUR_OWN}\n{}", finish_line(finish)));
     sections.join("\n\n")
 }
 
@@ -156,6 +235,80 @@ mod tests {
             finished_body(&one, &latest_results(&one)),
             "Path:\n- Step \"Step 1\" (@solo), visit 1\n\nLatest results:\n--- Step \"Step 1\" (@solo), visit 1:\nDone."
         );
+    }
+
+    fn review(evidence: Evidence) -> Finish {
+        let arrows =
+            vec![(Verdict::Passed, Some("Approve spec".into())), (Verdict::ChangesNeeded, Some("Write spec".into()))];
+        Finish::Verdict { arrows, evidence }
+    }
+
+    const REVIEW_EFFECTS: &str = "The verdict decides what happens next: passed moves on to Approve spec; \
+                                  changes_needed sends the work back to Write spec; blocked or failed stops the run \
+                                  for the user.";
+
+    #[test]
+    fn a_verdict_step_learns_what_each_verdict_does_and_how_to_send_it() {
+        assert_eq!(
+            finish_line(review(Evidence::None)),
+            format!(
+                "When the step is done, send its result with `sbot result --verdict <verdict>`, where <verdict> is \
+                 one of: passed, changes_needed, blocked, failed. {REVIEW_EFFECTS}"
+            )
+        );
+        let last = Finish::Verdict {
+            arrows: vec![(Verdict::Passed, None), (Verdict::Blocked, Some("Plan".into()))],
+            evidence: Evidence::None,
+        };
+        let line = finish_line(last);
+        assert!(
+            line.ends_with(
+                "passed finishes the workflow; blocked goes to Plan; changes_needed or failed stops the run for the user."
+            ),
+            "{line}"
+        );
+        let all = Finish::Verdict {
+            arrows: vec![
+                (Verdict::Passed, None),
+                (Verdict::ChangesNeeded, Some("Write".into())),
+                (Verdict::Blocked, Some("Ask".into())),
+                (Verdict::Failed, None),
+            ],
+            evidence: Evidence::None,
+        };
+        assert!(
+            finish_line(all).ends_with(
+                "passed finishes the workflow; changes_needed sends the work back to Write; blocked goes to Ask; \
+                 failed finishes the workflow."
+            ),
+            "nothing stops the run"
+        );
+    }
+
+    #[test]
+    fn an_evidence_step_learns_to_send_its_receipt() {
+        assert_eq!(
+            finish_line(review(Evidence::Receipt)),
+            format!(
+                "When the step is done, send its result with its evidence receipt: `sbot result --receipt <file> \
+                 --file <evidence>`; the receipt's verdict is the step's verdict. {REVIEW_EFFECTS} A verdict that \
+                 stops the run may come with `--verdict` alone."
+            )
+        );
+    }
+
+    #[test]
+    fn reminders_open_steps_and_visits_say_how_to_send_the_verdict() {
+        let line = finish_line(review(Evidence::None));
+        assert_eq!(
+            reminder_body("Review", review(Evidence::None)),
+            format!("Step \"Review\" is still open: your turn ended without its result. {line}")
+        );
+        assert_eq!(
+            open_step_line("Spec", "Review", review(Evidence::None)),
+            format!("You are still working on step \"Review\" of the workflow \"Spec\". {line}")
+        );
+        assert!(visit_body(None, &[], "Review it.", review(Evidence::None)).ends_with(&line));
     }
 
     #[test]

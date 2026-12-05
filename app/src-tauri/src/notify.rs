@@ -1,5 +1,6 @@
 use sonata_core::engine::UiEvent;
 use sonata_core::model::{Bot, BotStatus, MessageKind, PauseReason, RunStatus, Session, USER};
+use sonata_core::workflow::gates::verdict_word;
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
@@ -76,11 +77,16 @@ pub fn notice_for(
                 PauseReason::VisitCap { .. } => "visit_cap",
                 PauseReason::NoResult { .. } => "no_result",
                 PauseReason::BotMissing { .. } => "bot_missing",
+                PauseReason::Verdict { .. } => "verdict",
+            };
+            let verdict = match pause {
+                PauseReason::Verdict { verdict, .. } => t(&format!("receipt.status.{}", verdict_word(*verdict)), &[]),
+                _ => String::new(),
             };
             let step = step.as_deref().unwrap_or(name);
             Some(Notice {
                 title: t("notifications.workflowPausedTitle", &[("name", name)]),
-                body: t(&format!("notifications.workflowPaused_{kind}"), &[("step", step)]),
+                body: t(&format!("notifications.workflowPaused_{kind}"), &[("step", step), ("verdict", &verdict)]),
             })
         }
         _ => None,
@@ -107,6 +113,7 @@ pub fn send(app: &AppHandle, notice: &Notice) {
 mod tests {
     use super::*;
     use sonata_core::model::{Attachment, Message, MessageStatus, Provider, Session, SessionView};
+    use sonata_core::workflow::gates::verdict_of;
 
     fn message(sender: &str, recipient: &str, kind: MessageKind, body: &str, files: usize) -> Message {
         let from_session = (sender != USER).then(|| format!("s-{sender}"));
@@ -341,6 +348,9 @@ mod tests {
         assert_eq!(notice_for(&none, || false, names).unwrap().body, "Review ended without choosing an outcome.");
         let missing = run_changed(RunStatus::Paused, Some(PauseReason::BotMissing { step_id: "a".into() }), None);
         assert_eq!(notice_for(&missing, || false, names).unwrap().body, "Step Ticket to MR has no bot.");
+        let blocked = PauseReason::Verdict { step_id: "a".into(), verdict: verdict_of("blocked").unwrap() };
+        let blocked = run_changed(RunStatus::Paused, Some(blocked), Some("Implement"));
+        assert_eq!(notice_for(&blocked, || false, names).unwrap().body, "Implement reported Blocked.");
     }
 
     #[test]

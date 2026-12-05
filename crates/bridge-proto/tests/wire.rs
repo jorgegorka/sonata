@@ -148,7 +148,7 @@ fn new_commands_round_trip_and_default_their_fields() {
     );
     for (cmd, json) in [
         (
-            BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None },
+            BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None, verdict: None },
             r#""cmd":"result""#,
         ),
         (BridgeCommand::BotShow { handle: "@plan".into() }, r#""cmd":"bot_show""#),
@@ -308,7 +308,7 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
     let old: BridgeRequest = serde_json::from_str(r#"{"v":1,"pane_id":"p","cmd":"result","body":"Done."}"#).unwrap();
     assert_eq!(
         old.command,
-        BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None }
+        BridgeCommand::Result { receipt: None, body: "Done.".into(), files: vec![], outcome: None, verdict: None }
     );
     assert!(!serde_json::to_string(&old).unwrap().contains("outcome"));
     let req = BridgeRequest {
@@ -320,11 +320,49 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
             body: "LGTM".into(),
             files: vec![],
             outcome: Some("approved".into()),
+            verdict: None,
         },
     };
     let text = serde_json::to_string(&req).unwrap();
     assert!(text.contains(r#""outcome":"approved""#), "{text}");
     assert_eq!(serde_json::from_str::<BridgeRequest>(&text).unwrap(), req);
+}
+
+fn plain_result(verdict: Option<receipt::Verdict>) -> BridgeCommand {
+    BridgeCommand::Result { receipt: None, body: "Blocked.".into(), files: vec![], outcome: None, verdict }
+}
+
+#[test]
+fn a_result_carries_its_verdict_and_one_without_leaves_it_out() {
+    let blocked = plain_result(Some(receipt::Verdict::Blocked));
+    let text = serde_json::to_string(&blocked).unwrap();
+    assert!(text.contains(r#""verdict":"blocked""#), "{text}");
+    assert_eq!(serde_json::from_str::<BridgeCommand>(&text).unwrap(), blocked);
+    assert!(!serde_json::to_string(&plain_result(None)).unwrap().contains("verdict"));
+    let old: BridgeCommand = serde_json::from_str(r#"{"cmd":"result","body":"Done."}"#).unwrap();
+    assert!(matches!(old, BridgeCommand::Result { verdict: None, .. }), "{old:?}");
+}
+
+fn with_receipt(verdict: Option<receipt::Verdict>) -> BridgeCommand {
+    let report = serde_json::from_value(json!({
+        "version": 1, "stage": "implement_change", "verdict": "blocked",
+        "candidate": { "repository": "/repo", "worktree": "/repo/w", "branch": "b",
+            "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+        "specs": [], "checks": [], "coverage": []
+    }))
+    .unwrap();
+    BridgeCommand::Result { receipt: Some(report), body: "Blocked.".into(), files: vec![], outcome: None, verdict }
+}
+
+#[test]
+fn only_a_result_with_a_verdict_needs_protocol_3() {
+    assert_eq!(GATES_PROTOCOL_VERSION, 3);
+    assert_eq!(plain_result(Some(receipt::Verdict::Passed)).protocol_version(), GATES_PROTOCOL_VERSION);
+    assert_eq!(with_receipt(Some(receipt::Verdict::Blocked)).protocol_version(), GATES_PROTOCOL_VERSION);
+    assert_eq!(plain_result(None).protocol_version(), PROTOCOL_VERSION);
+    assert_eq!(with_receipt(None).protocol_version(), RECEIPT_PROTOCOL_VERSION);
+    assert_eq!(BridgeCommand::Bots.protocol_version(), PROTOCOL_VERSION);
+    assert_eq!(BridgeCommand::OrchestrationCatalog.protocol_version(), RECEIPT_PROTOCOL_VERSION);
 }
 
 #[test]

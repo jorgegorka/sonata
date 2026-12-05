@@ -378,7 +378,8 @@
     "workflowPausedTitle": "{{name}} a besoin de vous",
     "workflowPaused_visit_cap": "{{step}} s'est déjà exécutée 3 fois.",
     "workflowPaused_no_result": "{{step}} s'est terminée sans choisir de résultat.",
-    "workflowPaused_bot_missing": "L'étape {{step}} n'a pas de bot."
+    "workflowPaused_bot_missing": "L'étape {{step}} n'a pas de bot.",
+    "workflowPaused_verdict": "{{step}} a rendu le verdict {{verdict}}."
   },
   "system": {
     "provider_unsupported": "Les bots {{provider}} ne sont pas encore disponibles.",
@@ -730,6 +731,7 @@
     "workflowNotFound": "Ce workflow n'existe plus.",
     "workflowRunNotFound": "Cette exécution du workflow n'existe plus.",
     "workflowRunNotPaused": "Cette exécution du workflow n'attend pas de décision.",
+    "workflowOwnVerdict": "Cette étape doit rendre son propre verdict. Relancez le bot ou arrêtez l'exécution.",
     "workflowOutcomeUnknown": "{{outcome}} n'est pas un des résultats de cette étape.",
     "masterMissing": "Master n'est plus là : aucun bot ne peut concevoir un workflow à partir de votre description. Utilisez Nouveau workflow manuel pour le dessiner.",
     "configFileTooLarge": "Le fichier dépasse {{mb}} Mo, plus que ce que Sonata importe.",

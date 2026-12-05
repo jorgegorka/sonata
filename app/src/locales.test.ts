@@ -55,7 +55,7 @@ const ERROR_CODES = [
   "workflowApprovalStart", "workflowApprovalArrows", "workflowApprovalToDone", "workflowVerdictArrow",
   "workflowReviewTarget", "workflowReviewArrows", "workflowReviewRounds", "workflowIndependentTarget",
   "workflowVendorUnknown", "workflowSameVendor",
-  "workflowNotFound", "workflowRunNotFound", "workflowRunNotPaused", "workflowOutcomeUnknown",
+  "workflowNotFound", "workflowRunNotFound", "workflowRunNotPaused", "workflowOwnVerdict", "workflowOutcomeUnknown",
   "masterMissing",
   "configFileTooLarge", "configFileNotYaml", "configFileWrongFormat", "configFileTooNew", "configFileTwoMasters", "configFileRepeats",
   "configExportTooLarge", "configBackupTooLarge", "skillSlugInvalid", "skillPathInvalid", "skillPathRepeated", "skillPathConflict", "skillFileContent",

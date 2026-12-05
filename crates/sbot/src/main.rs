@@ -428,6 +428,7 @@ fn run(cli: Cli) -> Result<String, CliError> {
             files: absolute(files)?,
             body: read_body()?,
             outcome,
+            verdict: None,
         },
         Command::Bot { command } => bot_command(command, read_body)?,
         Command::Tasks => BridgeCommand::Tasks,

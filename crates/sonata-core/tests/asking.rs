@@ -304,6 +304,7 @@ async fn an_open_bot_request_keeps_receipt_provenance_and_cleans_unused_intermed
                     body: "Evidence ready".into(),
                     files: vec![log.display().to_string()],
                     outcome: None,
+                    verdict: None,
                     receipt,
                 },
             ))

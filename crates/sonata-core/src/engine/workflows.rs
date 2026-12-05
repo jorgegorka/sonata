@@ -7,10 +7,10 @@ use super::tasks::bad_request;
 use super::*;
 use crate::ids::now;
 use crate::store::{CreationKind, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
-use crate::workflow::gates::{required_format, Member, Roster};
+use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{finished_body, latest_results, reminder_body, visit_body, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
-use crate::workflow::{self, check_workflow, decide, Decision};
+use crate::workflow::{self, check_workflow};
 
 struct Earlier {
     step: String,
@@ -89,8 +89,14 @@ impl Engine {
     }
 
     pub(super) fn check_runnable(&self, new: &NewWorkflow) -> Result<()> {
+        check_workflow(new, &self.roster(&new.def)?)?;
+        Ok(())
+    }
+
+    /// The bots of this project that `def`'s steps name.
+    fn roster(&self, def: &WorkflowDef) -> Result<Roster> {
         let mut roster = Roster::new();
-        for step in &new.def.steps {
+        for step in &def.steps {
             if step.bot_id.is_empty() || roster.contains_key(&step.bot_id) {
                 continue;
             }
@@ -98,8 +104,7 @@ impl Engine {
                 roster.insert(bot.id.clone(), Member::of(&bot));
             }
         }
-        check_workflow(new, &roster)?;
-        Ok(())
+        Ok(roster)
     }
 
     pub fn start_workflow(&self, workflow_id: &str, request: &str, files: &[String]) -> Result<Session> {
@@ -247,7 +252,7 @@ impl Engine {
             .chain(extra)
             .collect();
         let request = first_visit.then_some(run.request.as_str());
-        let body = visit_body(request, &results, &step.instructions, &workflow::outcomes(step));
+        let body = visit_body(request, &results, &step.instructions, gates::finish(&run.def, step));
         let title = match run.request.trim() {
             "" => run.name.clone(),
             text => first_line(&format!("{} · {text}", run.name), TITLE_MAX).unwrap_or_else(|| run.name.clone()),
@@ -287,6 +292,7 @@ impl Engine {
                 visit: n,
                 role: MarkRole::Request,
                 outcome: None,
+                verdict: None,
             },
             seen_ord,
         })
@@ -319,7 +325,7 @@ impl Engine {
         visit: Visit,
         body: String,
         files: Vec<Attachment>,
-        outcome: Option<String>,
+        report: StepReport,
         receipts: Vec<crate::receipts::RecordedReceipt>,
     ) -> BridgeResponse {
         let body = body.trim_end().to_string();
@@ -328,12 +334,6 @@ impl Engine {
                 ErrorCode::EmptyBody,
                 "The result is empty. Pass the text on stdin: sbot result <<'EOF' ... EOF",
             );
-        }
-        let Some(step) = workflow::step(&run.def, &visit.step_id) else {
-            return internal(format!("run {} has no step {}", run.id, visit.step_id));
-        };
-        if let Err(text) = workflow::follow(step, outcome.as_deref()) {
-            return refuse(ErrorCode::BadRequest, text);
         }
         let sender = match self.store.get_bot(&from.bot_id) {
             Ok(Some(bot)) => bot,
@@ -353,7 +353,7 @@ impl Engine {
             },
             None => None,
         };
-        match self.move_on(&run, &visit, &sender, &from.session_id, body, stored, outcome, answers.as_ref(), receipts) {
+        match self.move_on(&run, &visit, &sender, &from.session_id, body, stored, report, answers.as_ref(), receipts) {
             Ok(moved) => {
                 let mut response = BridgeResponse::output(format!("{} End your turn.", moved.said));
                 response.message_id = moved.result_id;
@@ -385,22 +385,21 @@ impl Engine {
         session_id: &str,
         body: String,
         files: Vec<Attachment>,
-        outcome: Option<String>,
+        report: StepReport,
         answers: Option<&InFlight>,
         receipts: Vec<crate::receipts::RecordedReceipt>,
     ) -> Result<Moved> {
         let step = workflow::step(&run.def, &visit.step_id)
             .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, visit.step_id)))?;
-        let arrow = workflow::follow(step, outcome.as_deref())
-            .map_err(|_| Refusal::WorkflowOutcomeUnknown(outcome.clone().unwrap_or_default()))?;
-        let outcome =
-            arrow.filter(|_| step.arrows.len() > 1).and_then(|a| a.outcome.as_deref()).map(|o| o.trim().to_string());
+        let outcome = gates::visit_outcome(step, &report)
+            .map_err(|_| Refusal::WorkflowOutcomeUnknown(report.outcome.clone().unwrap_or_default()))?;
         let step_name = step.name.trim().to_string();
         let who = self.who(session_id);
         let seen =
             Seen { step: &step_name, handle: &sender.handle, visit: visit.n, outcome: outcome.as_deref(), body: &body };
         let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
-        let then = self.run_then(run, visit, arrow.map(|a| a.to.as_str()), seen, &paths).inspect_err(|e| {
+        let from = Gate::Result { step, report: &report };
+        let then = self.run_then(run, visit, from, seen, &paths).inspect_err(|e| {
             tracing::error!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not prepare a workflow run's next move");
         })?;
 
@@ -440,8 +439,10 @@ impl Engine {
                 visit: visit.n,
                 role: MarkRole::Result,
                 outcome: outcome.clone(),
+                verdict: report.verdict,
             },
             outcome: outcome.clone(),
+            verdict: report.verdict,
             answered,
         };
         let moved = match self.store.advance_workflow_run(&close, &then) {
@@ -465,7 +466,11 @@ impl Engine {
         if let Some(result) = moved.result.clone() {
             self.emit_message(result);
         }
-        let picked = outcome.as_deref().map(|o| format!(" (outcome \"{o}\")")).unwrap_or_default();
+        let picked = match (report.verdict, &outcome) {
+            (Some(verdict), _) => format!(" (verdict \"{}\")", gates::verdict_word(verdict)),
+            (None, Some(o)) => format!(" (outcome \"{o}\")"),
+            (None, None) => String::new(),
+        };
         let recorded = format!("Result recorded for step \"{step_name}\"{picked}.");
         let next = match (&moved.opened, &moved.run.status) {
             (Some(routed), _) => {
@@ -496,22 +501,20 @@ impl Engine {
         Ok(Moved { result_id: moved.result.map(|m| m.id), said: format!("{recorded} {next}") })
     }
 
-    fn run_then(
-        &self,
-        run: &WorkflowRun,
-        visit: &Visit,
-        to: Option<&str>,
-        seen: Seen,
-        files: &[String],
-    ) -> Result<RunThen> {
+    fn run_then(&self, run: &WorkflowRun, visit: &Visit, from: Gate, seen: Seen, files: &[String]) -> Result<RunThen> {
         let visits = self.store.run_visits(&run.id)?;
-        let known = self.known_bots(run)?;
-        Ok(match decide(run, &visits, to, |id| known.contains(id)) {
-            Decision::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &step_id, n, Some(seen), files)?),
-            Decision::Pause(reason) => RunThen::Pause(reason),
-            Decision::Finish => match &run.opener_session {
+        let verdict = match from {
+            Gate::Result { report, .. } => report.verdict,
+            Gate::Target(_) => None,
+        };
+        Ok(match gates::next(run, &visits, &self.roster(&run.def)?, from) {
+            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &step_id, n, Some(seen), files)?),
+            Next::Pause(reason) => RunThen::Pause(reason),
+            Next::Finish => match &run.opener_session {
                 Some(opener) => RunThen::Finish {
-                    to_opener: self.finished_message(run, opener, &visits, visit, seen, files)?,
+                    to_opener: self
+                        .finished_message(run, opener, &visits, visit, seen, files)?
+                        .map(|(id, message, mark)| (id, message, WorkflowMark { verdict, ..mark })),
                     notice: None,
                 },
                 None => {
@@ -624,6 +627,7 @@ impl Engine {
             visit: last.n,
             role: MarkRole::Finished,
             outcome: seen.outcome.map(str::to_string),
+            verdict: None,
         };
         Ok(Some((id, message, mark)))
     }
@@ -636,16 +640,6 @@ impl Engine {
             return Ok(None);
         };
         Ok(self.store.get_bot(&session.bot_id)?.map(|bot| bot.handle))
-    }
-
-    fn known_bots(&self, run: &WorkflowRun) -> Result<HashSet<String>> {
-        let mut known = HashSet::new();
-        for step in &run.def.steps {
-            if self.store.get_bot(&step.bot_id)?.is_some_and(|b| b.project_id == self.store.project_key()) {
-                known.insert(step.bot_id.clone());
-            }
-        }
-        Ok(known)
     }
 
     pub(super) async fn after_step_turn(&self, session_id: &str, flight: &InFlight, background_work: bool) {
@@ -691,7 +685,7 @@ impl Engine {
         Ok(())
     }
 
-    fn run_by_id(&self, run_id: &str) -> Result<WorkflowRun> {
+    pub(super) fn run_by_id(&self, run_id: &str) -> Result<WorkflowRun> {
         Ok(self.store.get_run(run_id)?.ok_or_else(|| Refusal::WorkflowRunNotFound(run_id.to_string()))?)
     }
 
@@ -722,22 +716,27 @@ impl Engine {
     }
 
     pub fn another_round(&self, run_id: &str) -> Result<()> {
-        let mut run = self.run_by_id(run_id)?;
+        let run = self.run_by_id(run_id)?;
         let step_id = match (run.status, &run.pause) {
             (RunStatus::Paused, Some(PauseReason::VisitCap { step_id })) => step_id.clone(),
             _ => return Err(Refusal::WorkflowRunNotPaused.into()),
         };
-        *run.extra_visits.entry(step_id.clone()).or_default() += 1;
-        let visits = self.store.run_visits(run_id)?;
-        let known = self.known_bots(&run)?;
-        let then = match decide(&run, &visits, Some(&step_id), |id| known.contains(id)) {
-            Decision::Visit { step_id, n } => RunThen::Visit(self.visit_open(&run, &step_id, n, None, &[])?),
-            Decision::Pause(reason) => RunThen::Pause(reason),
-            Decision::Finish => {
-                return Err(CoreError::Internal(format!("run {run_id} would finish at step {step_id}")))
-            }
+        let moved = self.one_more_visit(run.clone(), &step_id, None)?;
+        tracing::info!(workflow = %moved.run.name, step = %step_name(&run, &step_id), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user allowed a workflow step another round");
+        Ok(())
+    }
+
+    /// Resumes a paused run with one visit of `step_id` past its cap; `extra` reaches the step among the
+    /// results it has not seen.
+    pub(super) fn one_more_visit(&self, mut run: WorkflowRun, step_id: &str, extra: Option<Seen>) -> Result<RunMoved> {
+        *run.extra_visits.entry(step_id.to_string()).or_default() += 1;
+        let visits = self.store.run_visits(&run.id)?;
+        let then = match gates::next(&run, &visits, &self.roster(&run.def)?, Gate::Target(step_id)) {
+            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(&run, &step_id, n, extra, &[])?),
+            Next::Pause(reason) => RunThen::Pause(reason),
+            Next::Finish => return Err(CoreError::Internal(format!("run {} would finish at step {step_id}", run.id))),
         };
-        let moved = self.store.resume_workflow_run(run_id, Some(&step_id), &then).inspect_err(|_| {
+        let moved = self.store.resume_workflow_run(&run.id, Some(step_id), &then).inspect_err(|_| {
             if let Some(message) = copies_of(&then) {
                 remove_copies(message);
             }
@@ -746,12 +745,14 @@ impl Engine {
             self.post_to_step(routed);
         }
         self.emit_run(&moved.run);
-        tracing::info!(workflow = %moved.run.name, step = %step_name(&run, &step_id), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user allowed a workflow step another round");
-        Ok(())
+        Ok(moved)
     }
 
     pub fn pick_outcome(&self, run_id: &str, outcome: Option<String>) -> Result<()> {
         let (run, visit, session) = self.paused_for_result(run_id)?;
+        if workflow::step(&run.def, &visit.step_id).is_some_and(gates::reports_verdict) {
+            return Err(Refusal::WorkflowOwnVerdict.into());
+        }
         let sender =
             self.store.get_bot(&session.bot_id)?.ok_or_else(|| Refusal::BotNotFound(session.bot_id.clone()))?;
         let body = self
@@ -761,7 +762,8 @@ impl Engine {
             .filter(|body| !body.trim().is_empty())
             .unwrap_or_else(|| NO_REPLY.to_string());
         tracing::info!(bot = %sender.handle, session = session.number, workflow = %run.name, step = %step_name(&run, &visit.step_id), outcome = ?outcome, "the user picks a workflow step's outcome");
-        self.move_on(&run, &visit, &sender, &session.id, body, Vec::new(), outcome, None, vec![]).map_err(
+        let report = StepReport { outcome, verdict: None };
+        self.move_on(&run, &visit, &sender, &session.id, body, Vec::new(), report, None, vec![]).map_err(
             |e| match e {
                 CoreError::Refused(Refusal::WorkflowRunNotFound(_)) => Refusal::WorkflowRunNotPaused.into(),
                 e => e,
@@ -826,7 +828,9 @@ impl Engine {
         let open = visits.iter().rev().find(|v| v.ended_at.is_none());
         let last_with_session = || visits.iter().rev().find_map(|v| v.session_id.clone());
         let holder = match &run.pause {
-            Some(PauseReason::VisitCap { .. }) => visits.last().and_then(|v| v.session_id.clone()),
+            Some(PauseReason::VisitCap { .. } | PauseReason::Verdict { .. }) => {
+                visits.last().and_then(|v| v.session_id.clone())
+            }
             Some(PauseReason::NoResult { .. } | PauseReason::BotMissing { .. }) => {
                 open.and_then(|v| v.session_id.clone()).or_else(last_with_session)
             }
@@ -849,6 +853,7 @@ impl Engine {
             },
             pause: run.pause.clone(),
             holder: if run.status == RunStatus::Paused { holder } else { None },
+            gated: step.is_some_and(gates::reports_verdict),
         }))
     }
 
@@ -961,7 +966,8 @@ fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
             Some(
                 PauseReason::VisitCap { step_id }
                 | PauseReason::NoResult { step_id }
-                | PauseReason::BotMissing { step_id },
+                | PauseReason::BotMissing { step_id }
+                | PauseReason::Verdict { step_id, .. },
             ),
         ) => step_id.as_str(),
         (RunStatus::Running, _) => visits.iter().rev().find(|v| v.ended_at.is_none())?.step_id.as_str(),
@@ -970,7 +976,7 @@ fn run_step<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<&'a Step> {
     workflow::step(&run.def, id)
 }
 
-fn step_name(run: &WorkflowRun, step_id: &str) -> String {
+pub(super) fn step_name(run: &WorkflowRun, step_id: &str) -> String {
     workflow::step(&run.def, step_id).map_or_else(|| step_id.to_string(), |s| s.name.trim().to_string())
 }
 
@@ -1240,7 +1246,7 @@ fn reminder(run: &WorkflowRun, visit: &Visit, session: &Session) -> Result<(Stri
         sender_session: None,
         recipient_session: Some(session.id.clone()),
         kind: MessageKind::Text,
-        body: reminder_body(&name, &workflow::outcomes(step)),
+        body: reminder_body(&name, gates::finish(&run.def, step)),
         attachments: Vec::new(),
         system_code: None,
         system_params: None,
@@ -1257,6 +1263,7 @@ fn reminder(run: &WorkflowRun, visit: &Visit, session: &Session) -> Result<(Stri
         visit: visit.n,
         role: MarkRole::Reminder,
         outcome: None,
+        verdict: None,
     };
     Ok((new_id(), message, mark))
 }

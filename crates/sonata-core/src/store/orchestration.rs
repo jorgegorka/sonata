@@ -438,7 +438,15 @@ impl Store {
             if review.succeeded {
                 use bridge_proto::receipt::Verdict;
                 let session = task.session_id.as_deref().unwrap_or_default();
-                let reported = match work_items::own_verdict(&tx, session, &task.receipts)? {
+                let finished = match &task.result_message_id {
+                    Some(id) => get_message_conn(&tx, id)?.and_then(|m| m.workflow_mark).and_then(|m| m.verdict),
+                    None => None,
+                };
+                let verdict = match finished {
+                    Some(verdict) => Some(verdict),
+                    None => work_items::own_verdict(&tx, session, &task.receipts)?,
+                };
+                let reported = match verdict {
                     Some(Verdict::Blocked) => Some("blocked"),
                     Some(Verdict::Failed) => Some("failed"),
                     _ => None,
@@ -628,7 +636,7 @@ impl Store {
             tx.execute("UPDATE sessions SET open_request_id=NULL WHERE id=?1", [&session.id])?;
             discard_owner_results(&tx, &run)?;
             if !result_conn(&tx, &session.id, &message)? {
-                work_items::complete(&tx, &session.id, &message)?;
+                work_items::complete(&tx, &session.id, &message, None)?;
             }
         }
         tx.commit()?;

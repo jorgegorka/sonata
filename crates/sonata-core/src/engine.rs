@@ -38,6 +38,7 @@ mod drafts;
 mod editing;
 mod evidence;
 mod follow_up;
+mod gates;
 mod limits;
 mod master;
 mod messaging;
@@ -1146,9 +1147,9 @@ impl Engine {
         if step_mark.is_none() {
             if let Some((run, visit)) = self.store.open_visit_of_session(session_id)? {
                 if let Some(step) = crate::workflow::step(&run.def, &visit.step_id) {
-                    let outcomes = crate::workflow::outcomes(step);
+                    let finish = crate::workflow::gates::finish(&run.def, step);
                     text.push_str("\n\n");
-                    text.push_str(&open_step_line(&run.name, step.name.trim(), &outcomes));
+                    text.push_str(&open_step_line(&run.name, step.name.trim(), finish));
                 }
             }
         }

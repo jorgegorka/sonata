@@ -399,6 +399,7 @@ async fn result_artifacts_reach_bot_and_workflow_dependents() {
                 body: "Evidence attached".into(),
                 files: vec![artifact.to_string_lossy().into_owned()],
                 outcome: None,
+                verdict: None,
             },
         ))
         .await;

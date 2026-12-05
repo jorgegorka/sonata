@@ -378,7 +378,8 @@
     "workflowPausedTitle": "{{name}} needs you",
     "workflowPaused_visit_cap": "{{step}} already ran 3 times.",
     "workflowPaused_no_result": "{{step}} ended without choosing an outcome.",
-    "workflowPaused_bot_missing": "Step {{step}} has no bot."
+    "workflowPaused_bot_missing": "Step {{step}} has no bot.",
+    "workflowPaused_verdict": "{{step}} reported {{verdict}}."
   },
   "system": {
     "provider_unsupported": "{{provider}} bots are not available yet.",
@@ -730,6 +731,7 @@
     "workflowNotFound": "This workflow no longer exists.",
     "workflowRunNotFound": "This workflow run no longer exists.",
     "workflowRunNotPaused": "This workflow run is not waiting for a decision.",
+    "workflowOwnVerdict": "This step must report its own verdict. Remind the bot or stop the run.",
     "workflowOutcomeUnknown": "{{outcome}} is not one of this step's outcomes.",
     "masterMissing": "Master is no longer here, so no bot can design a workflow from your description. Use New manual workflow to draw one.",
     "configFileTooLarge": "The file is over {{mb}} MB, more than Sonata imports.",
