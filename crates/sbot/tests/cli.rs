@@ -459,13 +459,9 @@ async fn nonmaster_catalog_reads_only_its_project_without_granting_master_comman
                 start_pos: None,
                 done_pos: None,
                 steps: vec![Step {
-                    id: "review_change".into(),
-                    name: "Review".into(),
-                    bot_id: s.bot_id.clone(),
                     instructions: "Private role text".into(),
-                    pos: None,
-                    automatic_child_review: false,
                     arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+                    ..Step::bot("review_change", "Review", &s.bot_id)
                 }],
             },
         })

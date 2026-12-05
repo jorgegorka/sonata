@@ -230,13 +230,9 @@ fn flow(bot: &Bot) -> NewWorkflow {
             start_pos: None,
             done_pos: None,
             steps: vec![Step {
-                automatic_child_review: false,
-                id: "step".into(),
-                name: "Work".into(),
-                bot_id: bot.id.clone(),
                 instructions: "Work.".into(),
                 arrows: vec![Arrow { to: DONE.into(), outcome: None }],
-                pos: None,
+                ..Step::bot("step", "Work", &bot.id)
             }],
         },
     }

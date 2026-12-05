@@ -7,6 +7,7 @@ use super::tasks::bad_request;
 use super::*;
 use crate::ids::now;
 use crate::store::{CreationKind, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
+use crate::workflow::gates::{required_format, Member, Roster};
 use crate::workflow::prompts::{finished_body, latest_results, reminder_body, visit_body, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, decide, Decision};
@@ -80,19 +81,24 @@ impl Engine {
                 return Err(Refusal::WorkflowNameTaken(new.name).into());
             }
         }
+        for step in new.def.steps.iter_mut().filter(|s| s.review.is_some() && s.verdict.is_none()) {
+            step.verdict = Some(VerdictRule::default());
+        }
+        new.def.version = required_format(&new.def);
         Ok(new)
     }
 
     pub(super) fn check_runnable(&self, new: &NewWorkflow) -> Result<()> {
-        let mut known = HashSet::new();
+        let mut roster = Roster::new();
         for step in &new.def.steps {
-            if !step.bot_id.is_empty()
-                && self.store.get_bot(&step.bot_id)?.is_some_and(|b| b.project_id == self.store.project_key())
-            {
-                known.insert(step.bot_id.clone());
+            if step.bot_id.is_empty() || roster.contains_key(&step.bot_id) {
+                continue;
+            }
+            if let Some(bot) = self.store.get_bot(&step.bot_id)?.filter(|b| b.project_id == self.store.project_key()) {
+                roster.insert(bot.id.clone(), Member::of(&bot));
             }
         }
-        check_workflow(new, |id| known.contains(id))?;
+        check_workflow(new, &roster)?;
         Ok(())
     }
 

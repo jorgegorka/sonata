@@ -721,13 +721,9 @@ mod tests {
                 version: WORKFLOW_FORMAT,
                 start: Some("a".into()),
                 steps: vec![Step {
-                    automatic_child_review: false,
-                    id: "a".into(),
-                    name: "Write".into(),
-                    bot_id: bot_id.into(),
                     instructions: "Write it".into(),
                     arrows: vec![Arrow { to: DONE.into(), outcome: None }],
-                    pos: None,
+                    ..Step::bot("a", "Write", bot_id)
                 }],
                 start_pos: None,
                 done_pos: None,

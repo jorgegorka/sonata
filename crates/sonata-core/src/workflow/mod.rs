@@ -4,7 +4,9 @@ use crate::model::{
     Arrow, NewWorkflow, PauseReason, Step, Visit, WorkflowDef, WorkflowRun, DONE, START, WORKFLOW_FORMAT,
 };
 use crate::Refusal;
+use gates::Roster;
 
+pub mod gates;
 pub mod prompts;
 pub mod text;
 
@@ -15,8 +17,9 @@ pub const STEP_NAME_MAX: usize = 40;
 pub const ARROWS_MAX: usize = 6;
 pub const OUTCOME_MAX: usize = 60;
 pub const VISIT_CAP: u32 = 3;
+pub const REVIEW_ROUNDS_MAX: u32 = 5;
 
-pub fn check_workflow(new: &NewWorkflow, bot_exists: impl Fn(&str) -> bool) -> Result<(), Refusal> {
+pub fn check_workflow(new: &NewWorkflow, roster: &Roster) -> Result<(), Refusal> {
     let def = &new.def;
     check_ids(def)?;
     if new.name.trim().is_empty() {
@@ -36,17 +39,20 @@ pub fn check_workflow(new: &NewWorkflow, bot_exists: impl Fn(&str) -> bool) -> R
     }
     let mut names: HashSet<String> = HashSet::new();
     for s in &def.steps {
-        check_step(def, s, &mut names, &bot_exists)?;
+        check_step(def, s, &mut names, roster)?;
     }
-    match &def.start {
-        Some(id) if step(def, id).is_some() => {}
-        _ => return Err(Refusal::WorkflowNoStart),
+    let Some(first) = def.start.as_deref().and_then(|id| step(def, id)) else {
+        return Err(Refusal::WorkflowNoStart);
+    };
+    if !first.kind.is_bot() {
+        return Err(Refusal::WorkflowApprovalStart);
     }
-    check_reachable(def)
+    check_reachable(def)?;
+    gates::check_independence(def, roster)
 }
 
 fn check_ids(def: &WorkflowDef) -> Result<(), Refusal> {
-    if def.version != WORKFLOW_FORMAT {
+    if !(1..=WORKFLOW_FORMAT).contains(&def.version) {
         return Err(Refusal::WorkflowBadDefinition);
     }
     let mut seen: HashSet<&str> = HashSet::new();
@@ -58,12 +64,7 @@ fn check_ids(def: &WorkflowDef) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn check_step(
-    def: &WorkflowDef,
-    s: &Step,
-    names: &mut HashSet<String>,
-    bot_exists: &impl Fn(&str) -> bool,
-) -> Result<(), Refusal> {
+fn check_step(def: &WorkflowDef, s: &Step, names: &mut HashSet<String>, roster: &Roster) -> Result<(), Refusal> {
     let name = s.name.trim();
     if name.is_empty() {
         return Err(Refusal::WorkflowStepNameRequired);
@@ -78,10 +79,10 @@ fn check_step(
         return Err(Refusal::WorkflowStepNameTaken(name.to_string()));
     }
     let step_name = || name.to_string();
-    if !bot_exists(&s.bot_id) {
+    if s.kind.is_bot() && !roster.contains_key(&s.bot_id) {
         return Err(Refusal::WorkflowStepNoBot { step: step_name() });
     }
-    if s.instructions.trim().is_empty() {
+    if s.kind.is_bot() && s.instructions.trim().is_empty() {
         return Err(Refusal::WorkflowStepInstructionsRequired { step: step_name() });
     }
     for a in &s.arrows {
@@ -110,7 +111,7 @@ fn check_step(
     if s.arrows.len() > ARROWS_MAX {
         return Err(Refusal::WorkflowTooManyArrows { step: step_name(), max: ARROWS_MAX });
     }
-    Ok(())
+    gates::check_step(def, s)
 }
 
 fn check_reachable(def: &WorkflowDef) -> Result<(), Refusal> {
@@ -186,22 +187,15 @@ pub fn decide(run: &WorkflowRun, visits: &[Visit], to: Option<&str>, bot_exists:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Arrow, RunStatus};
+    use crate::model::{Arrow, ReviewLoop, RunStatus, StepKind, VerdictRule, APPROVED, CHANGES_REQUESTED};
+    use gates::Member;
 
     fn arrow(to: &str, outcome: Option<&str>) -> Arrow {
         Arrow { to: to.into(), outcome: outcome.map(Into::into) }
     }
 
     fn st(id: &str, name: &str, bot: &str, arrows: Vec<Arrow>) -> Step {
-        Step {
-            automatic_child_review: false,
-            id: id.into(),
-            name: name.into(),
-            bot_id: bot.into(),
-            instructions: "Do it.".into(),
-            arrows,
-            pos: None,
-        }
+        Step { instructions: "Do it.".into(), arrows, ..Step::bot(id, name, bot) }
     }
 
     fn ticket() -> NewWorkflow {
@@ -237,9 +231,70 @@ mod tests {
         &mut w.def.steps[2]
     }
 
+    /// Plan and Implement run on Anthropic, Review on OpenAI, Test on xAI; @cursor's company is unknown.
+    fn roster() -> Roster {
+        [
+            ("b-plan", Some("anthropic")),
+            ("b-feature", Some("anthropic")),
+            ("b-review", Some("openai")),
+            ("b-testing", Some("xai")),
+            ("b", Some("anthropic")),
+            ("b-cursor", None),
+        ]
+        .into_iter()
+        .map(|(id, vendor)| (id.to_string(), Member { handle: id.trim_start_matches("b-").to_string(), vendor }))
+        .collect()
+    }
+
+    fn approval(id: &str, name: &str, arrows: Vec<Arrow>) -> Step {
+        Step { kind: StepKind::Approval, arrows, ..Step::bot(id, name, "") }
+    }
+
+    /// The ticket with gates: Review checks Implement for up to 3 rounds on another AI company,
+    /// and the user approves before Test.
+    fn gated(w: &mut NewWorkflow) {
+        let review = review(w);
+        review.arrows = vec![arrow("approve", Some("passed")), arrow("implement", Some("changes_needed"))];
+        review.verdict = Some(VerdictRule::default());
+        review.review = Some(ReviewLoop { maker: "implement".into(), max_rounds: 3 });
+        review.independent_of = vec!["implement".into()];
+        w.def.steps.push(approval(
+            "approve",
+            "Approve",
+            vec![arrow("test", Some(APPROVED)), arrow("implement", Some(CHANGES_REQUESTED))],
+        ));
+    }
+
+    fn approve(w: &mut NewWorkflow) -> &mut Step {
+        &mut w.def.steps[4]
+    }
+
     #[test]
     fn the_ticket_workflow_passes() {
-        assert_eq!(check_workflow(&ticket(), |_| true), Ok(()));
+        assert_eq!(check_workflow(&ticket(), &roster()), Ok(()));
+    }
+
+    #[test]
+    fn the_ticket_with_gates_passes() {
+        let mut w = ticket();
+        gated(&mut w);
+        assert_eq!(check_workflow(&w, &roster()), Ok(()));
+        review(&mut w).verdict = None;
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "a review step reports a verdict without saying so");
+        w.def.steps[0].verdict = Some(VerdictRule::default());
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "a single unlabeled arrow is the passed arrow");
+        w.def.steps[3].verdict = Some(VerdictRule::default());
+        w.def.steps[3].arrows[1].outcome = Some(" Failed ".into());
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "verdict words are matched like outcomes");
+    }
+
+    #[test]
+    fn both_definition_formats_pass() {
+        for version in [1, 2] {
+            let mut w = ticket();
+            w.def.version = version;
+            assert_eq!(check_workflow(&w, &roster()), Ok(()), "version {version}");
+        }
     }
 
     #[test]
@@ -305,15 +360,174 @@ mod tests {
                 Box::new(|w| w.def.steps.push(st("lonely", "Lonely", "b", vec![]))),
                 Refusal::WorkflowUnreachable { step: "Lonely".into() },
             ),
-            (Box::new(|w| w.def.version = 2), Refusal::WorkflowBadDefinition),
+            (Box::new(|w| w.def.version = 0), Refusal::WorkflowBadDefinition),
+            (Box::new(|w| w.def.version = 3), Refusal::WorkflowBadDefinition),
             (Box::new(|w| w.def.steps[1].id = "plan".into()), Refusal::WorkflowBadDefinition),
             (Box::new(|w| w.def.steps[1].id = "done".into()), Refusal::WorkflowBadDefinition),
             (Box::new(|w| w.def.steps[1].id = "".into()), Refusal::WorkflowBadDefinition),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    w.def.start = Some("approve".into());
+                }),
+                Refusal::WorkflowApprovalStart,
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    approve(w).arrows.pop();
+                }),
+                Refusal::WorkflowApprovalArrows { step: "Approve".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    approve(w).arrows[0].outcome = Some("ok".into());
+                }),
+                Refusal::WorkflowApprovalArrows { step: "Approve".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    approve(w).arrows[1].to = DONE.into();
+                }),
+                Refusal::WorkflowApprovalToDone { step: "Approve".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    approve(w).bot_id = "b-plan".into();
+                }),
+                Refusal::WorkflowBadDefinition,
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    approve(w).verdict = Some(VerdictRule::default());
+                }),
+                Refusal::WorkflowBadDefinition,
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    approve(w).independent_of = vec!["plan".into()];
+                }),
+                Refusal::WorkflowBadDefinition,
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).arrows[0].outcome = Some("approved".into());
+                }),
+                Refusal::WorkflowVerdictArrow { step: "Review".into(), outcome: "approved".into() },
+            ),
+            (
+                Box::new(|w| {
+                    w.def.steps[0].verdict = Some(VerdictRule::default());
+                    w.def.steps[0].arrows[0].outcome = Some("planned".into());
+                }),
+                Refusal::WorkflowVerdictArrow { step: "Plan".into(), outcome: "planned".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).review.as_mut().unwrap().maker = "nope".into();
+                }),
+                Refusal::WorkflowReviewTarget { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).review.as_mut().unwrap().maker = "review".into();
+                }),
+                Refusal::WorkflowReviewTarget { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).review.as_mut().unwrap().maker = "approve".into();
+                }),
+                Refusal::WorkflowReviewTarget { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).arrows[1].to = "plan".into();
+                }),
+                Refusal::WorkflowReviewArrows { step: "Review".into(), maker: "Implement".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).arrows.remove(0);
+                }),
+                Refusal::WorkflowReviewArrows { step: "Review".into(), maker: "Implement".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).review.as_mut().unwrap().max_rounds = 0;
+                }),
+                Refusal::WorkflowReviewRounds { step: "Review".into(), max: REVIEW_ROUNDS_MAX },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).review.as_mut().unwrap().max_rounds = REVIEW_ROUNDS_MAX + 1;
+                }),
+                Refusal::WorkflowReviewRounds { step: "Review".into(), max: 5 },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).independent_of = vec!["nope".into()];
+                }),
+                Refusal::WorkflowIndependentTarget { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).independent_of = vec!["review".into()];
+                }),
+                Refusal::WorkflowIndependentTarget { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).independent_of = vec!["approve".into()];
+                }),
+                Refusal::WorkflowIndependentTarget { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).bot_id = "b-cursor".into();
+                }),
+                Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "cursor".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    w.def.steps[1].bot_id = "b-cursor".into();
+                }),
+                Refusal::WorkflowVendorUnknown { step: "Implement".into(), bot: "cursor".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).bot_id = "b-plan".into();
+                }),
+                Refusal::WorkflowSameVendor {
+                    step: "Review".into(),
+                    other: "Implement".into(),
+                    vendor: "Anthropic".into(),
+                },
+            ),
         ];
         for (i, (change, expected)) in cases.into_iter().enumerate() {
             let mut w = ticket();
             change(&mut w);
-            assert_eq!(check_workflow(&w, |id| id != "missing"), Err(expected), "case {i}");
+            assert_eq!(check_workflow(&w, &roster()), Err(expected), "case {i}");
         }
     }
 

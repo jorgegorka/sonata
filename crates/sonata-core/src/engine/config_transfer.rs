@@ -17,6 +17,7 @@ use crate::config_file::{
 use crate::handle::is_valid_handle;
 use crate::skills::{self, SKILL_FILE};
 use crate::workflow::check_workflow;
+use crate::workflow::gates::{Member, Roster};
 use crate::Refusal;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -251,10 +252,15 @@ fn def_by_handle(def: &WorkflowDef, handles: &HashMap<String, String>) -> Workfl
     def
 }
 
+/// The bots an imported definition may name, by handle. Their AI companies are not known here.
+fn roster_of_handles<'a>(handles: impl IntoIterator<Item = &'a str>) -> Roster {
+    handles.into_iter().map(|h| (h.to_string(), Member { handle: h.to_string(), vendor: None })).collect()
+}
+
 fn resolved_workflow(
     workflow: &FileWorkflow,
     bot_here: impl Fn(Option<&str>) -> std::result::Result<String, Refusal>,
-    known: &HashSet<&str>,
+    roster: &Roster,
 ) -> std::result::Result<NewWorkflow, Refusal> {
     let def = &workflow.definition;
     let steps = def
@@ -269,6 +275,10 @@ fn resolved_workflow(
                 instructions: step.instructions.clone(),
                 arrows: step.arrows.clone(),
                 pos: step.pos.clone(),
+                kind: StepKind::Bot,
+                verdict: None,
+                review: None,
+                independent_of: Vec::new(),
             })
         })
         .collect::<std::result::Result<Vec<_>, Refusal>>()?;
@@ -283,7 +293,7 @@ fn resolved_workflow(
             done_pos: def.done_pos.clone(),
         },
     };
-    check_workflow(&new, |handle| known.contains(handle))?;
+    check_workflow(&new, roster)?;
     Ok(new)
 }
 
@@ -841,6 +851,7 @@ impl Engine {
         known.extend(
             bots.iter().filter(|item| !matches!(item.status, ItemStatus::Invalid { .. })).map(|i| i.target.as_str()),
         );
+        let roster = roster_of_handles(known);
         let bot_here = |handle: Option<&str>| {
             let Some(handle) = handle.map(str::to_lowercase) else { return Ok(String::new()) };
             match decided.get(&handle) {
@@ -855,7 +866,7 @@ impl Engine {
         let mut items = Vec::new();
         let mut steps = Vec::new();
         for workflow in &file.workflows {
-            let new = match resolved_workflow(workflow, bot_here, &known) {
+            let new = match resolved_workflow(workflow, bot_here, &roster) {
                 Ok(new) => new,
                 Err(refusal) => {
                     items.push(invalid(&workflow.name, &refusal));

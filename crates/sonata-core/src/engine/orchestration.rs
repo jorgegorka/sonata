@@ -43,7 +43,7 @@ impl Engine {
                             when_to_use: workflow.when_to_use,
                             def: workflow.def.clone(),
                         };
-                        crate::workflow::check_workflow(&input, |id| self.store.get_bot(id).ok().flatten().is_some())?;
+                        self.check_runnable(&input)?;
                         Assignment::Workflow { workflow_id: workflow.id, name: workflow.name, definition: workflow.def }
                     }
                 };

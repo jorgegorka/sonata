@@ -25,13 +25,9 @@ fn workflow(h: &Harness, bot: &Bot, name: &str) -> Workflow {
                 start_pos: None,
                 done_pos: None,
                 steps: vec![Step {
-                    automatic_child_review: false,
-                    id: "first".into(),
-                    name: "Work".into(),
-                    bot_id: bot.id.clone(),
                     instructions: "Do the requested work".into(),
                     arrows: vec![Arrow { to: DONE.into(), outcome: None }],
-                    pos: None,
+                    ..Step::bot("first", "Work", &bot.id)
                 }],
             },
         })

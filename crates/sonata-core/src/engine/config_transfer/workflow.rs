@@ -125,6 +125,7 @@ impl Engine {
         let master = self.master_id()?;
         let mut bots = Vec::new();
         let mut handles = HashMap::new();
+        let mut roster = Roster::new();
         let mut skills = BTreeMap::new();
         for step in &workflow.def.steps {
             if handles.contains_key(&step.bot_id) {
@@ -138,6 +139,7 @@ impl Engine {
                 skills.insert(skill.slug.clone(), skill);
             }
             bots.push(file_bot(&bot, slugs, master.as_deref() == Some(bot.id.as_str())));
+            roster.insert(bot.id.clone(), Member::of(&bot));
             handles.insert(bot.id, bot.handle);
         }
         check_workflow(
@@ -146,7 +148,7 @@ impl Engine {
                 when_to_use: workflow.when_to_use.clone(),
                 def: workflow.def.clone(),
             },
-            |id| handles.contains_key(id),
+            &roster,
         )?;
         let mut size = 0;
         let mut files = Vec::new();
@@ -472,7 +474,7 @@ impl Engine {
             items.push(entry);
         }
 
-        let known: HashSet<&str> = resolved.values().filter(|h| !h.is_empty()).map(String::as_str).collect();
+        let roster = roster_of_handles(resolved.values().filter(|h| !h.is_empty()).map(String::as_str));
         let new = resolved_workflow(
             &root,
             |handle| {
@@ -482,7 +484,7 @@ impl Engine {
                     .cloned()
                     .unwrap_or_default())
             },
-            &known,
+            &roster,
         );
         let mut incoming_comparison = source.clone();
         incoming_comparison.name = incoming_comparison.name.trim().to_string();

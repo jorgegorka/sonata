@@ -128,6 +128,26 @@ pub enum Refusal {
     WorkflowUnreachable { step: String },
     #[error("the workflow definition is malformed")]
     WorkflowBadDefinition,
+    #[error("a workflow cannot start with an approval")]
+    WorkflowApprovalStart,
+    #[error("approval step {step} needs an approved and a changes requested arrow")]
+    WorkflowApprovalArrows { step: String },
+    #[error("changes requested in step {step} must go back to a step, not to Done")]
+    WorkflowApprovalToDone { step: String },
+    #[error("the arrow {outcome} of step {step} is not a verdict")]
+    WorkflowVerdictArrow { step: String, outcome: String },
+    #[error("step {step} reviews a step that is not a bot step of this workflow")]
+    WorkflowReviewTarget { step: String },
+    #[error("review step {step} needs a passed arrow and a changes needed arrow back to {maker}")]
+    WorkflowReviewArrows { step: String, maker: String },
+    #[error("step {step} can allow 1 to {max} review rounds")]
+    WorkflowReviewRounds { step: String, max: u32 },
+    #[error("step {step} must use a different AI company than a step that is not a bot step of this workflow")]
+    WorkflowIndependentTarget { step: String },
+    #[error("the AI company of @{bot} (step {step}) is unknown")]
+    WorkflowVendorUnknown { step: String, bot: String },
+    #[error("{step} and {other} must use different AI companies, but both use {vendor}")]
+    WorkflowSameVendor { step: String, other: String, vendor: String },
     #[error("workflow {0} not found")]
     WorkflowNotFound(String),
     #[error("workflow run {0} not found")]
@@ -256,6 +276,16 @@ impl Refusal {
             Refusal::WorkflowTooManyArrows { .. } => "workflowTooManyArrows",
             Refusal::WorkflowUnreachable { .. } => "workflowUnreachable",
             Refusal::WorkflowBadDefinition => "workflowBadDefinition",
+            Refusal::WorkflowApprovalStart => "workflowApprovalStart",
+            Refusal::WorkflowApprovalArrows { .. } => "workflowApprovalArrows",
+            Refusal::WorkflowApprovalToDone { .. } => "workflowApprovalToDone",
+            Refusal::WorkflowVerdictArrow { .. } => "workflowVerdictArrow",
+            Refusal::WorkflowReviewTarget { .. } => "workflowReviewTarget",
+            Refusal::WorkflowReviewArrows { .. } => "workflowReviewArrows",
+            Refusal::WorkflowReviewRounds { .. } => "workflowReviewRounds",
+            Refusal::WorkflowIndependentTarget { .. } => "workflowIndependentTarget",
+            Refusal::WorkflowVendorUnknown { .. } => "workflowVendorUnknown",
+            Refusal::WorkflowSameVendor { .. } => "workflowSameVendor",
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
             Refusal::WorkflowRunNotFound(_) => "workflowRunNotFound",
             Refusal::WorkflowRunNotPaused => "workflowRunNotPaused",
@@ -331,8 +361,20 @@ impl Refusal {
             | Refusal::WorkflowArrowTarget { step }
             | Refusal::WorkflowOutcomeRequired { step }
             | Refusal::WorkflowOutcomeLine { step }
-            | Refusal::WorkflowUnreachable { step } => json!({ "step": step }),
-            Refusal::WorkflowOutcomeTaken { step, outcome } => json!({ "step": step, "outcome": outcome }),
+            | Refusal::WorkflowUnreachable { step }
+            | Refusal::WorkflowApprovalArrows { step }
+            | Refusal::WorkflowApprovalToDone { step }
+            | Refusal::WorkflowReviewTarget { step }
+            | Refusal::WorkflowIndependentTarget { step } => json!({ "step": step }),
+            Refusal::WorkflowOutcomeTaken { step, outcome } | Refusal::WorkflowVerdictArrow { step, outcome } => {
+                json!({ "step": step, "outcome": outcome })
+            }
+            Refusal::WorkflowReviewArrows { step, maker } => json!({ "step": step, "maker": maker }),
+            Refusal::WorkflowReviewRounds { step, max } => json!({ "step": step, "max": max.to_string() }),
+            Refusal::WorkflowVendorUnknown { step, bot } => json!({ "step": step, "bot": bot }),
+            Refusal::WorkflowSameVendor { step, other, vendor } => {
+                json!({ "step": step, "other": other, "vendor": vendor })
+            }
             Refusal::WorkflowOutcomeUnknown(outcome) => json!({ "outcome": outcome }),
             Refusal::ConfigFileTooLarge { mb } => json!({ "mb": mb.to_string() }),
             Refusal::ConfigFileNotYaml { line, reason } => json!({ "line": line.to_string(), "reason": reason }),
@@ -428,6 +470,16 @@ impl Refusal {
             Refusal::WorkflowTooManyArrows { step: "Review".into(), max: 6 },
             Refusal::WorkflowUnreachable { step: "Test".into() },
             Refusal::WorkflowBadDefinition,
+            Refusal::WorkflowApprovalStart,
+            Refusal::WorkflowApprovalArrows { step: "Approve spec".into() },
+            Refusal::WorkflowApprovalToDone { step: "Approve spec".into() },
+            Refusal::WorkflowVerdictArrow { step: "Review".into(), outcome: "approved".into() },
+            Refusal::WorkflowReviewTarget { step: "Review".into() },
+            Refusal::WorkflowReviewArrows { step: "Review".into(), maker: "Write".into() },
+            Refusal::WorkflowReviewRounds { step: "Review".into(), max: 5 },
+            Refusal::WorkflowIndependentTarget { step: "Review".into() },
+            Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "reviewer".into() },
+            Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() },
             Refusal::WorkflowNotFound("01JWORKFLOW".into()),
             Refusal::WorkflowRunNotFound("01JRUN".into()),
             Refusal::WorkflowRunNotPaused,
@@ -488,6 +540,38 @@ mod tests {
             Refusal::SkillInUse(vec!["researcher".into(), "writer".into()]).params(),
             json!({ "bots": "@researcher, @writer" })
         );
+    }
+
+    #[test]
+    fn a_gate_refusal_names_what_the_ui_shows() {
+        let step = || "Review".to_string();
+        let cases = [
+            (Refusal::WorkflowApprovalStart, json!({})),
+            (Refusal::WorkflowApprovalArrows { step: step() }, json!({ "step": "Review" })),
+            (Refusal::WorkflowApprovalToDone { step: step() }, json!({ "step": "Review" })),
+            (
+                Refusal::WorkflowVerdictArrow { step: step(), outcome: "ok".into() },
+                json!({ "step": "Review", "outcome": "ok" }),
+            ),
+            (Refusal::WorkflowReviewTarget { step: step() }, json!({ "step": "Review" })),
+            (
+                Refusal::WorkflowReviewArrows { step: step(), maker: "Write".into() },
+                json!({ "step": "Review", "maker": "Write" }),
+            ),
+            (Refusal::WorkflowReviewRounds { step: step(), max: 5 }, json!({ "step": "Review", "max": "5" })),
+            (Refusal::WorkflowIndependentTarget { step: step() }, json!({ "step": "Review" })),
+            (
+                Refusal::WorkflowVendorUnknown { step: step(), bot: "reviewer".into() },
+                json!({ "step": "Review", "bot": "reviewer" }),
+            ),
+            (
+                Refusal::WorkflowSameVendor { step: step(), other: "Write".into(), vendor: "Anthropic".into() },
+                json!({ "step": "Review", "other": "Write", "vendor": "Anthropic" }),
+            ),
+        ];
+        for (refusal, params) in cases {
+            assert_eq!(refusal.params(), params, "{}", refusal.code());
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::model::{Arrow, NewWorkflow, Step, WorkflowDef, DONE, WORKFLOW_FORMAT};
+use crate::model::{Arrow, NewWorkflow, Step, StepKind, WorkflowDef, DONE, WORKFLOW_FORMAT};
 
 pub fn format_text(name: &str, when: &str, def: &WorkflowDef, handle_of: impl Fn(&str) -> String) -> String {
     let mut out = format!("Workflow: {}\n", name.trim());
@@ -168,6 +168,10 @@ pub fn parse_text(
             instructions: b.instructions.clone(),
             arrows,
             pos,
+            kind: StepKind::Bot,
+            verdict: None,
+            review: None,
+            independent_of: Vec::new(),
         });
     }
     let def = WorkflowDef {
@@ -190,15 +194,7 @@ mod tests {
     }
 
     fn st(id: &str, name: &str, bot: &str, instructions: &str, arrows: Vec<Arrow>, x: f64) -> Step {
-        Step {
-            automatic_child_review: false,
-            id: id.into(),
-            name: name.into(),
-            bot_id: bot.into(),
-            instructions: instructions.into(),
-            arrows,
-            pos: Some(Pos { x, y: 10.0 }),
-        }
+        Step { instructions: instructions.into(), arrows, pos: Some(Pos { x, y: 10.0 }), ..Step::bot(id, name, bot) }
     }
 
     fn ticket() -> NewWorkflow {

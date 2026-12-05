@@ -334,13 +334,9 @@ async fn a_single_review_stage_exposes_its_receipt_to_the_parent_review() {
                 start_pos: None,
                 done_pos: None,
                 steps: vec![Step {
-                    id: "review".into(),
-                    name: "Review".into(),
-                    bot_id: reviewer.id.clone(),
                     instructions: "Report findings in the receipt".into(),
-                    pos: None,
-                    automatic_child_review: false,
                     arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+                    ..Step::bot("review", "Review", &reviewer.id)
                 }],
             },
         })
@@ -446,22 +442,14 @@ fn workflow(h: &Harness, bot: &Bot) -> Workflow {
                 done_pos: None,
                 steps: vec![
                     Step {
-                        id: "one".into(),
-                        name: "First".into(),
-                        bot_id: bot.id.clone(),
                         instructions: "Review".into(),
-                        pos: None,
-                        automatic_child_review: false,
                         arrows: vec![Arrow { to: "two".into(), outcome: None }],
+                        ..Step::bot("one", "First", &bot.id)
                     },
                     Step {
-                        id: "two".into(),
-                        name: "Second".into(),
-                        bot_id: bot.id.clone(),
                         instructions: "Verify".into(),
-                        pos: None,
-                        automatic_child_review: false,
                         arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+                        ..Step::bot("two", "Second", &bot.id)
                     },
                 ],
             },

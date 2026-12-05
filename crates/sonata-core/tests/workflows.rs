@@ -8,21 +8,14 @@ use sonata_core::model::*;
 use sonata_core::refusal::Refusal;
 use sonata_core::runtime::{AgentState, RuntimeEvent};
 use sonata_core::store::{NewRun, RunMoved, Store, VisitOpen};
+use sonata_core::workflow::gates::required_format;
 use sonata_core::workflow::prompts::{finish_line, open_step_line, reminder_body};
 use sonata_core::workflow::text::parse_text;
 use sonata_core::CoreError;
 use support::*;
 
 fn step(n: usize, bot: &Bot, arrows: Vec<Arrow>) -> Step {
-    Step {
-        automatic_child_review: false,
-        id: format!("s{n}"),
-        name: format!("Step {n}"),
-        bot_id: bot.id.clone(),
-        instructions: format!("Do step {n}."),
-        arrows,
-        pos: None,
-    }
+    Step { instructions: format!("Do step {n}."), arrows, ..Step::bot(format!("s{n}"), format!("Step {n}"), &bot.id) }
 }
 
 fn arrow(to: &str) -> Arrow {
@@ -41,7 +34,7 @@ fn flow(bots: &[&Bot]) -> NewWorkflow {
     NewWorkflow {
         name: "Flow".into(),
         when_to_use: String::new(),
-        def: WorkflowDef { version: WORKFLOW_FORMAT, start: Some("s1".into()), steps, start_pos: None, done_pos: None },
+        def: WorkflowDef { version: 1, start: Some("s1".into()), steps, start_pos: None, done_pos: None },
     }
 }
 
@@ -133,6 +126,126 @@ fn a_workflow_that_cannot_run_is_not_saved() {
         refusal(h.engine.create_workflow(wf).unwrap_err()),
         Refusal::WorkflowStepNoBot { step: "Step 1".into() }
     );
+    assert!(h.engine.list_workflows().unwrap().is_empty());
+}
+
+fn bot_on(h: &Harness, name: &str, provider: Provider, model: Option<&str>) -> Bot {
+    h.engine.create_bot(NewBot { provider, model: model.map(Into::into), ..claude_bot(name) }).unwrap()
+}
+
+/// Write → Review (another AI company, up to 3 rounds) → Approve → Done.
+fn reviewed(writer: &Bot, reviewer: &Bot) -> NewWorkflow {
+    let named = |to: &str, outcome: &str| Arrow { to: to.into(), outcome: Some(outcome.into()) };
+    let mut wf = flow(&[writer, reviewer]);
+    wf.def.steps[0].name = "Write".into();
+    let review = &mut wf.def.steps[1];
+    review.name = "Review".into();
+    review.arrows = vec![named("s3", "passed"), named("s1", "changes_needed")];
+    review.review = Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 });
+    review.independent_of = vec!["s1".into()];
+    wf.def.steps.push(Step {
+        kind: StepKind::Approval,
+        arrows: vec![named(DONE, APPROVED), named("s1", CHANGES_REQUESTED)],
+        ..Step::bot("s3", "Approve", "")
+    });
+    wf
+}
+
+fn same_company() -> Refusal {
+    Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() }
+}
+
+#[test]
+fn a_workflow_with_gates_is_saved_in_format_2_and_one_without_in_format_1() {
+    let h = harness();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let reviewer = bot_on(&h, "Reviewer", Provider::Codex, None);
+    let saved = h.engine.create_workflow(reviewed(&writer, &reviewer)).unwrap();
+    assert_eq!(saved.def.version, 2);
+    assert_eq!(saved.def.steps[1].verdict, Some(VerdictRule::default()), "a review step reports a verdict");
+    assert_eq!(h.engine.list_workflows().unwrap()[0].def, saved.def);
+
+    let mut plain = flow(&[&writer]);
+    plain.name = "Plain".into();
+    plain.def.version = 2;
+    assert_eq!(h.engine.create_workflow(plain).unwrap().def.version, 1);
+}
+
+#[test]
+fn saving_refuses_two_steps_that_must_differ_but_use_one_ai_company() {
+    let h = harness();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let second = h.engine.create_bot(claude_bot("Second")).unwrap();
+    assert_eq!(refusal(h.engine.create_workflow(reviewed(&writer, &second)).unwrap_err()), same_company());
+    assert!(h.engine.list_workflows().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_run_is_refused_once_a_bot_edit_puts_both_steps_at_one_ai_company() {
+    let h = harness();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let reviewer = bot_on(&h, "Reviewer", Provider::Codex, None);
+    let wf = h.engine.create_workflow(reviewed(&writer, &reviewer)).unwrap();
+    h.engine.update_bot(&reviewer.id, claude_bot("Reviewer")).unwrap();
+    assert_eq!(refusal(h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap_err()), same_company());
+    assert!(h.engine.sessions_of(&writer.id).unwrap().is_empty(), "no session is opened");
+    assert!(h.rt.state().prompts.is_empty());
+}
+
+#[test]
+fn each_gate_rule_refuses_on_save() {
+    let h = harness();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let reviewer = bot_on(&h, "Reviewer", Provider::Codex, None);
+    let second = h.engine.create_bot(claude_bot("Second")).unwrap();
+    let local = bot_on(&h, "Local", Provider::Opencode, Some("ollama/llama3"));
+    let bot = |b: &Bot| {
+        let id = b.id.clone();
+        move |w: &mut NewWorkflow| w.def.steps[1].bot_id = id.clone()
+    };
+    type Change = Box<dyn Fn(&mut NewWorkflow)>;
+    let writer_id = writer.id.clone();
+    let cases: Vec<(Change, Refusal)> = vec![
+        (Box::new(|w| w.def.start = Some("s3".into())), Refusal::WorkflowApprovalStart),
+        (
+            Box::new(|w| {
+                w.def.steps[2].arrows.pop();
+            }),
+            Refusal::WorkflowApprovalArrows { step: "Approve".into() },
+        ),
+        (
+            Box::new(|w| w.def.steps[2].arrows[1].to = DONE.into()),
+            Refusal::WorkflowApprovalToDone { step: "Approve".into() },
+        ),
+        (Box::new(move |w| w.def.steps[2].bot_id = writer_id.clone()), Refusal::WorkflowBadDefinition),
+        (
+            Box::new(|w| w.def.steps[1].arrows[0].outcome = Some("approved".into())),
+            Refusal::WorkflowVerdictArrow { step: "Review".into(), outcome: "approved".into() },
+        ),
+        (
+            Box::new(|w| w.def.steps[1].review.as_mut().unwrap().maker = "s3".into()),
+            Refusal::WorkflowReviewTarget { step: "Review".into() },
+        ),
+        (
+            Box::new(|w| w.def.steps[1].arrows[1].to = "s3".into()),
+            Refusal::WorkflowReviewArrows { step: "Review".into(), maker: "Write".into() },
+        ),
+        (
+            Box::new(|w| w.def.steps[1].review.as_mut().unwrap().max_rounds = 6),
+            Refusal::WorkflowReviewRounds { step: "Review".into(), max: 5 },
+        ),
+        (
+            Box::new(|w| w.def.steps[1].independent_of = vec!["s3".into()]),
+            Refusal::WorkflowIndependentTarget { step: "Review".into() },
+        ),
+        (Box::new(bot(&local)), Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: local.handle.clone() }),
+        (Box::new(bot(&second)), same_company()),
+    ];
+    for (i, (change, expected)) in cases.into_iter().enumerate() {
+        let mut wf = reviewed(&writer, &reviewer);
+        change(&mut wf);
+        assert_eq!(refusal(h.engine.create_workflow(wf).unwrap_err()), expected, "case {i}");
+    }
     assert!(h.engine.list_workflows().unwrap().is_empty());
 }
 
@@ -1743,9 +1856,13 @@ fn last_notice(h: &Harness, session: &Session, code: &str) -> serde_json::Value 
         .unwrap_or_else(|| panic!("no {code} notice"))
 }
 
+/// Master's text as a save stores it.
 async fn read_text(h: &Harness, text: &str, keep: Option<&WorkflowDef>) -> NewWorkflow {
     let bots: Vec<Bot> = h.engine.list_bots().await.unwrap().into_iter().map(|v| v.bot).collect();
-    parse_text(text, |handle| bots.iter().find(|b| b.handle == handle).map(|b| b.id.clone()), keep).unwrap()
+    let mut new =
+        parse_text(text, |handle| bots.iter().find(|b| b.handle == handle).map(|b| b.id.clone()), keep).unwrap();
+    new.def.version = required_format(&new.def);
+    new
 }
 
 const SHIP: &str = "Workflow: Ship\nWhen: A ticket to build.\n\n## Plan\nBot: @plan\n-> Build\n\nPlan the ticket.\n\n\

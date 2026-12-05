@@ -413,6 +413,54 @@ mod tests {
     }
 
     #[test]
+    fn an_old_step_loads_without_gates() {
+        let old = json!({"id": "s1", "name": "Plan", "bot_id": "b1", "instructions": "Plan it."});
+        let step: Step = serde_json::from_value(old).unwrap();
+        assert_eq!(step, Step { instructions: "Plan it.".into(), ..Step::bot("s1", "Plan", "b1") });
+    }
+
+    #[test]
+    fn a_step_without_gates_serializes_as_before() {
+        let step = Step {
+            instructions: "Plan it.".into(),
+            arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+            ..Step::bot("s1", "Plan", "b1")
+        };
+        assert_eq!(
+            serde_json::to_string(&step).unwrap(),
+            r#"{"automatic_child_review":false,"id":"s1","name":"Plan","bot_id":"b1","instructions":"Plan it.","arrows":[{"to":"done","outcome":null}],"pos":null}"#
+        );
+    }
+
+    #[test]
+    fn a_step_with_gates_round_trips() {
+        let review = json!({
+            "automatic_child_review": false, "id": "review", "name": "Review spec", "bot_id": "01J",
+            "instructions": "Review it.", "arrows": [{"to": "approve", "outcome": "passed"}], "pos": null,
+            "verdict": {"evidence": "receipt"}, "review": {"maker": "spec", "max_rounds": 3},
+            "independent_of": ["spec"]
+        });
+        let step: Step = serde_json::from_value(review.clone()).unwrap();
+        assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt }));
+        assert_eq!(step.review, Some(ReviewLoop { maker: "spec".into(), max_rounds: 3 }));
+        assert_eq!(serde_json::to_value(&step).unwrap(), review);
+
+        let approval: Step = serde_json::from_value(json!({
+            "id": "approve", "name": "Approve spec", "kind": "approval",
+            "arrows": [{"to": "impl", "outcome": APPROVED}, {"to": "spec", "outcome": CHANGES_REQUESTED}]
+        }))
+        .unwrap();
+        assert_eq!(
+            (approval.kind, approval.bot_id.as_str(), approval.instructions.as_str()),
+            (StepKind::Approval, "", "")
+        );
+        let back: Step = serde_json::from_value(serde_json::to_value(&approval).unwrap()).unwrap();
+        assert_eq!(back, approval);
+        let verdict: VerdictRule = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(verdict.evidence, Evidence::None);
+    }
+
+    #[test]
     fn bot_view_serializes_flat_with_snake_case_status() {
         let view = BotView {
             bot: Bot {
@@ -558,9 +606,11 @@ pub struct SessionActivity {
     pub workflow: Option<RunGlance>,
 }
 
-pub const WORKFLOW_FORMAT: u32 = 1;
+pub const WORKFLOW_FORMAT: u32 = 2;
 pub const DONE: &str = "done";
 pub const START: &str = "start";
+pub const APPROVED: &str = "approved";
+pub const CHANGES_REQUESTED: &str = "changes_requested";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pos {
@@ -575,18 +625,83 @@ pub struct Arrow {
     pub outcome: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    #[default]
+    Bot,
+    Approval,
+}
+
+impl StepKind {
+    pub fn is_bot(&self) -> bool {
+        *self == StepKind::Bot
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    #[default]
+    None,
+    Receipt,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictRule {
+    #[serde(default)]
+    pub evidence: Evidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewLoop {
+    pub maker: String,
+    pub max_rounds: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     #[serde(default)]
     pub automatic_child_review: bool,
     pub id: String,
     pub name: String,
+    /// Empty for an approval step.
+    #[serde(default)]
     pub bot_id: String,
+    /// For an approval step, what the user should check.
+    #[serde(default)]
     pub instructions: String,
     #[serde(default)]
     pub arrows: Vec<Arrow>,
     #[serde(default)]
     pub pos: Option<Pos>,
+    #[serde(default, skip_serializing_if = "StepKind::is_bot")]
+    pub kind: StepKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<VerdictRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewLoop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub independent_of: Vec<String>,
+}
+
+impl Step {
+    /// A bot step with no instructions, arrows or gates yet.
+    pub fn bot(id: impl Into<String>, name: impl Into<String>, bot_id: impl Into<String>) -> Step {
+        Step {
+            automatic_child_review: false,
+            id: id.into(),
+            name: name.into(),
+            bot_id: bot_id.into(),
+            instructions: String::new(),
+            arrows: Vec::new(),
+            pos: None,
+            kind: StepKind::Bot,
+            verdict: None,
+            review: None,
+            independent_of: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

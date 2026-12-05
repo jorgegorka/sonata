@@ -27,16 +27,12 @@ fn workflow(h: &Harness, name: &str, bots: &[&Bot]) -> Workflow {
         .iter()
         .enumerate()
         .map(|(i, bot)| Step {
-            automatic_child_review: false,
-            id: format!("s{i}"),
-            name: format!("Step {i}"),
-            bot_id: bot.id.clone(),
             instructions: "Do the step".into(),
-            pos: None,
             arrows: vec![Arrow {
                 to: if i + 1 == bots.len() { DONE.into() } else { format!("s{}", i + 1) },
                 outcome: None,
             }],
+            ..Step::bot(format!("s{i}"), format!("Step {i}"), &bot.id)
         })
         .collect();
     h.engine
