@@ -127,7 +127,7 @@ impl Engine {
         let mut handles = HashMap::new();
         let mut roster = Roster::new();
         let mut skills = BTreeMap::new();
-        for step in &workflow.def.steps {
+        for step in workflow.def.steps.iter().filter(|s| s.kind.is_bot()) {
             if handles.contains_key(&step.bot_id) {
                 continue;
             }
@@ -329,6 +329,7 @@ impl Engine {
         let mut resolved = HashMap::new();
         let mut needed_skills = BTreeMap::<String, Vec<String>>::new();
         let mut selected_bots = Vec::new();
+        let mut roster = Roster::new();
         for ((key, (input, incoming, local)), item) in effective.iter().zip(bot_items) {
             fingerprint(&mut hash, local);
             let local_file = local.as_ref().map(|b| self.local_file_bot(b)).transpose()?;
@@ -372,6 +373,10 @@ impl Engine {
             for slug in &chosen.skills {
                 let handle = if entry.item.target.is_empty() { &input.handle } else { &entry.item.target };
                 needed_skills.entry(slug.clone()).or_default().push(format!("@{handle}"));
+            }
+            if !entry.item.target.is_empty() {
+                let (handle, member) = planned_member(&entry.item.target, chosen);
+                roster.insert(handle, member);
             }
             resolved.insert(key.clone(), entry.item.target.clone());
             if matches!(entry.action, WorkflowImportAction::Add | WorkflowImportAction::Replace) {
@@ -474,7 +479,6 @@ impl Engine {
             items.push(entry);
         }
 
-        let roster = roster_of_handles(resolved.values().filter(|h| !h.is_empty()).map(String::as_str));
         let new = resolved_workflow(
             &root,
             |handle| {

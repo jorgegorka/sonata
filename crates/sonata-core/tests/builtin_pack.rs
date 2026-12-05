@@ -1,6 +1,6 @@
 mod support;
 use sonata_core::engine::{
-    BuiltinPack, BuiltinPackOutcome, Engine, ImportMode, ImportProvider, ImportProviders, ItemKind,
+    BuiltinPack, BuiltinPackOutcome, Engine, ImportMode, ImportProvider, ImportProviders, ItemKind, ItemStatus,
 };
 use sonata_core::model::*;
 use support::*;
@@ -212,4 +212,25 @@ async fn a_master_handle_collision_keeps_its_identity_and_reuses_the_mapped_help
     install(&h.engine);
     assert_eq!(h.engine.master_bot().unwrap(), master);
     assert_eq!(h.engine.list_bots().await.unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn the_pack_plans_every_item_new_and_installs_without_gates() {
+    let h = harness();
+    h.engine.finish_setup(None).unwrap();
+    let preview = h.engine.preview_builtin_pack(PACK, &ImportProviders::new()).unwrap().preview;
+    assert!(preview.can_add_new && preview.can_replace);
+    for item in preview.bots.iter().chain(&preview.skills).chain(&preview.workflows) {
+        assert_eq!((item.target.as_str(), &item.status), (item.name.as_str(), &ItemStatus::New));
+    }
+    install(&h.engine);
+    let file = h.engine.export_config().unwrap();
+    assert_eq!(file.version, 1);
+    for workflow in &file.workflows {
+        assert_eq!(workflow.definition.version, 1, "{}", workflow.name);
+        for step in &workflow.definition.steps {
+            assert!(step.bot.is_some() && step.kind == StepKind::Bot, "{}", step.name);
+            assert!(step.verdict.is_none() && step.review.is_none() && step.independent_of.is_empty());
+        }
+    }
 }

@@ -185,6 +185,37 @@ fn invalid_proposals_are_rejected_and_can_be_corrected() {
 }
 
 #[tokio::test]
+async fn proposals_with_approvals_or_checks_are_refused_before_anything_is_written() {
+    let h = harness();
+    let state = start(&h);
+    let accept = |d: &Value| {
+        h.engine.accept_onboarding_proposal(
+            state.session_id.as_deref().unwrap(),
+            state.generation.as_deref().unwrap(),
+            &d.to_string(),
+        )
+    };
+    let mut approval = draft();
+    let steps = &mut approval["workflows"][0]["definition"]["steps"];
+    steps[0]["arrows"] = json!([{"to": "approve"}]);
+    steps.as_array_mut().unwrap().push(json!({"id": "approve", "name": "Approve", "kind": "approval",
+        "instructions": "Check the report.",
+        "arrows": [{"to": "done", "outcome": "approved"}, {"to": "write", "outcome": "changes_requested"}]}));
+    let mut verdict = draft();
+    verdict["workflows"][1]["definition"]["steps"][0]["verdict"] = json!({"evidence": "none"});
+    for body in [approval, verdict] {
+        let refused = accept(&body).unwrap_err().to_string();
+        assert!(refused.contains("Onboarding workflows have bot steps only"), "{refused}");
+        let now = h.engine.onboarding_state().unwrap();
+        assert_eq!((now.status.as_str(), now.proposal, now.bundle), ("generating", None, None));
+    }
+    assert_eq!(h.engine.list_bots().await.unwrap().len(), 1);
+    assert!(h.engine.list_skills().unwrap().iter().all(|s| s.skill.slug != "report-writing"));
+    assert!(h.engine.list_workflows().unwrap().is_empty());
+    accept(&draft()).unwrap();
+}
+
+#[tokio::test]
 async fn names_are_resolved_before_review_and_existing_resources_are_preserved() {
     let h = harness();
     h.engine.create_bot(claude_bot("Writer")).unwrap();

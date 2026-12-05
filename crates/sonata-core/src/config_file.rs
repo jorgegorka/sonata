@@ -1,4 +1,4 @@
-use crate::model::{Arrow, Pos};
+use crate::model::{Arrow, Pos, ReviewLoop, StepKind, VerdictRule};
 use crate::skills::{is_valid_slug, parse_skill_md, SkillFile, MAX_SKILL_BYTES, SKILL_FILE};
 use crate::{CoreError, Refusal};
 use base64::engine::general_purpose::STANDARD;
@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub const FORMAT: &str = "sonata-config";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+/// The first format with workflow gates. Files without gates keep 1 or 2, which older Sonata versions read.
+pub const GATES_VERSION: u32 = 3;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +102,21 @@ pub struct FileStep {
     pub arrows: Vec<Arrow>,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "StepKind::is_bot")]
+    pub kind: StepKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<VerdictRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewLoop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub independent_of: Vec<String>,
+}
+
+impl FileStep {
+    /// An approval step, or a bot step with a verdict, a review loop or another AI company to differ from.
+    pub fn has_gates(&self) -> bool {
+        !self.kind.is_bot() || self.verdict.is_some() || self.review.is_some() || !self.independent_of.is_empty()
+    }
 }
 
 pub fn to_yaml(file: &ConfigFile) -> crate::Result<String> {
@@ -124,7 +141,13 @@ pub fn from_yaml(text: &str) -> crate::Result<ConfigFile> {
             return Err(Refusal::ConfigFileTooNew { version: u32::try_from(version).unwrap_or(u32::MAX) }.into());
         }
     }
-    let file: ConfigFile = serde_yaml_ng::from_str(text).map_err(not_yaml)?;
+    let mut file: ConfigFile = serde_yaml_ng::from_str(text).map_err(not_yaml)?;
+    // A review step reports a verdict, as saving it records, so a file may leave the verdict out.
+    for step in file.workflows.iter_mut().flat_map(|w| &mut w.definition.steps) {
+        if step.review.is_some() {
+            step.verdict.get_or_insert_with(VerdictRule::default);
+        }
+    }
     if file.version < 2 {
         if let Some(bot) = file.bots.iter().find(|b| b.provider.is_none()) {
             return Err(Refusal::ConfigProviderMissing(bot.handle.clone()).into());
@@ -286,6 +309,7 @@ pub fn write_blobs(dir: &Path, blobs: &[Blob]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Evidence;
     use crate::refusal::Refusal;
     use crate::CoreError;
     use std::time::{Duration, Instant};
@@ -385,9 +409,73 @@ mod tests {
         assert!(matches!(refused(from_yaml("format: other\nversion: 1")), Refusal::ConfigFileWrongFormat));
         assert!(matches!(refused(from_yaml("- a\n- b")), Refusal::ConfigFileWrongFormat));
         assert!(matches!(
-            refused(from_yaml("format: sonata-config\nversion: 3")),
-            Refusal::ConfigFileTooNew { version: 3 }
+            refused(from_yaml("format: sonata-config\nversion: 4")),
+            Refusal::ConfigFileTooNew { version: 4 }
         ));
+        assert_eq!(from_yaml(&HEADER_YAML.replace("version: 1", "version: 3")).unwrap().version, 3);
+    }
+
+    fn workflow(steps: Vec<FileStep>) -> ConfigFile {
+        let mut file = header();
+        file.version = 1;
+        let definition = FileDef { version: 1, start: Some("s1".into()), start_pos: None, done_pos: None, steps };
+        file.workflows.push(FileWorkflow { name: "Plan".into(), when_to_use: String::new(), definition });
+        file
+    }
+
+    fn plain_step() -> FileStep {
+        FileStep {
+            automatic_child_review: false,
+            id: "s1".into(),
+            name: "Plan".into(),
+            bot: Some("plan".into()),
+            pos: None,
+            arrows: vec![Arrow { to: "done".into(), outcome: None }],
+            instructions: "Plan it.".into(),
+            kind: StepKind::Bot,
+            verdict: None,
+            review: None,
+            independent_of: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_step_without_gates_is_written_as_before() {
+        let yaml = to_yaml(&workflow(vec![plain_step()])).unwrap();
+        assert_eq!(
+            yaml,
+            "format: sonata-config\nversion: 1\nexported_at: 2026-11-13T10:00:00+01:00\napp_version: 1.7.0\nbots: []\n\
+             skills: []\nworkflows:\n- name: Plan\n  when_to_use: ''\n  definition:\n    version: 1\n    start: s1\n\
+             \x20   start_pos: null\n    done_pos: null\n    steps:\n    - automatic_child_review: false\n      id: s1\n\
+             \x20     name: Plan\n      bot: plan\n      pos: null\n      arrows:\n      - to: done\n        outcome: null\n\
+             \x20     instructions: Plan it.\n"
+        );
+    }
+
+    #[test]
+    fn gates_travel_and_an_approval_step_has_no_bot() {
+        let review = FileStep {
+            id: "s2".into(),
+            name: "Review".into(),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt }),
+            review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }),
+            independent_of: vec!["s1".into()],
+            ..plain_step()
+        };
+        let approve =
+            FileStep { id: "s3".into(), name: "Approve".into(), bot: None, kind: StepKind::Approval, ..plain_step() };
+        let file = workflow(vec![plain_step(), review, approve]);
+        let yaml = to_yaml(&file).unwrap();
+        assert!(
+            yaml.contains(
+                "      instructions: Plan it.\n      verdict:\n        evidence: receipt\n      review:\n        maker: s1\n\
+                 \x20       max_rounds: 2\n      independent_of:\n      - s1\n"
+            ),
+            "{yaml}"
+        );
+        assert!(yaml.contains("      name: Approve\n      bot: null\n"), "{yaml}");
+        assert!(yaml.ends_with("      instructions: Plan it.\n      kind: approval\n"), "{yaml}");
+        assert_eq!(from_yaml(&yaml).unwrap(), file);
     }
 
     #[test]

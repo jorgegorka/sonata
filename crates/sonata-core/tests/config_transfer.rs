@@ -17,7 +17,10 @@ use sonata_core::engine::{
     BackupPlace, ExportSummary, ImportMode, ImportOutcome, ImportPreview, ImportReport, ItemKind, ItemStatus,
     PlannedItem, WrittenItem,
 };
-use sonata_core::model::{Arrow, Bot, NewBot, NewSkill, NewWorkflow, Pos, Provider, Session, Skill, Workflow, DONE};
+use sonata_core::model::{
+    Arrow, Bot, Evidence, NewBot, NewSkill, NewWorkflow, Pos, Provider, ReviewLoop, Session, Skill, StepKind,
+    VerdictRule, Workflow, DONE,
+};
 use sonata_core::{CoreError, Refusal};
 
 fn set_up(h: &Harness) -> tempfile::TempDir {
@@ -411,6 +414,10 @@ fn one_step_workflow(name: &str, bot: Option<&str>) -> FileWorkflow {
         pos: None,
         arrows: vec![Arrow { to: DONE.into(), outcome: None }],
         instructions: "Write it.".into(),
+        kind: StepKind::Bot,
+        verdict: None,
+        review: None,
+        independent_of: vec![],
     };
     FileWorkflow {
         name: name.into(),
@@ -599,6 +606,112 @@ async fn a_file_this_install_exported_is_all_unchanged() {
     for item in preview.skills.iter().chain(&preview.bots).chain(&preview.workflows) {
         assert_eq!(item, &planned(&item.name, &item.name, ItemStatus::Unchanged));
     }
+}
+
+fn gated_install() -> Harness {
+    let h = harness();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = h.engine.create_bot(codex_bot("Checker")).unwrap();
+    h.engine.create_workflow(gated_workflow(&writer, &checker)).unwrap();
+    h
+}
+
+#[tokio::test]
+async fn a_workflow_with_gates_travels_in_format_3_and_imports_with_them() {
+    let a = gated_install();
+    let (_dir, path, _) = exported(&a);
+    let file = read(&path);
+    assert_eq!(file.version, 3);
+    let def = &file.workflows[0].definition;
+    assert_eq!(def.version, 2);
+    let check = &def.steps[1];
+    assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::Receipt }));
+    assert_eq!(check.review, Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }));
+    assert_eq!(check.independent_of, ["write"]);
+    assert_eq!((def.steps[2].kind, def.steps[2].bot.as_deref()), (StepKind::Approval, None));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("      name: Approve\n      bot: null\n"));
+
+    let b = harness();
+    assert_eq!(status_of(&b.engine.preview_config_import(&path).unwrap().workflows, "Gated"), &ItemStatus::New);
+    let report = import(&b, &path, ImportMode::AddNew);
+    assert_eq!(report.error, None);
+    let installed = b.engine.list_workflows().unwrap().remove(0);
+    assert_eq!((installed.def.version, installed.def.steps[2].bot_id.as_str()), (2, ""));
+    let (bots, _, workflows) = configuration(&b);
+    assert_eq!((bots, workflows), (file.bots, file.workflows));
+    let again = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(status_of(&again.workflows, "Gated"), &ItemStatus::Unchanged);
+
+    rewrite(&path, |f| f.workflows[0].definition.steps[2].bot = Some("writer".into()));
+    let bad = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(item(&bad.workflows, "Gated"), &planned("Gated", "", invalid("workflowBadDefinition", json!({}))));
+}
+
+#[tokio::test]
+async fn a_review_step_without_a_verdict_imports_once() {
+    let a = gated_install();
+    let (_dir, path, _) = exported(&a);
+    rewrite(&path, |f| f.workflows[0].definition.steps[1].verdict = None);
+    let b = harness();
+    assert_eq!(import(&b, &path, ImportMode::AddNew).error, None);
+    let installed = b.engine.list_workflows().unwrap().remove(0);
+    assert_eq!(installed.def.steps[1].verdict, Some(VerdictRule::default()));
+    let again = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(status_of(&again.workflows, "Gated"), &ItemStatus::Unchanged);
+}
+
+#[tokio::test]
+async fn gates_in_a_file_older_than_format_3_are_invalid() {
+    let a = gated_install();
+    let (_dir, path, _) = exported(&a);
+    let b = harness();
+    b.engine.create_bot(claude_bot("Checker")).unwrap();
+    // From format 2 on, a bot that differs here rules out "Add new", so the file's bot is the one used.
+    let current = b.engine.preview_config_import(&path).unwrap();
+    assert!(!current.can_add_new && current.can_replace);
+    assert_eq!(status_of(&current.workflows, "Gated"), &ItemStatus::New);
+    // An older file lets "Add new" keep this install's bot, whose AI company the plan did not check.
+    let bad = invalid("workflowBadDefinition", json!({}));
+    for version in [1, 2] {
+        rewrite(&path, |f| f.version = version);
+        let preview = b.engine.preview_config_import(&path).unwrap();
+        assert_eq!(item(&preview.workflows, "Gated"), &planned("Gated", "", bad.clone()), "version {version}");
+    }
+    rewrite(&path, |f| f.version = 1);
+    let report = import(&b, &path, ImportMode::AddNew);
+    assert_eq!((report.written, report.error), (vec![written(ItemKind::Bot, "writer", false)], None));
+    assert!(b.engine.list_workflows().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_import_checks_ai_companies_with_the_bots_it_leaves() {
+    use sonata_core::engine::{ImportProvider, ImportProviders};
+    let a = gated_install();
+    let (_dir, path, _) = exported(&a);
+    let b = harness();
+    let pick = |provider| ImportProviders::from([("checker".into(), ImportProvider { provider, model: None })]);
+    let same = invalid("workflowSameVendor", json!({ "step": "Check", "other": "Write", "vendor": "Anthropic" }));
+    let preview = b.engine.preview_config_import_with_providers(&path, &pick(Provider::Claude)).unwrap();
+    assert_eq!(item(&preview.workflows, "Gated"), &planned("Gated", "", same.clone()));
+    assert!(!preview.can_add_new && !preview.can_replace);
+    let preview = b.engine.preview_config_import_with_providers(&path, &pick(Provider::Grok)).unwrap();
+    assert_eq!(status_of(&preview.workflows, "Gated"), &ItemStatus::New);
+
+    rewrite(&path, |f| f.bots.retain(|bot| bot.handle != "checker"));
+    b.engine.create_bot(claude_bot("Checker")).unwrap();
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(item(&preview.workflows, "Gated"), &planned("Gated", "", same));
+    edit_bot(&b, "checker", |e| {
+        e.provider = Provider::Opencode;
+        e.model = Some("ollama/llama3".into());
+    })
+    .await;
+    let unknown = invalid("workflowVendorUnknown", json!({ "step": "Check", "bot": "checker" }));
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(item(&preview.workflows, "Gated"), &planned("Gated", "", unknown));
+    edit_bot(&b, "checker", |e| e.model = Some("openai/gpt-5".into())).await;
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(status_of(&preview.workflows, "Gated"), &ItemStatus::New);
 }
 
 fn trash_bin(h: &Harness) -> (tempfile::TempDir, Arc<Mutex<Vec<PathBuf>>>) {

@@ -12,12 +12,12 @@ use super::master::{is_hex_color, MASTER_SETTING};
 use super::*;
 use crate::bundled::{checkout_paragraph, find_checkout_paragraph};
 use crate::config_file::{
-    self, Blob, ConfigFile, FileBot, FileDef, FileSkill, FileStep, FileWorkflow, FORMAT, MAX_FILE_BYTES,
+    self, Blob, ConfigFile, FileBot, FileDef, FileSkill, FileStep, FileWorkflow, FORMAT, GATES_VERSION, MAX_FILE_BYTES,
 };
 use crate::handle::is_valid_handle;
 use crate::skills::{self, SKILL_FILE};
 use crate::workflow::check_workflow;
-use crate::workflow::gates::{Member, Roster};
+use crate::workflow::gates::{vendor, Member, Roster};
 use crate::Refusal;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -252,9 +252,14 @@ fn def_by_handle(def: &WorkflowDef, handles: &HashMap<String, String>) -> Workfl
     def
 }
 
-/// The bots an imported definition may name, by handle. Their AI companies are not known here.
-fn roster_of_handles<'a>(handles: impl IntoIterator<Item = &'a str>) -> Roster {
-    handles.into_iter().map(|h| (h.to_string(), Member { handle: h.to_string(), vendor: None })).collect()
+/// The AI company of a file's bot, with the provider and model the import gives it.
+fn file_vendor(bot: &FileBot) -> Option<&'static str> {
+    vendor(Provider::parse(bot.provider.as_deref()?.trim())?, bot.model.as_deref())
+}
+
+/// A bot an imported definition names by the handle `target`, as the import leaves it.
+fn planned_member(target: &str, bot: &FileBot) -> (String, Member) {
+    (target.to_string(), Member { handle: target.to_string(), vendor: file_vendor(bot) })
 }
 
 fn resolved_workflow(
@@ -267,18 +272,23 @@ fn resolved_workflow(
         .steps
         .iter()
         .map(|step| {
+            let bot_id = match (step.kind, step.bot.as_deref()) {
+                (StepKind::Bot, bot) => bot_here(bot)?,
+                (StepKind::Approval, None) => String::new(),
+                (StepKind::Approval, Some(_)) => return Err(Refusal::WorkflowBadDefinition),
+            };
             Ok(Step {
                 automatic_child_review: step.automatic_child_review,
                 id: step.id.clone(),
                 name: step.name.clone(),
-                bot_id: bot_here(step.bot.as_deref())?,
+                bot_id,
                 instructions: step.instructions.clone(),
                 arrows: step.arrows.clone(),
                 pos: step.pos.clone(),
-                kind: StepKind::Bot,
-                verdict: None,
-                review: None,
-                independent_of: Vec::new(),
+                kind: step.kind,
+                verdict: step.verdict.clone(),
+                review: step.review.clone(),
+                independent_of: step.independent_of.clone(),
             })
         })
         .collect::<std::result::Result<Vec<_>, Refusal>>()?;
@@ -350,6 +360,10 @@ fn file_workflow(workflow: &Workflow, handles: &HashMap<String, String>) -> File
                     pos: step.pos.clone(),
                     arrows: step.arrows.clone(),
                     instructions: step.instructions.clone(),
+                    kind: step.kind,
+                    verdict: step.verdict.clone(),
+                    review: step.review.clone(),
+                    independent_of: step.independent_of.clone(),
                 })
                 .collect(),
         },
@@ -406,9 +420,16 @@ impl Engine {
     }
 
     fn configuration(&self, bots: Vec<FileBot>, skills: Vec<FileSkill>, workflows: Vec<FileWorkflow>) -> ConfigFile {
+        let version = if workflows.iter().any(|w| w.definition.version > 1) {
+            GATES_VERSION
+        } else if bots.iter().any(|b| b.provider.is_none()) {
+            2
+        } else {
+            1
+        };
         ConfigFile {
             format: FORMAT.to_string(),
-            version: if bots.iter().any(|b| b.provider.is_none()) { 2 } else { 1 },
+            version,
             exported_at: self.now_utc().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             bots,
@@ -670,7 +691,7 @@ impl Engine {
 
     fn write_workflow(&self, step: WorkflowStep, ids: &HashMap<String, String>) -> Result<Workflow> {
         let mut new = step.new;
-        for def_step in &mut new.def.steps {
+        for def_step in new.def.steps.iter_mut().filter(|s| s.kind.is_bot()) {
             def_step.bot_id = match ids.get(&def_step.bot_id) {
                 Some(id) => id.clone(),
                 None => self.store.get_bot_by_handle(&def_step.bot_id)?.map(|bot| bot.id).unwrap_or_default(),
@@ -845,13 +866,19 @@ impl Engine {
         let store = &self.store;
         let decided: HashMap<String, &PlannedItem> =
             file.bots.iter().zip(bots).map(|(bot, item)| (bot.handle.to_lowercase(), item)).collect();
-        let here: HashMap<String, String> = store.list_bots()?.into_iter().map(|bot| (bot.id, bot.handle)).collect();
+        let local = store.list_bots()?;
+        let here: HashMap<String, String> = local.iter().map(|bot| (bot.id.clone(), bot.handle.clone())).collect();
         let here_handles: HashSet<&str> = here.values().map(String::as_str).collect();
-        let mut known = here_handles.clone();
-        known.extend(
-            bots.iter().filter(|item| !matches!(item.status, ItemStatus::Invalid { .. })).map(|i| i.target.as_str()),
+        // Definitions name bots by their handle here: this project's bots, then the file's valid bots
+        // with the AI company their provider choice gives them.
+        let mut roster: Roster = local.iter().map(|bot| (bot.handle.clone(), Member::of(bot))).collect();
+        roster.extend(
+            file.bots
+                .iter()
+                .zip(bots)
+                .filter(|(_, item)| !matches!(item.status, ItemStatus::Invalid { .. }))
+                .map(|(bot, item)| planned_member(&item.target, bot)),
         );
-        let roster = roster_of_handles(known);
         let bot_here = |handle: Option<&str>| {
             let Some(handle) = handle.map(str::to_lowercase) else { return Ok(String::new()) };
             match decided.get(&handle) {
@@ -866,7 +893,15 @@ impl Engine {
         let mut items = Vec::new();
         let mut steps = Vec::new();
         for workflow in &file.workflows {
-            let new = match resolved_workflow(workflow, bot_here, &roster) {
+            // An older file lets "Add new" keep a bot here that differs from the file's, so the AI
+            // companies the roster gives could be wrong. Only format 3 carries gates.
+            let older = file.version < GATES_VERSION && workflow.definition.steps.iter().any(FileStep::has_gates);
+            let resolved = if older {
+                Err(Refusal::WorkflowBadDefinition)
+            } else {
+                resolved_workflow(workflow, bot_here, &roster)
+            };
+            let new = match resolved {
                 Ok(new) => new,
                 Err(refusal) => {
                     items.push(invalid(&workflow.name, &refusal));

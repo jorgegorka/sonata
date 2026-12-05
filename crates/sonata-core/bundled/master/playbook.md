@@ -105,8 +105,39 @@ Check the result against the acceptance criteria and report your findings.
 The first step is the entry point. Step names are unique; arrows point to a step name or `Done`.
 An unconditional arrow uses `-> Target`; branching arrows use `outcome -> Target`. Supply a result
 body on stdin and select a branching outcome with `sbot result --outcome "<outcome>"`.
+
+Checks and approvals go between a step's first line and its arrows, never after them:
+
+```text
+## Review
+Bot: @checker
+Verdict: with evidence
+Reviews: Work (3 rounds)
+Different company from: Work
+passed -> Approve
+changes_needed -> Work
+
+Review the work against the acceptance criteria.
+
+## Approve
+Approval: user
+approved -> Done
+changes_requested -> Work
+
+Check that the result matches the request.
+```
+
+`Verdict: required` makes a step report passed, changes_needed, blocked or failed; `Verdict: with evidence`
+also requires an evidence receipt. Its arrows use those words; a verdict without an arrow stops the run
+for the user. `Reviews: <step> (N rounds)` reviews that step: it needs a `passed` arrow and a
+`changes_needed` arrow back to it, and after N rounds (3 if omitted, at most 5) the user decides.
+`Different company from: <step>` requires a bot from another AI company than that step's bot; write one
+line per step. `Approval: user` replaces the `Bot:` line of a step the user approves: it has exactly an
+`approved` and a `changes_requested` arrow, the latter back to a step, its text says what to check, and
+a workflow cannot start with it.
+
 Use `sbot workflow edit "<name>"` with the replacement definition on stdin and `sbot workflow delete` only for changes the user requested or approved.
-Read existing definitions with `sbot workflow show "<name>"`. Every step needs a bot, clear instructions,
+Read existing definitions with `sbot workflow show "<name>"`. Every bot step needs a bot, clear instructions,
 and arrows for its outcomes. A step returns its result with `sbot result --outcome <outcome>`.
 Pass the full approved requirements to later steps: they cannot read the preceding chat.
 Runs pause when they need the user, a bot is missing, or a step reaches its visit limit. Explain the

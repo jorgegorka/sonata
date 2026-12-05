@@ -130,6 +130,56 @@ async fn export_is_the_exact_closure_and_round_trips_files_and_graph() {
 }
 
 #[tokio::test]
+async fn a_workflow_with_gates_exports_alone_and_imports_with_them() {
+    use sonata_core::engine::{ImportProvider, ImportProviders, ItemStatus};
+    use sonata_core::model::Provider;
+    let a = harness();
+    let writer = a.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = a.engine.create_bot(codex_bot("Checker")).unwrap();
+    let w = a.engine.create_workflow(gated_workflow(&writer, &checker)).unwrap();
+    let path = package(&a, &w);
+    let f = read(&path);
+    assert_eq!(f.version, 3);
+    assert_eq!(f.bots.iter().map(|b| b.handle.as_str()).collect::<Vec<_>>(), ["writer", "checker"]);
+    assert_eq!(f.workflows[0].definition.steps[2].bot, None);
+
+    let b = harness();
+    let r = request(&w.name);
+    assert_eq!(apply(&b, &path, &r).written.len(), 3);
+    let imported = b.engine.list_workflows().unwrap().remove(0);
+    assert_eq!(imported.def.steps[2].bot_id, "");
+    let out = b.engine.export_workflow_config(&imported.id).unwrap();
+    assert_eq!((out.version, out.workflows, out.bots), (3, f.workflows, f.bots));
+    assert!(apply(&b, &path, &r).written.is_empty());
+
+    let c = harness();
+    let mut r = request(&w.name);
+    r.providers =
+        ImportProviders::from([("checker".into(), ImportProvider { provider: Provider::Claude, model: None })]);
+    let p = preview(&c, &path, &r);
+    assert!(!p.can_import);
+    let same = serde_json::json!({ "step": "Check", "other": "Write", "vendor": "Anthropic" });
+    assert_eq!(
+        item(&p, ItemKind::Workflow, "Gated").item.status,
+        ItemStatus::Invalid { code: "workflowSameVendor".into(), params: same }
+    );
+}
+
+#[tokio::test]
+async fn a_review_step_without_a_verdict_imports_once() {
+    let a = harness();
+    let writer = a.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = a.engine.create_bot(codex_bot("Checker")).unwrap();
+    let w = a.engine.create_workflow(gated_workflow(&writer, &checker)).unwrap();
+    let path = package(&a, &w);
+    rewrite(&path, |f| f.workflows[0].definition.steps[1].verdict = None);
+    let b = harness();
+    let r = request(&w.name);
+    assert_eq!(apply(&b, &path, &r).written.len(), 3);
+    assert!(apply(&b, &path, &r).written.is_empty());
+}
+
+#[tokio::test]
 async fn export_refuses_missing_bot_and_keeps_an_existing_destination() {
     let h = harness();
     let b = bot(&h, "Review", &[]);

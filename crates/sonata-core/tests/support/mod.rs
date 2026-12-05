@@ -78,6 +78,45 @@ pub fn claude_bot(name: &str) -> NewBot {
     }
 }
 
+pub fn codex_bot(name: &str) -> NewBot {
+    NewBot { provider: Provider::Codex, ..claude_bot(name) }
+}
+
+/// Write → Check (another AI company, a verdict with evidence, up to 2 rounds) → Approve by the user → Done.
+pub fn gated_workflow(writer: &Bot, checker: &Bot) -> NewWorkflow {
+    let to = |to: &str, outcome: &str| Arrow { to: to.into(), outcome: Some(outcome.into()) };
+    let write = Step {
+        instructions: "Write the spec.".into(),
+        arrows: vec![Arrow { to: "check".into(), outcome: None }],
+        ..Step::bot("write", "Write", &writer.id)
+    };
+    let check = Step {
+        instructions: "Check the spec.".into(),
+        arrows: vec![to("approve", "passed"), to("write", "changes_needed")],
+        verdict: Some(VerdictRule { evidence: Evidence::Receipt }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }),
+        independent_of: vec!["write".into()],
+        ..Step::bot("check", "Check", &checker.id)
+    };
+    let approve = Step {
+        kind: StepKind::Approval,
+        instructions: "Check the scope.".into(),
+        arrows: vec![to(DONE, APPROVED), to("write", CHANGES_REQUESTED)],
+        ..Step::bot("approve", "Approve", "")
+    };
+    NewWorkflow {
+        name: "Gated".into(),
+        when_to_use: "A spec to write, check and approve.".into(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("write".into()),
+            steps: vec![write, check, approve],
+            start_pos: None,
+            done_pos: None,
+        },
+    }
+}
+
 pub fn reply(pane: &str, body: &str) -> BridgeRequest {
     BridgeRequest {
         v: 1,

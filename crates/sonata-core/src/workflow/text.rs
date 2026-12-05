@@ -1,6 +1,19 @@
 use std::collections::HashSet;
 
-use crate::model::{Arrow, NewWorkflow, Step, StepKind, WorkflowDef, DONE, WORKFLOW_FORMAT};
+use crate::model::{
+    Arrow, Evidence, NewWorkflow, ReviewLoop, Step, StepKind, VerdictRule, WorkflowDef, DONE, WORKFLOW_FORMAT,
+};
+
+const APPROVAL_LINE: &str = "Approval: user";
+const SUBTASKS: &str = "Subtasks:";
+const VERDICT: &str = "Verdict:";
+const REVIEWS: &str = "Reviews:";
+const DIFFERENT: &str = "Different company from:";
+/// The keys of the lines that set a step's gates, between its Bot line and its arrows.
+const GATE_KEYS: [&str; 3] = [VERDICT, REVIEWS, DIFFERENT];
+const REQUIRED: &str = "required";
+const WITH_EVIDENCE: &str = "with evidence";
+const DEFAULT_ROUNDS: u32 = 3;
 
 pub fn format_text(name: &str, when: &str, def: &WorkflowDef, handle_of: impl Fn(&str) -> String) -> String {
     let mut out = format!("Workflow: {}\n", name.trim());
@@ -8,9 +21,16 @@ pub fn format_text(name: &str, when: &str, def: &WorkflowDef, handle_of: impl Fn
         out.push_str(&format!("When: {}\n", when.trim()));
     }
     for s in ordered(def) {
-        out.push_str(&format!("\n## {}\nBot: @{}\n", s.name.trim(), handle_of(&s.bot_id)));
+        let doer = match s.kind {
+            StepKind::Bot => format!("Bot: @{}", handle_of(&s.bot_id)),
+            StepKind::Approval => APPROVAL_LINE.to_string(),
+        };
+        out.push_str(&format!("\n## {}\n{doer}\n", s.name.trim()));
         if s.automatic_child_review {
             out.push_str("Subtasks: automatic\n");
+        }
+        for line in gate_lines(def, s) {
+            out.push_str(&format!("{line}\n"));
         }
         for a in &s.arrows {
             out.push_str(&format!("{}\n", arrow_text(def, a)));
@@ -31,12 +51,36 @@ pub fn list_entry(name: &str, when: &str, def: &WorkflowDef, handle_of: impl Fn(
         } else {
             s.arrows.iter().map(|a| arrow_text(def, a)).collect::<Vec<_>>().join("; ")
         };
-        out.push_str(&format!("\n  {} (@{}): {arrows}", s.name.trim(), handle_of(&s.bot_id)));
+        let who = match s.kind {
+            StepKind::Bot => format!("@{}", handle_of(&s.bot_id)),
+            StepKind::Approval => "approval by the user".to_string(),
+        };
+        out.push_str(&format!("\n  {} ({who}): {arrows}", s.name.trim()));
     }
     out
 }
 
 const DONE_NAME: &str = "Done";
+
+fn gate_lines(def: &WorkflowDef, s: &Step) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(verdict) = &s.verdict {
+        let rule = if verdict.evidence == Evidence::Receipt { WITH_EVIDENCE } else { REQUIRED };
+        lines.push(format!("{VERDICT} {rule}"));
+    }
+    if let Some(review) = &s.review {
+        let unit = if review.max_rounds == 1 { "round" } else { "rounds" };
+        lines.push(format!("{REVIEWS} {} ({} {unit})", step_name(def, &review.maker), review.max_rounds));
+    }
+    for id in &s.independent_of {
+        lines.push(format!("{DIFFERENT} {}", step_name(def, id)));
+    }
+    lines
+}
+
+fn step_name<'a>(def: &'a WorkflowDef, id: &'a str) -> &'a str {
+    def.steps.iter().find(|t| t.id == id).map_or(id, |t| t.name.trim())
+}
 
 fn ordered(def: &WorkflowDef) -> impl Iterator<Item = &Step> {
     let start = def.start.as_deref().and_then(|id| def.steps.iter().find(|s| s.id == id));
@@ -55,11 +99,97 @@ fn arrow_text(def: &WorkflowDef, a: &Arrow) -> String {
 }
 
 struct Block {
-    automatic_child_review: Option<bool>,
     name: String,
-    handle: String,
+    /// None for a step the user approves.
+    handle: Option<String>,
+    header: Header,
     arrows: Vec<(Option<String>, String)>,
     instructions: String,
+}
+
+/// The lines between a step's Bot or Approval line and its arrows. Step names are resolved later.
+#[derive(Default)]
+struct Header {
+    automatic_child_review: Option<bool>,
+    verdict: Option<VerdictRule>,
+    reviews: Option<String>,
+    different: Vec<String>,
+}
+
+impl Header {
+    /// Takes one line of the header; false when the line is not one of its keys.
+    fn read(&mut self, step: &str, line: &str) -> Result<bool, String> {
+        let twice = |key: &str| Err(format!("Step \"{step}\" has two \"{key}\" lines."));
+        if let Some(value) = line.strip_prefix(SUBTASKS) {
+            if self.automatic_child_review.is_some() {
+                return twice(SUBTASKS);
+            }
+            self.automatic_child_review = Some(match value.trim() {
+                "automatic" => true,
+                "review" => false,
+                _ => return Err("Subtasks must be automatic or review.".into()),
+            });
+        } else if let Some(value) = line.strip_prefix(VERDICT) {
+            if self.verdict.is_some() {
+                return twice(VERDICT);
+            }
+            let rules = || format!("Step \"{step}\": write \"{VERDICT} {REQUIRED}\" or \"{VERDICT} {WITH_EVIDENCE}\".");
+            let evidence = match value.trim() {
+                REQUIRED => Evidence::None,
+                WITH_EVIDENCE => Evidence::Receipt,
+                _ => return Err(rules()),
+            };
+            self.verdict = Some(VerdictRule { evidence });
+        } else if let Some(value) = line.strip_prefix(REVIEWS) {
+            if self.reviews.is_some() {
+                return twice(REVIEWS);
+            }
+            self.reviews = Some(value.trim().to_string());
+        } else if let Some(value) = line.strip_prefix(DIFFERENT) {
+            self.different.push(value.trim().to_string());
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn has_gates(&self) -> bool {
+        self.verdict.is_some() || self.reviews.is_some() || !self.different.is_empty()
+    }
+}
+
+/// The handle of a "Bot: @handle" line, or None for "Approval: user".
+fn doer(line: &str) -> Option<Option<String>> {
+    let line = line.trim();
+    if let Some(who) = line.strip_prefix("Approval:") {
+        return (who.trim() == "user").then_some(None);
+    }
+    let handle = line.strip_prefix("Bot:")?.trim().trim_start_matches('@');
+    (!handle.is_empty()).then(|| Some(handle.to_string()))
+}
+
+/// "Write spec (2 rounds)", or "Write spec" for 3 rounds. A step's own name may end in parentheses.
+fn review_of(step: &str, value: &str, id_of: impl Fn(&str) -> Result<String, String>) -> Result<ReviewLoop, String> {
+    let (maker, max_rounds) = match (id_of(value), value.strip_suffix(')').and_then(|v| v.rsplit_once('('))) {
+        (Ok(maker), _) => (maker, DEFAULT_ROUNDS),
+        (Err(why), None) => return Err(why),
+        (Err(_), Some((name, rounds))) => {
+            let name = name.trim();
+            let rounds = rounds_in(rounds).ok_or_else(|| {
+                format!(
+                    "Step \"{step}\": write \"{REVIEWS} <step name> (N rounds)\", for example \"{REVIEWS} {name} \
+                     ({DEFAULT_ROUNDS} rounds)\"."
+                )
+            })?;
+            (id_of(name)?, rounds)
+        }
+    };
+    Ok(ReviewLoop { maker, max_rounds })
+}
+
+fn rounds_in(text: &str) -> Option<u32> {
+    let text = text.trim();
+    text.strip_suffix("rounds").or_else(|| text.strip_suffix("round"))?.trim().parse().ok()
 }
 
 pub fn parse_text(
@@ -94,25 +224,26 @@ pub fn parse_text(
     let mut blocks = Vec::new();
     for lines in &sections {
         let step_name = lines[0][3..].trim().to_string();
-        let no_bot = || format!("Step \"{step_name}\" needs a \"Bot: @handle\" line right after its heading.");
-        let handle = lines
-            .get(1)
-            .and_then(|l| l.trim().strip_prefix("Bot:"))
-            .map(|h| h.trim().trim_start_matches('@').to_string())
-            .filter(|h| !h.is_empty())
-            .ok_or_else(no_bot)?;
-        let mut i = 2;
-        let automatic_child_review = match lines.get(i).and_then(|l| l.trim().strip_prefix("Subtasks:")) {
-            Some(value) => {
-                i += 1;
-                Some(match value.trim() {
-                    "automatic" => true,
-                    "review" => false,
-                    _ => return Err("Subtasks must be automatic or review.".into()),
-                })
-            }
-            None => None,
+        let no_bot = || {
+            format!(
+                "Step \"{step_name}\" needs a \"Bot: @handle\" or \"{APPROVAL_LINE}\" line right after its heading."
+            )
         };
+        let handle = lines.get(1).and_then(|l| doer(l)).ok_or_else(no_bot)?;
+        let mut header = Header::default();
+        let mut i = 2;
+        while let Some(line) = lines.get(i) {
+            if !header.read(&step_name, line.trim())? {
+                break;
+            }
+            i += 1;
+        }
+        if handle.is_none() && header.has_gates() {
+            return Err(format!(
+                "Step \"{step_name}\" is approved by the user, so it takes no Verdict, Reviews or Different company \
+                 from line."
+            ));
+        }
         let mut arrows = Vec::new();
         while let Some(line) = lines.get(i).map(|l| l.trim()).filter(|l| !l.is_empty() && l.contains("->")) {
             let (outcome, target) = line.split_once("->").unwrap_or((line, ""));
@@ -120,8 +251,11 @@ pub fn parse_text(
             arrows.push((outcome, target.trim().to_string()));
             i += 1;
         }
+        if let Some(key) = lines.get(i).and_then(|l| GATE_KEYS.iter().find(|k| l.trim().starts_with(**k))) {
+            return Err(format!("Step \"{step_name}\": put its \"{key}\" line before its arrows."));
+        }
         let instructions = lines[i..].join("\n").trim().to_string();
-        blocks.push(Block { automatic_child_review, name: step_name, handle, arrows, instructions });
+        blocks.push(Block { name: step_name, handle, header, arrows, instructions });
     }
 
     let kept = |n: &str| keep.and_then(|k| k.steps.iter().find(|s| s.name.trim().eq_ignore_ascii_case(n)));
@@ -141,25 +275,37 @@ pub fn parse_text(
     }
     let ids: Vec<String> = ids.into_iter().flatten().collect();
 
+    let find = |name: &str| blocks.iter().position(|t| t.name.eq_ignore_ascii_case(name));
     let mut steps = Vec::new();
     for (b, id) in blocks.iter().zip(&ids) {
-        let bot_id = bot_id_of(&b.handle)
-            .ok_or_else(|| format!("No bot named @{}. Run `sbot bots` to see your teammates.", b.handle))?;
+        let bot_id = match &b.handle {
+            Some(handle) => bot_id_of(handle)
+                .ok_or_else(|| format!("No bot named @{handle}. Run `sbot bots` to see your teammates."))?,
+            None => String::new(),
+        };
         let mut arrows = Vec::new();
         for (outcome, target) in &b.arrows {
             let to = if target.eq_ignore_ascii_case(DONE) {
                 DONE.to_string()
             } else {
-                let at = blocks.iter().position(|t| t.name.eq_ignore_ascii_case(target)).ok_or_else(|| {
+                let at = find(target).ok_or_else(|| {
                     format!("Step \"{}\": \"{target}\" is not a step of this workflow, or Done.", b.name)
                 })?;
                 ids[at].clone()
             };
             arrows.push(Arrow { to, outcome: outcome.clone() });
         }
+        let id_of = |name: &str| {
+            find(name)
+                .map(|at| ids[at].clone())
+                .ok_or_else(|| format!("Step \"{}\": \"{name}\" is not a step of this workflow.", b.name))
+        };
+        let review = b.header.reviews.as_deref().map(|value| review_of(&b.name, value, id_of)).transpose()?;
+        let independent_of = b.header.different.iter().map(|name| id_of(name)).collect::<Result<Vec<_>, _>>()?;
         let pos = kept(&b.name).filter(|s| &s.id == id).and_then(|s| s.pos.clone());
         steps.push(Step {
             automatic_child_review: b
+                .header
                 .automatic_child_review
                 .unwrap_or_else(|| kept(&b.name).is_some_and(|s| s.automatic_child_review)),
             id: id.clone(),
@@ -168,10 +314,10 @@ pub fn parse_text(
             instructions: b.instructions.clone(),
             arrows,
             pos,
-            kind: StepKind::Bot,
-            verdict: None,
-            review: None,
-            independent_of: Vec::new(),
+            kind: if b.handle.is_some() { StepKind::Bot } else { StepKind::Approval },
+            verdict: b.header.verdict.clone(),
+            review,
+            independent_of,
         });
     }
     let def = WorkflowDef {
@@ -187,7 +333,7 @@ pub fn parse_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Pos;
+    use crate::model::{Evidence, Pos, ReviewLoop, VerdictRule, APPROVED, CHANGES_REQUESTED};
 
     fn arrow(to: &str, outcome: Option<&str>) -> Arrow {
         Arrow { to: to.into(), outcome: outcome.map(Into::into) }
@@ -311,7 +457,7 @@ mod tests {
         assert_eq!(err("## One\nBot: @plan\n\nx"), "The definition must start with \"Workflow: <name>\".");
         assert_eq!(
             err("Workflow: W\n\n## One\n\nx"),
-            "Step \"One\" needs a \"Bot: @handle\" line right after its heading."
+            "Step \"One\" needs a \"Bot: @handle\" or \"Approval: user\" line right after its heading."
         );
         assert_eq!(
             err("Workflow: W\n\n## One\nBot: @ghost\n\nx"),
@@ -320,6 +466,152 @@ mod tests {
         assert_eq!(
             err("Workflow: W\n\n## One\nBot: plan\n-> Nowhere\n\nx"),
             "Step \"One\": \"Nowhere\" is not a step of this workflow, or Done."
+        );
+    }
+
+    const TICKET: &str = "Workflow: Ticket to merge request\n\
+        When: A request to build, from its plan to an opened merge request.\n\
+        \n## Plan\nBot: @plan\n-> Implement\n\nWrite the plan.\n\
+        \n## Implement\nBot: @feature\n-> Review\n\nBuild it.\n\nKeep it small.\n\
+        \n## Review\nBot: @review\napproved -> Test\nchanges requested -> Implement\n\nReview the change.\n\
+        \n## Test\nBot: @testing\npassed -> Done\nfailed -> Implement\n\nRun the tests.\n";
+
+    #[test]
+    fn a_definition_without_gates_prints_as_before() {
+        assert_eq!(write(&ticket()), TICKET);
+    }
+
+    fn gated() -> NewWorkflow {
+        let mut w = ticket();
+        w.name = "Spec first".into();
+        w.when_to_use = "A feature that needs a spec.".into();
+        let [plan, implement, review, test] = &mut w.def.steps[..] else { unreachable!() };
+        plan.arrows = vec![arrow("review", None)];
+        review.verdict = Some(VerdictRule { evidence: Evidence::Receipt });
+        review.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2 });
+        review.independent_of = vec!["plan".into()];
+        review.arrows = vec![arrow("test", Some("passed")), arrow("plan", Some("changes_needed"))];
+        *test = Step {
+            kind: StepKind::Approval,
+            instructions: "Check the scope.".into(),
+            arrows: vec![arrow("implement", Some(APPROVED)), arrow("plan", Some(CHANGES_REQUESTED))],
+            ..st("test", "Approve spec", "", "", vec![], 4.0)
+        };
+        implement.automatic_child_review = true;
+        implement.verdict = Some(VerdictRule::default());
+        implement.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 1 });
+        implement.independent_of = vec!["plan".into(), "review".into()];
+        implement.arrows = vec![arrow(DONE, Some("passed")), arrow("plan", Some("changes_needed"))];
+        w
+    }
+
+    const GATED: &str = "Workflow: Spec first\nWhen: A feature that needs a spec.\n\
+        \n## Plan\nBot: @plan\n-> Review\n\nWrite the plan.\n\
+        \n## Implement\nBot: @feature\nSubtasks: automatic\nVerdict: required\nReviews: Plan (1 round)\n\
+        Different company from: Plan\nDifferent company from: Review\n\
+        passed -> Done\nchanges_needed -> Plan\n\nBuild it.\n\nKeep it small.\n\
+        \n## Review\nBot: @review\nVerdict: with evidence\nReviews: Plan (2 rounds)\nDifferent company from: Plan\n\
+        passed -> Approve spec\nchanges_needed -> Plan\n\nReview the change.\n\
+        \n## Approve spec\nApproval: user\napproved -> Implement\nchanges_requested -> Plan\n\nCheck the scope.\n";
+
+    #[test]
+    fn approval_and_review_steps_round_trip() {
+        let w = gated();
+        assert_eq!(write(&w), GATED);
+        assert_eq!(parse_text(GATED, bot_id_of, Some(&w.def)).unwrap(), w);
+        let fresh = parse_text(GATED, bot_id_of, None).unwrap();
+        let review = &fresh.def.steps[2];
+        assert_eq!(review.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }));
+        assert_eq!(review.independent_of, ["s1"]);
+        assert_eq!(fresh.def.steps[1].independent_of, ["s1", "s3"]);
+        let approval = &fresh.def.steps[3];
+        assert_eq!((approval.kind, approval.bot_id.as_str()), (StepKind::Approval, ""));
+        assert_eq!(write(&fresh), GATED);
+    }
+
+    #[test]
+    fn rounds_default_to_three_and_gate_lines_come_in_any_order() {
+        let text = "Workflow: W\n\n## Write\nBot: @plan\n-> Check\n\nWrite.\n\n\
+                    ## Check\nBot: @review\nDifferent company from: write\nReviews:  WRITE \nVerdict: required\n\
+                    Subtasks: automatic\npassed -> Done\nchanges_needed -> Write\n\nCheck.\n";
+        let check = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(1);
+        assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 }));
+        assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::None }));
+        assert_eq!(check.independent_of, ["s1"]);
+        assert!(check.automatic_child_review);
+        assert_eq!(check.instructions, "Check.");
+    }
+
+    #[test]
+    fn a_step_name_with_parentheses_can_be_reviewed() {
+        let text = "Workflow: W\n\n## Write (draft)\nBot: @plan\n-> Check\n\nWrite.\n\n\
+                    ## Check\nBot: @review\nReviews: Write (draft)\npassed -> Done\nchanges_needed -> Write (draft)\n\n\
+                    Check.\n";
+        let check = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(1);
+        assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 }));
+    }
+
+    #[test]
+    fn gate_lines_after_a_blank_line_are_instructions() {
+        let text = "Workflow: W\n\n## Write\nBot: @plan\n\nVerdict: required\nReviews: Write\n";
+        let write = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(0);
+        assert_eq!((write.verdict, write.review), (None, None));
+        assert_eq!(write.instructions, "Verdict: required\nReviews: Write");
+    }
+
+    #[test]
+    fn a_list_entry_marks_approval_steps() {
+        let w = gated();
+        let entry = list_entry(&w.name, &w.when_to_use, &w.def, handle_of);
+        assert!(
+            entry
+                .ends_with("\n  Approve spec (approval by the user): approved -> Implement; changes_requested -> Plan"),
+            "{entry}"
+        );
+    }
+
+    #[test]
+    fn gate_parse_errors_say_what_to_fix() {
+        let err = |step: &str| {
+            let text =
+                format!("Workflow: W\n\n## Write\nBot: @plan\n-> Review\n\nWrite.\n\n## Review\n{step}\n\nReview.\n");
+            parse_text(&text, bot_id_of, None).unwrap_err()
+        };
+        assert_eq!(
+            err("Verdict: required"),
+            "Step \"Review\" needs a \"Bot: @handle\" or \"Approval: user\" line right after its heading."
+        );
+        assert_eq!(
+            err("Approval: someone\napproved -> Write\nchanges_requested -> Write"),
+            "Step \"Review\" needs a \"Bot: @handle\" or \"Approval: user\" line right after its heading."
+        );
+        let bot = |lines: &str| err(&format!("Bot: @review\n{lines}"));
+        assert_eq!(bot("Reviews: Ghost (3 rounds)"), "Step \"Review\": \"Ghost\" is not a step of this workflow.");
+        assert_eq!(bot("Reviews: Ghost"), "Step \"Review\": \"Ghost\" is not a step of this workflow.");
+        assert_eq!(bot("Different company from: Ghost"), "Step \"Review\": \"Ghost\" is not a step of this workflow.");
+        for rounds in ["(three rounds)", "(3)", "(-1 rounds)", "(rounds)"] {
+            assert_eq!(
+                bot(&format!("Reviews: Write {rounds}")),
+                "Step \"Review\": write \"Reviews: <step name> (N rounds)\", for example \"Reviews: Write (3 rounds)\".",
+                "{rounds}"
+            );
+        }
+        assert_eq!(
+            bot("Verdict: always"),
+            "Step \"Review\": write \"Verdict: required\" or \"Verdict: with evidence\"."
+        );
+        assert_eq!(bot("Verdict: required\nVerdict: required"), "Step \"Review\" has two \"Verdict:\" lines.");
+        assert_eq!(bot("Reviews: Write\nReviews: Write"), "Step \"Review\" has two \"Reviews:\" lines.");
+        for line in ["Verdict: required", "Reviews: Write", "Different company from: Write"] {
+            let key = line.split(':').next().unwrap();
+            assert_eq!(
+                bot(&format!("passed -> Done\n{line}\nchanges_needed -> Write")),
+                format!("Step \"Review\": put its \"{key}:\" line before its arrows."),
+            );
+        }
+        assert_eq!(
+            err("Approval: user\nVerdict: required\napproved -> Write\nchanges_requested -> Write"),
+            "Step \"Review\" is approved by the user, so it takes no Verdict, Reviews or Different company from line."
         );
     }
 

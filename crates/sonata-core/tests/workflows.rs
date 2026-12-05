@@ -2225,6 +2225,49 @@ async fn master_edits_keep_step_ids() {
     assert_eq!(h.engine.list_workflows().unwrap(), vec![now]);
 }
 
+const GATED: &str = "Workflow: Gated\nWhen: A spec to write, check and approve.\n\n\
+                     ## Write\nBot: @plan\n-> Check\n\nWrite the spec.\n\n\
+                     ## Check\nBot: @checker\nVerdict: with evidence\nReviews: Write (2 rounds)\n\
+                     Different company from: Write\npassed -> Approve\nchanges_needed -> Write\n\nCheck the spec.\n\n\
+                     ## Approve\nApproval: user\napproved -> Done\nchanges_requested -> Write\n\nCheck the scope.\n";
+
+#[tokio::test]
+async fn master_creates_shows_and_edits_a_workflow_with_gates() {
+    let h = harness();
+    let (_, mp) = masters_turn(&h).await;
+    bot_on(&h, "Checker", Provider::Codex, None);
+    let created = output(sbot(&h, &mp, workflow_create(GATED, false)).await);
+    assert_eq!(created, GATED);
+    assert_eq!(output(sbot(&h, &mp, workflow_show("Gated")).await), GATED);
+    let saved = h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Gated").unwrap();
+    assert_eq!(saved.def.version, 2);
+    let check = &saved.def.steps[1];
+    assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::Receipt }));
+    assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }));
+    assert_eq!(check.independent_of, ["s1"]);
+    assert_eq!(saved.def.steps[2].kind, StepKind::Approval);
+    let listed = output(sbot(&h, &mp, BridgeCommand::Workflows).await);
+    assert!(
+        listed.contains("\n  Approve (approval by the user): approved -> Done; changes_requested -> Write"),
+        "{listed}"
+    );
+
+    let edit = GATED.replace("(2 rounds)", "(3 rounds)");
+    let changed =
+        output(sbot(&h, &mp, BridgeCommand::WorkflowEdit { name: "Gated".into(), definition: edit.clone() }).await);
+    assert_eq!(changed, edit);
+    let now = h.engine.list_workflows().unwrap().into_iter().find(|w| w.id == saved.id).unwrap();
+    assert_eq!(now.def.steps[1].review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 }));
+    assert_eq!(now.def.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s3"]);
+
+    let same_company = GATED.replace("@checker", "@review").replace("Workflow: Gated", "Workflow: Same");
+    let e = sbot(&h, &mp, workflow_create(&same_company, false)).await.error.unwrap();
+    assert_eq!(
+        (e.code, e.message.as_str()),
+        (ErrorCode::BadRequest, "Check and Write must use different AI companies, but both use Anthropic")
+    );
+}
+
 #[tokio::test]
 async fn only_master_has_workflow_commands() {
     let h = harness();

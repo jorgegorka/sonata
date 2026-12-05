@@ -407,6 +407,12 @@ impl Engine {
             if suggestion.expected_output.trim().is_empty() {
                 return Err(bad("Describe each workflow's expected output"));
             }
+            if suggestion.workflow.definition.steps.iter().any(FileStep::has_gates) {
+                return Err(bad(
+                    "Onboarding workflows have bot steps only: leave out approval steps, verdicts, reviews and \
+                     different-company rules",
+                ));
+            }
             suggestion.workflow.name = unique_name(suggestion.workflow.name.trim(), &mut names);
             for step in &mut suggestion.workflow.definition.steps {
                 if let Some(renamed) = step.bot.as_ref().and_then(|b| renamed_bots.get(b)) {
