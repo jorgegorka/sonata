@@ -29,6 +29,12 @@ def task(scope, n, state):
     return {'spec': {'key': c.review_key(scope, n)}, 'state': state}
 
 
+def user_git(repo, *args):
+    """Git as the user runs it in their own checkout of a temporary repository."""
+    identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+    return subprocess.run(['git', '-C', str(repo), *identity, *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+
 class Crash(BaseException):
     """The process dies; nothing in the helper may catch this."""
 
@@ -253,13 +259,52 @@ class Guards(unittest.TestCase):
             with patch.object(c, 'git', side_effect=lambda *_: spec.read_bytes()):
                 with self.assertRaisesRegex(c.Blocked, 'exact heading'): co.specs(['notes'], False)
 
-    def test_original_checkout_changes_block_without_repair(self):
+    def batch(self, tmp):
+        """A real batch: the user's checkout with one commit, and the batch worktree that init makes."""
+        root = Path(tmp).resolve()
+        repo = root / 'checkout'; repo.mkdir()
+        user_git(repo, 'init', '-q')
+        (repo / 'app.txt').write_text('first\n')
+        user_git(repo, 'add', 'app.txt'); user_git(repo, 'commit', '-q', '-m', 'first')
+        config = {'batch_id': 'batch', 'title': 'Notes', 'repository': str(repo), 'worktree': str(root / 'tree'), 'branch': 'feature',
+                  'evidence_dir': str(root / 'evidence'), 'test_environment': 'local', 'output_paths': [], 'commit_authorized': True}
+        co = c.Coordinator(root / 'state' / 'state.json')
+        with patch.object(c, 'bridge', side_effect=lambda args, body=None: catalog() if args[0] == 'catalog' else {}):
+            co.init(config)
+        return co, config, repo
+
+    def test_original_checkout_may_change_freely_during_a_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
-            co = c.Coordinator(Path(tmp) / 'state.json')
-            co.state = {'config': {}, 'repository': '/original', 'baseline': {'head': 'old'}}
-            with patch.object(c, 'snapshot', return_value={'head': 'new'}), patch.object(c, 'git') as git:
-                with self.assertRaisesRegex(c.Blocked, 'Original checkout changed'): co.identity()
-                git.assert_not_called()
+            co, _, repo = self.batch(tmp)
+            base = co.state['base_sha']
+            (repo / 'later.txt').write_text('the user commits\n')
+            user_git(repo, 'add', 'later.txt'); user_git(repo, 'commit', '-q', '-m', 'user work')
+            user_git(repo, 'checkout', '-q', '-b', 'elsewhere')
+            (repo / 'app.txt').write_text('saved by a formatter\n')
+            (repo / 'scratch.txt').write_text('new and untracked\n')
+            self.assertNotEqual(user_git(repo, 'rev-parse', 'HEAD').decode().strip(), base)
+            calls, real = [], c.git
+            def spy(path, *args):
+                calls.append((Path(path), args))
+                return real(path, *args)
+            with patch.object(c, 'git', side_effect=spy):
+                candidate = c.Coordinator(co.path).identity()
+            self.assertEqual((candidate['branch'], candidate['head_sha']), ('feature', base))
+            in_checkout = [args for path, args in calls if path == repo]
+            self.assertLessEqual({args[0] for args in in_checkout}, {'rev-parse'}, f"Listed the original checkout: {in_checkout}")
+            self.assertEqual((repo / 'app.txt').read_text(), 'saved by a formatter\n')
+            self.assertTrue((repo / 'scratch.txt').exists())
+
+    def test_old_state_with_a_checkout_baseline_still_loads_and_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            co, config, _ = self.batch(tmp)
+            old = c.read(co.path)
+            old['baseline'] = {'head': 'f'*40, 'index': 'e'*64, 'files': {'app.txt': ['file', 'd'*64, 0o644]}}
+            c.atomic(co.path, old)
+            again = c.Coordinator(co.path)
+            self.assertEqual(again.identity()['head_sha'], old['base_sha'])
+            with patch.object(c, 'bridge', side_effect=lambda args, body=None: catalog() if args[0] == 'catalog' else {}):
+                self.assertNotIn('dashboard_tracking_error', again.init(config))
 
     def fixture(self, tmp):
         co = c.Coordinator(Path(tmp) / 'state.json')

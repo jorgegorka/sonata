@@ -281,7 +281,7 @@ from coordinator import Coordinator
 co = Coordinator(sys.argv[2])
 identity = co.identity()
 assert identity['head_sha'] == sys.argv[3] == co.state['head_sha'], 'Trial changed the pinned candidate'
-print(json.dumps({'original_checkout_unchanged': True, 'candidate': identity}, indent=2))
+print(json.dumps({'batch_worktree_ok': True, 'candidate': identity}, indent=2))
 "#,
         )
         .arg(bundle.parent().ok_or("Bundle directory missing")?.join("skills/dev-delivery/scripts"))

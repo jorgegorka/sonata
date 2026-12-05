@@ -87,25 +87,6 @@ def ancestor(repo, old, new):
     return result.returncode == 0
 
 
-def snapshot(repository):
-    """Original tracked and nonignored files, index and HEAD, without following links."""
-    names = git(repository, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split(b"\0")
-    files = {}
-    for name in sorted(set(n for n in names if n)):
-        relative = os.fsdecode(name)
-        path = Path(repository) / relative
-        if path.is_symlink():
-            files[relative] = ["link", os.readlink(path)]
-        elif path.is_file():
-            files[relative] = ["file", digest(path.read_bytes()), path.stat().st_mode & 0o777]
-        elif path.exists():
-            files[relative] = ["directory"]
-        else:
-            files[relative] = ["absent"]
-    return {"head": git(repository, "rev-parse", "HEAD").decode().strip(),
-            "index": digest(git(repository, "ls-files", "--stage", "-z")), "files": files}
-
-
 REQUIREMENT = re.compile(r"- \*\*(R[0-9][A-Za-z0-9]*):\*\*")
 REQUIREMENT_LIKE = re.compile(r"\s*(?:[-*+]|\d+[.)])\s+(?:\*\*)?\s*[Rr][0-9]")
 
@@ -307,7 +288,7 @@ class Coordinator:
             catalog_checks(bridge(["catalog"]))
             base = git(repo, "rev-parse", "--verify", config.get("base_ref", "HEAD") + "^{commit}").decode().strip()
             self.state = {"version": 1, "config": config, "repository": str(repo), "worktree": str(tree),
-                          "base_sha": base, "head_sha": base, "baseline": snapshot(repo), "created": False,
+                          "base_sha": base, "head_sha": base, "created": False,
                           "approvals": {}, "contexts": {}, "orchestration_id": None}
             self.save()
         if not self.state["created"]:
@@ -327,7 +308,6 @@ class Coordinator:
 
     def identity(self, allow_new_head=False):
         s, config = self.state, self.state["config"]
-        require(snapshot(s["repository"]) == s["baseline"], "Original checkout changed. Stop and inspect; never revert user files.")
         tree = Path(s["worktree"])
         require(tree.resolve() == tree, "Worktree path changed.")
         require(Path(git(tree, "rev-parse", "--show-toplevel").decode().strip()).resolve() == tree, "Wrong worktree root.")

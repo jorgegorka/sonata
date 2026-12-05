@@ -47,8 +47,8 @@ pass. Re-run final verification after any subsequent candidate change.
 Before acceptance inspect actual evidence and the helper's verified provenance;
 engine hashes prove snapshot identity, not that reported commands ran. Missing
 receipt, wrong path/branch/head/spec or missing required evidence blocks acceptance.
-Keep all writers, reviewers and QA serialized in the same worktree. Never reset,
-stash or revert the original checkout to repair a baseline mismatch.
+Keep all writers, reviewers and QA serialized in the same worktree. The user's
+original checkout may change freely during the batch; never reset, stash or revert it.
 
 Publish only when the user authorized the exact forge/repository/remote/source
 and target branches. Use scripts/publication.py after accepted final verification

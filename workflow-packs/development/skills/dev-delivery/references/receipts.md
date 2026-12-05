@@ -33,7 +33,8 @@ Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
 claims. The parent checks the actual repository before acceptance and rejects a
 receipt for another worktree, branch, revision, or spec snapshot. The core does
-not execute receipt commands; it only reads Git state to display Overview progress.
+not execute receipt commands. It runs Git to display Overview progress and to
+manage delivery copies, the separate copies of the code that delivery tasks work in.
 Both paths must be absolute. Commit hashes contain exactly 40 or 64 hexadecimal
 characters. The CLI uses bridge protocol 2 for receipt submissions, so an older
 app refuses them instead of silently dropping the evidence; calls without a
@@ -118,8 +119,9 @@ canonical worktree, branch, base SHA, approved spec hashes, and publication
 permission. Every child (including review, correction and capability probes)
 receives that context. Explicit task worktree guidance overrides the default
 project folder. This is routing and acceptance policy, not a filesystem sandbox.
-Keep a content baseline of the main checkout and stop on unexpected edits;
-never undo the user's work to hide a mismatch.
+The main checkout is not part of the batch. The user may commit, switch branch or
+edit files there while the batch runs; the batch works only in its worktree and
+never changes the user's checkout.
 
 Only the coordinator schedules review loops. Design scope is batch + spec,
 implementation scope is batch + original task key, final scope is batch + final.

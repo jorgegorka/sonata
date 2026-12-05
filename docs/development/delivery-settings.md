@@ -922,7 +922,8 @@ the changed-file line. The check task is an ordinary task.
 ## 6. Coordinator and pack changes before Phase 3
 
 These are kept small. The Development pack keeps its coordinator, its own worktree
-and its per-batch QA probe until Phase 3 rebuilds it.
+and its per-batch QA probe until Phase 3 rebuilds it. T9 removed the freeze, so the
+`coordinator.py` line numbers below are from before that change.
 
 - **`coordinator.py`**: remove `snapshot()` (`:90-106`), the
   `"baseline": snapshot(repo)` entry in `init` (`:310`) and the freeze check in

@@ -102,11 +102,12 @@ workflow steps cannot recover earlier chat history. Specs are committed under
 `.sonata/specs/` and appear in the eventual diff. Each task receives copied spec
 snapshots and qualified IDs such as `notes:R1`.
 
-The coordinator creates an isolated worktree, records the original checkout's
-baseline, and serializes writers, reviewers and QA there. Children receive its
-canonical path and branch even when their bot's own project folder differs.
-The baseline does not audit ignored files or submodule contents. A mismatch
-requires inspection; the pack never reverts the user's checkout.
+The coordinator creates an isolated worktree and serializes writers, reviewers
+and QA there. Children receive its canonical path and branch even when their
+bot's own project folder differs. The user's own checkout may change freely
+during a batch: committing, switching branch or saving a file there does not
+stop it, because the batch works only in its own worktree. The pack never
+changes the user's checkout.
 
 Only the coordinator loops reviews. Three persisted Review children per stable
 spec/task/final scope is the maximum, including failures and cancellations.

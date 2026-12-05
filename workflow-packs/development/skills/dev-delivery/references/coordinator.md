@@ -8,15 +8,15 @@ when publication preparation belongs to the user's request. Do not force stages
 whose purpose is already satisfied by current accepted evidence.
 
 Before dispatch, establish one canonical batch worktree and feature branch in
-the original repository. Record base/head, original-checkout content baseline,
-approved spec files and engine hashes, and the user's external-action scope.
+the original repository. Record base/head, approved spec files and engine
+hashes, and the user's external-action scope.
 Attach the full [development context](context.md), with its evidence directory,
 local/authorized test environment, disposable output paths and stage-specific
 fields, plus relevant spec snapshots to every child, including
 reviewers, corrections and capability probes. Serialize access to the canonical worktree: no writer overlaps another writer,
 reviewer, spec editor or QA stage. Review and QA get exclusive use until their
-after-checks confirm unchanged candidate identity. Never repair a
-baseline mismatch by reverting the user's main checkout.
+after-checks confirm unchanged candidate identity. The user's main checkout is
+not part of the batch: it may change freely, and the batch never changes it.
 
 Check all required workflow names exist, because imports can rename workflows.
 Check actual writer/reviewer bot provider and model configuration at batch start
@@ -98,10 +98,9 @@ project executor configuration with `sbot orchestration catalog`.
 }
 ```
 
-The original checkout may be dirty. Its tracked/nonignored files, executable
-bits, index and HEAD are recorded and checked without following symlinks. Ignored
-build outputs and submodule contents are not audited by this baseline. Keep
-unrelated work paused while the batch runs; a mismatch blocks, never resets.
+The original checkout may be dirty, and it may change while the batch runs: the
+user can commit, switch branch or save files there. The helper checks only the
+batch worktree; it never lists, hashes or changes the original checkout's files.
 The candidate must be clean between stages. Define/Implement may make authorized
 local commits; read-only stages must preserve the exact candidate. Evidence and
 state live outside both checkouts. Python 3.9+ and Git are required on Mac/Linux.
@@ -193,7 +192,7 @@ execution and never resets or deletes files. A dirty worktree needs an explicit
 recovery decision first: preserve its diff/evidence and, if already authorized,
 commit the retained changes on the dedicated branch before adoption. Discarding
 changes needs the user's specific decision; there is no automatic reset command.
-Never change the original checkout to resolve a mismatch.
+Recovery happens only in the batch worktree; never change the original checkout.
 
 Correction implementation requests must set `correction_of` to the original root
 implementation key. Reviews must scope to that root, never a correction key. A
