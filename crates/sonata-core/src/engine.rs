@@ -241,6 +241,8 @@ struct Inner {
     importing: std::sync::Mutex<()>,
     /// Held by a pass that removes copies of the code, so two passes never work on the same copy.
     tidying: std::sync::Mutex<()>,
+    /// The projects whose setup check is under way, so two checks never run at once in a project.
+    checking: std::sync::Mutex<HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -346,6 +348,7 @@ impl Engine {
                 last_limit_read: std::sync::Mutex::new(None),
                 importing: std::sync::Mutex::new(()),
                 tidying: std::sync::Mutex::new(()),
+                checking: std::sync::Mutex::new(HashSet::new()),
             }),
         };
         if let Err(error) = engine.recover_onboarding_generations() {

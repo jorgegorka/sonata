@@ -109,17 +109,39 @@ pub struct DeliveryView {
     pub check: SetupCheck,
     pub copies: u32,                // tasks that have a copy right now
 }
-pub struct SetupCheck {
-    pub status: CheckStatus,        // not_checked | checking | passed | problems | outdated
-    pub checked_at: Option<String>,
-    pub items: Vec<CheckItem>,      // name: repository | copy | roles | publication | tests | browser
-    pub task_id: Option<String>,    // the "Check delivery setup" task
+pub struct SetupCheck {             // worked out when the view is read (§3.2)
+    pub status: SetupStatus,        // not_checked | checking | passed | problems | outdated
+    pub checked_at: Option<String>, // when the check started
+    pub items: Vec<CheckItem>,      // in order: repository, copy, roles, publication, tests, browser
+    pub task_id: Option<String>,    // the "Check delivery setup" task, when a bot had something to check
 }
-pub struct CheckItem { pub name: String, pub result: String /* passed | failed | skipped */,
-                       pub detail: Option<String>, pub evidence: Vec<Attachment> }
+pub struct CheckItem {
+    pub name: String,               // repository | copy | roles | publication | tests | browser
+    pub result: CheckResult,        // passed | failed | skipped
+    pub detail: Option<String>,     // Git's or the bot's own words
+    pub problems: Vec<Problem>,     // the rules found broken, for the UI to word
+    pub evidence: Vec<Attachment>,  // the engine's snapshots of the files the bot cited
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,              // the check task did not report this check
+}
 ```
 
-`Problem` reuses `Refusal::code()` and `Refusal::params()` (`refusal.rs:224`, `:339`).
+The status enum is `SetupStatus` because the receipt module already has a
+`CheckStatus`. `Problem` reuses `Refusal::code()` and `Refusal::params()`
+(`refusal.rs:224`, `:339`), and can be read back from JSON, since check items
+are stored.
+
+What a check records when it starts, in `project_delivery_settings.probe`
+(§2.4):
+
+```rust
+pub struct DeliveryProbe {
+    pub settings_hash: String,      // SHA-256 of the settings' JSON
+    pub started_at: String,
+    pub engine: Vec<CheckItem>,     // the engine's items, and tests/browser when not asked
+    pub task_id: Option<String>,    // the check task, if any
+}
+```
 
 What is *not* added: no field on `WorkflowDef` (`model.rs:788-797`). Which
 workflows change code is an admin choice per project, kept in the settings. This
@@ -177,7 +199,7 @@ was rewound to an older version still upgrades:
 CREATE TABLE IF NOT EXISTS project_delivery_settings (
   project_id TEXT PRIMARY KEY REFERENCES projects(id),
   settings TEXT NOT NULL,            -- JSON DeliverySettings
-  probe TEXT,                        -- JSON {settings_hash, started_at, engine: [CheckItem], task_id}
+  probe TEXT,                        -- JSON DeliveryProbe (§2.1)
   updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_workspaces (
   work_item_id TEXT PRIMARY KEY,     -- no foreign key: a removed task's copy must still be cleaned up
@@ -244,36 +266,76 @@ break later. They come back in `problems`, and nothing is blocked.
 
 **Check setup** (`check_delivery_setup`):
 
-1. It refuses `deliveryNotSet` if nothing is saved, and `deliveryCheckRunning`
-   while the previous check task is unfinished.
-2. **Engine checks**, run synchronously and stored in `probe.engine`:
+1. It refuses `deliveryNotSet` if nothing is saved. It refuses
+   `deliveryCheckRunning` while the previous check task is unfinished, and while
+   another check of the same project is under way. That guard is a set of
+   projects kept in the running engine (`Inner.checking`). A second call made at
+   the same time is refused at once; it does not wait.
+2. **Cleanup.** It first removes what earlier checks left of their throwaway
+   copies: folders in `<data_dir>/deliveries/<project>` named exactly
+   `check-<ulid>`, as the engine writes them, and the records Git still lists for
+   such folders, including records whose folder is already gone. Links and other
+   names are left alone. A failed cleanup is logged and the check goes on.
+3. **Engine checks**, run synchronously and stored in `probe.engine`. A rule
+   that fails gives its refusal in `problems`; anything else gives Git's words in
+   `detail`.
    - `repository`: Git is present and 2.17 or newer, the folder is the checkout
      root, and the base branch exists.
-   - `copy` (only when separate copies are on): the engine makes a throwaway
-     detached worktree in `<data_dir>/deliveries/<project>/check-<ulid>` from the
-     base, then removes it.
-   - `roles`: §4.1 rules.
+   - `copy`: the engine makes a throwaway detached worktree in
+     `<data_dir>/deliveries/<project>/check-<ulid>` from the base commit, then
+     removes it. Skipped when separate copies are off, or when `repository`
+     failed, since there is nothing to copy from.
+   - `roles`: §4.1 rules. Skipped when no role is set.
    - `publication`: the remote still has exactly one push URL, and it equals the
-     recorded `remote_url`.
-3. **Bot checks**, only if a test command is set or browser QA is on. The engine
-   creates a root bot task titled `task_title`, assigned to the tester (or to the
-   writer if no tester is set; if neither is set, it refuses `deliveryCheckNoBot`).
+     recorded `remote_url`. Skipped when draft pull requests are not allowed, or
+     when Git is missing or the folder is not the checkout root. It still runs
+     when only the base branch is missing. A gone remote gives
+     `deliveryRemoteUnknown`. Two or more push URLs, or one that is not a plain
+     https or ssh address, give `deliveryRemoteUnsupported`. A single push URL
+     that changed matches no §4.1 rule: it fails with that URL in `detail`.
+4. **Bot checks**: `tests` if a test command is set, `browser` if browser QA is
+   on. A check that is not asked is stored in `probe.engine` as `skipped`. When
+   at least one is asked, the engine creates a root bot task titled
+   `task_title`. It goes to the tester if the tester is still a bot of this
+   project, otherwise to the writer, so a deleted tester falls back to the
+   writer. When neither resolves, it refuses `deliveryCheckNoBot`, before any
+   engine check runs.
    The task is created with `manual_start` (`store/work_items.rs:16`), so
    `reconcile_work_items` does not start it (`engine/work_items.rs:126`). Its id is
-   recorded in `probe.task_id`, and only then is it started. Because it is a
-   delivery (§3.1), it runs in its own copy. Its instructions are English prompt
-   text in `workflow/prompts.rs`. They ask the bot to follow the test environment,
-   run the test command, and, if browser QA is on, open a page with its browser
-   tool and take a screenshot. The bot hands in a receipt with stage `qa_probe`
+   recorded in `probe.task_id`, and only then is it started. If saving the probe
+   fails, the waiting task is cancelled. If the task can't start for a reason
+   other than a database error, it fails the way a later automatic start would,
+   the call still returns the view, and `tests` and `browser` show as not
+   reported. Because it is a delivery (§3.1), it runs in its own copy. Its
+   instructions are English prompt text in `workflow/prompts.rs`. They tell the
+   bot to change no code and commit nothing, and its Code section has the
+   read-only form (§3.4). They ask the bot to follow the test environment, run
+   the test command, and, if browser QA is on, open a page with its browser tool
+   and take a screenshot. The bot hands in a receipt with stage `qa_probe`
    (`crates/bridge-proto/src/receipt.rs:17`) and checks named `tests` and
    `browser`, each with its command, exit code and attached output.
-4. **Results are worked out when the view is read**, so nothing has to hook task
-   completion. While the task is unfinished, the status is `checking`. Once it is
-   finished, `tests` and `browser` come from its result message's receipts
-   (`work_items.result_message_id` → `Message.receipts`). A check that is missing
-   counts as failed: "The check did not report this." The status is `outdated`
-   when the SHA-256 of the saved settings JSON differs from `probe.settings_hash`.
-   It is `passed` when every item passed or was skipped, and `problems` otherwise.
+5. **Results are worked out when the view is read**, so nothing has to hook task
+   completion. While the task is unfinished, the status is `checking`, and
+   `items` holds only what `probe.engine` stored: an asked bot check is not there
+   yet. Once the task is finished, `tests` and `browser` come from the last
+   `qa_probe` receipt on its result message
+   (`work_items.result_message_id` → `Message.receipts`). Check names match
+   ignoring case. A check passes only when the bot says `passed`. `failed`,
+   `skipped` and `blocked` all count as failed, since an asked check that was not
+   verified is not a pass, and the bot's reason goes in `detail`. `evidence`
+   holds the engine's snapshots of the files the check cites. A check missing
+   from the receipt, or a task that ended without one, fails with
+   `missing: true` ("The check did not report this.").
+   `checking` comes first. Otherwise the status is `outdated` when the SHA-256 of
+   the saved settings JSON differs from `probe.settings_hash`, `passed` when every
+   item passed or was skipped, and `problems` otherwise. `checked_at` is when the
+   check started. Items always come in the order repository, copy, roles,
+   publication, tests, browser.
+6. **Cleanup at startup.** `recover_copies` sweeps each project with settings,
+   as in step 2, but only for `check-<ulid>` folders made before the running
+   engine started, so a check this run is making is left alone. It runs Git only
+   when such a folder exists. A record whose folder is already gone waits for the
+   next check, which lists Git's worktrees.
 
 The check gives advice. It does not gate anything: code tasks start whatever its
 status (§9, Q6). It replaces the per-batch QA probe for deliveries defined here.
@@ -436,6 +498,11 @@ Test environment: <test environment>
 When separate copies are off, the first two lines become "The code is in
 `<repository>`. New work starts from branch `<base_branch>`." Lines whose value is
 empty are left out.
+
+The setup check's task changes nothing, so it gets a read-only form
+(`CodeBrief.commits` is false): its second line is only "Leave `<repository>` as
+it is: the user works in it." With separate copies off, its section is the same
+as any other delivery's, since those two lines say nothing about committing.
 
 Where it goes:
 
@@ -704,7 +771,8 @@ breaks them.
 ### 4.3 Check results
 
 These are not refusals. Each `CheckItem` has a fixed name with a UI label (§5.4).
-Its `detail` is Git's or the bot's own text, shown as is under the label.
+Its `detail` is Git's or the bot's own text, shown as is under the label. Its
+`problems` use the refusal codes of §4.1 and their texts.
 
 ## 5. UI
 
@@ -740,6 +808,13 @@ Sections, top to bottom:
    passed/failed/skipped and its detail. A link opens the check task on the board.
    While the status is `checking`, the screen refetches on `WorkItemsChanged`
    (`engine/work_items.rs:147`).
+   - While checking, `items` has no `tests` or `browser` line for a check the bot
+     still has to make. The screen shows an absent one as running.
+   - An item with `missing: true` shows `notReported`.
+   - `problems` show as `errors.<code>` with their params. `detail` is shown as
+     is.
+   - The call runs Git and a full checkout, up to 120 s, so the button shows a
+     busy state. The screen passes the task title in the user's language.
 
 Save shows engine refusals through `errorMessage`. Below the Save button: "Tasks
 already running keep their current copy."

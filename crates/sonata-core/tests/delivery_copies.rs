@@ -1,12 +1,10 @@
 mod support;
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier};
 
 use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse};
-use sha2::{Digest, Sha256};
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
 use sonata_core::refusal::Refusal;
@@ -303,55 +301,6 @@ fn git_without_identity(d: &Delivery) -> tempfile::TempDir {
     assert!(!output.status.success(), "this Git still knows who commits");
     d.h.engine.set_command_path(bin.path().display().to_string());
     bin
-}
-
-fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-/// What the user's own checkout is: where HEAD is, the status, the index, the configuration and every file.
-#[derive(Debug, PartialEq)]
-struct Checkout {
-    head: String,
-    branch: String,
-    status: String,
-    index: String,
-    config: String,
-    files: BTreeMap<String, String>,
-}
-
-fn checkout(repo: &GitRepo) -> Checkout {
-    let git_file = |name: &str| hash(&std::fs::read(repo.path().join(".git").join(name)).unwrap());
-    let (index, config) = (git_file("index"), git_file("config"));
-    Checkout {
-        head: repo.git(&["rev-parse", "HEAD"]),
-        branch: repo.git(&["symbolic-ref", "HEAD"]),
-        status: repo.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=all"]),
-        index,
-        config,
-        files: files(repo.path()),
-    }
-}
-
-/// Every file under `root` but Git's own folder, with its hash.
-fn files(root: &Path) -> BTreeMap<String, String> {
-    let mut found = BTreeMap::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path == root.join(".git") {
-                continue;
-            }
-            if path.is_dir() {
-                folders.push(path);
-            } else {
-                let name = path.strip_prefix(root).unwrap().display().to_string();
-                found.insert(name, hash(&std::fs::read(&path).unwrap()));
-            }
-        }
-    }
-    found
 }
 
 #[tokio::test]

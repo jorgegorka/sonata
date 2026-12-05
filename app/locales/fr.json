@@ -852,7 +852,10 @@
     "deliveryRemoteUnknown": "Le dépôt n'a pas de dépôt distant {{remote}}.",
     "deliveryRemoteUnsupported": "Sonata ne sait pas où {{remote}} envoie les modifications. Il lui faut une seule adresse https ou ssh.",
     "deliveryTargetRequired": "Indiquez la branche dans laquelle vont les pull requests.",
-    "deliveryCopyFailed": "Sonata n'a pas pu préparer une copie du code pour cette tâche : {{error}}"
+    "deliveryCopyFailed": "Sonata n'a pas pu préparer une copie du code pour cette tâche : {{error}}",
+    "deliveryNotSet": "Enregistrez la configuration de la livraison avant de la vérifier.",
+    "deliveryCheckRunning": "La vérification de la configuration est toujours en cours.",
+    "deliveryCheckNoBot": "Choisissez un bot qui écrit ou teste le code avant de vérifier les tests ou le navigateur."
   },
   "linux": {
     "skills": {

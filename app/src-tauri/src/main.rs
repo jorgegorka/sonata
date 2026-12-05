@@ -151,6 +151,19 @@ async fn save_delivery_settings(
         .await
         .map_err(CommandError::internal)??)
 }
+#[tauri::command]
+async fn check_delivery_setup(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    title: String,
+) -> Result<DeliveryView, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[])?;
+    // The check runs Git and makes a throwaway copy of the code, which may take a while, so it stays off the async
+    // workers.
+    Ok(tokio::task::spawn_blocking(move || engine.check_delivery_setup(&title))
+        .await
+        .map_err(CommandError::internal)??)
+}
 
 #[tauri::command]
 async fn list_work_items(
@@ -1274,6 +1287,7 @@ fn main() {
             connect_delivery,
             get_delivery_settings,
             save_delivery_settings,
+            check_delivery_setup,
             list_work_items,
             create_work_item,
             start_work_item,

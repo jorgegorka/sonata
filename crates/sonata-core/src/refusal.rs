@@ -247,6 +247,12 @@ pub enum Refusal {
     /// The task fails with this text, so it is the whole sentence.
     #[error("Sonata could not prepare a copy of the code for this task: {error}")]
     DeliveryCopyFailed { error: String },
+    #[error("the delivery settings are not saved yet")]
+    DeliveryNotSet,
+    #[error("the setup check is still running")]
+    DeliveryCheckRunning,
+    #[error("no bot writes or tests the code to check the tests or the browser")]
+    DeliveryCheckNoBot,
 }
 
 impl Refusal {
@@ -376,6 +382,9 @@ impl Refusal {
             Refusal::DeliveryRemoteUnsupported { .. } => "deliveryRemoteUnsupported",
             Refusal::DeliveryTargetRequired => "deliveryTargetRequired",
             Refusal::DeliveryCopyFailed { .. } => "deliveryCopyFailed",
+            Refusal::DeliveryNotSet => "deliveryNotSet",
+            Refusal::DeliveryCheckRunning => "deliveryCheckRunning",
+            Refusal::DeliveryCheckNoBot => "deliveryCheckNoBot",
         }
     }
 
@@ -600,6 +609,9 @@ impl Refusal {
             Refusal::DeliveryRemoteUnsupported { remote: "origin".into() },
             Refusal::DeliveryTargetRequired,
             Refusal::DeliveryCopyFailed { error: "the repository has no branch main".into() },
+            Refusal::DeliveryNotSet,
+            Refusal::DeliveryCheckRunning,
+            Refusal::DeliveryCheckNoBot,
         ]
     }
 }

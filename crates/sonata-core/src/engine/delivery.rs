@@ -1,16 +1,22 @@
 //! Delivery settings: how a project delivers code, set up once per project by whoever looks after its code. And
 //! each delivery's own copy of the code, which its bots work in.
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Component;
 use std::time::Duration;
 
+use bridge_proto::receipt::{CheckStatus as Reported, Stage};
+use sha2::{Digest, Sha256};
+
 use super::git::{self, GitError};
 use super::*;
 use crate::ids::now;
+use crate::orchestration::Executor;
+use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
-use crate::work_items::WorkItem;
+use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{vendor, vendor_name};
-use crate::workflow::prompts::{CodeBrief, CodeCopy};
+use crate::workflow::prompts::{self, CodeBrief, CodeCopy};
 
 /// The oldest Git whose worktree commands the engine relies on.
 const OLDEST_GIT: (u32, u32) = (2, 17);
@@ -30,6 +36,19 @@ const BRANCHES: &str = "sonata/";
 const LEFTOVERS: &str = "refs/sonata/leftovers";
 /// The scratch index that saving the leftovers uses, in the task's folder, so the copy's own index stays as it is.
 const SCRATCH_INDEX: &str = "leftovers.index";
+/// A setup check's throwaway copy of the code: `<deliveries>/<project>/check-<ulid>`.
+const CHECK_COPY: &str = "check-";
+/// What the setup check looks at, in the order the UI shows it. The engine checks the first four itself.
+const REPOSITORY: &str = "repository";
+const COPY: &str = "copy";
+const ROLES: &str = "roles";
+const PUBLICATION: &str = "publication";
+/// A bot checks these, in the check task.
+const TESTS: &str = "tests";
+const BROWSER: &str = "browser";
+const ITEMS: [&str; 6] = [REPOSITORY, COPY, ROLES, PUBLICATION, TESTS, BROWSER];
+/// The state of a task that is over: Done, failed or cancelled.
+const FINISHED: &str = "finished";
 /// Who saved the leftovers: so a machine with no Git identity can save them too.
 const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "Sonata"),
@@ -37,6 +56,26 @@ const IDENTITY: [(&str, &str); 4] = [
     ("GIT_COMMITTER_NAME", "Sonata"),
     ("GIT_COMMITTER_EMAIL", "sonata@localhost"),
 ];
+
+/// A project's setup check under way; dropping it ends it.
+struct Underway<'a> {
+    checking: &'a std::sync::Mutex<HashSet<String>>,
+    project: String,
+}
+
+impl Drop for Underway<'_> {
+    fn drop(&mut self) {
+        self.checking.lock().unwrap().remove(&self.project);
+    }
+}
+
+/// What became of the setup check's task.
+enum CheckTask {
+    /// It is not finished yet.
+    Running,
+    /// It is finished, or gone, with the latest `qa_probe` receipt its result carries, if it has one.
+    Over(Option<Box<RecordedReceipt>>),
+}
 
 /// What starting a task finds about its copy of the code.
 pub(super) enum Workspace {
@@ -74,14 +113,270 @@ impl Engine {
         git::run(git::command_with(self.command_path().as_deref(), Some(dir), args, env), timeout)
     }
 
-    /// The saved settings, and the rules a bot or workflow edit broke since. Runs no Git.
+    /// The saved settings, the rules a bot or workflow edit broke since, and the last setup check. Runs no Git.
     pub fn delivery_settings(&self) -> Result<DeliveryView> {
         let settings = self.store.delivery_settings()?;
-        let problems = match &settings {
-            Some(saved) => self.broken_rules(&saved.workflows, &saved.roles)?.iter().map(problem).collect(),
-            None => Vec::new(),
+        let (problems, check) = match &settings {
+            Some(saved) => {
+                let problems = self.broken_rules(&saved.workflows, &saved.roles)?.iter().map(problem).collect();
+                (problems, self.setup_check(saved)?)
+            }
+            None => (Vec::new(), SetupCheck::default()),
         };
-        Ok(DeliveryView { settings, problems, copies: self.store.delivery_copies()? })
+        Ok(DeliveryView { settings, problems, check, copies: self.store.delivery_copies()? })
+    }
+
+    /// Checks the saved setup. The engine checks Git, the repository, a throwaway copy of the code, the bots'
+    /// companies and where pull requests would go, at once. A bot checks the tests and the browser, as the settings
+    /// ask, in a task of its own titled `task_title`, whose result the view reads. The check gates nothing.
+    pub fn check_delivery_setup(&self, task_title: &str) -> Result<DeliveryView> {
+        self.store.require_active()?;
+        let settings = self.store.delivery_settings()?.ok_or(Refusal::DeliveryNotSet)?;
+        let _underway = self.check_underway()?;
+        if let Some(task) = self.store.delivery_probe()?.and_then(|probe| probe.task_id) {
+            if self.store.work_item_result(&task)?.is_some_and(|(state, _)| state != FINISHED) {
+                return Err(Refusal::DeliveryCheckRunning.into());
+            }
+        }
+        let asked = bot_checks(&settings);
+        let tester = (!asked.is_empty()).then(|| self.check_bot(&settings.roles)).transpose()?;
+        let started_at = now();
+        if let Err(error) = self.sweep_check_copies(Path::new(&settings.repository), false) {
+            tracing::warn!(%error, "could not clean up after an earlier setup check");
+        }
+        let mut engine = self.engine_checks(&settings)?;
+        engine.extend([TESTS, BROWSER].into_iter().filter(|name| !asked.contains(name)).map(skipped));
+        let task_id = tester.map(|bot| self.new_check_task(&bot, task_title, &settings)).transpose()?;
+        let probe = DeliveryProbe { settings_hash: settings_hash(&settings)?, started_at, engine, task_id };
+        if let Err(error) = self.store.save_delivery_probe(&probe) {
+            if let Some(task) = &probe.task_id {
+                self.store.cancel_pending_work_item(task)?;
+            }
+            return Err(error);
+        }
+        if let Some(task) = &probe.task_id {
+            self.start_check_task(task)?;
+        }
+        self.delivery_settings()
+    }
+
+    /// Marks the project's setup check as under way, or refuses while another one is.
+    fn check_underway(&self) -> Result<Underway<'_>> {
+        let project = self.store.project_key().to_string();
+        if !self.inner.checking.lock().unwrap().insert(project.clone()) {
+            return Err(Refusal::DeliveryCheckRunning.into());
+        }
+        Ok(Underway { checking: &self.inner.checking, project })
+    }
+
+    /// The bot that checks the tests and the browser: the tester, else the writer.
+    fn check_bot(&self, roles: &DeliveryRoles) -> Result<Bot> {
+        for id in [&roles.qa, &roles.writer].into_iter().flatten() {
+            if let Some(bot) = self.store.get_bot(id)?.filter(|b| b.project_id == self.store.project_key()) {
+                return Ok(bot);
+            }
+        }
+        Err(Refusal::DeliveryCheckNoBot.into())
+    }
+
+    /// The check task, made waiting: it starts once the check records it, so that it starts as a delivery.
+    fn new_check_task(&self, bot: &Bot, title: &str, settings: &DeliverySettings) -> Result<String> {
+        let task = self.create_work_item(NewWorkItem {
+            parent_id: None,
+            title: title.into(),
+            instructions: prompts::setup_check_instructions(settings),
+            executor: Executor::Bot { handle: bot.handle.clone() },
+            manual_start: true,
+            depends_on: vec![],
+            files: vec![],
+        })?;
+        Ok(task.id)
+    }
+
+    /// Starts the check task. If it can't start, it fails with the reason, as on a later pass, and the check shows
+    /// the bot's checks as not reported.
+    fn start_check_task(&self, task: &str) -> Result<()> {
+        match self.start_work_item(task) {
+            Ok(()) => Ok(()),
+            Err(e @ (CoreError::Db(_) | CoreError::Json(_))) => Err(e),
+            Err(e) => self.store.fail_pending_work_item(task, &e.to_string()),
+        }
+    }
+
+    /// What the engine checks itself. The copy is tried only when the repository and its base branch are there.
+    fn engine_checks(&self, settings: &DeliverySettings) -> Result<Vec<CheckItem>> {
+        let checkout = self.require_git().and_then(|()| self.saved_checkout(&settings.repository));
+        let based = checkout.as_ref().is_ok_and(|root| self.local_branch(root, &settings.base_branch));
+        let repository = match &checkout {
+            Err(error) => failed_on(REPOSITORY, error),
+            Ok(_) if !based => {
+                broke(REPOSITORY, &[Refusal::DeliveryBaseBranchUnknown { branch: settings.base_branch.clone() }])
+            }
+            Ok(_) => passed(REPOSITORY),
+        };
+        let root = checkout.ok();
+        let copy = match &root {
+            Some(root) if based && settings.separate_copies => self.check_copy(root, &settings.base_branch),
+            _ => skipped(COPY),
+        };
+        let publication = self.check_publication(root.as_deref(), settings.publication.as_ref());
+        Ok(vec![repository, copy, self.check_roles(&settings.roles)?, publication])
+    }
+
+    /// The saved repository, still the top folder of its checkout.
+    fn saved_checkout(&self, repository: &str) -> Result<PathBuf> {
+        let root = self.checkout_root(repository)?;
+        match root.to_str() == Some(repository) {
+            true => Ok(root),
+            false => Err(Refusal::DeliveryRepositoryNotGit { path: repository.into() }.into()),
+        }
+    }
+
+    /// Makes a throwaway copy of the base commit and removes it again.
+    fn check_copy(&self, repository: &Path, base: &str) -> CheckItem {
+        match self.throwaway_copy(repository, base) {
+            Ok(()) => passed(COPY),
+            Err(detail) => CheckItem { detail: Some(detail), ..failed(COPY) },
+        }
+    }
+
+    /// `<deliveries>/<project>/check-<ulid>`, detached so that it makes no branch, then removed.
+    fn throwaway_copy(&self, repository: &Path, base: &str) -> std::result::Result<(), String> {
+        let folder = self.deliveries_root().join(self.store.project_key());
+        std::fs::create_dir_all(&folder).map_err(|e| format!("could not make {}: {e}", folder.display()))?;
+        let project = self.project_deliveries()?.ok_or_else(|| format!("could not make {}", folder.display()))?;
+        let copy = project.join(format!("{CHECK_COPY}{}", crate::ids::new_id()));
+        let base_sha = self.base_commit(repository, base)?;
+        let add = ["worktree", "add", "--detach", text(&copy)?, &base_sha];
+        let made = self.git_with(repository, &add, &[], git::CHECKOUT_TIMEOUT).map(drop).map_err(|e| e.to_string());
+        let removed = self.remove_check_copy(repository, &copy);
+        made.and(removed)
+    }
+
+    /// `<deliveries>/<project>`, canonical, if it is there: a real folder inside Sonata's deliveries folder.
+    fn project_deliveries(&self) -> std::result::Result<Option<PathBuf>, String> {
+        let project = self.store.project_key();
+        let deliveries = self.deliveries_root();
+        if !plain(project) {
+            return Err(format!("{project} is not a project's folder"));
+        }
+        if missing(&deliveries.join(project)) {
+            return Ok(None);
+        }
+        let root = deliveries.canonicalize().map_err(|e| format!("could not find {}: {e}", deliveries.display()))?;
+        let folder = root.join(project);
+        match real(&folder) && folder_inside(&folder, &root) {
+            true => Ok(Some(folder)),
+            false => Err(format!("{} is not Sonata's folder", folder.display())),
+        }
+    }
+
+    /// Removes a check's throwaway copy in the project's folder: Git's record, only if Git lists it, then the
+    /// folder. A link is never followed or removed.
+    fn remove_check_copy(&self, repository: &Path, copy: &Path) -> std::result::Result<(), String> {
+        if !(missing(copy) || real(copy)) {
+            return Err(format!("{} is not a copy of the code Sonata made", copy.display()));
+        }
+        if self.registered(repository, copy) {
+            self.unregister(repository, text(copy)?)?;
+        }
+        remove_folder(copy)
+    }
+
+    /// Removes what earlier setup checks left of their throwaway copies in the project's folder: folders named
+    /// `check-<ulid>` exactly as the engine names them, and their records that Git still lists. At startup only
+    /// folders made before this engine started count, and Git runs only for them. Links are left alone.
+    fn sweep_check_copies(&self, repository: &Path, at_startup: bool) -> std::result::Result<(), String> {
+        let Some(project) = self.project_deliveries()? else { return Ok(()) };
+        let started = self.instance().map_err(|e| e.to_string())?;
+        let ours = |name: &str| check_copy_id(name).is_some_and(|id| !at_startup || id < started);
+        let mut copies = BTreeSet::new();
+        let entries = std::fs::read_dir(&project).map_err(|e| format!("could not read {}: {e}", project.display()))?;
+        for entry in entries.flatten() {
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if folder && entry.file_name().to_str().is_some_and(ours) {
+                copies.insert(entry.path());
+            }
+        }
+        if !at_startup {
+            for (listed, _) in self.worktrees(repository).unwrap_or_default() {
+                let name = listed.file_name().and_then(|name| name.to_str()).is_some_and(ours);
+                if name && listed.parent() == Some(project.as_path()) {
+                    copies.insert(listed);
+                }
+            }
+        }
+        for copy in copies {
+            match self.remove_check_copy(repository, &copy) {
+                Ok(()) => {
+                    tracing::info!(copy = %copy.display(), "removed a copy of the code an earlier setup check left")
+                }
+                Err(error) => {
+                    tracing::warn!(copy = %copy.display(), %error, "could not remove a copy of the code an earlier setup check left")
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_roles(&self, roles: &DeliveryRoles) -> Result<CheckItem> {
+        if [&roles.writer, &roles.reviewer, &roles.qa].iter().all(|role| role.is_none()) {
+            return Ok(skipped(ROLES));
+        }
+        let broken = once(self.role_rules(roles)?);
+        Ok(if broken.is_empty() { passed(ROLES) } else { broke(ROLES, &broken) })
+    }
+
+    /// The remote still pushes to the one address recorded when draft pull requests were allowed.
+    fn check_publication(&self, repository: Option<&Path>, publication: Option<&Publication>) -> CheckItem {
+        let (Some(repository), Some(publication)) = (repository, publication) else { return skipped(PUBLICATION) };
+        let remote = publication.remote.clone();
+        let Ok(pushes) = self.git(repository, &["remote", "get-url", "--push", "--all", &remote]) else {
+            return broke(PUBLICATION, &[Refusal::DeliveryRemoteUnknown { remote }]);
+        };
+        match pushes.lines().collect::<Vec<_>>()[..] {
+            [url] if url == publication.remote_url => passed(PUBLICATION),
+            [url] if remote_identity(url).is_some() => CheckItem { detail: Some(url.into()), ..failed(PUBLICATION) },
+            _ => broke(PUBLICATION, &[Refusal::DeliveryRemoteUnsupported { remote }]),
+        }
+    }
+
+    /// The last setup check as it stands: the bot's checks come from its task once the task is over.
+    fn setup_check(&self, settings: &DeliverySettings) -> Result<SetupCheck> {
+        let Some(probe) = self.store.delivery_probe()? else { return Ok(SetupCheck::default()) };
+        let mut items = probe.engine;
+        let task = match &probe.task_id {
+            Some(task) => self.check_task(task)?,
+            None => CheckTask::Over(None),
+        };
+        if let CheckTask::Over(receipt) = &task {
+            let asked: Vec<&str> =
+                [TESTS, BROWSER].into_iter().filter(|name| !items.iter().any(|i| i.name == *name)).collect();
+            items.extend(asked.into_iter().map(|name| reported(name, receipt.as_deref())));
+        }
+        items.sort_by_key(|item| ITEMS.iter().position(|name| *name == item.name));
+        let status = if matches!(task, CheckTask::Running) {
+            SetupStatus::Checking
+        } else if settings_hash(settings)? != probe.settings_hash {
+            SetupStatus::Outdated
+        } else if items.iter().all(|item| item.result != CheckResult::Failed) {
+            SetupStatus::Passed
+        } else {
+            SetupStatus::Problems
+        };
+        Ok(SetupCheck { status, checked_at: Some(probe.started_at), items, task_id: probe.task_id })
+    }
+
+    fn check_task(&self, task: &str) -> Result<CheckTask> {
+        let message = match self.store.work_item_result(task)? {
+            Some((state, _)) if state != FINISHED => return Ok(CheckTask::Running),
+            Some((_, message)) => message,
+            None => None,
+        };
+        let message = message.map(|id| self.store.get_message(&id)).transpose()?.flatten();
+        let receipts = message.map(|m| m.receipts).unwrap_or_default();
+        let qa_probe = receipts.into_iter().rev().find(|receipt| receipt.report.stage == Stage::QaProbe);
+        Ok(CheckTask::Over(qa_probe.map(Box::new)))
     }
 
     /// The copy of the code a root task in a workflow that changes code works in: made on its first start, found
@@ -91,12 +386,15 @@ impl Engine {
         let Some(root) = self.store.root_task(&item.id)?.filter(|root| root.id == item.id) else {
             return Ok(Workspace::None);
         };
-        let Some(settings) = self.store.scoped(&root.project_id).delivery_settings()?.filter(|s| delivers(&root, s))
-        else {
+        let Some(settings) = self.store.scoped(&root.project_id).delivery_settings()? else {
             return Ok(Workspace::None);
         };
+        if !self.delivers(&root, &settings)? {
+            return Ok(Workspace::None);
+        }
+        let commits = !self.is_setup_check(&root)?;
         if !settings.separate_copies {
-            return Ok(Workspace::Ready(brief(None, &settings)));
+            return Ok(Workspace::Ready(brief(None, &settings, commits)));
         }
         let claim = self.copy_claim(item, &settings).map_err(|error| Refusal::DeliveryCopyFailed { error })?;
         let made = match self.store.claim_delivery_copy(&claim)? {
@@ -117,7 +415,7 @@ impl Engine {
             },
         };
         match made {
-            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings))),
+            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings, commits))),
             Err(error) => Err(Refusal::DeliveryCopyFailed { error }.into()),
         }
     }
@@ -142,10 +440,12 @@ impl Engine {
         let Some(root) = root else { return Ok(None) };
         let store = self.store.scoped(&root.project_id);
         let Some(settings) = store.delivery_settings()? else { return Ok(None) };
-        Ok(match store.delivery_copy(&root.id)? {
-            Some(row) => (row.status == WorkspaceStatus::Ready).then(|| brief(Some(&row), &settings)),
-            None => (!settings.separate_copies && delivers(&root, &settings)).then(|| brief(None, &settings)),
-        })
+        let copy = match store.delivery_copy(&root.id)? {
+            Some(row) if row.status == WorkspaceStatus::Ready => Some(row),
+            None if !settings.separate_copies && self.delivers(&root, &settings)? => None,
+            _ => return Ok(None),
+        };
+        Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?)))
     }
 
     /// Removes the copies of deliveries that are over: the task is finished or gone, and nothing below it still
@@ -177,8 +477,16 @@ impl Engine {
     }
 
     /// At startup: undoes each copy that an earlier run claimed and did not finish making, so its task, still
-    /// pending, gets a new one at its next start. A copy this run is making is left alone.
+    /// pending, gets a new one at its next start, and removes what a setup check left of its throwaway copy. A copy
+    /// this run is making is left alone.
     pub(super) fn recover_copies(&self) -> Result<()> {
+        for project in self.store.list_projects()? {
+            let engine = self.for_project(&project.id)?;
+            let Some(settings) = engine.store.delivery_settings()? else { continue };
+            if let Err(error) = engine.sweep_check_copies(Path::new(&settings.repository), true) {
+                tracing::warn!(project = %project.id, %error, "could not clean up after an earlier setup check");
+            }
+        }
         let started = self.started_at()?;
         for row in self.store.delivery_copies_creating()?.into_iter().filter(|row| row.created_at < started) {
             match self.undo_claim(&row) {
@@ -197,9 +505,29 @@ impl Engine {
 
     /// When this engine started, written as the store writes times.
     fn started_at(&self) -> Result<String> {
-        let id = ulid::Ulid::from_string(&self.inner.instance_id)
-            .map_err(|_| CoreError::Internal("the engine instance is not a ULID".into()))?;
+        let id = self.instance()?;
         Ok(chrono::DateTime::<chrono::Utc>::from(id.datetime()).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    }
+
+    /// This engine's id: a ULID, so it tells when the engine started.
+    fn instance(&self) -> Result<ulid::Ulid> {
+        ulid::Ulid::from_string(&self.inner.instance_id)
+            .map_err(|_| CoreError::Internal("the engine instance is not a ULID".into()))
+    }
+
+    /// The root task is a delivery: it runs a workflow that the settings tick as changing code, or it is the
+    /// setup check's task.
+    fn delivers(&self, root: &RootTask, settings: &DeliverySettings) -> Result<bool> {
+        if root.workflow_id.as_ref().is_some_and(|id| settings.workflows.contains(id)) {
+            return Ok(true);
+        }
+        self.is_setup_check(root)
+    }
+
+    /// The root task is the setup check's task, whose bot changes no code and commits nothing.
+    fn is_setup_check(&self, root: &RootTask) -> Result<bool> {
+        let check = self.store.scoped(&root.project_id).delivery_probe()?.and_then(|probe| probe.task_id);
+        Ok(check.as_deref() == Some(root.id.as_str()))
     }
 
     fn deliveries_root(&self) -> PathBuf {
@@ -596,13 +924,7 @@ impl Engine {
             }
         }
         broken.extend(self.role_rules(roles)?);
-        let mut once = Vec::new();
-        for rule in broken {
-            if !once.contains(&rule) {
-                once.push(rule);
-            }
-        }
-        Ok(once)
+        Ok(once(broken))
     }
 
     /// A step bot of `workflow` has the skill with which the Development pack makes its own copy.
@@ -679,13 +1001,95 @@ fn text(path: &Path) -> std::result::Result<&str, String> {
     path.to_str().ok_or_else(|| format!("Git can't use the folder {}", path.display()))
 }
 
-/// The root task runs a workflow that the settings tick as changing code.
-fn delivers(root: &RootTask, settings: &DeliverySettings) -> bool {
-    root.workflow_id.as_ref().is_some_and(|id| settings.workflows.contains(id))
+/// Each rule once, in order.
+fn once(rules: Vec<Refusal>) -> Vec<Refusal> {
+    let mut once = Vec::new();
+    for rule in rules {
+        if !once.contains(&rule) {
+            once.push(rule);
+        }
+    }
+    once
 }
 
-/// What a delivery's bots are told: the task's `copy` when it has one, else the settings' repository.
-fn brief(copy: Option<&DeliveryWorkspace>, settings: &DeliverySettings) -> CodeBrief {
+/// The checks a bot makes, as the settings ask: the tests when there is a test command, and the browser when tasks
+/// may need browser testing.
+fn bot_checks(settings: &DeliverySettings) -> Vec<&'static str> {
+    [(TESTS, !settings.test_command.is_empty()), (BROWSER, settings.browser_qa)]
+        .into_iter()
+        .filter_map(|(name, asked)| asked.then_some(name))
+        .collect()
+}
+
+/// SHA-256 of the settings' JSON, as the store saves it.
+fn settings_hash(settings: &DeliverySettings) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_string(settings)?)))
+}
+
+/// The ULID in the name of a setup check's throwaway copy, `check-<ulid>`, written exactly as the engine writes it.
+fn check_copy_id(name: &str) -> Option<ulid::Ulid> {
+    let id = name.strip_prefix(CHECK_COPY)?;
+    ulid::Ulid::from_string(id).ok().filter(|ulid| ulid.to_string() == id)
+}
+
+fn item(name: &str, result: CheckResult) -> CheckItem {
+    CheckItem { name: name.into(), result, detail: None, problems: vec![], evidence: vec![], missing: false }
+}
+
+fn passed(name: &str) -> CheckItem {
+    item(name, CheckResult::Passed)
+}
+
+fn failed(name: &str) -> CheckItem {
+    item(name, CheckResult::Failed)
+}
+
+fn skipped(name: &str) -> CheckItem {
+    item(name, CheckResult::Skipped)
+}
+
+/// A check that found the rules `broken`.
+fn broke(name: &str, broken: &[Refusal]) -> CheckItem {
+    CheckItem { problems: broken.iter().map(problem).collect(), ..failed(name) }
+}
+
+/// A check that failed on `error`: a refusal's rule, else the error's own words.
+fn failed_on(name: &str, error: &CoreError) -> CheckItem {
+    match error {
+        CoreError::Refused(rule) => broke(name, std::slice::from_ref(rule)),
+        other => CheckItem { detail: Some(other.to_string()), ..failed(name) },
+    }
+}
+
+/// The bot's check `name`, as its receipt reports it: passed only when the bot says so, with its reason and the
+/// engine's snapshots of the files it cites. A check the receipt leaves out, or a task that ended without one,
+/// failed without a word.
+fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
+    let check = |receipt: &RecordedReceipt| {
+        let mut checks = receipt.report.checks.iter().rev();
+        checks.find(|check| check.name.trim().eq_ignore_ascii_case(name)).cloned()
+    };
+    let Some((receipt, check)) = receipt.and_then(|r| check(r).map(|c| (r, c))) else {
+        return CheckItem { missing: true, ..failed(name) };
+    };
+    let mut evidence: Vec<Attachment> = Vec::new();
+    for reference in &check.evidence {
+        let bound = receipt.artifacts.iter().find(|binding| &binding.reference == reference);
+        if let Some(binding) = bound.filter(|binding| !evidence.contains(&binding.attachment)) {
+            evidence.push(binding.attachment.clone());
+        }
+    }
+    let result = match check.status {
+        Reported::Passed => CheckResult::Passed,
+        Reported::Failed | Reported::Skipped | Reported::Blocked => CheckResult::Failed,
+    };
+    let detail = check.reason.filter(|reason| !reason.trim().is_empty());
+    CheckItem { detail, evidence, ..item(name, result) }
+}
+
+/// What a delivery's bots are told: the task's `copy` when it has one, else the settings' repository, and to commit
+/// their work when it `commits`.
+fn brief(copy: Option<&DeliveryWorkspace>, settings: &DeliverySettings, commits: bool) -> CodeBrief {
     let (repository, base_branch) = match copy {
         Some(row) => (row.repository.clone(), row.base_branch.clone()),
         None => (settings.repository.clone(), settings.base_branch.clone()),
@@ -698,6 +1102,7 @@ fn brief(copy: Option<&DeliveryWorkspace>, settings: &DeliverySettings) -> CodeB
             branch: row.branch.clone(),
             evidence: Path::new(&row.path).with_file_name(EVIDENCE).display().to_string(),
         }),
+        commits,
         test_command: settings.test_command.clone(),
         test_environment: settings.test_environment.clone(),
     }

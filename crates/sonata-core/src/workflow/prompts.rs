@@ -2,7 +2,7 @@ use bridge_proto::receipt::Verdict;
 
 use super::gates::{verdict_word, VERDICTS};
 use crate::envelope::{one_line, quoted};
-use crate::model::Evidence;
+use crate::model::{DeliverySettings, Evidence};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen<'a> {
@@ -213,6 +213,8 @@ pub struct CodeBrief {
     pub repository: String,
     pub base_branch: String,
     pub copy: Option<CodeCopy>,
+    /// Whether the bots commit their work in the copy: false for the setup check, which changes nothing.
+    pub commits: bool,
     pub test_command: String,
     pub test_environment: String,
 }
@@ -225,19 +227,18 @@ pub struct CodeCopy {
     pub evidence: String,
 }
 
-/// The Code section of a delivery's messages. A line whose value is empty is left out.
+/// The Code section of a delivery's messages. A line whose value is empty is left out, and work that commits
+/// nothing is not asked to commit.
 pub fn code_section(brief: &CodeBrief) -> String {
     let mut lines = vec!["Code:".to_string()];
+    let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
     match &brief.copy {
         Some(copy) => lines.extend([
             format!(
                 "Work in the copy of the code at `{}`, on branch `{}` (from `{}`).",
                 copy.path, copy.branch, brief.base_branch
             ),
-            format!(
-                "Commit your changes there and do not push. Leave `{}` as it is: the user works in it.",
-                brief.repository
-            ),
+            format!("{commit}Leave `{}` as it is: the user works in it.", brief.repository),
             format!("Put logs, screenshots and other evidence in `{}`, never inside the copy.", copy.evidence),
         ]),
         None => lines.extend([
@@ -252,6 +253,57 @@ pub fn code_section(brief: &CodeBrief) -> String {
         lines.push(format!("Test environment: {environment}"));
     }
     lines.join("\n")
+}
+
+/// What the bot of the setup check is asked: to run the tests and to open a page in its browser, as the settings
+/// ask, and to hand in a `qa_probe` receipt with the checks `tests` and `browser`. The Code section follows.
+pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
+    let command = settings.test_command.trim();
+    let (code, place) = match settings.separate_copies {
+        true => ("the copy of the code named below", "the evidence folder named below"),
+        false => ("the code named below", "a folder outside the code"),
+    };
+    let mut steps = Vec::new();
+    let mut checks = Vec::new();
+    if !settings.test_environment.trim().is_empty() {
+        steps.push("Prepare what the test environment below asks for.".to_string());
+    }
+    if !command.is_empty() {
+        steps.push(format!("Run `{command}` in {code} and save its output in a file."));
+        let as_json = serde_json::to_string(command).unwrap_or_default();
+        checks.push(("tests", format!(r#"{{"name": "tests", "command": {as_json}, "exit_code": 0, "#)));
+    }
+    if settings.browser_qa {
+        steps.push(
+            "Start the app if it needs starting, open one of its pages with your browser tool and take a screenshot."
+                .to_string(),
+        );
+        checks.push(("browser", r#"{"name": "browser", "#.to_string()));
+    }
+    let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("{}. {step}", n + 1)).collect();
+    let names = match &checks[..] {
+        [(one, _)] => format!("the check `{one}`"),
+        _ => format!(
+            "the checks {}",
+            checks.iter().map(|(name, _)| format!("`{name}`")).collect::<Vec<_>>().join(" and ")
+        ),
+    };
+    let example = checks.first().map(|(_, start)| start.as_str()).unwrap_or_default();
+    format!(
+        "Check that this project's code can be tested here, so that later tasks can rely on it. Change no code and \
+         commit nothing.\n{}\nKeep the files in {place}.\n\n\
+         Then write a receipt with stage `qa_probe` and {names}. Give each check its status (`passed`, `failed`, or \
+         `blocked` when a tool or access is missing), the command it ran and its exit code, the full paths of the \
+         files that show it as evidence, and a reason when it did not pass. The receipt's verdict is `passed` when \
+         every check passed, `blocked` when a tool or access is missing, and `failed` otherwise. For example:\n\
+         {{\"version\": 1, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"candidate\": {{\"repository\": \
+         \"<repository>\", \"worktree\": \"<the folder you worked in>\", \"branch\": \"<its branch>\", \"base_sha\": \
+         \"<full commit>\", \"head_sha\": \"<full commit>\", \"dirty\": false}}, \"specs\": [], \"checks\": \
+         [{example}\"status\": \"passed\", \"evidence\": [\"<full path of the file>\"]}}], \"coverage\": []}}\n\n\
+         When you are done, send the result with its evidence receipt: `sbot result --receipt <file> --file \
+         <evidence>`, with one `--file` for each evidence file and a short report on stdin.",
+        steps.join("\n")
+    )
 }
 
 /// A step's message: the request on the bot's first visit, the Code section of a delivery, the results it has
@@ -672,6 +724,7 @@ mod tests {
                 branch: "sonata/export-abc123".into(),
                 evidence: "/data/deliveries/p/t/evidence".into(),
             }),
+            commits: true,
             test_command: "npm test".into(),
             test_environment: "Start Postgres first.\nThen seed it.".into(),
         }
@@ -686,6 +739,20 @@ mod tests {
              in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never inside the \
              copy.\nTests: `npm test`\nTest environment: Start Postgres first.\nThen seed it."
         );
+    }
+
+    #[test]
+    fn a_code_section_for_work_that_changes_nothing_does_not_ask_for_commits() {
+        let read_only = CodeBrief { commits: false, ..brief(true) };
+        assert_eq!(
+            code_section(&read_only),
+            "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+             (from `main`).\nLeave `/code/shop` as it is: the user works in it.\nPut logs, screenshots and other \
+             evidence in `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\nTest \
+             environment: Start Postgres first.\nThen seed it."
+        );
+        let in_place = CodeBrief { commits: false, ..brief(false) };
+        assert_eq!(code_section(&in_place), code_section(&brief(false)));
     }
 
     #[test]
@@ -715,5 +782,83 @@ mod tests {
         let later = visit_body(None, Some(code), &[seen], &Settled::default(), "Review it.", &[]);
         assert!(later.starts_with(&format!("{code}\n\nResults so far:\n")), "{later}");
         assert!(!visit_body(None, None, &[], &Settled::default(), "Do it.", &[]).contains("Code:"));
+    }
+
+    fn checked(
+        test_command: &str,
+        browser_qa: bool,
+        separate_copies: bool,
+        test_environment: &str,
+    ) -> DeliverySettings {
+        DeliverySettings {
+            repository: "/code/shop".into(),
+            base_branch: "main".into(),
+            separate_copies,
+            workflows: vec![],
+            test_command: test_command.into(),
+            test_environment: test_environment.into(),
+            browser_qa,
+            roles: Default::default(),
+            publication: None,
+        }
+    }
+
+    /// The receipt the instructions give as their example.
+    fn example(instructions: &str) -> bridge_proto::receipt::Receipt {
+        let line = instructions.lines().find(|line| line.starts_with("{\"version\"")).expect("an example receipt");
+        serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"))
+    }
+
+    #[test]
+    fn the_setup_check_asks_for_the_tests_the_browser_and_a_qa_probe_receipt() {
+        let instructions = setup_check_instructions(&checked("npm test", true, true, "Start Postgres first."));
+        assert_eq!(
+            instructions,
+            "Check that this project's code can be tested here, so that later tasks can rely on it. Change no code \
+             and commit nothing.\n\
+             1. Prepare what the test environment below asks for.\n\
+             2. Run `npm test` in the copy of the code named below and save its output in a file.\n\
+             3. Start the app if it needs starting, open one of its pages with your browser tool and take a \
+             screenshot.\n\
+             Keep the files in the evidence folder named below.\n\n\
+             Then write a receipt with stage `qa_probe` and the checks `tests` and `browser`. Give each check its \
+             status (`passed`, `failed`, or `blocked` when a tool or access is missing), the command it ran and its \
+             exit code, the full paths of the files that show it as evidence, and a reason when it did not pass. The \
+             receipt's verdict is `passed` when every check passed, `blocked` when a tool or access is missing, and \
+             `failed` otherwise. For example:\n\
+             {\"version\": 1, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"candidate\": {\"repository\": \
+             \"<repository>\", \"worktree\": \"<the folder you worked in>\", \"branch\": \"<its branch>\", \"base_sha\": \
+             \"<full commit>\", \"head_sha\": \"<full commit>\", \"dirty\": false}, \"specs\": [], \"checks\": \
+             [{\"name\": \"tests\", \"command\": \"npm test\", \"exit_code\": 0, \"status\": \"passed\", \"evidence\": \
+             [\"<full path of the file>\"]}], \"coverage\": []}\n\n\
+             When you are done, send the result with its evidence receipt: `sbot result --receipt <file> --file \
+             <evidence>`, with one `--file` for each evidence file and a short report on stdin."
+        );
+    }
+
+    #[test]
+    fn the_setup_check_asks_only_for_what_the_settings_ask() {
+        let tests = setup_check_instructions(&checked("cargo test", false, false, " "));
+        assert!(
+            tests.contains("\n1. Run `cargo test` in the code named below and save its output in a file.\n"),
+            "{tests}"
+        );
+        assert!(tests.contains("Keep the files in a folder outside the code.") && tests.contains("the check `tests`."));
+        assert!(!tests.contains("browser") && !tests.contains("environment"), "{tests}");
+        let browser = setup_check_instructions(&checked("", true, true, ""));
+        assert!(
+            browser.contains("\n1. Start the app if it needs starting") && browser.contains("the check `browser`.")
+        );
+        assert!(!browser.contains("`tests`"), "{browser}");
+        let check = &example(&browser).checks[0];
+        assert_eq!((check.name.as_str(), check.command.as_deref(), check.exit_code), ("browser", None, None));
+    }
+
+    #[test]
+    fn the_example_receipt_is_a_receipt_whatever_the_test_command() {
+        let command = r#"npm test -- --grep "CSV export" \ --reporter=dot"#;
+        let receipt = example(&setup_check_instructions(&checked(command, true, true, "")));
+        assert_eq!(receipt.stage, bridge_proto::receipt::Stage::QaProbe);
+        assert_eq!(receipt.checks[0].command.as_deref(), Some(command));
     }
 }

@@ -254,7 +254,24 @@ export interface DeliverySettingsInput extends Omit<DeliverySettings, "publicati
 }
 /** A rule of the saved settings that a later bot or workflow edit broke: an `errors.<code>` text. */
 export interface DeliveryProblem { code: string; params: Record<string, string> }
-export interface DeliveryView { settings: DeliverySettings | null; problems: DeliveryProblem[]; copies: number }
+export type SetupStatus = "not_checked" | "checking" | "passed" | "problems" | "outdated";
+export type CheckItemName = "repository" | "copy" | "roles" | "publication" | "tests" | "browser";
+/**
+ * One thing the setup check looked at. `problems` are rules it found broken (`errors.<code>` texts); `detail` is
+ * Git's or the bot's own words, shown as is; `missing` means the check task did not report this check.
+ */
+export interface CheckItem {
+  name: CheckItemName; result: "passed" | "failed" | "skipped"; detail: string | null;
+  problems: DeliveryProblem[]; evidence: Attachment[]; missing?: boolean;
+}
+/**
+ * The last setup check, in item order. While its task runs (`checking`), `tests` and `browser` are not in `items`
+ * unless they were skipped; `task_id` is the "Check delivery setup" task on the board.
+ */
+export interface SetupCheck { status: SetupStatus; checked_at: string | null; items: CheckItem[]; task_id: string | null }
+export interface DeliveryView {
+  settings: DeliverySettings | null; problems: DeliveryProblem[]; check: SetupCheck; copies: number;
+}
 
 export type UiEvent = { project_id?: string } & (
   | { type: "message_added"; message: Message }
@@ -774,6 +791,8 @@ export function projectApi(projectId?: string) {
   connectDelivery: (link: DeliveryLink) => invoke<void>("connect_delivery", { link }),
   getDeliverySettings: () => invoke<DeliveryView>("get_delivery_settings"),
   saveDeliverySettings: (input: DeliverySettingsInput) => invoke<DeliveryView>("save_delivery_settings", { input }),
+  /** `title` names the check task on the board, in the user's language. */
+  checkDeliverySetup: (title: string) => invoke<DeliveryView>("check_delivery_setup", { title }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),

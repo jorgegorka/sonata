@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use sonata_core::engine::git::{self, GitError};
 use sonata_core::engine::Engine;
 use sonata_core::model::*;
+use sonata_core::store::Store;
 use sonata_core::CoreError;
 use support::*;
 
@@ -568,4 +569,585 @@ fn a_failed_git_command_returns_gits_own_words() {
     let repo = git_repo();
     let inside = git::run(git::command(None, Some(repo.path()), &["rev-parse", "--is-inside-work-tree"]), git::TIMEOUT);
     assert_eq!(inside.unwrap(), "true\n");
+}
+
+// The setup check.
+
+const CHECK_TITLE: &str = "Check delivery setup";
+
+/// Settings that leave a bot nothing to check: no test command and no browser testing.
+fn engine_only(s: &Setup) -> DeliverySettingsInput {
+    DeliverySettingsInput { test_command: String::new(), browser_qa: false, ..valid(s) }
+}
+
+fn check(engine: &Engine) -> sonata_core::Result<DeliveryView> {
+    engine.check_delivery_setup(CHECK_TITLE)
+}
+
+/// A value as the UI gets it: a status or a result is a word.
+fn word(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value).unwrap().as_str().expect("a word").to_string()
+}
+
+fn status(view: &DeliveryView) -> String {
+    word(view.check.status)
+}
+
+/// Each check item's name and result, in order.
+fn results(view: &DeliveryView) -> Vec<(String, String)> {
+    view.check.items.iter().map(|item| (item.name.clone(), word(item.result))).collect()
+}
+
+fn named(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs.iter().map(|(name, result)| (name.to_string(), result.to_string())).collect()
+}
+
+fn item<'a>(view: &'a DeliveryView, name: &str) -> &'a CheckItem {
+    view.check.items.iter().find(|item| item.name == name).unwrap_or_else(|| panic!("no {name} item: {view:?}"))
+}
+
+/// An item's result and the rules it found broken, as the UI gets them.
+fn failure(view: &DeliveryView, name: &str) -> (String, Value) {
+    let item = item(view, name);
+    (word(item.result), serde_json::to_value(&item.problems).unwrap())
+}
+
+fn project_deliveries(s: &Setup) -> std::path::PathBuf {
+    s.h.paths.data_dir.join("deliveries").join(s.h.engine.current_project().unwrap().id)
+}
+
+fn worktrees(repo: &GitRepo) -> Vec<String> {
+    let list = repo.git(&["worktree", "list", "--porcelain"]);
+    list.lines().filter_map(|line| line.strip_prefix("worktree ")).map(str::to_string).collect()
+}
+
+fn refs(repo: &GitRepo) -> String {
+    repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+}
+
+/// A folder name a check's throwaway copy has.
+fn check_folder() -> String {
+    format!("check-{}", sonata_core::ids::new_id())
+}
+
+async fn task_of(s: &Setup, id: &str) -> sonata_core::work_items::WorkItem {
+    s.h.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == id).expect("the check task")
+}
+
+/// The check task's conversation, its bot's CLI started.
+async fn check_session(s: &Setup, id: &str) -> Session {
+    let task = task_of(s, id).await;
+    let session = task.primary_session_id.expect("the check task started");
+    let session = s.h.engine.find_session_view(&session).await.unwrap().session;
+    s.h.engine.pump_session(&session.id).await;
+    session
+}
+
+/// The first message the check task's bot got.
+async fn first_message(s: &Setup, id: &str) -> Message {
+    let session = check_session(s, id).await;
+    let messages = s.h.engine.session_messages(&session.id).unwrap();
+    messages.into_iter().find(|m| m.recipient_session.as_ref() == Some(&session.id)).expect("the task's message")
+}
+
+/// Where the check task's copy keeps its bots' evidence.
+fn evidence_folder(s: &Setup, id: &str) -> std::path::PathBuf {
+    let row = Store::open(&s.h.paths.db_path()).unwrap().delivery_copy(id).unwrap().expect("the task's copy");
+    Path::new(&row.path).with_file_name("evidence")
+}
+
+/// The check task's folder, which holds its copy and its evidence, is still there.
+fn task_folder_exists(s: &Setup, id: &str) -> bool {
+    project_deliveries(s).join(id).exists()
+}
+
+/// The check task's bot writes `files` (name and text) into its evidence folder and hands in a `qa_probe` receipt
+/// with `checks`, which cite them by their full paths.
+async fn report(s: &Setup, id: &str, verdict: &str, files: &[(&str, &str)], checks: Value) {
+    let session = check_session(s, id).await;
+    let folder = evidence_folder(s, id);
+    let mut paths = Vec::new();
+    for (name, text) in files {
+        std::fs::write(folder.join(name), text).unwrap();
+        paths.push(folder.join(name).display().to_string());
+    }
+    let checks = serde_json::to_string(&checks).unwrap().replace("<evidence>", &folder.display().to_string());
+    let sha = s.repo.git(&["rev-parse", "main"]);
+    let receipt = serde_json::from_value(json!({
+        "version": 1, "stage": "qa_probe", "verdict": verdict,
+        "candidate": { "repository": canonical(s.repo.path()), "worktree": folder.with_file_name("code"),
+            "branch": "sonata/check", "base_sha": sha, "head_sha": sha, "dirty": false },
+        "specs": [], "checks": serde_json::from_str::<Value>(&checks).unwrap(), "coverage": []
+    }))
+    .unwrap();
+    let pane = pane(&s.h, &session);
+    let command = bridge_proto::BridgeCommand::Result {
+        receipt: Some(receipt),
+        body: "Checked the setup.".into(),
+        files: paths,
+        outcome: None,
+        verdict: None,
+        decision: None,
+    };
+    let response = s.h.engine.handle_bridge(request(&pane, command)).await;
+    assert!(response.ok, "{response:?}");
+    finish_turn(&s.h, &pane).await;
+    assert_eq!(task_of(s, id).await.state, "finished");
+}
+
+fn tests_passed() -> Value {
+    json!({ "name": "tests", "command": "npm test", "exit_code": 0, "status": "passed",
+        "evidence": ["<evidence>/tests.log"] })
+}
+
+fn browser_passed() -> Value {
+    json!({ "name": "browser", "status": "passed", "evidence": ["<evidence>/page.png"] })
+}
+
+#[tokio::test]
+async fn the_engine_checks_pass_on_a_good_repository_and_no_task_is_made_with_nothing_for_a_bot_to_check() {
+    let s = setup();
+    s.repo.git(&["remote", "add", "origin", "https://git.example.com/acme/shop.git"]);
+    let input = DeliverySettingsInput { publication: drafts("origin", "main"), ..engine_only(&s) };
+    s.h.engine.save_delivery_settings(input).unwrap();
+    let before = s.h.engine.delivery_settings().unwrap();
+    assert_eq!((status(&before), before.check.items.len(), before.check.task_id), ("not_checked".into(), 0, None));
+
+    let view = check(&s.h.engine).unwrap();
+
+    assert_eq!(
+        results(&view),
+        named(&[
+            ("repository", "passed"),
+            ("copy", "passed"),
+            ("roles", "passed"),
+            ("publication", "passed"),
+            ("tests", "skipped"),
+            ("browser", "skipped"),
+        ])
+    );
+    assert_eq!((status(&view), view.check.task_id.clone()), ("passed".into(), None));
+    assert!(view.check.checked_at.is_some());
+    assert!(view.check.items.iter().all(|i| i.problems.is_empty() && !i.missing && i.evidence.is_empty()));
+    assert!(s.h.engine.list_work_items().await.unwrap().is_empty(), "no bot has anything to check");
+    assert_eq!(s.h.engine.delivery_settings().unwrap(), view, "reading the settings gives the same check");
+}
+
+#[test]
+fn the_repository_check_names_a_base_branch_that_is_gone_and_no_copy_is_tried() {
+    let s = setup();
+    s.repo.git(&["branch", "develop"]);
+    s.h.engine
+        .save_delivery_settings(DeliverySettingsInput { base_branch: "develop".into(), ..engine_only(&s) })
+        .unwrap();
+    s.repo.git(&["branch", "-D", "develop"]);
+
+    let view = check(&s.h.engine).unwrap();
+
+    let gone = json!([{ "code": "deliveryBaseBranchUnknown", "params": { "branch": "develop" } }]);
+    assert_eq!(failure(&view, "repository"), ("failed".into(), gone));
+    assert_eq!(word(item(&view, "copy").result), "skipped");
+    assert_eq!(status(&view), "problems");
+    assert_eq!(worktrees(&s.repo).len(), 1);
+}
+
+#[test]
+fn the_repository_check_names_a_repository_that_moved() {
+    let s = setup();
+    let holder = tempfile::tempdir().unwrap();
+    let code = holder.path().join("shop");
+    std::fs::create_dir(&code).unwrap();
+    git_in(&code, &["init", "-q"]);
+    git_in(&code, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git_in(&code, &["commit", "-q", "--allow-empty", "-m", "First"]);
+    let input = DeliverySettingsInput { repository: code.display().to_string(), ..engine_only(&s) };
+    let saved = s.h.engine.save_delivery_settings(input).unwrap().settings.unwrap().repository;
+    std::fs::rename(&code, holder.path().join("moved")).unwrap();
+
+    let view = check(&s.h.engine).unwrap();
+
+    let moved = json!([{ "code": "deliveryRepositoryNotGit", "params": { "path": saved } }]);
+    assert_eq!(failure(&view, "repository"), ("failed".into(), moved));
+    assert_eq!(word(item(&view, "copy").result), "skipped");
+    assert_eq!(status(&view), "problems");
+}
+
+#[test]
+fn the_roles_check_names_the_company_rule_a_bot_edit_broke() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    s.h.engine.update_bot(&s.qa.id, claude_bot("Tester")).unwrap();
+
+    let view = check(&s.h.engine).unwrap();
+
+    let same = json!([{ "code": "deliveryTesterSameVendor", "params": { "vendor": "Anthropic" } }]);
+    assert_eq!(failure(&view, "roles"), ("failed".into(), same));
+    assert_eq!(item(&view, "roles").detail, None);
+    assert_eq!(word(item(&view, "repository").result), "passed");
+    assert_eq!(status(&view), "problems");
+}
+
+#[test]
+fn the_publication_check_names_a_push_address_that_changed() {
+    let s = setup();
+    s.repo.git(&["remote", "add", "origin", "https://git.example.com/acme/shop.git"]);
+    let input = DeliverySettingsInput { publication: drafts("origin", "main"), ..engine_only(&s) };
+    s.h.engine.save_delivery_settings(input).unwrap();
+
+    s.repo.git(&["remote", "set-url", "origin", "https://git.example.com/acme/other.git"]);
+    let view = check(&s.h.engine).unwrap();
+    let changed = item(&view, "publication");
+    assert_eq!(
+        (word(changed.result), changed.detail.as_deref(), changed.problems.len()),
+        ("failed".into(), Some("https://git.example.com/acme/other.git"), 0)
+    );
+    assert_eq!(status(&view), "problems");
+
+    s.repo.git(&["remote", "set-url", "--add", "--push", "origin", "https://git.example.com/acme/shop.git"]);
+    s.repo.git(&["remote", "set-url", "--add", "--push", "origin", "https://mirror.example.com/acme/shop.git"]);
+    let unsupported = json!([{ "code": "deliveryRemoteUnsupported", "params": { "remote": "origin" } }]);
+    assert_eq!(failure(&check(&s.h.engine).unwrap(), "publication"), ("failed".into(), unsupported));
+
+    s.repo.git(&["remote", "remove", "origin"]);
+    let unknown = json!([{ "code": "deliveryRemoteUnknown", "params": { "remote": "origin" } }]);
+    assert_eq!(failure(&check(&s.h.engine).unwrap(), "publication"), ("failed".into(), unknown));
+}
+
+#[test]
+fn with_separate_copies_off_no_bots_and_no_pull_requests_those_checks_are_skipped() {
+    let s = setup();
+    let input = DeliverySettingsInput { separate_copies: false, roles: DeliveryRoles::default(), ..engine_only(&s) };
+    s.h.engine.save_delivery_settings(input).unwrap();
+
+    let view = check(&s.h.engine).unwrap();
+
+    assert_eq!(
+        results(&view),
+        named(&[
+            ("repository", "passed"),
+            ("copy", "skipped"),
+            ("roles", "skipped"),
+            ("publication", "skipped"),
+            ("tests", "skipped"),
+            ("browser", "skipped"),
+        ])
+    );
+    assert_eq!(status(&view), "passed");
+    assert!(!project_deliveries(&s).exists(), "no copy, so no folder for one");
+}
+
+#[test]
+fn the_copy_check_leaves_no_worktree_ref_or_folder_behind() {
+    let s = setup();
+    s.repo.git(&["checkout", "-q", "-b", "wip"]);
+    std::fs::write(s.repo.path().join("README.md"), "# Shop\n\nEdited by the user.\n").unwrap();
+    std::fs::write(s.repo.path().join("staged.txt"), "staged\n").unwrap();
+    s.repo.git(&["add", "staged.txt"]);
+    std::fs::write(s.repo.path().join("notes.txt"), "untracked\n").unwrap();
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    let (before, refs_before, worktrees_before) = (checkout(&s.repo), refs(&s.repo), worktrees(&s.repo));
+
+    let view = check(&s.h.engine).unwrap();
+
+    assert_eq!(word(item(&view, "copy").result), "passed");
+    assert_eq!(checkout(&s.repo), before);
+    assert_eq!(refs(&s.repo), refs_before, "a detached copy makes no branch");
+    assert_eq!(worktrees(&s.repo), worktrees_before);
+    let records = s.repo.path().join(".git/worktrees");
+    assert!(!records.exists() || std::fs::read_dir(&records).unwrap().next().is_none(), "Git's record is gone");
+    let left: Vec<_> = std::fs::read_dir(project_deliveries(&s)).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "the throwaway copy's folder is gone: {left:?}");
+}
+
+#[test]
+fn the_next_check_cleans_up_what_a_crashed_check_left_and_nothing_else() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    let project = project_deliveries(&s);
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let base = s.repo.git(&["rev-parse", "main"]);
+    let add = |folder: &Path| s.repo.git(&["worktree", "add", "-q", "--detach", &folder.display().to_string(), &base]);
+    // A copy the crash left registered, and one whose folder is gone while Git still lists it.
+    let stale = project.join(check_folder());
+    add(&stale);
+    let gone = project.join(check_folder());
+    add(&gone);
+    std::fs::remove_dir_all(&gone).unwrap();
+    // Names a check never writes, and a link to the user's own worktree.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let theirs = elsewhere.path().join("feature");
+    s.repo.git(&["worktree", "add", "-q", "-b", "feature", &theirs.display().to_string(), "main"]);
+    std::fs::write(theirs.join("notes.txt"), "the user's own notes\n").unwrap();
+    let theirs = canonical(&theirs);
+    let unlike = [project.join("check-notes"), project.join(check_folder().to_lowercase())];
+    for folder in &unlike {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("keep.txt"), "keep me\n").unwrap();
+    }
+    let linked = project.join(check_folder());
+    std::os::unix::fs::symlink(&theirs, &linked).unwrap();
+    let theirs_before = files(Path::new(&theirs));
+
+    let view = check(&s.h.engine).unwrap();
+
+    assert_eq!(word(item(&view, "copy").result), "passed");
+    assert!(!stale.exists(), "the stale copy is removed");
+    assert_eq!(worktrees(&s.repo), vec![canonical(s.repo.path()), theirs.clone()], "both stale records are gone");
+    for folder in &unlike {
+        assert!(folder.join("keep.txt").exists(), "{} is left alone", folder.display());
+    }
+    assert!(std::fs::symlink_metadata(&linked).unwrap().file_type().is_symlink(), "the link is left alone");
+    assert_eq!(files(Path::new(&theirs)), theirs_before, "and the user's worktree is intact");
+}
+
+#[tokio::test]
+async fn a_check_copy_a_crash_left_is_cleaned_up_at_the_next_launch() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    let project = project_deliveries(&s);
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let stale = project.join(check_folder());
+    let base = s.repo.git(&["rev-parse", "main"]);
+    s.repo.git(&["worktree", "add", "-q", "--detach", &stale.display().to_string(), &base]);
+
+    let next = relaunch(&s.h);
+    let fresh = project.join(check_folder());
+    std::fs::create_dir(&fresh).unwrap();
+    next.engine.recover().await.unwrap();
+
+    assert!(!stale.exists(), "the stale copy is removed");
+    assert_eq!(worktrees(&s.repo), vec![canonical(s.repo.path())], "and unregistered");
+    assert!(fresh.exists(), "a check this run is making is left alone");
+}
+
+#[tokio::test]
+async fn the_check_task_goes_to_the_tester_and_works_in_its_own_copy() {
+    let s = setup();
+    let settings = s.h.engine.save_delivery_settings(valid(&s)).unwrap().settings.unwrap();
+
+    let view = check(&s.h.engine).unwrap();
+
+    assert_eq!(status(&view), "checking");
+    assert_eq!(
+        results(&view),
+        named(&[("repository", "passed"), ("copy", "passed"), ("roles", "passed"), ("publication", "skipped")]),
+        "the bot's checks come once its task is finished"
+    );
+    let id = view.check.task_id.clone().expect("a check task");
+    let task = task_of(&s, &id).await;
+    assert_eq!((task.title.as_str(), task.state.as_str(), task.parent_id), (CHECK_TITLE, "working", None));
+    assert_eq!(s.h.engine.sessions_of(&s.qa.id).unwrap().len(), 1, "the tester checks");
+    assert!(s.h.engine.sessions_of(&s.writer.id).unwrap().is_empty());
+    let code = Path::new(&canonical(&project_deliveries(&s))).join(&id).join("code").display().to_string();
+    let body = first_message(&s, &id).await.body;
+    let instructions = sonata_core::workflow::prompts::setup_check_instructions(&settings);
+    assert!(body.starts_with(&format!("{instructions}\n\nCode:\nWork in the copy of the code at `{code}`")), "{body}");
+    assert!(body.contains("`qa_probe`") && body.contains("`npm test`") && body.contains("screenshot"), "{body}");
+    assert_eq!(view.copies, 1, "the check task has its own copy");
+}
+
+#[tokio::test]
+async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.expect("a check task");
+    let executor = sonata_core::orchestration::Executor::Workflow { name: s.workflow.name.clone() };
+    let delivery = sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: "Add CSV export".into(),
+        instructions: "Add CSV export, please.".into(),
+        executor,
+        manual_start: false,
+        depends_on: vec![],
+        files: vec![],
+    };
+    s.h.engine.create_work_item(delivery).unwrap();
+
+    let body = first_message(&s, &id).await.body;
+    let leave = format!("\nLeave `{}` as it is: the user works in it.\n", canonical(s.repo.path()));
+    assert!(body.contains(&leave) && !body.contains("Commit your changes"), "{body}");
+    let [writer] = &s.h.engine.sessions_of(&s.writer.id).unwrap()[..] else { panic!("one writer session") };
+    let messages = s.h.engine.session_messages(&writer.id).unwrap();
+    let request = messages.iter().find(|m| m.recipient_session.as_ref() == Some(&writer.id)).expect("its request");
+    assert!(request.body.contains("\nCommit your changes there and do not push. Leave `"), "{}", request.body);
+}
+
+#[tokio::test]
+async fn without_a_tester_the_writer_checks() {
+    let s = setup();
+    let roles = DeliveryRoles { qa: None, ..valid(&s).roles };
+    s.h.engine.save_delivery_settings(DeliverySettingsInput { roles, browser_qa: false, ..valid(&s) }).unwrap();
+
+    let id = check(&s.h.engine).unwrap().check.task_id.expect("a check task");
+
+    let task = task_of(&s, &id).await;
+    let sessions = s.h.engine.sessions_of(&s.writer.id).unwrap();
+    assert_eq!(
+        sessions.iter().map(|session| Some(&session.id)).collect::<Vec<_>>(),
+        vec![task.primary_session_id.as_ref()]
+    );
+    let body = first_message(&s, &id).await.body;
+    assert!(body.contains("`npm test`") && !body.contains("browser"), "only the tests are asked: {body}");
+}
+
+#[tokio::test]
+async fn without_a_tester_or_a_writer_the_bot_checks_are_refused() {
+    let s = setup();
+    let roles = DeliveryRoles { writer: None, reviewer: Some(s.reviewer.id.clone()), qa: None };
+    s.h.engine
+        .save_delivery_settings(DeliverySettingsInput { roles, test_command: String::new(), ..valid(&s) })
+        .unwrap();
+
+    assert_eq!(refused(check(&s.h.engine)), refusal("deliveryCheckNoBot", json!({})));
+    assert_eq!(status(&s.h.engine.delivery_settings().unwrap()), "not_checked");
+    assert!(s.h.engine.list_work_items().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_qa_probe_receipt_gives_the_tests_and_browser_results() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let browser_failed = json!({ "name": "browser", "status": "failed", "reason": "No browser tool is available.",
+            "evidence": ["<evidence>/page.png"] });
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "no page")];
+
+    report(&s, &id, "failed", &files, json!([tests_passed(), browser_failed])).await;
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(
+        results(&view),
+        named(&[
+            ("repository", "passed"),
+            ("copy", "passed"),
+            ("roles", "passed"),
+            ("publication", "skipped"),
+            ("tests", "passed"),
+            ("browser", "failed"),
+        ])
+    );
+    assert_eq!(status(&view), "problems");
+    let (tests, browser) = (item(&view, "tests"), item(&view, "browser"));
+    assert_eq!((tests.detail.as_deref(), tests.missing), (None, false));
+    assert_eq!((browser.detail.as_deref(), browser.missing), (Some("No browser tool is available."), false));
+    let [log] = &tests.evidence[..] else { panic!("one file: {:?}", tests.evidence) };
+    assert_eq!((log.name.as_str(), log.sha256.as_deref()), ("tests.log", Some(hash(b"All 12 tests passed").as_str())));
+    assert!(log.path.contains("/result-evidence/"), "the engine's own snapshot: {}", log.path);
+    assert!(!task_folder_exists(&s, &id), "the copy is gone with its task");
+    assert_eq!(std::fs::read_to_string(&log.path).unwrap(), "All 12 tests passed");
+    assert_eq!(browser.evidence.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["page.png"]);
+
+    let again = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    assert_ne!(again, id);
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
+    report(&s, &again, "passed", &files, json!([tests_passed(), browser_passed()])).await;
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!((status(&view), view.check.task_id.as_deref()), ("passed".into(), Some(again.as_str())));
+}
+
+#[tokio::test]
+async fn a_check_the_bot_did_not_report_failed_as_not_reported() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+
+    report(&s, &id, "passed", &[("tests.log", "All 12 tests passed")], json!([tests_passed()])).await;
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    let browser = item(&view, "browser");
+    assert_eq!((word(browser.result), browser.missing, browser.detail.as_deref()), ("failed".into(), true, None));
+    assert_eq!(serde_json::to_value(browser).unwrap()["missing"], json!(true));
+    assert_eq!(serde_json::to_value(item(&view, "tests")).unwrap().get("missing"), None, "left out when false");
+    assert_eq!(status(&view), "problems");
+}
+
+#[tokio::test]
+async fn a_check_task_that_ended_without_a_result_or_is_gone_reports_nothing() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+
+    s.h.engine.cancel_work_item(&id).await.unwrap();
+
+    let not_reported = |view: &DeliveryView| {
+        ["tests", "browser"].map(|name| (word(item(view, name).result), item(view, name).missing))
+    };
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(not_reported(&view), [("failed".to_string(), true), ("failed".to_string(), true)]);
+    assert_eq!(status(&view), "problems");
+    let db = rusqlite::Connection::open(s.h.paths.db_path()).unwrap();
+    db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+    db.execute("DELETE FROM work_items WHERE id = ?1", [&id]).unwrap();
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(not_reported(&view), [("failed".to_string(), true), ("failed".to_string(), true)]);
+    assert_eq!(view.check.task_id.as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test]
+async fn the_status_is_checking_while_the_task_runs_and_outdated_once_the_settings_change() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let changed = DeliverySettingsInput { test_environment: "Start Redis too.".into(), ..valid(&s) };
+    assert_eq!(
+        status(&s.h.engine.save_delivery_settings(changed.clone()).unwrap()),
+        "checking",
+        "checking comes first"
+    );
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
+    report(&s, &id, "passed", &files, json!([tests_passed(), browser_passed()])).await;
+    assert_eq!(status(&s.h.engine.delivery_settings().unwrap()), "passed");
+
+    let saved = s.h.engine.save_delivery_settings(changed).unwrap();
+    assert_eq!(status(&saved), "outdated");
+    assert_eq!(saved.check.items.len(), 6, "the last results are kept");
+    assert_eq!(status(&s.h.engine.save_delivery_settings(valid(&s)).unwrap()), "passed", "the same settings again");
+}
+
+#[test]
+fn checking_needs_saved_settings() {
+    let s = setup();
+    assert_eq!(refused(check(&s.h.engine)), refusal("deliveryNotSet", json!({})));
+}
+
+#[tokio::test]
+async fn a_check_is_refused_while_the_last_check_task_runs() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let first = check(&s.h.engine).unwrap();
+
+    assert_eq!(refused(check(&s.h.engine)), refusal("deliveryCheckRunning", json!({})));
+    assert_eq!(s.h.engine.delivery_settings().unwrap().check, first.check, "the running check is kept");
+    assert_eq!(s.h.engine.list_work_items().await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_checks_make_one_check_task() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let calls = 4;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(calls));
+    let handles: Vec<_> = (0..calls)
+        .map(|_| {
+            let (engine, barrier) = (s.h.engine.clone(), barrier.clone());
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                check(&engine)
+            })
+        })
+        .collect();
+    let mut made = 0;
+    for handle in handles {
+        match handle.await.unwrap() {
+            Ok(view) => made += usize::from(view.check.task_id.is_some()),
+            refused_one => assert_eq!(refused(refused_one), refusal("deliveryCheckRunning", json!({}))),
+        }
+    }
+    assert_eq!(made, 1);
+    let tasks = s.h.engine.list_work_items().await.unwrap();
+    assert_eq!(tasks.iter().filter(|t| t.title == CHECK_TITLE).count(), 1, "{tasks:?}");
 }

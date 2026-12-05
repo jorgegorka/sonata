@@ -184,6 +184,44 @@ impl Store {
         Ok(root_conn(&self.conn.lock().unwrap(), start, run)?)
     }
 
+    /// What the last setup check recorded when it started.
+    pub fn delivery_probe(&self) -> Result<Option<DeliveryProbe>> {
+        let conn = self.conn.lock().unwrap();
+        let json: Option<String> = conn
+            .query_row("SELECT probe FROM project_delivery_settings WHERE project_id = ?1", [self.project_key()], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
+    }
+
+    /// Records a setup check in place of the last one. The settings must be saved.
+    pub fn save_delivery_probe(&self, probe: &DeliveryProbe) -> Result<()> {
+        let saved = self.conn.lock().unwrap().execute(
+            "UPDATE project_delivery_settings SET probe = ?2 WHERE project_id = ?1",
+            params![self.project_key(), serde_json::to_string(probe)?],
+        )?;
+        match saved {
+            1 => Ok(()),
+            _ => Err(crate::Refusal::DeliveryNotSet.into()),
+        }
+    }
+
+    /// The state of this project's task `work_item` and the message that finished it, if the task is still there.
+    pub fn work_item_result(&self, work_item: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT state, result_message_id FROM work_items WHERE id = ?1 AND project_id = ?2",
+                params![work_item, self.project_key()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
     /// Saves the settings and keeps the setup check's state: the check tells by the settings when it is outdated.
     pub fn save_delivery_settings(&self, settings: &DeliverySettings) -> Result<()> {
         self.conn.lock().unwrap().execute(

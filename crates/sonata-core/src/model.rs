@@ -1212,19 +1212,88 @@ pub struct PublicationInput {
 }
 
 /// A rule of the saved settings that a later edit broke, as a refusal's code and params.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Problem {
     pub code: String,
     pub params: Value,
 }
 
-/// A project's delivery settings, None until they are saved, and the rules a bot or workflow edit broke since.
+/// A project's delivery settings, None until they are saved, the rules a bot or workflow edit broke since, and
+/// what the last setup check found.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DeliveryView {
     pub settings: Option<DeliverySettings>,
     pub problems: Vec<Problem>,
+    pub check: SetupCheck,
     /// Tasks that have a copy of the code right now.
     pub copies: u32,
+}
+
+/// The last setup check, worked out when it is read: its bot's checks come from its task's result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SetupCheck {
+    pub status: SetupStatus,
+    /// When the check started.
+    pub checked_at: Option<String>,
+    /// In order: repository, copy, roles, publication, then tests and browser. While the check task runs, the
+    /// bot's checks are not there yet.
+    pub items: Vec<CheckItem>,
+    /// The "Check delivery setup" task, when a bot had something to check.
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupStatus {
+    #[default]
+    NotChecked,
+    /// The check task is not finished yet.
+    Checking,
+    /// Every item passed or was skipped.
+    Passed,
+    Problems,
+    /// The settings changed since the check.
+    Outdated,
+}
+
+/// One thing the setup check looked at, and what it found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckItem {
+    /// repository | copy | roles | publication | tests | browser
+    pub name: String,
+    pub result: CheckResult,
+    /// Git's or the bot's own words.
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// The rules found broken, as refusals' codes and params, for the UI to word.
+    #[serde(default)]
+    pub problems: Vec<Problem>,
+    /// The engine's snapshots of the files the bot handed in for this check.
+    #[serde(default)]
+    pub evidence: Vec<Attachment>,
+    /// The check task did not report this check: it failed without a word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckResult {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+/// What a setup check recorded when it started: the settings it checked, by hash, the engine's own items, and
+/// the task in which a bot checks the tests and the browser.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryProbe {
+    /// SHA-256 of the settings' JSON.
+    pub settings_hash: String,
+    pub started_at: String,
+    pub engine: Vec<CheckItem>,
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,8 +1,10 @@
 #![allow(dead_code)]
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bridge_proto::{BridgeCommand, BridgeRequest};
+use sha2::Digest;
 use sonata_core::engine::{Engine, EngineConfig, UiEvent};
 use sonata_core::model::*;
 use sonata_core::paths::{resolve_bots_root, AppPaths};
@@ -441,6 +443,55 @@ pub fn git_repo() -> GitRepo {
     repo.git(&["add", "README.md"]);
     repo.git(&["commit", "-q", "-m", "First"]);
     repo
+}
+
+pub fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+/// What the user's own checkout is: where HEAD is, the status, the index, the configuration and every file.
+#[derive(Debug, PartialEq)]
+pub struct Checkout {
+    pub head: String,
+    pub branch: String,
+    pub status: String,
+    pub index: String,
+    pub config: String,
+    pub files: BTreeMap<String, String>,
+}
+
+pub fn checkout(repo: &GitRepo) -> Checkout {
+    let git_file = |name: &str| hash(&std::fs::read(repo.path().join(".git").join(name)).unwrap());
+    let (index, config) = (git_file("index"), git_file("config"));
+    Checkout {
+        head: repo.git(&["rev-parse", "HEAD"]),
+        branch: repo.git(&["symbolic-ref", "HEAD"]),
+        status: repo.git(&["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=all"]),
+        index,
+        config,
+        files: files(repo.path()),
+    }
+}
+
+/// Every file under `root` but Git's own folder, with its hash.
+pub fn files(root: &std::path::Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path == root.join(".git") {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let name = path.strip_prefix(root).unwrap().display().to_string();
+                found.insert(name, hash(&std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found
 }
 
 /// Writes an executable shell script at `path`.
