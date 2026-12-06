@@ -451,7 +451,8 @@
     "workflow_approved": "Approuvé à l'étape {{step}}. {{note}}",
     "workflow_changes_requested": "Modifications demandées à l'étape {{step}} : {{note}}",
     "workflow_decision_answered": "{{question}} Vous avez répondu : {{answer}}",
-    "onboarding_ready": "Vos suggestions de workflows sont prêtes à être consultées dans l’assistant."
+    "onboarding_ready": "Vos suggestions de workflows sont prêtes à être consultées dans l’assistant.",
+    "delivery_proposal": "Tâche suggérée : {{title}} ({{workflow}})"
   },
   "about": {
     "logoAlt": "Le logo de Sonata",
@@ -1124,11 +1125,17 @@
     "discard": "Abandonner le brouillon",
     "keepEditing": "Continuer à modifier",
     "routeGroup": "Modifier le code",
-    "routeNeedsSetup": "Ce workflow utilise les bots choisis dans la configuration de la livraison. Demandez à la personne qui a configuré le projet de la terminer."
+    "routeNeedsSetup": "Ce workflow utilise les bots choisis dans la configuration de la livraison. Demandez à la personne qui a configuré le projet de la terminer.",
+    "drafted": "Rédigée par @{{bot}}. Vérifiez-la avant de créer la tâche."
   },
   "editor": {
     "discardTitle": "Abandonner les modifications ?",
     "discardMessage": "Les modifications non enregistrées seront perdues."
+  },
+  "proposal": {
+    "suggested": "Suggéré : {{workflow}}",
+    "why": "Pourquoi @{{bot}} la suggère",
+    "open": "Vérifier et créer"
   },
   "receipt": {
     "title": "Reçus de preuves ({{count}})",

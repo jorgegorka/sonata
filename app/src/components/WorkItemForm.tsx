@@ -13,8 +13,12 @@ export interface TaskCreation {
   id: number;
   parent?: WorkItem;
   executor?: { kind: "bot" | "workflow"; id: string };
+  title?: string;
   instructions?: string;
   files?: string[];
+  /** A task a bot suggested: who drafted it, and the workflow it suggested, by name. With no executor, the suggested
+   * workflow is no longer in the project and the form selects none. */
+  drafted?: { bot: string; workflow: string };
 }
 
 interface Props {
@@ -37,10 +41,10 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [workflowError, setWorkflowError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(creation.title ?? "");
   const [instructions, setInstructions] = useState(creation.instructions ?? "");
   const [initialExecutor] = useState(() => creation.executor
-    ? `${creation.executor.kind}:${creation.executor.id}` : `bot:${bots[0]?.id ?? ""}`);
+    ? `${creation.executor.kind}:${creation.executor.id}` : creation.drafted ? "" : `bot:${bots[0]?.id ?? ""}`);
   const [executor, setExecutor] = useState(initialExecutor);
   const [manual, setManual] = useState(false);
   const [dependencies, setDependencies] = useState<string[]>([]);
@@ -93,7 +97,10 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const workflowOption = (w: Workflow) => <option key={w.id} value={`workflow:${w.id}`}>{w.name}</option>;
   const whenToUse = selectedWorkflow?.when_to_use.trim() ?? "";
   const locked = busy || confirming;
-  const dirty = title !== "" || instructions !== "" || files.length > 0 || manual
+  // Changed since it opened: what it opened with is still wherever it came from, such as the suggestion in a chat.
+  const initialFiles = creation.files ?? [];
+  const dirty = title !== (creation.title ?? "") || instructions !== (creation.instructions ?? "") || manual
+    || files.length !== initialFiles.length || files.some((file, i) => file !== initialFiles[i])
     || dependencies.length > 0 || executor !== initialExecutor;
   async function requestClose() {
     if (inFlight.current || closing.current) return;
@@ -150,6 +157,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
         <label className="sr-only" htmlFor={`${id}-title`}>{t("work.title")}</label>
         <input id={`${id}-title`} className="editor-title" placeholder={t("work.title")} aria-describedby={`${id}-hint`} value={title} disabled={locked} onChange={(e) => setTitle(e.target.value)} />
         <span id={`${id}-hint`} className="sr-only">{t("work.titleHint")}</span>
+        {creation.drafted && <p className="work-drafted">{t("work.drafted", { bot: creation.drafted.bot })}</p>}
         <label className="sr-only" htmlFor={`${id}-description`}>{t("work.instructions")}</label>
         <textarea ref={description} id={`${id}-description`} className="editor-description" placeholder={t("work.descriptionPlaceholder")} required rows={6} value={instructions} disabled={locked} onChange={(e) => setInstructions(e.target.value)} />
         {files.length > 0 && <ul className="pending-files task-files">{files.map((file) => <li key={file} className="chip"><Icon name="attach" /><span title={fileName(file)}>{fileName(file)}</span><button type="button" disabled={locked} className="icon-button" aria-label={t("chat.removeFile", { name: fileName(file) })} onClick={() => setFiles((all) => all.filter((f) => f !== file))}>×</button></li>)}</ul>}
@@ -162,6 +170,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
               <optgroup label={t("board.pickWorkflows")}>{otherWorkflows.map(workflowOption)}</optgroup>
             </select>
           </label>
+          {creation.drafted && <span className="work-suggested">{t("proposal.suggested", { workflow: creation.drafted.workflow })}</span>}
           <PropertyButton icon={manual ? "pause" : "play"} disabled={locked} aria-expanded={property === "start"} aria-controls={`${id}-start`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "start" ? null : "start"); }}>{t(manual ? "work.manual" : "work.automaticStart")}</PropertyButton>
           {siblings.length > 0 && <PropertyButton icon="dependency" disabled={locked} aria-expanded={property === "dependencies"} aria-controls={`${id}-dependencies`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "dependencies" ? null : "dependencies"); }}>{t("work.dependenciesLabel")}{dependencies.length > 0 && <span className="property-count">{dependencies.length}</span>}</PropertyButton>}
         </div>

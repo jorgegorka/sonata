@@ -39,6 +39,7 @@ const SYSTEM_CODES = [
   "workflow_approved",
   "workflow_changes_requested",
   "workflow_decision_answered",
+  "delivery_proposal",
 ];
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",

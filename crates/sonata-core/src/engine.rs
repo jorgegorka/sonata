@@ -48,6 +48,7 @@ mod master;
 mod messaging;
 mod orchestration;
 mod projects;
+mod proposals;
 mod receipt_view;
 pub use receipt_view::ReceiptArtifactState;
 mod reviewing;

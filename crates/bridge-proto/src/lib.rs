@@ -8,7 +8,7 @@ pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
 /// rather than drop either.
 pub const GATES_PROTOCOL_VERSION: u32 = 3;
 /// A result that carries a version 2 receipt, which may leave its candidate out. An older app must refuse it
-/// rather than misread it.
+/// rather than misread it. Also the protocol of the commands added with it, such as `OrchestrationPropose`.
 pub const RECEIPT_V2_PROTOCOL_VERSION: u32 = 4;
 
 impl BridgeCommand {
@@ -19,6 +19,7 @@ impl BridgeCommand {
             Self::OrchestrationCatalog | Self::OrchestrationTrack { .. } | Self::OrchestrationLookup { .. } => {
                 RECEIPT_PROTOCOL_VERSION
             }
+            Self::OrchestrationPropose { .. } => RECEIPT_V2_PROTOCOL_VERSION,
             _ => PROTOCOL_VERSION,
         };
         let receipt = match self {
@@ -80,6 +81,16 @@ pub enum BridgeCommand {
         id: String,
         #[serde(default)]
         task: Option<String>,
+    },
+    /// Suggests a board task to the user, as a card in the caller's chat: `body` is the request the task would
+    /// carry. The user reviews it and creates the task, or not.
+    OrchestrationPropose {
+        workflow: String,
+        title: String,
+        why: String,
+        body: String,
+        #[serde(default)]
+        files: Vec<String>,
     },
     OnboardingPropose {
         generation: String,

@@ -116,6 +116,7 @@ export default function ArchivedSessionView({
             message={m}
             mine={m.sender === USER}
             senderName={senderName(m, bot.display_name, t)}
+            senderHandle={m.sender === bot.id ? bot.handle : undefined}
             onError={onError}
             readOnly
           />

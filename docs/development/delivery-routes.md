@@ -224,6 +224,10 @@ Master's route suggestion (§3.5) is a chat message with
 
 Files go in the message's `attachments`, snapshotted like any message's files. No
 task exists until the PM creates one from the card, so nothing needs a new column.
+The message is a `MessageKind::System` message from the bot's chat to the user
+(`NewMessage::system`). The engine writes the code and the five fields itself, so a
+bot can't post any other system message this way; `why` and `request` are always
+shown as the bot's words.
 
 ### 2.6 Overview types (new `overview.rs`, replacing `development.rs`)
 
@@ -298,7 +302,11 @@ already has it (`engine.rs:125-128`).
 - **Bridge.** A `Result` or `OrchestrationFinish` carrying a version 2 receipt
   needs a new `RECEIPT_V2_PROTOCOL_VERSION = 4` (`bridge-proto/src/lib.rs:5-21`), so
   an older app refuses it instead of misreading it. `sbot` and the app ship
-  together, so bots always have a matching `sbot`.
+  together, so bots always have a matching `sbot`. `OrchestrationPropose` reports
+  protocol 4 too: new commands report the protocol they ship with, as
+  `OrchestrationCatalog` and `Lookup` report 2, and 3 and 4 are both unreleased and
+  ship with this phase, so it needs no number of its own. An app that predates the
+  command can't read it at all and answers `BadRequest` whatever the number.
 
 ### 2.9 Database: migration 21 (index 20)
 
@@ -509,15 +517,26 @@ creates.
 
 - **New bridge command** `OrchestrationPropose`, exposed as
   `sbot board propose --workflow "<name>" --title "<title>" --why "<one sentence>"
-  [--file <path>…]` with the request on stdin. The engine checks that:
-  - the calling turn answers the user's own message, as `start_orchestration`
-    does (`engine/orchestration.rs:73-76`);
-  - the workflow exists in the project;
-  - title, why and request are not empty and within the task limits.
+  [--file <path>…]` with the request on stdin (`engine/proposals.rs`). The engine
+  checks that:
+  - the calling turn answers the user's own message: `on_users_turn`
+    (`engine/master.rs`), as the other commands that need the user's message use, so
+    a turn on another bot's message, an orchestration event, a scheduled run, a
+    workflow step or a follow-up is refused (`NotAllowed`);
+  - the workflow exists in the project (by name, as the store matches names,
+    without case; the card carries the name as saved);
+  - title, why and request are not empty. A board task has no length limits
+    (only its instructions are required), so there are none to reuse; files pass the
+    checks every attachment passes (they exist, are files, at most 100 MB).
 
-  It then posts a `delivery_proposal` message to the user in that chat (§2.5).
+  It then posts a `delivery_proposal` message to the user in that chat (§2.5), with
+  the files snapshotted as a result's are (`prepare_evidence`, under
+  `result-evidence/`, kept by the sweep while the message names them). The card
+  counts as the bot's answer to the user's message, so no terminal fallback follows
+  it. The bot is told: "The user sees your suggestion as a card in this chat.
+  Nothing runs until they review it and create the task."
 - **Card.** The chat shows the message as a card: title, "Suggested: Feature", the
-  why, and **Review and create**. The button opens the task form filled in.
+  why, and **Review and create**. The button opens the task form filled in (§5.2).
 - **Override.** In the task form the PM can change the route, title, request and
   files before **Create**. The form says "Drafted by @master. Check it before you
   create the task." Nothing runs until the PM creates the task, and starts it if it
@@ -527,7 +546,13 @@ creates.
   instead of running it. Quick fix for a small, clear change with nothing new to
   agree; Feature when the PM should agree a spec first; Large feature when the
   work splits into parts that can be built and checked one by one. One sentence on
-  why. This is judgment guidance; the refusals in §3.4 are the rule.
+  why. This is judgment guidance; the refusals in §3.4 are the rule. The playbook
+  is a skill written once, when Master is made, and never refreshed (a relaunch
+  keeps it: `tests/master.rs`), so an existing Master keeps its old one.
+  `bundled/master/orchestration.md`, which Sonata adds to every message to Master,
+  gains one line that reaches it too: a workflow whose steps show `Role: …` runs
+  only inside a delivery; from any other chat, suggest it with `sbot board
+  propose`.
 - **Why this is safe.** The request is drafted by a bot, but the PM sees and edits
   it, and then creates the task. Approval is still only the Approve the spec button
   (`engine/approvals.rs:161-196`); no text in the request can pass that gate.
@@ -897,7 +922,8 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
   `dashboard_tracking_error` that `init` returns (`coordinator.py:302-306`); the
   batch itself carries on.
 - `sbot board propose`: "Suggest a task only while answering the user's own
-  message." / "There is no workflow named \"X\" in this project." / "A suggested
+  message." (`ErrorCode::NotAllowed`, as every other refusal for want of the
+  user's message) / "There is no workflow named \"X\" in this project." / "A suggested
   task needs a title, a reason and a request."
 
 ### 4.5 Locale keys (en, es, de, fr)
@@ -909,7 +935,8 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
 - **New errors:** the codes in §4.1 to §4.3.
 - **System:** `system.delivery_proposal` = "Suggested task: {{title}} ({{workflow}})".
 - **Chat card:** `proposal.suggested` = "Suggested: {{workflow}}",
-  `proposal.open` = "Review and create".
+  `proposal.why` = "Why @{{bot}} suggests it" (the label that marks the why as the
+  bot's), `proposal.open` = "Review and create".
 - **Task form:** `work.routeGroup` = "Change the code"; `work.drafted` =
   "Drafted by @{{bot}}. Check it before you create the task.";
   `work.routeNeedsSetup` = "This workflow uses the bots chosen in Delivery setup.
@@ -986,6 +1013,11 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   line skips role steps, as it skips approval steps.
 - **From a suggestion.** The form opens filled in, with `work.drafted` above the
   request and "Suggested: Feature" next to the select. Every field stays editable.
+  `TaskCreation` gains `title` and `drafted: { bot, workflow }`; `App.tsx` finds the
+  workflow by name among the project's, and when it's gone the select shows "Select a
+  bot or workflow" and **Create** waits for a choice. Closing the form as it opened
+  asks nothing (the card still has the suggestion); the discard question compares
+  the fields with what the form opened with, for every way of opening it.
 - **New delivery.** The Overview's **New delivery** opens the form with Dev:
   Feature selected (`app/src/App.tsx:409-414` today selects Dev: Deliver batch).
 
@@ -994,6 +1026,12 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
 `delivery_proposal` messages render as a card: title, suggested route, the why
 (plain text, marked as from the bot), file names, and **Review and create**. The card
 stays after the task is created, and opening it again opens a new filled-in form.
+`MessageItem.tsx` draws it (`ProposalCard.tsx`, `app/src/proposals.ts`); the
+archived chat, which can only be read, shows it without the button. The why is
+under "Why @master suggests it" (`proposal.why`). `system.delivery_proposal` is
+the card's accessible name and the text of the desktop notification it raises when
+Sonata isn't in front (`app/src-tauri/src/notify.rs`); no other place shows system
+messages as text.
 
 ### 5.3 Workflow editor (`app/src/components/WorkflowEditor.tsx`)
 
@@ -1479,18 +1517,21 @@ locales (`builtinPack.retired`, `oldBatches`, `unused`, `requirements`).
 **T12. Route suggestions.**
 *Goal:* §3.5, §5.1, §5.2. *Files:* `crates/bridge-proto/src/lib.rs`
 (`OrchestrationPropose`), `crates/sbot/src/main.rs` (`sbot board propose`),
-`engine/orchestration.rs` or a new `engine/proposals.rs`,
-`bundled/master/playbook.md`, `app/src/components/MessageItem.tsx` (the card), `WorkItemForm.tsx`,
-`app/src/App.tsx`, locales and `locales.test.ts` (system code). *Tests first:*
+a new `engine/proposals.rs` (routed from `engine/messaging.rs`),
+`bundled/master/playbook.md` and `orchestration.md`, `app/src/components/MessageItem.tsx`
+and a new `ProposalCard.tsx` (the card), `app/src/proposals.ts`, `Chat.tsx`,
+`ArchivedSessionView.tsx`, `WorkItemForm.tsx`, `app/src/App.tsx`,
+`app/src-tauri/src/notify.rs`, `README.md`, locales and `locales.test.ts` (system
+code). *Tests first:*
 - Rust: a proposal answering the user's message posts a `delivery_proposal`
   message with snapshotted files;
 - Rust: a proposal from an event, an unknown workflow or empty fields is refused;
 - vitest: the card opens a filled-in form whose route can be changed;
 - `crates/sbot/tests/cli.rs`: the command reads the request from stdin.
 
-*Accept:* `cargo test -p sonata-core --test master --test messaging`,
-`cargo test -p sbot`, `npm --prefix app test -- Chat WorkBoard locales`. Pack: no.
-Locales: yes.
+*Accept:* `cargo test -p bridge-proto -p sbot`, `cargo test -p sonata-core --test
+master`, `cargo test -p sonata-app notify`, `npm --prefix app test -- Chat
+WorkItemForm App.proposal locales`. Pack: no. Locales: yes.
 
 **T13. Overview from engine state.**
 *Goal:* §2.6, §3.12, §5.6. *Files:* new `engine/overview.rs`, `model.rs` or

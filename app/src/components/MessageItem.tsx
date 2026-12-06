@@ -1,3 +1,4 @@
+import ProposalCard from "./ProposalCard";
 import ReceiptDetails from "./ReceiptDetails";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -10,6 +11,7 @@ import { opensPrograms } from "../files";
 import { systemParams } from "../errors";
 import { formatReset } from "../limits";
 import { elementSummary, splitPageElements } from "../pick";
+import { proposalOf, type Proposal } from "../proposals";
 
 export { MessageLink } from "./MessageLink";
 
@@ -39,12 +41,16 @@ export function senderName(message: Message, botName: string, t: TFunction): str
 interface Props {
   message: Message;
   senderName: string;
+  /** The sending bot's handle, which marks the words of a task it suggested as its own. */
+  senderHandle?: string;
   mine: boolean;
   onError: (error: unknown) => void;
   readOnly?: boolean;
+  /** Opens the task form filled in with a task a bot suggested. */
+  onProposal?: (proposal: Proposal) => void;
 }
 
-export default memo(function MessageItem({ message, senderName, mine, onError, readOnly = false }: Props) {
+export default memo(function MessageItem({ message, senderName, senderHandle, mine, onError, readOnly = false, onProposal }: Props) {
   const { t, i18n } = useTranslation();
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -59,6 +65,11 @@ export default memo(function MessageItem({ message, senderName, mine, onError, r
         setBusy(false);
       });
   };
+  const proposal = message.kind === "system" ? proposalOf(message, senderHandle ?? senderName) : null;
+  if (proposal) {
+    const open = onProposal && !readOnly ? () => onProposal(proposal) : undefined;
+    return <ProposalCard proposal={proposal} files={message.attachments.map((file) => file.name)} onOpen={open} />;
+  }
   if (message.kind === "system") {
     return (
       <div className="system-message">

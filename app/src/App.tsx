@@ -40,6 +40,7 @@ import TasksView from "./components/TasksView";
 import ThreadView from "./components/ThreadView";
 import WorkflowEditor from "./components/WorkflowEditor";
 import type { TaskCreation } from "./components/WorkItemForm";
+import type { Proposal } from "./proposals";
 import WorkflowsView from "./components/WorkflowsView";
 import type { BoardData } from "./components/useBoardData";
 import {
@@ -406,6 +407,14 @@ export default function App() {
     setBoardItemId(null);
     setCreation({ id: ++creationSequence.current, parent, executor });
   };
+  /** Opens the task form filled in with a task a bot suggested, its workflow found by name in this project. */
+  const reviewProposal = (proposal: Proposal) => {
+    if (projectRef.current !== projectId) return;
+    const flow = workflows.find((w) => w.name === proposal.workflow);
+    navigate({ kind: "board" }); setDrawer(null); setBoardItemId(null);
+    setCreation({ id: ++creationSequence.current, executor: flow && { kind: "workflow", id: flow.id }, title: proposal.title,
+      instructions: proposal.request, files: proposal.files, drafted: { bot: proposal.bot, workflow: proposal.workflow } });
+  };
   const beginDelivery = (instructions = "", files: string[] = []) => {
     const flow = workflows.find(w => w.name === "Dev: Deliver batch");
     if (!flow) { navigate({ kind: "workflows" }); return; }
@@ -481,6 +490,7 @@ export default function App() {
         onToggleBrowser={inDrawer ? drawerBrowser : toggleBrowser}
         onBack={inDrawer ? undefined : () => navigate({ kind: "board" })}
         renderLayout={inDrawer ? renderDrawerChat : undefined}
+        onProposal={reviewProposal}
       />
     );
   };

@@ -198,6 +198,11 @@ make identical retries safe; stale revisions are rejected. The parent conversati
 orchestration commands; child bots report with `sbot result`. Existing approval rules still apply to new
 bots/workflows and actions outside the authorized scope.
 
+`sbot board propose --workflow NAME --title TITLE --why REASON` suggests a task instead of starting it, with
+the request on stdin and optional `--file`s. The user sees a card in the chat, reviews and changes the task in
+the task form, and creates it; nothing runs before that. A bot can suggest only while answering the user's own
+message.
+
 The database stores this hierarchy in `work_items`, with session membership and dependencies
 in separate tables. The older `tasks` table remains the recurring schedule configuration.
 Upgrading preserves conversation IDs, provider context and history, and creates a

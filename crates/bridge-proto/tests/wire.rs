@@ -576,3 +576,26 @@ fn a_bot_detail_names_its_model_only_when_it_has_one() {
     assert!(text.contains(r#""model":"opencode-go/kimi-k3""#), "{text}");
     assert_eq!(serde_json::from_str::<BotDetail>(&text).unwrap(), with);
 }
+
+#[test]
+fn a_suggested_task_keeps_its_fields_and_needs_the_protocol_it_ships_with() {
+    let command = BridgeCommand::OrchestrationPropose {
+        workflow: "Dev: Feature".into(),
+        title: "Export notes as CSV".into(),
+        why: "It adds a screen and a setting, so the spec is worth agreeing first.".into(),
+        body: "Let people export their notes\nas a CSV file.".into(),
+        files: vec!["/tmp/mockup.png".into()],
+    };
+    assert_eq!(command.protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
+    let request = BridgeRequest { v: command.protocol_version(), pane_id: "p1".into(), cli_session_id: None, command };
+    let value = serde_json::to_value(&request).unwrap();
+    assert_eq!(value["cmd"], "orchestration_propose");
+    assert_eq!(value["body"], "Let people export their notes\nas a CSV file.");
+    assert_eq!(serde_json::from_value::<BridgeRequest>(value).unwrap(), request);
+    let without_files: BridgeRequest = serde_json::from_value(json!({
+        "v": 4, "pane_id": "p1", "cmd": "orchestration_propose",
+        "workflow": "Dev: Quick fix", "title": "Fix", "why": "Small.", "body": "Fix it."
+    }))
+    .unwrap();
+    assert!(matches!(without_files.command, BridgeCommand::OrchestrationPropose { files, .. } if files.is_empty()));
+}

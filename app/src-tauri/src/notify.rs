@@ -59,6 +59,22 @@ pub fn notice_for(
             let body = if text.is_empty() { t("notifications.files", &[]) } else { cut(&text, BODY_CHARS) };
             Some(Notice { title, body })
         }
+        // A task a bot suggested shows as a card in the chat; the notification gives its one line.
+        UiEvent::MessageAdded { message }
+            if message.recipient == USER
+                && message.kind == MessageKind::System
+                && message.system_code.as_deref() == Some("delivery_proposal") =>
+        {
+            if window_in_front() {
+                return None;
+            }
+            let params = message.system_params.as_ref()?;
+            let field = |name: &str| params.get(name).and_then(|v| v.as_str()).map(one_line);
+            let (title, workflow) = (field("title")?, field("workflow")?);
+            let name = session_name(message.sender_session.as_deref()?)?;
+            let text = t("system.delivery_proposal", &[("title", &title), ("workflow", &workflow)]);
+            Some(Notice { title: name, body: cut(&text, BODY_CHARS) })
+        }
         UiEvent::SessionStatus { session_id, status: BotStatus::NeedsAttention, .. } => {
             if window_in_front() {
                 return None;
@@ -297,6 +313,30 @@ mod tests {
         assert_eq!(notice_for(&added(sessionless), || false, names), None);
         let updated = UiEvent::MessageUpdated { message: message("b1", USER, MessageKind::Text, "hi", 0) };
         assert_eq!(notice_for(&updated, || false, names), None);
+    }
+
+    #[test]
+    fn a_task_a_bot_suggested_notifies_with_its_one_line() {
+        let params = serde_json::json!({"title": "Export notes as CSV", "workflow": "Dev: Feature", "why": "Spec first.",
+            "request": "Export the notes.", "proposed_by": "b1"});
+        let card = Message {
+            system_code: Some("delivery_proposal".into()),
+            system_params: Some(params),
+            ..message("b1", USER, MessageKind::System, "", 1)
+        };
+        let expected = Notice {
+            title: "Researcher · Find the report".into(),
+            body: "Suggested task: Export notes as CSV (Dev: Feature)".into(),
+        };
+        assert_eq!(notice_for(&added(card.clone()), || false, names), Some(expected));
+        assert_eq!(notice_for(&added(card.clone()), || true, names), None);
+        let long = Message {
+            system_params: Some(serde_json::json!({"title": "x".repeat(200), "workflow": "Dev: Feature"})),
+            ..card.clone()
+        };
+        assert_eq!(notice_for(&added(long), || false, names).unwrap().body.chars().count(), BODY_CHARS + 1);
+        let unreadable = Message { system_params: Some(serde_json::json!({"title": 1})), ..card };
+        assert_eq!(notice_for(&added(unreadable), || false, names), None);
     }
 
     #[test]

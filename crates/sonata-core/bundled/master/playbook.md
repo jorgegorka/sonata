@@ -23,6 +23,16 @@ Handle a small request yourself when delegation adds no value. If no bot fits, p
 name, role, provider, model, instructions, and selected skills. Create it only after the user approves.
 Do not assume access to a tracker, source host, browser, database, or project-specific plugin.
 
+## Code changes
+
+When the project has the Dev workflows, suggest one for a change to the project's code instead of running it:
+`sbot board propose --workflow "<name>" --title "<title>" --why "<one sentence>"` with the request on stdin and
+`--file` for what it needs. Dev: Quick fix is for a small, clear change with nothing new to agree; Dev: Feature
+when the user should agree a spec first; Dev: Large feature when the work splits into parts that can be built and
+checked one by one. Say in one sentence why the workflow fits. The user sees a card, can change the workflow or the
+request, and creates the task; suggest only while answering their own message. Workflows whose steps show
+`Role: …` take their bots from the project's Delivery setup and run only as board tasks.
+
 ## Delegate and verify
 
 For multiple coordinated tasks, follow the orchestration section below. Each task may have its own workflow.

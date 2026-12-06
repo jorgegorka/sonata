@@ -451,7 +451,8 @@
     "workflow_approved": "Aprobado en {{step}}. {{note}}",
     "workflow_changes_requested": "Cambios solicitados en {{step}}: {{note}}",
     "workflow_decision_answered": "{{question}} Respondiste: {{answer}}",
-    "onboarding_ready": "Las sugerencias de flujos están listas para revisar en la configuración inicial."
+    "onboarding_ready": "Las sugerencias de flujos están listas para revisar en la configuración inicial.",
+    "delivery_proposal": "Tarea sugerida: {{title}} ({{workflow}})"
   },
   "about": {
     "logoAlt": "El logotipo de Sonata",
@@ -1124,11 +1125,17 @@
     "discard": "Descartar borrador",
     "keepEditing": "Seguir editando",
     "routeGroup": "Cambiar el código",
-    "routeNeedsSetup": "Este flujo de trabajo usa los bots elegidos en la configuración de entrega. Pide a quien configuró el proyecto que la termine."
+    "routeNeedsSetup": "Este flujo de trabajo usa los bots elegidos en la configuración de entrega. Pide a quien configuró el proyecto que la termine.",
+    "drafted": "Redactada por @{{bot}}. Revísala antes de crear la tarea."
   },
   "editor": {
     "discardTitle": "¿Descartar los cambios?",
     "discardMessage": "Se perderán los cambios sin guardar."
+  },
+  "proposal": {
+    "suggested": "Sugerido: {{workflow}}",
+    "why": "Por qué la sugiere @{{bot}}",
+    "open": "Revisar y crear"
   },
   "receipt": {
     "title": "Recibos de evidencia ({{count}})",

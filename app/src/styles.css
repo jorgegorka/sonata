@@ -138,6 +138,15 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .pending-files { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; }
 .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: var(--radius-control); padding: 3px 4px 3px 8px; font-size: 12px; background: var(--subtle); }
 .attachments { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.proposal-card { align-self: flex-start; max-width: min(560px, 100%); padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-surface); background: var(--panel); display: flex; flex-direction: column; gap: var(--space-2); overflow-wrap: anywhere; }
+.proposal-card p { margin: 0; }
+.proposal-title { font-weight: 600; }
+.proposal-route { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.proposal-why { margin: 0; }
+.proposal-why figcaption { font-size: 12px; color: var(--muted); }
+.proposal-why blockquote { margin: 4px 0 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; }
+.proposal-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.proposal-card > button { align-self: flex-start; }
 .attachment { display: flex; align-items: center; gap: var(--space-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .attachment-name { flex: 1; overflow-wrap: anywhere; }
 .main.setup-page { overflow-y: auto; }
@@ -514,6 +523,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .property-select { padding: 0 0 0 8px; }
 .property-select select { min-width: 0; max-width: 230px; width: auto; padding: 5px 6px; border: 0; background: transparent; font-size: 12px; text-overflow: ellipsis; cursor: pointer; }
 .work-when { margin: 10px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.work-drafted { margin: 0 0 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.work-suggested { color: var(--muted); font-size: 12px; }
 .property-panel { min-width: 0; max-height: 180px; overflow-y: auto; margin: 12px 0 0; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .work-check { display: flex; align-items: flex-start; gap: var(--space-2); font-size: 13px; overflow-wrap: anywhere; }
 .work-check input { width: auto; flex: none; margin: 2px 0 0; }

@@ -5,6 +5,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { USER, type BotView, type Message, type SessionView } from "../api";
 import { avatarTextColor } from "../colors";
 import type { Draft } from "../drafts";
+import type { Proposal } from "../proposals";
 import { confirmRemoval } from "../removal";
 import AttentionCard from "./AttentionCard";
 import Composer from "./Composer";
@@ -33,6 +34,8 @@ interface Props {
   onToggleBrowser: () => void;
   onBack?: () => void;
   renderLayout?: RenderChatLayout;
+  /** Opens the task form filled in with a task the bot suggested in this chat. */
+  onProposal?: (proposal: Proposal) => void;
 }
 
 export default function Chat({
@@ -53,6 +56,7 @@ export default function Chat({
   onToggleBrowser,
   onBack,
   renderLayout,
+  onProposal,
 }: Props) {
   const api = useProjectApi();
   const { t } = useTranslation();
@@ -199,7 +203,9 @@ export default function Chat({
             message={m}
             mine={m.sender === USER}
             senderName={senderName(m, bot.display_name, t)}
+            senderHandle={m.sender === bot.id ? bot.handle : undefined}
             onError={onError}
+            onProposal={m.system_code === "delivery_proposal" ? onProposal : undefined}
           />
         ))}
       </div>

@@ -451,7 +451,8 @@
     "workflow_approved": "Approved in {{step}}. {{note}}",
     "workflow_changes_requested": "Changes requested in {{step}}: {{note}}",
     "workflow_decision_answered": "{{question}} You answered: {{answer}}",
-    "onboarding_ready": "Your workflow suggestions are ready to review in onboarding."
+    "onboarding_ready": "Your workflow suggestions are ready to review in onboarding.",
+    "delivery_proposal": "Suggested task: {{title}} ({{workflow}})"
   },
   "about": {
     "logoAlt": "The Sonata logo",
@@ -1124,11 +1125,17 @@
     "discard": "Discard draft",
     "keepEditing": "Keep editing",
     "routeGroup": "Change the code",
-    "routeNeedsSetup": "This workflow uses the bots chosen in Delivery setup. Ask whoever set up the project to finish it."
+    "routeNeedsSetup": "This workflow uses the bots chosen in Delivery setup. Ask whoever set up the project to finish it.",
+    "drafted": "Drafted by @{{bot}}. Check it before you create the task."
   },
   "editor": {
     "discardTitle": "Discard changes?",
     "discardMessage": "Your unsaved changes will be lost."
+  },
+  "proposal": {
+    "suggested": "Suggested: {{workflow}}",
+    "why": "Why @{{bot}} suggests it",
+    "open": "Review and create"
   },
   "receipt": {
     "title": "Evidence receipts ({{count}})",

@@ -451,7 +451,8 @@
     "workflow_approved": "Freigegeben in {{step}}. {{note}}",
     "workflow_changes_requested": "Änderungen angefordert in {{step}}: {{note}}",
     "workflow_decision_answered": "{{question}} Du hast geantwortet: {{answer}}",
-    "onboarding_ready": "Ihre Workflow-Vorschläge sind zur Prüfung im Einrichtungsassistenten bereit."
+    "onboarding_ready": "Ihre Workflow-Vorschläge sind zur Prüfung im Einrichtungsassistenten bereit.",
+    "delivery_proposal": "Vorgeschlagene Aufgabe: {{title}} ({{workflow}})"
   },
   "about": {
     "logoAlt": "Das Sonata-Logo",
@@ -1124,11 +1125,17 @@
     "discard": "Entwurf verwerfen",
     "keepEditing": "Weiter bearbeiten",
     "routeGroup": "Code ändern",
-    "routeNeedsSetup": "Dieser Workflow nutzt die Bots, die in der Auslieferungs-Einrichtung gewählt sind. Bitte die Person, die das Projekt eingerichtet hat, die Einrichtung abzuschließen."
+    "routeNeedsSetup": "Dieser Workflow nutzt die Bots, die in der Auslieferungs-Einrichtung gewählt sind. Bitte die Person, die das Projekt eingerichtet hat, die Einrichtung abzuschließen.",
+    "drafted": "Entworfen von @{{bot}}. Prüfe sie, bevor du die Aufgabe erstellst."
   },
   "editor": {
     "discardTitle": "Änderungen verwerfen?",
     "discardMessage": "Nicht gespeicherte Änderungen gehen verloren."
+  },
+  "proposal": {
+    "suggested": "Vorgeschlagen: {{workflow}}",
+    "why": "Warum @{{bot}} sie vorschlägt",
+    "open": "Prüfen und erstellen"
   },
   "receipt": {
     "title": "Evidenzbelege ({{count}})",

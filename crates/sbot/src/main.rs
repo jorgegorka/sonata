@@ -27,6 +27,11 @@ enum Command {
         #[command(subcommand)]
         command: OrchestrationCommand,
     },
+    #[command(about = "Suggest a task for the user's board; they review it and create it")]
+    Board {
+        #[command(subcommand)]
+        command: BoardCommand,
+    },
     #[command(about = "Submit a structured onboarding proposal for review")]
     Onboarding {
         #[command(subcommand)]
@@ -146,6 +151,27 @@ impl From<VerdictArg> for Verdict {
             VerdictArg::Failed => Verdict::Failed,
         }
     }
+}
+
+#[derive(Subcommand)]
+enum BoardCommand {
+    #[command(
+        about = "Suggest a task to the user while answering their message. It shows as a card in this chat; nothing runs until they review it and create the task. The request comes from stdin"
+    )]
+    Propose {
+        #[arg(help = "Name of the workflow that should do the task")]
+        #[arg(long, value_name = "NAME")]
+        workflow: String,
+        #[arg(help = "The task's title")]
+        #[arg(long, value_name = "TEXT")]
+        title: String,
+        #[arg(help = "One sentence on why this workflow fits")]
+        #[arg(long, value_name = "TEXT")]
+        why: String,
+        #[arg(help = "Attach a file; repeat for several")]
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -453,6 +479,9 @@ fn run(cli: Cli) -> Result<String, CliError> {
             },
             OrchestrationCommand::Cancel { id, task } => BridgeCommand::OrchestrationCancel { id, task },
         },
+        Command::Board { command: BoardCommand::Propose { workflow, title, why, files } } => {
+            BridgeCommand::OrchestrationPropose { workflow, title, why, files: absolute(files)?, body: read_body()? }
+        }
         Command::Onboarding { command: OnboardingCommand::Propose { generation } } => {
             BridgeCommand::OnboardingPropose { generation, body: read_body()? }
         }

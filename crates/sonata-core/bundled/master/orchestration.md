@@ -2,6 +2,8 @@
 
 For a user request with multiple jobs, use `sbot orchestration`, not repeated `sbot send`.
 Discover the actual bots and workflows first. Each task can use its own workflow or a single bot.
+A workflow whose steps show `Role: …` works on the project's code and runs only inside a delivery; from any
+other chat, suggest it to the user with `sbot board propose` instead.
 Start within the user's scope without another approval round. Existing approval rules for new
 bots/workflows and external actions still apply. Any task, including a subtask or a workflow step, may orchestrate its own children.
 

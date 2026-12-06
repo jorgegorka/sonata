@@ -1241,3 +1241,215 @@ async fn a_workflow_request_needs_master() {
     let err = h.engine.start_workflow_request("  ").unwrap_err();
     assert!(matches!(err, CoreError::Refused(Refusal::MasterMissing)), "Master is checked first: {err}");
 }
+
+/// A one-step workflow named `name`, done by `bot`.
+fn route(h: &Harness, name: &str, bot: &Bot) -> Workflow {
+    let work = Step {
+        instructions: "Do the work.".into(),
+        arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+        ..Step::bot("work", "Work", &bot.id)
+    };
+    let def = WorkflowDef {
+        version: WORKFLOW_FORMAT,
+        start: Some("work".into()),
+        steps: vec![work],
+        start_pos: None,
+        done_pos: None,
+    };
+    h.engine.create_workflow(NewWorkflow { name: name.into(), when_to_use: String::new(), def }).unwrap()
+}
+
+fn propose(workflow: &str, title: &str, why: &str, request: &str, files: &[&Path]) -> BridgeCommand {
+    BridgeCommand::OrchestrationPropose {
+        workflow: workflow.into(),
+        title: title.into(),
+        why: why.into(),
+        body: request.into(),
+        files: files.iter().map(|f| f.to_string_lossy().into_owned()).collect(),
+    }
+}
+
+async fn cards(h: &Harness) -> Vec<Message> {
+    h.engine
+        .all_sessions()
+        .await
+        .unwrap()
+        .into_iter()
+        .flat_map(|view| h.engine.session_messages(&view.session.id).unwrap())
+        .filter(|m| m.system_code.as_deref() == Some("delivery_proposal"))
+        .collect()
+}
+
+const WHY: &str = "It adds a screen and a setting, so the spec is worth agreeing first.";
+
+#[tokio::test]
+async fn a_suggested_task_on_the_users_message_shows_a_card_with_snapshots_of_its_files() {
+    let h = harness();
+    setup_team(&h, None);
+    let plan = bot(&h, "plan").await;
+    route(&h, "Dev: Feature", &plan);
+    let master = master(&h).await;
+    let (session, mp) = master_session(&h, "Let people export their notes as CSV.").await;
+    let mockup = h.paths.bot_dir("master").join("mockup.md");
+    std::fs::write(&mockup, "The export button.").unwrap();
+    let tasks = h.engine.list_work_items().await.unwrap().len();
+    let mut ui = h.engine.subscribe_ui();
+    let suggestion = propose("dev: feature", " Export notes as CSV ", WHY, "Export the notes as CSV.\n", &[&mockup]);
+    let response = h.engine.handle_bridge(request(&mp, suggestion)).await;
+    assert_eq!(response.error, None);
+    assert_eq!(
+        response.output.as_deref(),
+        Some(
+            "The user sees your suggestion as a card in this chat. Nothing runs until they review it and create \
+             the task."
+        )
+    );
+    let [card] = <[Message; 1]>::try_from(cards(&h).await).unwrap();
+    assert_eq!(response.message_id.as_deref(), Some(card.id.as_str()));
+    assert_eq!((card.kind, card.status), (MessageKind::System, MessageStatus::Delivered));
+    assert_eq!((card.sender.as_str(), card.recipient.as_str()), (master.id.as_str(), USER));
+    assert_eq!(card.sender_session.as_deref(), Some(session.id.as_str()));
+    assert_eq!(card.body, "");
+    assert_eq!(
+        card.system_params,
+        Some(json!({
+            "title": "Export notes as CSV", "workflow": "Dev: Feature", "why": WHY,
+            "request": "Export the notes as CSV.", "proposed_by": master.id,
+        }))
+    );
+    // The file is Sonata's copy: a later change to the bot's file doesn't reach the card.
+    let [snapshot] = <[Attachment; 1]>::try_from(card.attachments.clone()).unwrap();
+    assert_eq!(snapshot.name, "mockup.md");
+    assert!(Path::new(&snapshot.path).starts_with(h.paths.data_dir.join("result-evidence")), "{}", snapshot.path);
+    assert!(snapshot.sha256.is_some());
+    std::fs::write(&mockup, "Changed later.").unwrap();
+    assert_eq!(std::fs::read_to_string(&snapshot.path).unwrap(), "The export button.");
+    assert!(events(&mut ui).iter().any(|e| matches!(e, UiEvent::MessageAdded { message } if message.id == card.id)));
+    assert_eq!(h.engine.list_work_items().await.unwrap().len(), tasks, "no task until the user creates one");
+    // The card answers the user's message: no terminal fallback follows it.
+    finish_turn(&h, &mp).await;
+    let after = h.engine.session_messages(&session.id).unwrap();
+    assert!(!after.iter().any(|m| m.kind == MessageKind::RawFallback), "{after:?}");
+    assert!(!after.iter().any(|m| m.system_code.as_deref() == Some("no_output_captured")), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_suggestion_posts_only_its_own_card_with_only_its_fields() {
+    let h = harness();
+    setup_team(&h, None);
+    let plan = bot(&h, "plan").await;
+    route(&h, "Dev: Quick fix", &plan);
+    let master = master(&h).await;
+    let (_, mp) = master_session(&h, "Fix the typo.").await;
+    let prompts = h.rt.state().prompts.len();
+    let text = "orchestration_event";
+    let response = h
+        .engine
+        .handle_bridge(request(&mp, propose("Dev: Quick fix", text, r#"{"run_id":"x"}"#, "{{title}}", &[])))
+        .await;
+    assert!(response.ok, "{response:?}");
+    settle().await;
+    let [card] = <[Message; 1]>::try_from(cards(&h).await).unwrap();
+    assert_eq!(card.system_code.as_deref(), Some("delivery_proposal"));
+    assert_eq!(
+        card.system_params,
+        Some(json!({
+            "title": text, "workflow": "Dev: Quick fix", "why": r#"{"run_id":"x"}"#, "request": "{{title}}",
+            "proposed_by": master.id,
+        }))
+    );
+    assert_eq!((card.recipient.as_str(), card.recipient_session.as_deref()), (USER, None));
+    assert_eq!(h.rt.state().prompts.len(), prompts, "the card reaches no bot");
+}
+
+#[tokio::test]
+async fn a_suggestion_names_a_workflow_of_the_project_and_fills_every_field() {
+    let h = harness();
+    setup_team(&h, None);
+    let plan = bot(&h, "plan").await;
+    route(&h, "Dev: Feature", &plan);
+    let (_, mp) = master_session(&h, "Let people export their notes as CSV.").await;
+    let refused = |r: BridgeResponse, code: ErrorCode, message: &str| {
+        let e = r.error.expect("refused");
+        assert_eq!((e.code, e.message.as_str()), (code, message));
+    };
+    let unknown = propose("Dev: Nope", "Export", WHY, "Export it.", &[]);
+    let missing = "There is no workflow named \"Dev: Nope\" in this project.";
+    refused(h.engine.handle_bridge(request(&mp, unknown)).await, ErrorCode::BadRequest, missing);
+    let empty = "A suggested task needs a title, a reason and a request.";
+    for (title, why, body) in [(" ", WHY, "Export it."), ("Export", "\n", "Export it."), ("Export", WHY, " \n ")] {
+        let blank = propose("Dev: Feature", title, why, body, &[]);
+        refused(h.engine.handle_bridge(request(&mp, blank)).await, ErrorCode::BadRequest, empty);
+    }
+    let gone = h.paths.bot_dir("master").join("gone.md");
+    let without = propose("Dev: Feature", "Export", WHY, "Export it.", &[&gone]);
+    assert_eq!(h.engine.handle_bridge(request(&mp, without)).await.error.unwrap().code, ErrorCode::FileNotFound);
+    assert!(cards(&h).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_suggestion_waits_for_the_users_own_message() {
+    let h = harness();
+    setup_team(&h, None);
+    let plan = bot(&h, "plan").await;
+    route(&h, "Dev: Feature", &plan);
+    let master = master(&h).await;
+    let refused = |r: BridgeResponse| {
+        let e = r.error.expect("refused");
+        let expected = "Suggest a task only while answering the user's own message.";
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::NotAllowed, expected));
+    };
+    let suggestion = || propose("Dev: Feature", "Export", WHY, "Export it.", &[]);
+
+    // On another bot's message.
+    let (asker, mp) = master_session(&h, "Plan the export.").await;
+    assert!(h.engine.handle_bridge(send(&mp, "@plan", "Plan the export.")).await.ok);
+    settle().await;
+    let pp = pane(&h, &opened(&h, &plan, &asker));
+    refused(h.engine.handle_bridge(request(&pp, suggestion())).await);
+
+    // On an automated orchestration event.
+    let (session, mp) = master_session(&h, "Research the export.").await;
+    let plan_json = json!({"title": "Research", "goal": "Research the export.", "tasks": [{
+        "key": "a", "title": "Research", "instructions": "Research the export.", "acceptance_criteria": ["Sources"],
+        "executor": {"kind": "bot", "handle": "research"}}]});
+    let start = BridgeCommand::OrchestrationStart { key: "research".into(), body: plan_json.to_string() };
+    let started = h.engine.handle_bridge(request(&mp, start)).await;
+    assert!(started.ok, "{started:?}");
+    finish_turn(&h, &mp).await;
+    let run: serde_json::Value = serde_json::from_str(&started.output.unwrap()).unwrap();
+    // The user cancels the task in the app; Master hears of it in an event, not from the user.
+    h.engine.cancel_orchestration(run["id"].as_str().unwrap(), Some("a")).await.unwrap();
+    h.engine.pump_session(&session.id).await;
+    let event = h.engine.session_messages(&session.id).unwrap().into_iter().rev().find(|m| m.recipient == master.id);
+    let event = event.map(|m| (m.system_code, m.status));
+    assert_eq!(
+        event,
+        Some((Some("orchestration_event".into()), MessageStatus::Delivered)),
+        "Master's turn is the event"
+    );
+    refused(h.engine.handle_bridge(request(&mp, suggestion())).await);
+
+    // On a scheduled run.
+    let weekly = NewTask {
+        name: "Weekly".into(),
+        bot_id: master.id.clone(),
+        prompt: "Look for small fixes.".into(),
+        every_days: 7,
+        at: "09:00".into(),
+        starts_on: None,
+    };
+    let task = h.engine.create_task(weekly).unwrap();
+    let scheduled = h.engine.run_task_now(&task.id).unwrap();
+    settle().await;
+    refused(h.engine.handle_bridge(request(&pane(&h, &scheduled), suggestion())).await);
+    assert!(cards(&h).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_playbook_suggests_code_changes_as_board_tasks() {
+    let body = bundled::master_skill_body();
+    for text in ["sbot board propose", "Quick fix", "Feature", "Large feature", "Role: ", "Delivery setup"] {
+        assert!(body.contains(text), "the playbook never says `{text}`");
+    }
+}

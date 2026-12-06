@@ -691,3 +691,94 @@ async fn application_refusals_have_a_distinct_exit_code_from_transport_failures(
         .unwrap();
     assert_eq!(transport.status.code(), Some(1));
 }
+
+/// Runs sbot in `dir` with `stdin` against a socket that answers `answer` like the app, and returns the request it
+/// sent and what it printed.
+async fn exchanged(dir: &Path, args: &[&str], stdin: &str, answer: &str) -> (serde_json::Value, String) {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("bridge.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let answer = format!("{answer}\n");
+    let app = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut line = String::new();
+        tokio::io::BufReader::new(read).read_line(&mut line).await.unwrap();
+        write.write_all(answer.as_bytes()).await.unwrap();
+        line
+    });
+    let (ok, stdout, stderr) = sbot_in(Some(dir), &[], args, Some("w1:p1"), &socket, Some(stdin)).await;
+    assert!(ok, "{stderr}");
+    (serde_json::from_str(&app.await.unwrap()).unwrap(), stdout)
+}
+
+const PROPOSE: [&str; 8] =
+    ["board", "propose", "--workflow", "Dev: Feature", "--title", "Export notes as CSV", "--why", "It needs a spec."];
+
+#[tokio::test]
+async fn board_propose_sends_the_request_from_stdin_with_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("mockup.png"), "png").unwrap();
+    let args = [&PROPOSE[..], &["--file", "mockup.png"]].concat();
+    let answer = r#"{"ok":true,"message_id":"m1","output":"The user sees your suggestion."}"#;
+    let (request, stdout) = exchanged(dir.path(), &args, "Export the notes\nas CSV.\n", answer).await;
+    assert_eq!(request["cmd"], "orchestration_propose");
+    assert_eq!(request["v"], 4);
+    assert_eq!(
+        (&request["workflow"], &request["title"], &request["why"]),
+        (
+            &serde_json::json!("Dev: Feature"),
+            &serde_json::json!("Export notes as CSV"),
+            &serde_json::json!("It needs a spec.")
+        )
+    );
+    assert_eq!(request["body"], "Export the notes\nas CSV.\n");
+    let mockup = dir.path().canonicalize().unwrap().join("mockup.png");
+    assert_eq!(request["files"], serde_json::json!([mockup.to_string_lossy()]));
+    assert_eq!(stdout.trim_end(), "The user sees your suggestion.");
+}
+
+#[tokio::test]
+async fn board_propose_needs_a_request_on_stdin_and_every_flag() {
+    let nowhere = Path::new("/nonexistent/bridge.sock");
+    let (ok, _, stderr) = sbot(&PROPOSE, Some("w1:p1"), nowhere, Some(" \n")).await;
+    assert!(!ok);
+    assert!(stderr.contains("the message is empty"), "{stderr}");
+    let stderr = usage_error(&PROPOSE[..6]).await;
+    assert!(stderr.contains("--why"), "{stderr}");
+    let (ok, help, stderr) = sbot(&["board", "propose", "--help"], None, nowhere, None).await;
+    assert!(ok, "{stderr}");
+    for text in ["--workflow <NAME>", "--title <TEXT>", "--why <TEXT>", "--file <PATH>", "stdin"] {
+        assert!(help.contains(text), "missing {text}: {help}");
+    }
+}
+
+#[tokio::test]
+async fn board_propose_shows_the_suggestion_to_the_user() {
+    let s = setup().await;
+    let step = sonata_core::model::Step {
+        instructions: "Review it.".into(),
+        arrows: vec![sonata_core::model::Arrow { to: sonata_core::model::DONE.into(), outcome: None }],
+        ..sonata_core::model::Step::bot("review", "Review", &s.bot_id)
+    };
+    let def = sonata_core::model::WorkflowDef {
+        version: sonata_core::model::WORKFLOW_FORMAT,
+        start: Some("review".into()),
+        steps: vec![step],
+        start_pos: None,
+        done_pos: None,
+    };
+    let review = sonata_core::model::NewWorkflow { name: "Review".into(), when_to_use: String::new(), def };
+    s.engine.create_workflow(review).unwrap();
+    let args = ["board", "propose", "--workflow", "Review", "--title", "Check the draft", "--why", "It is short."];
+    let (ok, stdout, stderr) = sbot(&args, Some("w1:p1"), &s.socket, Some("Check the draft for typos.\n")).await;
+    assert!(ok, "{stderr}");
+    assert!(stdout.starts_with("The user sees your suggestion"), "{stdout}");
+    let thread = s.engine.user_thread(&s.bot_id).unwrap();
+    let card = thread.iter().find(|m| m.system_code.as_deref() == Some("delivery_proposal")).expect("a card");
+    let params = card.system_params.clone().unwrap();
+    assert_eq!(
+        (params["title"].as_str(), params["request"].as_str()),
+        (Some("Check the draft"), Some("Check the draft for typos."))
+    );
+}

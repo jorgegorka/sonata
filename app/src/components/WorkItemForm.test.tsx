@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { BotView, DeliveryRoles, DeliveryView, Workflow, WorkflowStep } from "../api";
 import i18n from "../i18n";
-import WorkItemForm from "./WorkItemForm";
+import WorkItemForm, { type TaskCreation } from "./WorkItemForm";
 
 const tauri = vi.hoisted(() => ({
   invoked: [] as [string, unknown][],
@@ -12,6 +12,7 @@ const tauri = vi.hoisted(() => ({
   delivery: null as unknown,
   deliveryFails: false,
   refusal: null as unknown,
+  asked: 0,
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args: unknown) => {
@@ -24,7 +25,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: async () => true, open: async () => null }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: async () => { tauri.asked++; return true; }, open: async () => null }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const bot = (id: string): BotView => ({ id, project_id: "default", handle: id, display_name: id, color: "#456789",
@@ -57,10 +58,13 @@ const SETUP = "This workflow uses the bots chosen in Delivery setup. Ask whoever
 let root: Root, host: HTMLElement;
 const onSaved = vi.fn();
 async function mount(workflows: Workflow[], selected: string, delivery: DeliveryView | null = view(null)) {
+  await open(workflows, { id: 1, executor: { kind: "workflow", id: selected } }, delivery);
+}
+const onClose = vi.fn();
+async function open(workflows: Workflow[], creation: TaskCreation, delivery: DeliveryView | null = view(null)) {
   tauri.workflows = workflows; tauri.delivery = delivery;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  await act(async () => root.render(<WorkItemForm creation={{ id: 1, executor: { kind: "workflow", id: selected } }} bots={bots}
-    siblings={[]} onClose={() => {}} onSaved={onSaved} />));
+  await act(async () => root.render(<WorkItemForm creation={creation} bots={bots} siblings={[]} onClose={onClose} onSaved={onSaved} />));
 }
 const form = () => host.querySelector<HTMLFormElement>(".work-form")!;
 const select = () => form().querySelector("select")!;
@@ -164,5 +168,80 @@ describe("the task form", () => {
     await choose("workflow:summary");
     await choose("workflow:feature");
     expect(tauri.invoked.filter(([command]) => command === "get_delivery_settings")).toHaveLength(1);
+  });
+});
+
+describe("a task a bot drafted", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  afterEach(async () => {
+    await act(async () => root.unmount()); host.remove();
+    tauri.invoked = []; tauri.asked = 0; onSaved.mockReset(); onClose.mockReset();
+  });
+  const roles = view({ writer: "b-writer", reviewer: "b-reviewer", qa: null });
+  const drafted = (executor?: TaskCreation["executor"]): TaskCreation => ({
+    id: 1, executor, title: "Export notes as CSV", instructions: "Let people export their notes as CSV.",
+    files: ["/data/result-evidence/01/mockup.png"], drafted: { bot: "master", workflow: "Dev: Feature" },
+  });
+  const title = () => form().querySelector<HTMLInputElement>("input.editor-title")!;
+  async function retitle(text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(title(), text);
+      title().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  it("opens filled in, says who drafted it above the request and what was suggested by the select", async () => {
+    await open([summary, feature], drafted({ kind: "workflow", id: "feature" }), roles);
+    expect(title().value).toBe("Export notes as CSV");
+    expect(form().querySelector("textarea")!.value).toBe("Let people export their notes as CSV.");
+    expect(form().querySelector(".task-files")?.textContent).toContain("mockup.png");
+    expect(select().value).toBe("workflow:feature");
+    const note = form().querySelector(".work-drafted")!;
+    expect(note.textContent).toBe("Drafted by @master. Check it before you create the task.");
+    expect(note.compareDocumentPosition(form().querySelector("textarea")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(form().querySelector(".property-controls")?.textContent).toContain("Suggested: Dev: Feature");
+    expect(created()).toEqual([]);
+  });
+
+  it("keeps every field editable and creates only what the user leaves when they press Create", async () => {
+    await open([summary, feature], drafted({ kind: "workflow", id: "feature" }), roles);
+    await retitle("Export notes");
+    await describeTask("Export the notes as CSV, with a header row.");
+    await choose("workflow:summary");
+    await act(async () => form().querySelector<HTMLButtonElement>('.task-files button')!.click());
+    expect(created()).toEqual([]);
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: { parent_id: null, title: "Export notes", instructions: "Export the notes as CSV, with a header row.",
+      manual_start: false, depends_on: [], files: [], executor: { kind: "workflow", name: "Summary" } } }]);
+  });
+
+  it("creates the task as drafted, held for a manual start when the user chooses so", async () => {
+    await open([summary, feature], drafted({ kind: "workflow", id: "feature" }), roles);
+    await act(async () => [...form().querySelectorAll("button")].find((b) => b.textContent === "Start automatically")!.click());
+    await act(async () => form().querySelector<HTMLInputElement>('input[type="radio"]:not(:checked)')!.click());
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: { parent_id: null, title: "Export notes as CSV", instructions: "Let people export their notes as CSV.",
+      manual_start: true, depends_on: [], files: ["/data/result-evidence/01/mockup.png"], executor: { kind: "workflow", name: "Dev: Feature" } } }]);
+  });
+
+  it("selects nothing when the suggested workflow is no longer in the project", async () => {
+    await open([summary], drafted(), roles);
+    expect(select().value).toBe("");
+    expect(select().selectedOptions[0]?.textContent).toBe("Select a bot or workflow");
+    expect(form().querySelector(".property-controls")?.textContent).toContain("Suggested: Dev: Feature");
+    expect(create().disabled).toBe(true);
+    await choose("workflow:summary");
+    expect(create().disabled).toBe(false);
+  });
+
+  it("closes without asking while it is as drafted, since the card in the chat keeps the suggestion", async () => {
+    const close = () => act(async () => form().querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+    await open([summary, feature], drafted({ kind: "workflow", id: "feature" }), roles);
+    await close();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(tauri.asked).toBe(0);
+    await describeTask("Export the notes as CSV, with a header row.");
+    await close();
+    expect(tauri.asked).toBe(1);
   });
 });
