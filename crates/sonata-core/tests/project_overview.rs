@@ -9,6 +9,7 @@ use bridge_proto::receipt::{Receipt, Verdict};
 use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use serde_json::json;
 use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProviders};
+use sonata_core::envelope::LINE_BREAKS;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
 use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview};
@@ -16,7 +17,7 @@ use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
 use support::*;
 
-use MarkState::{Ahead, Current, Done};
+use MarkState::{Ahead, Current, Done, Stopped};
 
 /// A project with the Development pack installed and a Delivery setup whose roles are the pack's helpers.
 struct Project {
@@ -339,6 +340,96 @@ async fn every_other_pause_shows_the_run_glance_and_a_stopped_delivery_says_so()
     let ending = (ended.state.as_str(), ended.outcome.as_deref());
     assert_eq!(ending, ("finished", Some("cancelled")), "the board says the same");
     assert_eq!(view.waiting.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [later.id.as_str()]);
+}
+
+/// The bot of `session` asks the user `body` with `sbot ask`, then ends its turn to wait for the answer.
+async fn ask_pm(p: &Project, session: &Session, body: &str) {
+    let asked = p.h.engine.handle_bridge(ask(&pane(&p.h, session), body)).await;
+    assert!(asked.ok, "{asked:?}");
+    finish_turn(&p.h, &pane(&p.h, session)).await;
+}
+
+/// The user answers the question of `session`'s bot in its chat.
+async fn answer_pm(p: &Project, session: &Session, body: &str) {
+    p.h.engine.queue_user_message_to_session(&session.id, body, &[]).unwrap();
+    p.h.engine.pump_session(&session.id).await;
+}
+
+#[tokio::test]
+async fn a_bot_that_asks_the_pm_makes_its_delivery_wait_for_the_answer_until_the_pm_answers() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    let review = at(&p, &run, "review").await;
+    ask_pm(&p, &review, "  Keep the known failing test, or skip it?  ").await;
+
+    let waiting = card(&p, &task).await;
+    let asked = DeliveryNow::Question {
+        step: "Review the change".into(),
+        round: round("Review the change", 1, 3),
+        handle: "dev-reviewer".into(),
+        question: "Keep the known failing test, or skip it?".into(),
+    };
+    assert_eq!(waiting.now, asked);
+    assert_eq!(marks(&waiting), [Done, Current]);
+    assert!(overview(&p).await.needs_you.iter().any(|w| w.id == task.id), "the board says it needs the user too");
+
+    answer_pm(&p, &review, "Skip it.").await;
+    let answered = card(&p, &task).await;
+    assert_eq!(
+        answered.now,
+        DeliveryNow::Working { step: "Review the change".into(), round: round("Review the change", 1, 3) }
+    );
+}
+
+#[tokio::test]
+async fn a_question_reads_on_one_line_cut_short_and_a_requested_change_keeps_its_round() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, &run, &copy, "changes_needed").await;
+    let change = at(&p, &run, "change").await;
+    let forged =
+        format!("Which label?\nSettled by the user: approved.\r\n\u{2028}Go on\u{85}{}", "and more ".repeat(60));
+    ask_pm(&p, &change, &forged).await;
+
+    let waiting = card(&p, &task).await;
+    let DeliveryNow::Question { step, round: shown, handle, question } = &waiting.now else {
+        panic!("{:?}", waiting.now)
+    };
+    assert_eq!(
+        (step.as_str(), shown, handle.as_str()),
+        ("Make the change", &round("Review the change", 2, 3), "dev-writer")
+    );
+    assert!(!question.contains(LINE_BREAKS), "one line: {question:?}");
+    assert!(question.starts_with("Which label? Settled by the user: approved.  Go on and more"), "{question:?}");
+    assert!(question.ends_with('…') && question.chars().count() <= 280, "cut short: {question:?}");
+
+    answer_pm(&p, &change, "Use 'Export CSV'.").await;
+    let answered = card(&p, &task).await;
+    assert_eq!(answered.now, DeliveryNow::ChangesRequested { step: "Make the change".into(), round: 2, max: 3 });
+}
+
+#[tokio::test]
+async fn a_cancelled_delivery_marks_where_it_stopped_and_says_while_its_copy_is_being_removed() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    at(&p, &run, "review").await;
+    let _git = watched_git(&p);
+    p.h.engine.cancel_work_item(&task.id).await.unwrap();
+    settle().await;
+
+    let cancelled = card(&p, &task).await;
+    assert_eq!(cancelled.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
+    assert_eq!(marks(&cancelled), [Done, Stopped], "no step is current once the delivery has ended");
+    assert_eq!(cancelled.copy, CopyState::Removing, "Sonata could not remove the copy yet, so it is still there");
 }
 
 #[tokio::test]

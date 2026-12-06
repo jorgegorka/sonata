@@ -3,8 +3,10 @@
 //! snapshots of approved files, to count the requirements a check covered (`Engine::verified`).
 use std::cmp::Reverse;
 
+use super::board::{preview, PREVIEW_MAX};
 use super::*;
 use crate::development::workflow_stage;
+use crate::envelope::flat;
 use crate::orchestration::Assignment;
 use crate::overview::*;
 use crate::work_items::WorkItem;
@@ -83,19 +85,21 @@ impl Engine {
             None => Vec::new(),
         };
         let now = self.now_of(root, route.run.as_ref(), &visits)?;
-        let result = if finished(&now) { last_result(&visits) } else { None };
+        let ended = finished(&now);
+        let result = if ended { last_result(&visits) } else { None };
         Ok(DeliveryGlance {
             task: root.clone(),
-            steps: marks(&route.def, route.run.as_ref(), &visits),
+            steps: marks(&route.def, route.run.as_ref(), &visits, ended),
             parts: self.parts_of(root, &route.def, &visits, items)?,
-            copy: copy_state(copy),
+            copy: copy_state(copy, ended),
             route: route.name,
             now,
             result,
         })
     }
 
-    /// Where the delivery stands: from its run's status, the step it is at and what it waits for.
+    /// Where the delivery stands: from its run's status, the step it is at and what it waits for. A running delivery
+    /// whose bot asked the user a question waits for the answer, whatever its step does meanwhile.
     fn now_of(&self, root: &WorkItem, run: Option<&WorkflowRun>, visits: &[Visit]) -> Result<DeliveryNow> {
         let ended = root.outcome.as_deref().filter(|o| STOPPED.contains(o));
         let stopped = |otherwise: &str| DeliveryNow::Stopped { outcome: ended.unwrap_or(otherwise).to_string() };
@@ -110,18 +114,23 @@ impl Engine {
         Ok(match run.status {
             RunStatus::Running => {
                 let at = run_step(run, visits);
-                match (at, gates::loop_round(run, visits)) {
-                    (Some(at), Some((review, round))) if review.id != at.id => {
-                        DeliveryNow::ChangesRequested { step: name(at), round: round.round, max: round.max }
-                    }
-                    (Some(at), round) => DeliveryNow::Working {
-                        step: name(at),
-                        round: round.map(|(review, r)| RoundView { step: name(review), round: r.round, max: r.max }),
-                    },
-                    (None, _) => {
+                // A round belongs to the step the run is at; between two steps there is none, and the step that just
+                // ended says where the run is.
+                let looped = at.and_then(|_| gates::loop_round(run, visits));
+                let step = match at {
+                    Some(at) => name(at),
+                    None => {
                         let last = visits.last().and_then(|v| workflow::step(&run.def, &v.step_id));
-                        DeliveryNow::Working { step: last.map(name).unwrap_or_default(), round: None }
+                        last.map(name).unwrap_or_default()
                     }
+                };
+                let round = looped.map(|(review, r)| RoundView { step: name(review), round: r.round, max: r.max });
+                match (self.question_of(root, visits)?, looped) {
+                    (Some((handle, question)), _) => DeliveryNow::Question { step, round, handle, question },
+                    (None, Some((review, r))) if at.is_some_and(|at| at.id != review.id) => {
+                        DeliveryNow::ChangesRequested { step, round: r.round, max: r.max }
+                    }
+                    (None, _) => DeliveryNow::Working { step, round },
                 }
             }
             RunStatus::Paused => {
@@ -139,6 +148,24 @@ impl Engine {
             RunStatus::Finished => DeliveryNow::Done { verified: self.verified_of(run, visits)? },
             RunStatus::Stopped => stopped("cancelled"),
         })
+    }
+
+    /// The question a bot of the delivery asked the user and no answer has closed yet, from the session's
+    /// `waiting_question_id` as the task's board card reads it: the open step's bot first, then any other bot of the
+    /// task. Gives the bot's handle and its question on one line, cut as a card cuts a bot's reply, so that no line
+    /// of the bot's can pass for a line of the Overview's own.
+    fn question_of(&self, root: &WorkItem, visits: &[Visit]) -> Result<Option<(String, String)>> {
+        let step = visits.iter().rev().find(|v| v.ended_at.is_none()).and_then(|v| v.session_id.as_ref());
+        for id in step.into_iter().chain(&root.session_ids) {
+            let Some(session) = self.store.get_session(id)? else { continue };
+            let Some(asked) = session.waiting_question_id.as_deref() else { continue };
+            let (Some(message), Some(bot)) = (self.store.get_message(asked)?, self.store.get_bot(&session.bot_id)?)
+            else {
+                continue;
+            };
+            return Ok(Some((bot.handle, preview(&flat(&message.body), PREVIEW_MAX))));
+        }
+        Ok(None)
     }
 
     /// How many approved requirements the last receipt of a step that must cover them all covered; None when the
@@ -231,8 +258,9 @@ fn finished(now: &DeliveryNow) -> bool {
 }
 
 /// The route's steps in definition order: the step the run is at (or stopped at) is current, the steps before it
-/// that the run visited are done, and the rest are ahead. Once the run finished, every step it visited is done.
-fn marks(def: &WorkflowDef, run: Option<&WorkflowRun>, visits: &[Visit]) -> Vec<StepMark> {
+/// that the run visited are done, and the rest are ahead. Once the run finished, every step it visited is done. A
+/// delivery that has `ended` works on no step, so the step its run stopped at is marked stopped, not current.
+fn marks(def: &WorkflowDef, run: Option<&WorkflowRun>, visits: &[Visit], ended: bool) -> Vec<StepMark> {
     let current = run.and_then(|run| match run.status {
         RunStatus::Running | RunStatus::Paused => run_step(run, visits).map(|s| s.id.clone()),
         RunStatus::Stopped => visits.last().map(|v| v.step_id.clone()),
@@ -244,6 +272,7 @@ fn marks(def: &WorkflowDef, run: Option<&WorkflowRun>, visits: &[Visit]) -> Vec<
         .map(|(i, step)| {
             let visited = visits.iter().any(|v| v.step_id == step.id);
             let state = match at {
+                Some(at) if i == at && ended => MarkState::Stopped,
                 Some(at) if i == at => MarkState::Current,
                 Some(at) if i < at && visited => MarkState::Done,
                 None if visited => MarkState::Done,
@@ -262,10 +291,14 @@ fn last_result(visits: &[Visit]) -> Option<ResultRef> {
         .find_map(|v| Some(ResultRef { message_id: v.result_message.clone()?, session_id: v.session_id.clone()? }))
 }
 
-fn copy_state(copy: Option<&DeliveryWorkspace>) -> CopyState {
+/// The delivery's copy as its row says. Sonata removes the copy of a delivery that has `ended` (`tidy_copies`), but
+/// not while a bot of it is still starting or a removal waits to be tried again: until then the copy reads as being
+/// removed, not as ready for work.
+fn copy_state(copy: Option<&DeliveryWorkspace>, ended: bool) -> CopyState {
     let Some(copy) = copy else { return CopyState::NoCopy };
     match copy.status {
         WorkspaceStatus::Creating => CopyState::Preparing,
+        WorkspaceStatus::Ready if ended => CopyState::Removing,
         WorkspaceStatus::Ready => CopyState::Ready,
         WorkspaceStatus::Removed => CopyState::Removed,
         WorkspaceStatus::Failed => CopyState::Failed { error: copy.error.clone().unwrap_or_default() },

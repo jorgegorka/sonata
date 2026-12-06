@@ -115,9 +115,10 @@ fn last_lines(screen: &str, count: usize) -> Option<String> {
 }
 
 const LINE_MAX: usize = 120;
-const PREVIEW_MAX: usize = 280;
+/// How much of a bot's words a card shows; the Overview cuts a bot's question the same way.
+pub(super) const PREVIEW_MAX: usize = 280;
 
-fn preview(body: &str, max: usize) -> String {
+pub(super) fn preview(body: &str, max: usize) -> String {
     let text = body.trim();
     if text.chars().count() <= max {
         return text.to_string();

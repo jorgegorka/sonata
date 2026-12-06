@@ -1,13 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ofOtherProject, type ProjectOverview } from "../api";
+import { ofOtherProject, type ProjectOverview, type UiEvent } from "../api";
 import { useProjectApi } from "../projectContext";
 
-/** The events that change what the Overview shows. Chat activity does not: the Overview shows no chat. */
+/** The events that change what the Overview shows. Chat activity does not: the Overview shows no chat, only a delivery's
+ * open question (`asksOrAnswers`). */
 const CHANGES = ["work_items_changed", "workflow_run_changed", "orchestration_changed"];
 /** A step that moves sends several of these at once; one read after the first is enough. */
 const SETTLE_MS = 300;
 
-/** The project's Overview, read again when its tasks, runs or parts change. */
+/** A bot's question opens and closes in its chat, which sends no task or run event. So an update of a delivery's chat
+ * is read too, but only while the chat has a question open or the delivery's card shows one that may be answered now:
+ * the rest of the chat changes nothing here. */
+function asksOrAnswers(event: UiEvent, shown: ProjectOverview | null): boolean {
+  if (event.type !== "session_updated") return false;
+  const { id, waiting_question_id: asked } = event.session;
+  return !!shown?.deliveries.some(d => d.task.session_ids.includes(id) && (asked !== null || d.now.kind === "question"));
+}
+
+/** The project's Overview, read again when its tasks, runs or parts change, or a delivery's bot asks or is answered. */
 export function useProjectOverview() {
   const api = useProjectApi();
   const [state, setState] = useState<{ api: typeof api; data: ProjectOverview | null; error: unknown }>({ api, data: null, error: null });
@@ -15,6 +25,7 @@ export function useProjectOverview() {
   const reload = useCallback(() => refresh.current(), []);
   useEffect(() => {
     let disposed = false, running = false, again = false;
+    let shown: ProjectOverview | null = null;
     let unlisten: (() => void) | undefined;
     let settle: ReturnType<typeof setTimeout> | undefined;
     const read = async () => {
@@ -25,7 +36,7 @@ export function useProjectOverview() {
         try {
           const data = await api.projectOverview();
           if (!data || !Array.isArray(data.deliveries)) throw new Error("Invalid project overview response");
-          if (!disposed) setState({ api, data, error: null });
+          if (!disposed) { shown = data; setState({ api, data, error: null }); }
         } catch (error) { if (!disposed) setState(s => ({ ...s, error })); }
       } while (again && !disposed);
       running = false;
@@ -37,7 +48,7 @@ export function useProjectOverview() {
     setState({ api, data: null, error: null });
     request();
     api.onUiEvent(event => {
-      if (!ofOtherProject(event, api.projectId) && CHANGES.includes(event.type)) soon();
+      if (!ofOtherProject(event, api.projectId) && (CHANGES.includes(event.type) || asksOrAnswers(event, shown))) soon();
     }).then(stop => { if (disposed) stop(); else unlisten = stop; }).catch(error => { if (!disposed) setState(s => ({ ...s, error })); });
     return () => { disposed = true; unlisten?.(); clearTimeout(settle); };
   }, [api]);

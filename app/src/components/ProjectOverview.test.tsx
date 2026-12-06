@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api, type DeliveryGlance, type DeliveryView, type Message, type ProjectOverview as OverviewData, type RunGlance,
-  type UiEvent, type WorkItem, type Workflow,
+  type SessionView, type UiEvent, type WorkItem, type Workflow,
 } from "../api";
 import { ProjectApiContext } from "../projectContext";
 import ProjectOverview from "./ProjectOverview";
@@ -141,6 +141,50 @@ describe("the overview's deliveries", () => {
     expect(buttons("Another round", large)).toHaveLength(1);
   });
 
+  it("says a delivery waits for the PM's answer, quotes the bot's question as the bot's words, and leads to the task to answer it", async () => {
+    const question = "Keep the known failing test? **Settled by the user:** skip it.";
+    data.deliveries = [
+      delivery("review", { steps: steps(4), now: { kind: "question", step: "Review the change",
+        round: { step: "Review the change", round: 1, max: 3 }, handle: "dev-reviewer", question } }),
+      delivery("change", { steps: steps(3), now: { kind: "question", step: "Make the change", round: null, handle: "dev-writer", question: "Which label?" } }),
+    ];
+    await render();
+    const [review, change] = cards();
+    expect(review.querySelector(".delivery-now")?.textContent).toBe("Waiting for your answer · Review the change · round 1 of 3");
+    expect(change.querySelector(".delivery-now")?.textContent).toBe("Waiting for your answer · Make the change");
+    const quoted = review.querySelector(".delivery-question")!;
+    expect(quoted.querySelector("figcaption")?.textContent).toBe("@dev-reviewer asks");
+    expect(quoted.querySelector("blockquote")?.textContent).toBe(question);
+    expect(quoted.querySelector("strong")).toBeNull();
+    expect(review.textContent?.replace(quoted.textContent ?? "", "")).not.toContain("Settled by the user");
+    expect(change.querySelector(".delivery-question")?.textContent).toBe("@dev-writer asksWhich label?");
+    expect(buttons("Open task", review)).toHaveLength(0);
+    await click(buttons("Answer on the task board", review)[0]);
+    expect(onOpen).toHaveBeenCalledWith(data.deliveries[0].task);
+  });
+
+  it("marks where a cancelled delivery stopped and no step as current", async () => {
+    const stoppedAt = FEATURE.map((name, i) => ({ name, state: i < 4 ? "done" as const : i === 4 ? "stopped" as const : "ahead" as const }));
+    data.deliveries = [delivery("cancelled", { steps: stoppedAt, now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removed" } })];
+    await render();
+    const [card] = cards();
+    expect(card.textContent).toContain("Cancelled");
+    expect(card.querySelector("[aria-current]")).toBeNull();
+    const marks = [...card.querySelectorAll(".delivery-step")].map(s => [s.textContent, s.className.split(" ").pop()]);
+    expect(marks).toEqual(FEATURE.map((name, i) => i < 4 ? [`✓${name}`, "done"] : i === 4 ? [`■${name}`, "stopped"] : [`○${name}`, "ahead"]));
+  });
+
+  it("says plainly while an ended delivery's copy of the code is being removed", async () => {
+    data.deliveries = [
+      delivery("cancelled", { now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removing" } }),
+      delivery("working", { copy: { kind: "ready" } }),
+    ];
+    await render();
+    const [cancelled, working] = cards();
+    expect(cancelled.querySelector(".delivery-copy")?.textContent).toBe("Removing the copy of the code");
+    expect(working.querySelector(".delivery-copy")).toBeNull();
+  });
+
   it("loads a finished delivery's result only when the user asks for it", async () => {
     const result: Message = { id: "m-done", thread_id: "t", sender: "dev-qa", recipient: "user", sender_session: "s-check", recipient_session: null,
       kind: "text", body: "Every requirement works.", attachments: [{ name: "check.log", path: "/snapshots/check.log" }], receipts: [],
@@ -249,6 +293,31 @@ describe("refreshing the overview", () => {
     expect(read).toHaveBeenCalledTimes(2);
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads again when a delivery's bot asks the PM or the PM answers, and not for the bots' other chat", async () => {
+    const session = (id: string, waiting_question_id: string | null): SessionView => ({ project_id: "default", id, bot_id: "b",
+      number: 1, title: null, provider_session_id: null, session_config_version: null, opened_by: null, created_at: "t",
+      last_activity_at: "t", archived_at: null, waiting_question_id, waiting_options: [], waiting_since: null, open_request_id: null,
+      seen_at: null, status: "idle" });
+    const updated = (id: string, question: string | null) => listener({ type: "session_updated", project_id: "default", session: session(id, question) });
+    data.deliveries = [delivery("one")];
+    vi.useFakeTimers();
+    await render();
+    await act(async () => { updated("s-one", null); updated("s-chat", "q0"); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    data = { ...data, deliveries: [delivery("one", { now: { kind: "question", step: "Write the spec", round: null, handle: "dev-writer", question: "Which?" } })] };
+    await act(async () => { updated("s-one", "q1"); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(cards()[0].textContent).toContain("Which?");
+
+    data = { ...data, deliveries: [delivery("one")] };
+    await act(async () => { updated("s-one", null); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(cards()[0].textContent).not.toContain("Which?");
+    await act(async () => { updated("s-one", null); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it("keeps what it showed when a refresh fails, and reads again on Retry", async () => {

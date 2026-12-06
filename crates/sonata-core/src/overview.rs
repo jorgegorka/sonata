@@ -47,6 +47,8 @@ pub enum MarkState {
     Done,
     Current,
     Ahead,
+    /// Where a delivery that ended without its work done stopped; such a delivery has no current step.
+    Stopped,
 }
 
 /// Where a delivery stands, in the words the Overview uses.
@@ -59,6 +61,9 @@ pub enum DeliveryNow {
     Working { step: String, round: Option<RoundView> },
     /// The maker `step` works on the changes a review asked for, in that review's `round` of `max`.
     ChangesRequested { step: String, round: u32, max: u32 },
+    /// A bot of the delivery asked the user a question and waits for the answer, at `step`, with `round` as for
+    /// `Working`. `handle` is the bot that asks; `question` is its words, on one line and cut short.
+    Question { step: String, round: Option<RoundView>, handle: String, question: String },
     /// The run waits for the user to approve `files` at `step`; `changed` when they changed since the user approved
     /// them, or were removed.
     Approval { step: String, files: Vec<String>, changed: bool },
@@ -87,6 +92,8 @@ pub enum CopyState {
     Failed {
         error: String,
     },
+    /// The delivery ended and its copy is still there, until Sonata removes it.
+    Removing,
     Removed,
     /// The delivery has no copy: it hasn't started, or the project's bots work in the repository itself.
     #[serde(rename = "none")]

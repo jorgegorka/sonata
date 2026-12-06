@@ -245,19 +245,20 @@ pub struct DeliveryGlance {
     pub steps: Vec<StepMark>,              // the route's steps in definition order
     pub now: DeliveryNow,
     pub parts: Option<Parts>,              // a step that runs parts: done, total, and a part waiting for you
-    pub copy: CopyState,                   // preparing | ready | failed { error } | removed | none
+    pub copy: CopyState,                   // preparing | ready | failed { error } | removing | removed | none
     pub result: Option<ResultRef>,         // the run's last result: the chat and message View result reads
 }
 
 pub struct ResultRef { pub message_id: String, pub session_id: String }
 
-pub struct StepMark { pub name: String, pub state: MarkState }   // done | current | ahead
+pub struct StepMark { pub name: String, pub state: MarkState }   // done | current | ahead | stopped
 
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeliveryNow {
     NotStarted,
     Working { step: String, round: Option<RoundView> },
     ChangesRequested { step: String, round: u32, max: u32 },   // a maker works on a review's changes
+    Question { step: String, round: Option<RoundView>, handle: String, question: String },   // a bot asked the PM
     Approval { step: String, files: Vec<String>, changed: bool },
     Paused { glance: RunGlance },          // every other pause; the UI reuses WorkflowPause
     Done { verified: Option<Verified> },
@@ -805,13 +806,24 @@ database:
   `delivery_workspaces` row. The setup check's task has a copy but runs no
   workflow, so it is not a delivery.
 - **Each delivery:**
-  - `steps` from the run's snapshot and its visits;
+  - `steps` from the run's snapshot and its visits. A delivery that has ended
+    (done or stopped) has no current step: a stopped run's last step is marked
+    `stopped`;
   - `now` from the run's status, pause and `run_glance`
     (`engine/workflows.rs:936-986`). An approval pause uses `approval_view`, whose
-    `changed` and `removed` are Phase 2's checks of approved files;
+    `changed` and `removed` are Phase 2's checks of approved files. A running
+    delivery whose bot asked the PM with `sbot ask`, and got no answer yet, is
+    `Question`: the open step's bot first, then any other bot of the task, read
+    from the session's `waiting_question_id` as the task's board card reads it.
+    It carries the bot's handle and its question flattened to one line
+    (`envelope::flat`) and cut as a card cuts a bot's reply (280 characters), with
+    the step and round `Working` would show. Once answered it is `Working` or
+    `ChangesRequested` again;
   - `Verified` from the last `covers_approved` step's receipt (§3.8);
   - `parts` from the orchestration of the step with `automatic_child_review`;
-  - `copy` from the `delivery_workspaces` row.
+  - `copy` from the `delivery_workspaces` row. A delivery that has ended and whose
+    copy is still `ready` reads `removing`: Sonata removes it once no bot of the
+    task is starting and no failed removal waits to be tried again (§3.14).
 - **Earlier deliveries.** Rows of `project_deliveries` and old Dev-stage root tasks
   (§7).
 - **What it no longer does.** No Git, no state files, no spec hashing: the async
@@ -1037,7 +1049,12 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   `overview.now.verified` = "Verified: {{passed}}/{{total}} requirements";
   `overview.now.stopped_failed` = "Stopped: a step failed";
   `overview.now.stopped_blocked` = "Stopped: a step couldn't go on";
-  `overview.now.stopped_cancelled` = "Cancelled"; `overview.parts` = "Parts:
+  `overview.now.stopped_cancelled` = "Cancelled"; `overview.now.question` =
+  "Waiting for your answer · {{step}}"; `overview.now.questionRound` = "Waiting
+  for your answer · {{step}} · round {{round}} of {{max}}"; `overview.asks` =
+  "@{{handle}} asks", the caption of the quoted question; `overview.answer` =
+  "Answer on the task board"; `overview.copyRemoving` = "Removing the copy of the
+  code"; `overview.parts` = "Parts:
   {{done}} of {{total}} done"; `overview.copyFailed` = "Sonata couldn't prepare
   the code for this task. Ask whoever set up this project to check Delivery
   setup.", with Sonata's error folded under `overview.copyFailedDetails` =
@@ -1162,10 +1179,18 @@ right after a Save. It counts as an unsaved edit: **Check setup** waits for
 - **Summary:** Active deliveries · Needs you · Waiting to start.
 - **Deliveries:** one card each, unfinished first:
   - title and route ("Feature");
-  - the row of steps: done ✓, current ●, ahead ○;
+  - the row of steps: done ✓, current ●, ahead ○, and ■ where an ended delivery
+    stopped;
   - the "now" line (§4.5), with the approval or pause block inline (`WorkflowPause`,
     as today);
+  - a bot's open question: "Waiting for your answer", then the question quoted as
+    the bot's words under "@dev-reviewer asks" (as a suggestion card quotes its
+    why), never as Sonata's. **Answer on the task board** opens the task on the
+    board, whose card and chat answer it, and takes the place of **Open task**.
+    The Overview also reads again on an update of a delivery's chat while it has a
+    question open or its card shows one, and on no other chat activity;
   - "Parts: 2 of 5 done" for Large;
+  - "Removing the copy of the code" while an ended delivery's copy is still there;
   - **Open task**, and **View result** when finished.
 - **Earlier deliveries:** a closed section listing old deliveries with their tasks;
   each opens its task. No actions.

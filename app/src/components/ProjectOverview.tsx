@@ -26,7 +26,7 @@ interface Props {
 
 type Api = ReturnType<typeof useProjectApi>;
 
-const MARKS = { done: "✓", current: "●", ahead: "○" } as const;
+const MARKS = { done: "✓", current: "●", ahead: "○", stopped: "■" } as const;
 const STOPPED = ["failed", "blocked", "cancelled"];
 const finished = (d: DeliveryGlance) => d.now.kind === "done" || d.now.kind === "stopped";
 
@@ -55,6 +55,8 @@ function nowText(now: DeliveryNow, t: Translate): string {
     case "working": return now.round ? t("overview.now.round", { step: now.step, round: now.round.round, max: now.round.max })
       : t("overview.now.working", { step: now.step });
     case "changes_requested": return t("overview.now.changes_requested", { round: now.round, max: now.max });
+    case "question": return now.round ? t("overview.now.questionRound", { step: now.step, round: now.round.round, max: now.round.max })
+      : t("overview.now.question", { step: now.step });
     case "approval": return t(now.changed ? "overview.now.approvalChanged" : "overview.now.approval");
     case "paused": return pauseText(now.glance, t);
     case "done": return t("overview.now.done");
@@ -168,6 +170,11 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
     </p>
     {asks?.pause ? <WorkflowPause key={asks.run_id} glance={asks} onError={onError} headline={false} />
       : now.kind === "approval" && now.files.length > 0 && <p className="muted">{now.files.join(", ")}</p>}
+    {/* The question is the bot's words: quoted and named as its own, never as Sonata's. */}
+    {now.kind === "question" && <figure className="delivery-question">
+      <figcaption>{t("overview.asks", { handle: now.handle })}</figcaption>
+      <blockquote>{now.question}</blockquote>
+    </figure>}
     {parts && <div className="delivery-parts"><p>{t("overview.parts", { done: parts.done, total: parts.total })}</p>
       {parts.waiting?.pause && <WorkflowPause key={parts.waiting.run_id} glance={parts.waiting} onError={onError} />}
     </div>}
@@ -176,8 +183,11 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
       {/* Sonata's own error names folders and Git; it stays for whoever sets up the project to read. */}
       {copy.error && <details><summary>{t("overview.copyFailedDetails")}</summary><p className="muted">{copy.error}</p></details>}
     </>}
+    {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
     <div className="actions start">
-      <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>
+      {/* The task's board card and chat already answer a bot's question, so the Overview takes the PM there. */}
+      {now.kind === "question" ? <Button variant="primary" onClick={() => onOpenTask(task)}>{t("overview.answer")}</Button>
+        : <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>}
       {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}
     </div>
   </li>;

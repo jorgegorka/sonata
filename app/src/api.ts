@@ -236,20 +236,24 @@ export interface NewWorkItem {
 
 /** How many approved requirements a delivery's last check covered, of how many there are. */
 export interface Verified { passed: number; total: number }
-/** A step on a delivery's card: done, the one it is at, or still ahead. */
-export interface StepMark { name: string; state: "done" | "current" | "ahead" }
-/** Where a delivery stands. `paused` covers every pause but an approval; `stopped` is failed, blocked or cancelled. */
+/** A step on a delivery's card: done, the one it is at, still ahead, or where a delivery that ended stopped. */
+export interface StepMark { name: string; state: "done" | "current" | "ahead" | "stopped" }
+/** Where a delivery stands. `question` is a bot's question that waits for the user's answer, in the bot's words on one
+ * line; `paused` covers every pause but an approval; `stopped` is failed, blocked or cancelled. */
 export type DeliveryNow =
   | { kind: "not_started" }
   | { kind: "working"; step: string; round: RoundView | null }
   | { kind: "changes_requested"; step: string; round: number; max: number }
+  | { kind: "question"; step: string; round: RoundView | null; handle: string; question: string }
   | { kind: "approval"; step: string; files: string[]; changed: boolean }
   | { kind: "paused"; glance: RunGlance }
   | { kind: "done"; verified: Verified | null }
   | { kind: "stopped"; outcome: string };
 /** The parts a delivery's step started: how many succeeded, of how many, and a part whose run waits for the user. */
 export interface Parts { done: number; total: number; waiting: RunGlance | null }
-export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removed" } | { kind: "none" };
+/** `removing`: the delivery ended and its copy is still there, until Sonata removes it. */
+export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removing" } | { kind: "removed" }
+  | { kind: "none" };
 /** A delivery: its root task, its route's steps and where it stands. `result` names the chat and message of the last
  * result of a finished delivery, loaded only when the user asks. */
 export interface DeliveryGlance {

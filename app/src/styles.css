@@ -142,9 +142,9 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .proposal-card p { margin: 0; }
 .proposal-title { font-weight: 600; }
 .proposal-route { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-.proposal-why { margin: 0; }
-.proposal-why figcaption { font-size: 12px; color: var(--muted); }
-.proposal-why blockquote { margin: 4px 0 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; }
+.proposal-why, .delivery-question { margin: 0; }
+.proposal-why figcaption, .delivery-question figcaption { font-size: 12px; color: var(--muted); }
+.proposal-why blockquote, .delivery-question blockquote { margin: 4px 0 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; }
 .proposal-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .proposal-card > button { align-self: flex-start; }
 .attachment { display: flex; align-items: center; gap: var(--space-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
@@ -707,14 +707,16 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-step.done span { color: var(--ok); }
 .delivery-step.current { color: var(--text); font-weight: 600; }
 .delivery-step.current span { color: var(--accent); }
+.delivery-step.stopped span { color: var(--error); }
 .delivery-now { margin: 14px 0 0; font-size: 13px; overflow-wrap: anywhere; }
-.delivery-now.approval, .delivery-now.paused { color: var(--waits); }
+.delivery-now.approval, .delivery-now.paused, .delivery-now.question { color: var(--waits); }
 .delivery-now.done { color: var(--ok); }
 .delivery-now.stopped { color: var(--error); }
 .delivery-card .workflow-pause { margin-top: 12px; }
+.delivery-card .delivery-question { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .delivery-parts { margin-top: 12px; font-size: 13px; }
 .delivery-parts p { margin: 0; }
-.delivery-card > .error { margin: 12px 0 0; font-size: 12px; }
+.delivery-card > .error, .delivery-copy { margin: 12px 0 0; font-size: 12px; }
 .delivery-card > .actions { margin-top: 16px; }
 .overview-earlier { margin-top: 24px; }
 .overview-earlier > summary { cursor: pointer; font-size: 13px; font-weight: 550; }

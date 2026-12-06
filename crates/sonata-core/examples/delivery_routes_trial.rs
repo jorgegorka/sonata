@@ -771,6 +771,13 @@ fn now_text(now: &Value, w: &Words) -> String {
         "changes_requested" => {
             w.t("overview.now.changes_requested", &[("round", text(&now["round"])), ("max", text(&now["max"]))])
         }
+        "question" => match present(&now["round"]) {
+            Some(round) => w.t(
+                "overview.now.questionRound",
+                &[("step", text(&now["step"])), ("round", text(&round["round"])), ("max", text(&round["max"]))],
+            ),
+            None => w.t("overview.now.question", &[("step", text(&now["step"]))]),
+        },
         "approval" if now["changed"].as_bool() == Some(true) => w.t("overview.now.approvalChanged", &[]),
         "approval" => w.t("overview.now.approval", &[]),
         "paused" => pause_text(&now["glance"], w),
@@ -3298,5 +3305,8 @@ mod tests {
         assert_eq!(texts["deliveries"][0]["now"], "Changes requested (round 1 of 3)");
         assert_eq!(texts["deliveries"][0]["steps"][1], "Review the change (current)");
         assert_eq!(texts["deliveries"][0]["copy"], "ready");
+        let asked = json!({"kind": "question", "step": "Review the change", "round": {"step": "Review the change", "round": 1, "max": 3},
+                           "handle": "dev-reviewer", "question": "Keep the known failing test?"});
+        assert_eq!(now_text(&asked, &Words::english()), "Waiting for your answer · Review the change · round 1 of 3");
     }
 }
