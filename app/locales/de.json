@@ -994,6 +994,8 @@
     "result_already_failing": "Einige schlagen schon fehl",
     "alreadyFailing": "Die Tests laufen hier; einige schlagen schon fehl: „{{reason}}“. Lieferungen behandeln sie als schon vorher fehlgeschlagen.",
     "alreadyFailingNoReason": "Die Tests laufen hier; einige schlagen schon fehl. Lieferungen behandeln sie als schon vorher fehlgeschlagen.",
+    "mcpServers": "Bots können auch diese Werkzeuge aus deiner eigenen Einrichtung nutzen: {{names}}",
+    "mcpServer": "{{name}} ({{provider}})",
     "notReported": "Die Prüfung hat dazu nichts gemeldet.",
     "running": "Läuft…",
     "save": "Sichern",

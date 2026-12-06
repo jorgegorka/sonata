@@ -389,6 +389,41 @@ describe("the setup check", () => {
     }
   });
 
+  const mcpNotice = () => host.querySelector(".delivery-mcp-servers");
+
+  it("names the tools bots can also use from the user's own setup, as a notice, not a problem", async () => {
+    current = view(saved, { check: { ...checked("passed", engineItems()), mcp_servers: [
+      { name: "playwright", provider: "claude" }, { name: "node_repl", provider: "codex" }] } });
+    await render();
+    expect(status()).toBe("The setup passed its check.");
+    expect(mcpNotice()?.textContent).toBe(
+      "Bots can also use these tools from your own setup: playwright (Claude Code), node_repl (Codex)");
+    expect(mcpNotice()?.closest(".error-text, [role=alert]")).toBeNull();
+    expect(host.querySelectorAll(".delivery-check li")).toHaveLength(4);
+  });
+
+  it("shows no such notice when the check found none", async () => {
+    current = view(saved, { check: checked("passed", engineItems()) });
+    await render();
+    expect(mcpNotice()).toBeNull();
+    current = view(saved, { check: { ...checked("passed", engineItems()), mcp_servers: [] } });
+    await render();
+    expect(mcpNotice()).toBeNull();
+  });
+
+  it("words the tools from the user's own setup in all supported languages", async () => {
+    current = view(saved, { check: { ...checked("passed", engineItems()), mcp_servers: [{ name: "node_repl", provider: "codex" }] } });
+    let english = "";
+    for (const language of ["en", "es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const names = i18n.t("deliverySetup.mcpServer", { name: "node_repl", provider: i18n.t("providers.codex") });
+      expect(mcpNotice()?.textContent).toBe(i18n.t("deliverySetup.mcpServers", { names }));
+      expect(host.textContent).not.toContain("deliverySetup.");
+      if (language === "en") english = mcpNotice()!.textContent!;
+      else expect(mcpNotice()?.textContent, language).not.toBe(english);
+    }
+  });
+
   it("shows the bot's checks as running while its task runs", async () => {
     current = view(saved, { check: checked("checking", [
       item("repository", "passed"), item("copy", "passed"), item("roles", "passed"), item("publication", "skipped"),

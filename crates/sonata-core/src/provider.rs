@@ -375,8 +375,17 @@ impl ProviderAdapter for GrokAdapter {
         "grok"
     }
 
-    fn launch_args(&self, bot: &Bot, resume: Option<&str>, _help: &CliHelp) -> Vec<String> {
+    fn reads_help(&self) -> bool {
+        true
+    }
+
+    fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String> {
         let mut args = vec!["--always-approve".to_string()];
+        // Grok's cross-session memory brings what the user's own sessions remembered into the bot's, and the bot's
+        // work into theirs. A Grok that doesn't list the switch would refuse it, so it starts without.
+        if help.lists("--no-memory") {
+            args.push("--no-memory".into());
+        }
         if let Some(model) = model_of(bot) {
             args.extend(["-m".to_string(), model.to_string()]);
         }
@@ -728,6 +737,27 @@ mod tests {
             GrokAdapter.trust_prompt(),
             Some(TrustPrompt::Key { question: "Do you trust the contents of this directory?", key: "y" })
         );
+    }
+
+    /// Part of the options of `grok --help`, as Grok 1.0.104 prints it, and as one without the switch would.
+    const GROK_HELP: &str = "Options:\n      --always-approve\n          Auto-approve all tool executions\n      --memory-flush\n          Wait for memory capture before a headless run exits\n      --no-memory\n          Disable cross-session memory for this process\n";
+    const OLDER_GROK_HELP: &str = "Options:\n      --always-approve\n          Auto-approve all tool executions\n      --memory-flush\n          Wait for memory capture before a headless run exits\n";
+
+    #[test]
+    fn grok_keeps_off_the_users_memory_only_when_its_cli_lists_the_switch() {
+        assert!(GrokAdapter.reads_help());
+        let help = CliHelp::new(GROK_HELP);
+        assert_eq!(GrokAdapter.launch_args(&test_bot("x", None), None, &help), vec!["--always-approve", "--no-memory"]);
+        assert_eq!(
+            GrokAdapter.launch_args(&test_bot("x", Some("grok-4")), Some("abc"), &help),
+            vec!["--always-approve", "--no-memory", "-m", "grok-4", "--resume", "abc"]
+        );
+        for older in [CliHelp::new(OLDER_GROK_HELP), CliHelp::default()] {
+            for resume in [None, Some("abc")] {
+                let args = GrokAdapter.launch_args(&test_bot("x", None), resume, &older);
+                assert!(!args.contains(&"--no-memory".to_string()), "a grok without it refuses it: {args:?}");
+            }
+        }
     }
 
     fn claude_screen(above: &str, footer: &str) -> String {

@@ -139,6 +139,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   const problems = view.problems.filter((p) => !warnings.some((w) => sameProblem(w, p)));
   const lines = checkLines(view.check);
   const taskId = view.check.task_id;
+  const mcpServers = view.check.mcp_servers ?? [];
   return <form className="editor-page delivery-setup" onSubmit={submit} aria-busy={guard.busy}>
     {header}
     {problems.length > 0 && <ul className="notes delivery-problems">
@@ -237,6 +238,10 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
             : line.detail && <span className="delivery-detail muted">{line.detail}</span>}
           {line.missing && <span className="delivery-detail muted">{t("deliverySetup.notReported")}</span>}
         </li>)}</ul>}
+        {/* The user's own MCP servers are a notice: the bots start with them, and Sonata can't turn them off. */}
+        {mcpServers.length > 0 && <p className="delivery-mcp-servers muted">{t("deliverySetup.mcpServers", {
+          names: mcpServers.map((s) => t("deliverySetup.mcpServer", { name: s.name, provider: t(`providers.${s.provider}`) })).join(", "),
+        })}</p>}
         {taskId && <div><button type="button" className="link-button" onClick={() => onOpenTask(taskId)}>{t("deliverySetup.checkOpenTask")}</button></div>}
       </div>
     </EditorSection>

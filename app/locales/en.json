@@ -994,6 +994,8 @@
     "result_already_failing": "Some already fail",
     "alreadyFailing": "The tests run here; some already fail: “{{reason}}”. Deliveries will treat these as already failing.",
     "alreadyFailingNoReason": "The tests run here; some already fail. Deliveries will treat these as already failing.",
+    "mcpServers": "Bots can also use these tools from your own setup: {{names}}",
+    "mcpServer": "{{name}} ({{provider}})",
     "notReported": "The check did not report this.",
     "running": "Running…",
     "save": "Save",

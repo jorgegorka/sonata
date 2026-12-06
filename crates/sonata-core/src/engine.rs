@@ -255,6 +255,8 @@ struct Inner {
     kept_copies: std::sync::Mutex<Vec<String>>,
     /// The projects whose setup check is under way, so two checks never run at once in a project.
     checking: std::sync::Mutex<HashSet<String>>,
+    /// Where the user's own CLIs keep the MCP servers the setup check names. None: the check reads none.
+    mcp_configs: std::sync::RwLock<Option<crate::user_mcp::McpConfigs>>,
 }
 
 #[derive(Clone)]
@@ -364,6 +366,7 @@ impl Engine {
                 tidying: std::sync::Mutex::new(()),
                 kept_copies: std::sync::Mutex::new(Vec::new()),
                 checking: std::sync::Mutex::new(HashSet::new()),
+                mcp_configs: std::sync::RwLock::new(None),
             }),
         };
         if let Err(error) = engine.recover_onboarding_generations() {

@@ -17,6 +17,7 @@ use crate::ids::now;
 use crate::orchestration::Executor;
 use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
+use crate::user_mcp::{user_mcp_servers, McpConfigs};
 use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{check_role_pairs, vendor, vendor_name, SetupRecord};
 use crate::workflow::prompts::{self, AlreadyFailing, BrowserCheck, CodeBrief, CodeCopy};
@@ -127,6 +128,11 @@ impl Engine {
         self.inner.command_path.read().unwrap().clone()
     }
 
+    /// Where the user's own CLIs keep their MCP servers, which the setup check names. Until it is set, it names none.
+    pub fn set_mcp_configs(&self, configs: McpConfigs) {
+        *self.inner.mcp_configs.write().unwrap() = Some(configs);
+    }
+
     /// Git in `dir`, with the engine's settings and PATH.
     pub(super) fn git(&self, dir: &Path, args: &[&str]) -> std::result::Result<String, GitError> {
         self.git_with(dir, args, &[], git::TIMEOUT)
@@ -157,8 +163,9 @@ impl Engine {
     }
 
     /// Checks the saved setup. The engine checks Git, the repository, a throwaway copy of the code, the bots'
-    /// companies and where pull requests would go, at once. A bot checks the tests and the browser, as the settings
-    /// ask, in a task of its own titled `task_title`, whose result the view reads. The check gates nothing.
+    /// companies and where pull requests would go, at once, and names the MCP servers of the user's own setup that
+    /// the delivery bots' CLIs start with. A bot checks the tests and the browser, as the settings ask, in a task of
+    /// its own titled `task_title`, whose result the view reads. The check gates nothing.
     pub fn check_delivery_setup(&self, task_title: &str) -> Result<DeliveryView> {
         self.store.require_active()?;
         let settings = self.store.delivery_settings()?.ok_or(Refusal::DeliveryNotSet)?;
@@ -176,8 +183,10 @@ impl Engine {
         }
         let mut engine = self.engine_checks(&settings)?;
         engine.extend([TESTS, BROWSER].into_iter().filter(|name| !asked.contains(name)).map(skipped));
+        let mcp_servers = self.delivery_mcp_servers(&settings)?;
         let task_id = tester.map(|bot| self.new_check_task(&bot, task_title, &settings)).transpose()?;
-        let probe = DeliveryProbe { settings_hash: settings_hash(&settings)?, started_at, engine, task_id };
+        let probe =
+            DeliveryProbe { settings_hash: settings_hash(&settings)?, started_at, engine, task_id, mcp_servers };
         if let Err(error) = self.store.save_delivery_probe(&probe) {
             if let Some(task) = &probe.task_id {
                 self.store.cancel_pending_work_item(task)?;
@@ -251,6 +260,31 @@ impl Engine {
         };
         let publication = self.check_publication(root.as_deref(), settings.publication.as_ref());
         Ok(vec![repository, copy, self.check_roles(&settings.roles)?, publication])
+    }
+
+    /// The MCP servers the user added to their own setup of the CLIs the delivery bots run on: the bots of the roles
+    /// and of the ticked workflows' steps. Names only; a configuration that can't be read names none.
+    fn delivery_mcp_servers(&self, settings: &DeliverySettings) -> Result<Vec<McpServer>> {
+        let Some(configs) = self.inner.mcp_configs.read().unwrap().clone() else { return Ok(Vec::new()) };
+        let project = self.store.project_key();
+        let mut bots: Vec<String> = [&settings.roles.writer, &settings.roles.reviewer, &settings.roles.qa]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        for id in &settings.workflows {
+            if let Some(workflow) = self.store.get_workflow(id)?.filter(|w| w.project_id == project) {
+                let steps = workflow.def.steps.iter().filter(|s| s.kind.is_bot() && !s.bot_id.is_empty());
+                bots.extend(steps.map(|step| step.bot_id.clone()));
+            }
+        }
+        let mut providers = Vec::new();
+        for id in bots {
+            if let Some(bot) = self.store.get_bot(&id)?.filter(|b| b.project_id == project) {
+                providers.push(bot.provider);
+            }
+        }
+        Ok(user_mcp_servers(&configs, &providers))
     }
 
     /// The saved repository, still the top folder of its checkout.
@@ -401,7 +435,14 @@ impl Engine {
         } else {
             SetupStatus::Problems
         };
-        Ok((SetupCheck { status, checked_at: Some(probe.started_at), items, task_id: probe.task_id }, checker))
+        let check = SetupCheck {
+            status,
+            checked_at: Some(probe.started_at),
+            items,
+            task_id: probe.task_id,
+            mcp_servers: probe.mcp_servers,
+        };
+        Ok((check, checker))
     }
 
     /// The latest setup check's task, once it is over, when Delivery setup reads none of the check's items as a

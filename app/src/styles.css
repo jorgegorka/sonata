@@ -773,6 +773,7 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-setup .delivery-check-status.problems { color: var(--error); }
 .delivery-setup .delivery-check .check-row { font-size: 13px; }
 .delivery-setup .delivery-detail { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.delivery-setup .delivery-mcp-servers { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .delivery-setup > .editor-section:nth-last-child(2) { border-bottom: none; padding-bottom: 0; }
 .delivery-setup .delivery-footer { display: flex; flex-direction: column; gap: var(--space-2); }
 .delivery-setup .delivery-footer > p { text-align: right; }

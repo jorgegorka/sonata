@@ -994,6 +994,8 @@
     "result_already_failing": "Certains échouent déjà",
     "alreadyFailing": "Les tests s'exécutent ici ; certains échouent déjà : « {{reason}} ». Les livraisons les traiteront comme des échecs déjà présents.",
     "alreadyFailingNoReason": "Les tests s'exécutent ici ; certains échouent déjà. Les livraisons les traiteront comme des échecs déjà présents.",
+    "mcpServers": "Les bots peuvent aussi utiliser ces outils de votre propre configuration : {{names}}",
+    "mcpServer": "{{name}} ({{provider}})",
     "notReported": "La vérification n'a rien indiqué sur ce point.",
     "running": "En cours…",
     "save": "Enregistrer",

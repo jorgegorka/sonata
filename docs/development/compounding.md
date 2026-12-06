@@ -250,7 +250,7 @@ The route proves from receipts and commits that a test failed before the fix and
    `reads_help`). The user's own MCP servers: Codex can't turn off a server by name safely, and Claude's
    `--strict-mcp-config` would also remove servers a bot needs (Playwright, which `dev-qa` used). Recommend listing
    them in the setup check as a notice, "Bots can also use these tools from your own setup: node_repl (Codex)", read
-   from `claude mcp list` and `~/.codex/config.toml` (§8, Q13). Codex's other bundled plugins add skills only: leave
+   from the top-level `mcpServers` of `~/.claude.json` (not `claude mcp list`, which starts every server) and `~/.codex/config.toml` (§8, Q13). Codex's other bundled plugins add skills only: leave
    them. A shell command that opens apps: no guard without a sandbox; the Code section's line stays the only cover.
 6. **Terminal dumps reaching the PM** (Large feature, finding 5). When a bot's turn ends without `sbot reply`, its
    terminal text is posted as a `raw_fallback` message (`engine.rs:1582-1612`). In a workflow step or a part, the

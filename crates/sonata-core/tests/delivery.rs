@@ -9,6 +9,7 @@ use sonata_core::engine::git::{self, GitError};
 use sonata_core::engine::Engine;
 use sonata_core::model::*;
 use sonata_core::store::Store;
+use sonata_core::user_mcp::McpConfigs;
 use sonata_core::CoreError;
 use support::*;
 
@@ -1035,6 +1036,91 @@ async fn the_engine_checks_pass_on_a_good_repository_and_no_task_is_made_with_no
     assert!(view.check.items.iter().all(|i| i.problems.is_empty() && !i.missing && i.evidence.is_empty()));
     assert!(s.h.engine.list_work_items().await.unwrap().is_empty(), "no bot has anything to check");
     assert_eq!(s.h.engine.delivery_settings().unwrap(), view, "reading the settings gives the same check");
+}
+
+/// A home folder of fixtures, never the user's own: Claude Code's configuration with a server of the user's and one
+/// of a folder's, and Codex's with a server that is on and one that is off. Their values stand for secrets.
+fn user_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".codex")).unwrap();
+    let claude = json!({
+        "mcpServers": { "playwright": { "command": "npx", "env": { "API_KEY": "sk-claude-secret" } } },
+        "projects": { "/Users/someone/shop": { "mcpServers": { "folder-only": { "command": "x" } } } }
+    });
+    std::fs::write(home.path().join(".claude.json"), claude.to_string()).unwrap();
+    let codex = "[mcp_servers.node_repl]\ncommand = \"node\"\nargs = [\"--token\", \"codex-arg-secret\"]\n\n\
+                 [mcp_servers.node_repl.env]\nTOKEN = \"codex-env-secret\"\n\n\
+                 [mcp_servers.turned_off]\ncommand = \"off\"\nenabled = false\n";
+    std::fs::write(home.path().join(".codex/config.toml"), codex).unwrap();
+    home
+}
+
+/// The user's own MCP servers the check named, each with its provider, as the UI gets them.
+fn servers(view: &DeliveryView) -> Vec<(String, String)> {
+    view.check.mcp_servers.iter().map(|s| (s.name.clone(), word(s.provider))).collect()
+}
+
+#[test]
+fn the_setup_check_names_the_users_own_mcp_servers_as_a_notice_not_a_problem() {
+    let s = setup();
+    let home = user_home();
+    s.h.engine.set_mcp_configs(McpConfigs::in_home(home.path()));
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    assert!(s.h.engine.delivery_settings().unwrap().check.mcp_servers.is_empty(), "read by the check, not before");
+
+    let view = check(&s.h.engine).unwrap();
+
+    assert_eq!(servers(&view), named(&[("playwright", "claude"), ("node_repl", "codex")]));
+    assert_eq!(status(&view), "passed");
+    assert!(view.check.items.iter().all(|i| i.result != CheckResult::Failed && i.problems.is_empty()));
+    let shown = serde_json::to_string(&view).unwrap();
+    assert!(!shown.contains("secret") && !shown.contains("npx"), "names only: {shown}");
+    std::fs::remove_file(home.path().join(".claude.json")).unwrap();
+    assert_eq!(s.h.engine.delivery_settings().unwrap(), view, "what the check found stays with it");
+}
+
+#[test]
+fn the_setup_check_reads_the_setup_of_the_delivery_bots_providers_only() {
+    let s = setup();
+    let home = user_home();
+    s.h.engine.set_mcp_configs(McpConfigs::in_home(home.path()));
+    let codex_roles = DeliveryRoles { writer: None, ..valid(&s).roles };
+    s.h.engine
+        .save_delivery_settings(DeliverySettingsInput { roles: codex_roles, workflows: vec![], ..engine_only(&s) })
+        .unwrap();
+    assert_eq!(servers(&check(&s.h.engine).unwrap()), named(&[("node_repl", "codex")]));
+
+    let by_workflow = DeliverySettingsInput { roles: DeliveryRoles::default(), ..engine_only(&s) };
+    s.h.engine.save_delivery_settings(by_workflow).unwrap();
+    let view = check(&s.h.engine).unwrap();
+    assert_eq!(
+        servers(&view),
+        named(&[("playwright", "claude"), ("node_repl", "codex")]),
+        "the bots of a ticked workflow's steps deliver too"
+    );
+}
+
+#[test]
+fn a_missing_or_unreadable_config_gives_no_notice_and_does_not_fail_the_check() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    assert!(check(&s.h.engine).unwrap().check.mcp_servers.is_empty(), "no configs given: nothing is read");
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".claude.json"), "{ \"mcpServers\": { \"playwright\": ").unwrap();
+    s.h.engine.set_mcp_configs(McpConfigs::in_home(home.path()));
+    let view = check(&s.h.engine).unwrap();
+    assert!(view.check.mcp_servers.is_empty(), "{:?}", view.check.mcp_servers);
+    assert_eq!(status(&view), "passed");
+}
+
+#[test]
+fn a_setup_check_recorded_before_mcp_servers_were_read_names_none() {
+    let probe: DeliveryProbe =
+        serde_json::from_value(json!({ "settings_hash": "abc", "started_at": "2026-12-01T10:00:00Z", "engine": [] }))
+            .unwrap();
+    assert!(probe.mcp_servers.is_empty());
+    assert!(!serde_json::to_string(&probe).unwrap().contains("mcp_servers"), "an empty list is left out");
 }
 
 #[test]

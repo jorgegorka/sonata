@@ -567,10 +567,11 @@ Where it goes:
 
 The Code section's line on the user's own browser, screen and apps is only an
 instruction, and the bots run with their approval prompts off. So Sonata also
-starts every Claude and Codex bot, in a delivery or not, Master included,
-without the tools that act on the user's own desktop and browser
-(`provider.rs`, `ClaudeAdapter::launch_args` and `CODEX_OFF`). The same options
-go into a fresh start and a resume.
+starts every Claude, Codex and Grok bot, in a delivery or not, Master included,
+without the tools that act on the user's own desktop and browser, and without
+the memory of the user's other work (`provider.rs`, `ClaudeAdapter::launch_args`,
+`CODEX_OFF` and `GrokAdapter::launch_args`). The same options go into a fresh
+start and a resume.
 
 - **Claude Code: `--no-chrome`.** Claude in Chrome drives the user's real
   Chrome, signed in as them. Claude Code refuses an option it doesn't know
@@ -594,15 +595,52 @@ go into a fresh start and a resume.
   feature, on. They are `-c` keys rather than `--disable <feature>`: Codex
   0.174.0 stops on an unknown feature name (`Error: Unknown feature flag`) but
   ignores a `-c` key it doesn't know, so an older or newer Codex still starts.
+- **Grok: `--no-memory`.** Grok's cross-session memory brings what the user's
+  own Grok sessions remembered into the bot's, and the bot's work into theirs,
+  as Codex's memories did in the second live trial. As with `--no-chrome`, Sonata
+  adds it only when the installed `grok --help` lists it, read the same way
+  (`BotRuntime::cli_help`); Grok 1.0.104 lists it ("Disable cross-session memory
+  for this process").
+
+The MCP servers the user added can't be turned off safely. For Codex,
+`-c mcp_servers.<name>.enabled=false` for a server the user hasn't configured
+stops Codex (`failed to load bootstrap configuration`). Claude Code's
+`--strict-mcp-config` would also drop the servers a bot needs (Playwright, which
+`dev-qa` used). The ChatGPT app, for example, adds a `node_repl` server to
+Codex's configuration that offers browser and computer use. Codex still names it
+in its instructions, though its tools were not among those the trials' Codex
+sessions were offered. So the setup check names them instead, as a notice under
+its items that is never a problem: "Bots can also use these tools from your own
+setup: node_repl (Codex)" (`deliverySetup.mcpServers`).
+
+- **Whose.** The servers of the CLIs the delivery bots run on: the bots of the
+  roles and of the ticked workflows' steps. The check records them with its
+  other findings (`DeliveryProbe.mcp_servers`, `SetupCheck.mcp_servers`), so
+  they show until the next check.
+- **Claude Code: the top-level `mcpServers` of `~/.claude.json`,** the servers
+  the user added for every folder (`claude mcp add --scope user`). Not
+  `claude mcp list`: it connects to every server to report its health, so it
+  starts the user's server commands, takes as long as the slowest server, and
+  prints commands and addresses that can hold secrets. A folder's own servers
+  (under `projects`, or in a `.mcp.json`) are left out: a bot starts in its own
+  folder.
+- **Codex: the `[mcp_servers.<name>]` tables of `~/.codex/config.toml`,** read
+  with a TOML parser, without those set `enabled = false`.
+- **Names only** (`user_mcp.rs`). A server's command, arguments, environment,
+  address and headers can hold secrets: they are skipped as the file is parsed,
+  never kept, logged or shown. A parser's error isn't logged either, since it
+  can quote the file. A missing or unreadable file names no server and fails
+  nothing.
+- **Where.** The app tells the engine the user's home folder at startup
+  (`Engine::set_mcp_configs`); until then the check reads nothing, so tests read
+  fixture files only.
 
 Not covered:
 
-- MCP servers the user added. For Codex, `-c mcp_servers.<name>.enabled=false`
-  for a server the user hasn't configured stops Codex (`failed to load bootstrap
-  configuration`), so Sonata can't name one. The ChatGPT app, for example, adds
-  a `node_repl` server to Codex's configuration that offers browser and computer
-  use. Codex still names it in its instructions, though its tools were not among
-  those the trials' Codex sessions were offered.
+- MCP servers the setup check doesn't name: Claude Code's plugin servers,
+  managed servers and claude.ai connectors (which Claude Code fetches from the
+  user's account), the configuration of a `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  set elsewhere, and Grok's and OpenCode's servers.
 - Codex's other bundled plugins (`browser`, `chrome`, `computer-use`) stay on;
   they add skills, and their tools come from the features and servers above.
 - If OpenAI renames the `unified-computer-use` plugin, its `-c` key is ignored

@@ -116,6 +116,32 @@ async fn claude_starts_and_resumes_off_the_users_chrome_only_when_its_cli_lists_
 }
 
 #[tokio::test]
+async fn grok_starts_and_resumes_without_the_users_memory_only_when_its_cli_lists_the_switch() {
+    let h = harness();
+    let no_memory = "--no-memory".to_string();
+    let grok = |name: &str| NewBot { provider: Provider::Grok, ..claude_bot(name) };
+    h.rt.state().help.insert("grok".into(), "  --memory-flush  Wait for memory capture\n".into());
+    let older = h.engine.create_bot(grok("Older")).unwrap();
+    h.engine.queue_user_message(&older.id, "hello").unwrap();
+    h.engine.pump(&older.id).await;
+    assert!(!h.rt.state().starts[0].args.contains(&no_memory), "a grok without it refuses it");
+
+    h.rt.state().help.insert("grok".into(), "  --no-memory  Disable cross-session memory for this process\n".into());
+    let bot = h.engine.create_bot(grok("Researcher")).unwrap();
+    h.engine.queue_user_message(&bot.id, "hello").unwrap();
+    h.engine.pump(&bot.id).await;
+    let chosen = saved_session(&h, &bot.id).await.expect("id stored once the start succeeded");
+    h.engine.on_runtime_event(RuntimeEvent::Exited { pane_id: "w1:p2".into() }).await;
+    settle().await;
+    h.engine.queue_user_message(&bot.id, "again").unwrap();
+    h.engine.pump(&bot.id).await;
+    let s = h.rt.state();
+    assert!(s.starts[1].args.contains(&no_memory), "{:?}", s.starts[1].args);
+    assert!(s.starts[2].args.contains(&no_memory), "{:?}", s.starts[2].args);
+    assert!(s.starts[2].args.ends_with(&["--resume".to_string(), chosen]), "{:?}", s.starts[2].args);
+}
+
+#[tokio::test]
 async fn reply_then_idle_ends_turn_without_fallback() {
     let h = harness();
     let (bot, msg) = bot_with_delivered(&h, "hello").await;

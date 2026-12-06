@@ -36,6 +36,7 @@ use sonata_core::model::{
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
 use sonata_core::store::Store;
+use sonata_core::user_mcp::McpConfigs;
 use startup::StartupError;
 use tauri::{Emitter, Manager, RunEvent, State};
 use tokio::signal::unix::SignalKind;
@@ -1097,6 +1098,10 @@ fn build_engine(
     );
     engine.set_system_language(system_language);
     engine.set_trash(Arc::new(commands::move_to_trash));
+    // The setup check names the MCP servers the user added to their own Claude Code and Codex, by name only.
+    if let Some(home) = dirs::home_dir() {
+        engine.set_mcp_configs(McpConfigs::in_home(&home));
+    }
     let language = engine.language().map_err(startup::store_error)?;
     locale::set_language(&language);
     tracing::info!(language, system = system_language, ?preferred, "UI language");
@@ -1504,6 +1509,15 @@ mod startup_order_tests {
         let built = main.find("build_engine(").expect("main builds the engine");
         assert!(built < main.find("bridge::serve(").expect("main serves the bridge"));
         assert!(built < main.find(".recover()").expect("main recovers the previous run"));
+    }
+
+    #[test]
+    fn the_setup_check_reads_the_mcp_servers_of_the_users_own_home_folder() {
+        let built = body(include_str!("main.rs"), "build_engine");
+        assert!(
+            built.contains(".set_mcp_configs(McpConfigs::in_home(&home))"),
+            "the engine reads none until told where"
+        );
     }
 
     #[test]

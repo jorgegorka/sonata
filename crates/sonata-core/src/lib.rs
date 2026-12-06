@@ -22,6 +22,7 @@ pub mod runtime;
 pub mod schedule;
 pub mod skills;
 pub mod store;
+pub mod user_mcp;
 pub mod work_items;
 pub mod workflow;
 

@@ -994,6 +994,8 @@
     "result_already_failing": "Algunas ya fallan",
     "alreadyFailing": "Las pruebas se ejecutan aquí; algunas ya fallan: «{{reason}}». Las entregas las tratarán como pruebas que ya fallaban.",
     "alreadyFailingNoReason": "Las pruebas se ejecutan aquí; algunas ya fallan. Las entregas las tratarán como pruebas que ya fallaban.",
+    "mcpServers": "Los bots también pueden usar estas herramientas de tu propia configuración: {{names}}",
+    "mcpServer": "{{name}} ({{provider}})",
     "notReported": "La comprobación no informó sobre esto.",
     "running": "En curso…",
     "save": "Guardar",

@@ -311,11 +311,16 @@ export interface CheckItem {
   name: CheckItemName; result: "passed" | "failed" | "skipped" | "already_failing"; detail: string | null;
   problems: DeliveryProblem[]; evidence: Attachment[]; missing?: boolean;
 }
+/** An MCP server the user added to their own setup of a bot's CLI, by name only: that CLI's bots can use its tools. */
+export interface McpServer { name: string; provider: Provider }
 /**
  * The last setup check, in item order. While its task runs (`checking`), `tests` and `browser` are not in `items`
- * unless they were skipped; `task_id` is the "Check delivery setup" task on the board.
+ * unless they were skipped; `task_id` is the "Check delivery setup" task on the board. `mcp_servers`, when the check
+ * found any, are the user's own MCP servers for the delivery bots' CLIs: a notice, not a problem.
  */
-export interface SetupCheck { status: SetupStatus; checked_at: string | null; items: CheckItem[]; task_id: string | null }
+export interface SetupCheck {
+  status: SetupStatus; checked_at: string | null; items: CheckItem[]; task_id: string | null; mcp_servers?: McpServer[];
+}
 export interface DeliveryView {
   settings: DeliverySettings | null; problems: DeliveryProblem[]; check: SetupCheck; copies: number;
 }

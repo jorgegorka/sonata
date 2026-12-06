@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ids::new_id;
+pub use crate::user_mcp::McpServer;
 
 pub const USER: &str = "user";
 
@@ -1390,6 +1391,10 @@ pub struct SetupCheck {
     pub items: Vec<CheckItem>,
     /// The "Check delivery setup" task, when a bot had something to check.
     pub task_id: Option<String>,
+    /// The MCP servers the user added to their own setup of the delivery bots' CLIs, which those bots can use too:
+    /// a notice, not a problem. Names only; left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServer>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1447,6 +1452,9 @@ pub struct DeliveryProbe {
     pub engine: Vec<CheckItem>,
     #[serde(default)]
     pub task_id: Option<String>,
+    /// The user's own MCP servers the check found, by name, for the delivery bots' CLIs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

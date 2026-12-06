@@ -237,7 +237,7 @@ describe("en.json", () => {
       ...["not_checked", "checking", "passed", "problems", "outdated"].map((status) => `status_${status}`),
       ...["repository", "copy", "roles", "publication", "tests", "browser"].map((item) => `item_${item}`),
       ...["passed", "failed", "skipped"].map((result) => `result_${result}`),
-      "notReported", "running", "save", "saved", "saveNote", "saveFirst",
+      "notReported", "running", "save", "saved", "saveNote", "saveFirst", "mcpServers", "mcpServer",
     ]) {
       expect(en).toHaveProperty(["deliverySetup", key]);
     }
@@ -245,6 +245,7 @@ describe("en.json", () => {
     expect(en.deliverySetup.title).toBe("Delivery setup");
     expect(en.deliverySetup.checkTaskTitle).toBe("Check delivery setup");
     expect(en.deliverySetup.saveFirst).toBe("Save your changes to check them.");
+    expect(en.deliverySetup.mcpServers).toBe("Bots can also use these tools from your own setup: {{names}}");
   });
 
   it("has the strings of the Development pack's update", () => {
