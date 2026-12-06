@@ -615,15 +615,98 @@ async fn a_bot_that_waits_on_a_dialog_makes_its_delivery_wait_for_the_pm_until_t
     assert_eq!(reviewing.now, dialog, "with the round, as Working would show it");
 }
 
-#[tokio::test]
-async fn a_bot_whose_terminal_did_not_start_is_not_said_to_wait_on_a_dialog() {
-    let p = project().await;
+/// The next bot that starts can't: its terminal fails to start, so it needs the user and has no dialog to answer.
+fn next_start_fails(p: &Project) {
     p.h.rt.state().start_failures.push_back(RuntimeError::StartFailed("claude not found".into()));
+}
+
+/// The chat of the step `run` has open, as it is: not pumped, so a bot that can't start is not tried again.
+fn open_chat(p: &Project, run: &str) -> String {
+    let view = p.h.engine.get_workflow_run(run).unwrap();
+    view.visits.iter().rev().find(|v| v.ended_at.is_none()).and_then(|v| v.session_id.clone()).expect("a step is open")
+}
+
+fn stuck(step: &str, looped: Option<RoundView>, handle: &str) -> DeliveryNow {
+    DeliveryNow::Stuck { step: step.into(), round: looped, handle: handle.into() }
+}
+
+#[tokio::test]
+async fn a_bot_whose_terminal_did_not_start_makes_its_delivery_wait_for_the_pm_without_a_dialog() {
+    let p = project().await;
+    next_start_fails(&p);
     let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
     settle().await;
 
     assert_eq!(item(&p, &task.id).await.state, "needs_you", "the board says the bot needs attention");
-    assert_eq!(card(&p, &task).await.now, working("Make the change", None), "no terminal, so no dialog in it");
+    let blocked = card(&p, &task).await;
+    assert_eq!(blocked.now, stuck("Make the change", None, "dev-writer"), "no terminal, so no dialog in it");
+    let read = json!({"kind": "stuck", "step": "Make the change", "round": null, "handle": "dev-writer"});
+    assert_eq!(serde_json::to_value(&blocked.now).unwrap(), read, "as the app reads it");
+    assert_eq!(marks(&blocked), [Current, Ahead]);
+    assert_eq!(needs_you(&p).await, vec![task.id.clone()]);
+
+    let run = run_of(&p, &task).await;
+    p.h.engine.restart_session(&open_chat(&p, &run)).await.unwrap();
+    settle().await;
+    assert_eq!(card(&p, &task).await.now, working("Make the change", None), "it started and works");
+    assert!(needs_you(&p).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_question_or_a_dialog_comes_before_a_bot_that_cant_go_on() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let writer = at(&p, &run, "change").await;
+    let copy = copy_of(&p, &task);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    let review = at(&p, &run, "review").await;
+    // The writer's terminal closes, and can't start again when the PM writes to it.
+    p.h.engine.restart_session(&writer.id).await.unwrap();
+    settle().await;
+    next_start_fails(&p);
+    p.h.engine.queue_user_message_to_session(&writer.id, "Why this label?", &[]).unwrap();
+    p.h.engine.pump_session(&writer.id).await;
+    settle().await;
+
+    let looped = round("Review the change", 1, 3);
+    let writer_stuck = stuck("Review the change", looped.clone(), "dev-writer");
+    assert_eq!(card(&p, &task).await.now, writer_stuck, "a bot of the task, at the step the delivery is at");
+    terminal(&p, &review, AgentState::Blocked).await;
+    let dialog = DeliveryNow::Dialog { step: "Review the change".into(), round: looped, handle: "dev-reviewer".into() };
+    assert_eq!(card(&p, &task).await.now, dialog);
+    terminal(&p, &review, AgentState::Working).await;
+    assert_eq!(card(&p, &task).await.now, writer_stuck, "the dialog closed; the writer still can't go on");
+    assert!(p.h.engine.handle_bridge(ask(&pane(&p.h, &review), "Which label?")).await.ok);
+    let DeliveryNow::Question { handle, .. } = card(&p, &task).await.now else { panic!("a question") };
+    assert_eq!(handle, "dev-reviewer");
+}
+
+#[tokio::test]
+async fn a_part_whose_bot_cant_go_on_makes_its_delivery_wait_for_the_pm_on_the_parts_task() {
+    let p = project().await;
+    let (task, copy) = large_feature_with_parts(&p).await;
+    let button = part_run(&p, "button").await;
+    next_start_fails(&p);
+    make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
+    settle().await;
+
+    let waiting = card(&p, &task).await;
+    let DeliveryNow::PartNeedsYou { part } = &waiting.now else { panic!("{:?}", waiting.now) };
+    let reviewer = stuck("Review the change", round("Review the change", 1, 3), "dev-reviewer");
+    let blocked = part_task(&p, "button").await;
+    assert_eq!((part.number, part.total, part.task.id.as_str(), &part.now), (1, 2, blocked.id.as_str(), &reviewer));
+    assert_eq!(running(&waiting), Some((1, 2, "Add the button", &reviewer)));
+    assert_eq!(blocked.state, "needs_you", "as the board says");
+    assert_eq!(needs_you(&p).await, [blocked.id], "the part, and not its delivery as well");
+
+    p.h.engine.restart_session(&open_chat(&p, &button)).await.unwrap();
+    settle().await;
+    let started = card(&p, &task).await;
+    assert_eq!(started.now, working("Plan the parts", None));
+    let reviewing = working("Review the change", round("Review the change", 1, 3));
+    assert_eq!(running(&started), Some((1, 2, "Add the button", &reviewing)));
+    assert!(needs_you(&p).await.is_empty());
 }
 
 #[tokio::test]

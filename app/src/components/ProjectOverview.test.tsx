@@ -295,6 +295,57 @@ describe("the overview's deliveries", () => {
     }
   });
 
+  it("says a delivery or its part can't go on when a bot can't, and opens the task where the PM sees why", async () => {
+    const stuck = part({ kind: "stuck", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer" });
+    data.deliveries = [
+      delivery("change", { steps: steps(3), now: { kind: "stuck", step: "Make the change", round: null, handle: "dev-writer" } }),
+      delivery("review", { steps: steps(4), now: { kind: "stuck", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer" } }),
+      large("large", stuck, { now: { kind: "part_needs_you", part: stuck } }),
+    ];
+    data.needs_you = [data.deliveries[0].task, data.deliveries[1].task, stuck.task];
+    await render();
+    const [change, review, parted] = cards();
+    expect(change.querySelector(".delivery-now")?.textContent).toBe("@dev-writer can't go on: see the task · Make the change");
+    expect(change.querySelector(".delivery-now")?.classList.contains("stuck")).toBe(true);
+    expect(review.querySelector(".delivery-now")?.textContent).toBe("@dev-reviewer can't go on: see the task · Review the change · round 1 of 3");
+    const now = parted.querySelector(".delivery-now")!;
+    expect(now.textContent).toBe("@dev-reviewer can't go on: see the task · Part 2 of 2, Add the free shipping note: Review the change · round 1 of 3");
+    expect(now.classList.contains("stuck")).toBe(true);
+    expect(parted.querySelector(".delivery-part")).toBeNull();
+    for (const card of [change, review, parted]) {
+      expect(card.querySelector(".delivery-question")).toBeNull();
+      expect(buttons("Answer on the task board", card)).toHaveLength(0);
+      const open = buttons("Open task", card);
+      expect(open).toHaveLength(1);
+      expect(open[0].classList.contains("primary")).toBe(true);
+    }
+    await click(buttons("Open task", change)[0]);
+    expect(onOpen).toHaveBeenLastCalledWith(data.deliveries[0].task);
+    // A part's bot: the part's task, whose chat says its bot isn't running and restarts it.
+    await click(buttons("Open task", parted)[0]);
+    expect(onOpen).toHaveBeenLastCalledWith(stuck.task);
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const [own, looped, part] = cards();
+      expect(own.querySelector(".delivery-now")?.textContent).toBe(i18n.t("overview.now.stuck", { bot: "dev-writer", step: "Make the change" }));
+      expect(looped.querySelector(".delivery-now")?.textContent)
+        .toBe(i18n.t("overview.now.stuckRound", { bot: "dev-reviewer", step: "Review the change", round: 1, max: 3 }));
+      const round = i18n.t("overview.now.round", { step: "Review the change", round: 1, max: 3 });
+      expect(part.querySelector(".delivery-now")?.textContent)
+        .toBe(i18n.t("overview.now.partStuck", { bot: "dev-reviewer", number: 2, total: 2, title: "Add the free shipping note", now: round }));
+      expect(host.textContent).not.toMatch(/overview\.|can't go on/);
+    }
+  });
+
+  it("a delivery whose own step works and whose running part works says only that it works", async () => {
+    const working = part({ kind: "working", step: "Review the change", round: REVIEW_ROUND });
+    data.deliveries = [large("large", working)];
+    await render();
+    const [card] = cards();
+    expect(card.querySelector(".delivery-now")?.classList.contains("stuck")).toBe(false);
+    expect(buttons("Open task", card)[0].classList.contains("primary")).toBe(false);
+  });
+
   it("says a part's state in every language", async () => {
     const asked = part({ kind: "question", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer", question: "Which?" });
     const waits = part({ kind: "paused", glance: glance("r-note", { step: "Review the change", pause: { kind: "verdict", step_id: "review", verdict: "blocked" }, approval: null }) });

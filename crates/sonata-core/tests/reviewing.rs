@@ -202,6 +202,43 @@ async fn show_marks_raw_output_and_messages_that_did_not_arrive() {
     assert!(text.contains("user → @plan/1 (cancelled)\nLater."), "{text}");
 }
 
+/// A step's turn that ended without its result leaves a notice instead of raw output; Master still reads the terminal
+/// text the notice keeps folded, under it, as raw output of the bot's own, never as Sonata's words. Another notice's
+/// body, such as the engine's text of an approval for later steps, stays out of it, as it always has.
+#[tokio::test]
+async fn show_gives_the_terminal_text_kept_under_the_notice_of_a_turn_without_its_result() {
+    let h = harness_after(|_| {});
+    let (_, mp) = masters_turn(&h).await;
+    let (p1, _) = user_session(&h, "plan", "Hi.").await;
+    let params = json!({"bot": "plan", "line": "“API Error: Connection lost”"});
+    let notice = NewMessage {
+        body: "Reading.\nAPI Error: Connection lost".into(),
+        ..NewMessage::system(&p1, NO_RESULT, params)
+    };
+    let approved = NewMessage {
+        body: "The user approved the plan.".into(),
+        ..NewMessage::system(&p1, "workflow_approved", json!({"step": "Plan", "note": ""}))
+    };
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    store.insert_message(&notice).unwrap();
+    store.insert_message(&approved).unwrap();
+
+    let text = output(run(&h, &mp, show("@plan/1")).await);
+    let lines = untimed(text.split_once("\n---\n").expect("a separator").1);
+    let at = lines.iter().position(|l| l.starts_with("notice: step_turn_no_result ")).expect("the notice");
+    assert_eq!(
+        lines[at + 1..at + 4],
+        [
+            "@plan/1 → user (raw terminal output; the turn ended without its result)",
+            "Reading.",
+            "API Error: Connection lost"
+        ],
+        "{text}"
+    );
+    assert!(lines[at + 4].starts_with("notice: workflow_approved "), "{text}");
+    assert_eq!(lines.len(), at + 5, "the approval's body is the engine's, for later steps: {text}");
+}
+
 #[tokio::test]
 async fn show_marks_the_prompt_of_a_scheduled_run() {
     let h = harness();

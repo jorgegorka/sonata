@@ -65,15 +65,20 @@ function nowText(now: DeliveryNow, t: Translate): string {
     // The bot is named by its handle alone: the dialog's words stay in its terminal, and the task's board card shows them.
     case "dialog": return now.round ? t("overview.now.dialogRound", { bot: now.handle, step: now.step, round: now.round.round, max: now.round.max })
       : t("overview.now.dialog", { bot: now.handle, step: now.step });
+    // A bot whose terminal is not running: the task's chat says so, and restarts it.
+    case "stuck": return now.round ? t("overview.now.stuckRound", { bot: now.handle, step: now.step, round: now.round.round, max: now.round.max })
+      : t("overview.now.stuck", { bot: now.handle, step: now.step });
     case "approval": return t(now.changed ? "overview.now.approvalChanged" : "overview.now.approval");
     case "paused": return pauseText(now.glance, t);
     case "done": return t("overview.now.done");
     case "stopped": return t(`overview.now.stopped_${STOPPED.includes(now.outcome) ? now.outcome : "failed"}`);
-    // The part that waits for the PM, then where it stands: where its bot asks or waits on a dialog, or what its run waits for.
+    // The part that waits for the PM, then where it stands: where its bot asks, waits on a dialog or can't go on, or what
+    // its run waits for.
     case "part_needs_you": {
       const own = now.part.now;
       if (own.kind === "question") return t("overview.now.partQuestion", partWords(now.part, stepText(own.step, own.round, t)));
       if (own.kind === "dialog") return t("overview.now.partDialog", { ...partWords(now.part, stepText(own.step, own.round, t)), bot: own.handle });
+      if (own.kind === "stuck") return t("overview.now.partStuck", { ...partWords(now.part, stepText(own.step, own.round, t)), bot: own.handle });
       return t("overview.now.partWaits", partWords(now.part, nowText(own, t)));
     }
   }
@@ -224,8 +229,9 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
     <div className="actions start">
       {/* The task's board card and chat already answer a bot's question, and the dialog in a bot's terminal, so the
-          Overview takes the PM there. */}
+          Overview takes the PM there; and to the task whose chat restarts a bot that can't go on. */}
       {shown.kind === "question" || shown.kind === "dialog" ? <Button variant="primary" onClick={() => onOpenTask(on)}>{t("overview.answer")}</Button>
+        : shown.kind === "stuck" ? <Button variant="primary" onClick={() => onOpenTask(on)}>{t("overview.openTask")}</Button>
         : <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>}
       {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}
     </div>

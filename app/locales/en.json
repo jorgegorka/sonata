@@ -282,6 +282,7 @@
     "you": "You",
     "queued": "Queued",
     "rawOutput": "Raw output (the bot finished without sending a reply)",
+    "showTerminalText": "Show the terminal text",
     "interrupted": "Interrupted: the bot stopped before finishing.",
     "cancel": "Cancel",
     "cancelled": "Cancelled",
@@ -454,7 +455,8 @@
     "workflow_changes_requested": "Changes requested in {{step}}: {{note}}",
     "workflow_decision_answered": "{{question}} You answered: {{answer}}",
     "onboarding_ready": "Your workflow suggestions are ready to review in onboarding.",
-    "delivery_proposal": "Suggested task: {{title}} ({{workflow}})"
+    "delivery_proposal": "Suggested task: {{title}} ({{workflow}})",
+    "step_turn_no_result": "@{{bot}}'s turn ended without a result. Last line on its screen: {{line}}"
   },
   "about": {
     "logoAlt": "The Sonata logo",
@@ -1235,6 +1237,9 @@
       "dialog": "Waiting on a dialog in @{{bot}}'s terminal · {{step}}",
       "dialogRound": "Waiting on a dialog in @{{bot}}'s terminal · {{step}} · round {{round}} of {{max}}",
       "partDialog": "Waiting on a dialog in @{{bot}}'s terminal · Part {{number}} of {{total}}, {{title}}: {{now}}",
+      "stuck": "@{{bot}} can't go on: see the task · {{step}}",
+      "stuckRound": "@{{bot}} can't go on: see the task · {{step}} · round {{round}} of {{max}}",
+      "partStuck": "@{{bot}} can't go on: see the task · Part {{number}} of {{total}}, {{title}}: {{now}}",
       "approval": "Ready for your approval",
       "approvalChanged": "Changed since you approved it. Approve it again.",
       "done": "Done",

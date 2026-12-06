@@ -282,6 +282,7 @@
     "you": "Tú",
     "queued": "En cola",
     "rawOutput": "Salida en bruto (el bot terminó sin enviar una respuesta)",
+    "showTerminalText": "Mostrar el texto del terminal",
     "interrupted": "Interrumpido: el bot se detuvo antes de terminar.",
     "cancel": "Cancelar",
     "cancelled": "Cancelado",
@@ -454,7 +455,8 @@
     "workflow_changes_requested": "Cambios solicitados en {{step}}: {{note}}",
     "workflow_decision_answered": "{{question}} Respondiste: {{answer}}",
     "onboarding_ready": "Las sugerencias de flujos están listas para revisar en la configuración inicial.",
-    "delivery_proposal": "Tarea sugerida: {{title}} ({{workflow}})"
+    "delivery_proposal": "Tarea sugerida: {{title}} ({{workflow}})",
+    "step_turn_no_result": "El turno de @{{bot}} terminó sin un resultado. Última línea en su pantalla: {{line}}"
   },
   "about": {
     "logoAlt": "El logotipo de Sonata",
@@ -1235,6 +1237,9 @@
       "dialog": "Un diálogo te espera en el terminal de @{{bot}} · {{step}}",
       "dialogRound": "Un diálogo te espera en el terminal de @{{bot}} · {{step}} · ronda {{round}} de {{max}}",
       "partDialog": "Un diálogo te espera en el terminal de @{{bot}} · Parte {{number}} de {{total}}, {{title}}: {{now}}",
+      "stuck": "@{{bot}} no puede seguir: mira la tarea · {{step}}",
+      "stuckRound": "@{{bot}} no puede seguir: mira la tarea · {{step}} · ronda {{round}} de {{max}}",
+      "partStuck": "@{{bot}} no puede seguir: mira la tarea · Parte {{number}} de {{total}}, {{title}}: {{now}}",
       "approval": "Lista para tu aprobación",
       "approvalChanged": "Cambió desde que lo aprobaste. Apruébalo de nuevo.",
       "done": "Hecha",

@@ -299,6 +299,44 @@ async fn a_session_that_starts_or_stops_waiting_on_a_dialog_tells_its_projects_t
     assert_eq!(told(&mut rx), [], "no dialog came or went");
 }
 
+/// A bot whose terminal fails to start needs the user too, with no dialog in it: its task needs the user, and the
+/// Overview hears of it from the session's project, as for a dialog; and again once a restart works.
+#[tokio::test]
+async fn a_session_that_cant_start_tells_its_projects_tasks_and_again_once_it_starts() {
+    use sonata_core::engine::UiEvent;
+    use sonata_core::runtime::RuntimeError;
+    let h = harness_after(|_| {});
+    let checkout = tempfile::tempdir().unwrap();
+    let input = ProjectInput {
+        name: "Shop".into(),
+        default_directory: Some(checkout.path().display().to_string()),
+        default_provider: Provider::Claude,
+    };
+    let project = h.engine.create_project(input).unwrap();
+    let shop = h.engine.for_project(&project.id).unwrap();
+    let bot = shop.create_bot(claude_bot("Writer")).unwrap();
+    let mut rx = h.engine.subscribe_ui();
+    let told = |rx: &mut tokio::sync::broadcast::Receiver<UiEvent>| -> Vec<Option<String>> {
+        let changes = events(rx).into_iter().filter_map(|e| match e {
+            UiEvent::WorkItemsChanged { project_id } => Some(project_id),
+            _ => None,
+        });
+        changes.collect()
+    };
+    h.rt.state().start_failures.push_back(RuntimeError::StartFailed("claude not found".into()));
+    shop.queue_user_message(&bot.id, "hello").unwrap();
+    shop.pump(&bot.id).await;
+    let session = shop.sessions_of(&bot.id).unwrap().remove(0);
+    assert_eq!(status_of(&h, &bot.id).await, BotStatus::NeedsAttention);
+    let shop_changed = vec![Some(project.id.clone())];
+    assert_eq!(told(&mut rx), shop_changed, "the start failed");
+
+    shop.restart_session(&session.id).await.unwrap();
+    settle().await;
+    assert_ne!(status_of(&h, &bot.id).await, BotStatus::NeedsAttention);
+    assert_eq!(told(&mut rx), shop_changed, "it started");
+}
+
 #[tokio::test]
 async fn a_grok_bot_starts_with_its_flags_an_app_chosen_session_and_its_trust_answer() {
     let h = harness();

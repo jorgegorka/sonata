@@ -79,6 +79,10 @@ pub enum DeliveryNow {
     /// The terminal of a bot of the delivery shows a dialog that waits for the user, at `step`, with `round` as for
     /// `Working`. `handle` is that bot; the dialog's own words stay in its terminal and on the task's board card.
     Dialog { step: String, round: Option<RoundView>, handle: String },
+    /// A bot of the delivery can't go on: its session needs the user's attention and its terminal isn't running, as
+    /// when it failed to start, at `step`, with `round` as for `Working`. `handle` is that bot; the task's chat says it
+    /// isn't running and restarts it. A question or a dialog comes first.
+    Stuck { step: String, round: Option<RoundView>, handle: String },
     /// The run waits for the user to approve `files` at `step`; `changed` when they changed since the user approved
     /// them, or were removed.
     Approval { step: String, files: Vec<String>, changed: bool },
@@ -88,9 +92,9 @@ pub enum DeliveryNow {
     Done { verified: Option<Verified> },
     /// `failed`, `blocked` or `cancelled`.
     Stopped { outcome: String },
-    /// The delivery is at a step that runs parts, and the part that runs waits for the user: its bot asked a question
-    /// or waits on a dialog (`part.now` is `Question` or `Dialog`), or its run waits (`Approval` or `Paused`). The user
-    /// answers on the part's task.
+    /// The delivery is at a step that runs parts, and the part that runs waits for the user: its bot asked a question,
+    /// waits on a dialog or can't go on (`part.now` is `Question`, `Dialog` or `Stuck`), or its run waits (`Approval`
+    /// or `Paused`). The user answers on the part's task.
     PartNeedsYou { part: Box<PartNow> },
 }
 
@@ -114,7 +118,7 @@ pub struct PartNow {
     /// The part's board task, where the user answers its bot.
     pub task: WorkItem,
     /// Where the part's run stands, read as a delivery's own `now` is: `Working`, `ChangesRequested`, `Question`,
-    /// `Dialog`, `Approval` or `Paused`.
+    /// `Dialog`, `Stuck`, `Approval` or `Paused`.
     pub now: DeliveryNow,
 }
 

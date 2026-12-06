@@ -1863,6 +1863,8 @@ impl Store {
         )?)
     }
 
+    /// The last thing the chat `session_id` said to the user since `since`: a message, the terminal text Sonata
+    /// posted for it, or the terminal text the notice of a turn without its result keeps (`NO_RESULT`).
     pub fn last_reply_since(&self, session_id: &str, since: &str) -> Result<Option<Message>> {
         self.check_owner("sessions", session_id)?;
         let conn = self.conn.lock().unwrap();
@@ -1870,9 +1872,18 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT {MESSAGE_COLUMNS} FROM messages WHERE sender_session = ?1 AND recipient = ?2 \
-                     AND created_at >= ?3 AND kind IN (?4, ?5) AND workflow_mark IS NULL ORDER BY seq DESC LIMIT 1"
+                     AND created_at >= ?3 AND (kind IN (?4, ?5) OR (kind = ?6 AND system_code = ?7)) \
+                     AND workflow_mark IS NULL ORDER BY seq DESC LIMIT 1"
                 ),
-                params![session_id, USER, since, MessageKind::Text.as_str(), MessageKind::RawFallback.as_str()],
+                params![
+                    session_id,
+                    USER,
+                    since,
+                    MessageKind::Text.as_str(),
+                    MessageKind::RawFallback.as_str(),
+                    MessageKind::System.as_str(),
+                    NO_RESULT
+                ],
                 message_from_row,
             )
             .optional()?)

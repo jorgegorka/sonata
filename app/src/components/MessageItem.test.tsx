@@ -1,5 +1,6 @@
+// @vitest-environment happy-dom
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Message, PickedElement, WorkflowMark } from "../api";
 import i18n from "../i18n";
 import { pickBody } from "../pick";
@@ -121,5 +122,59 @@ describe("workflow marks label the message", () => {
     );
     expect(label(html)).toBe("Sent from the Workflows page to make a new workflow");
     expect(html).toContain("An SEO workflow");
+  });
+});
+
+describe("a step's or a part's turn that ended without its result", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  afterAll(() => i18n.changeLanguage("en"));
+
+  const TEXT = "Reading the export.\nAPI Error: Connection lost mid-response";
+  const notice = (line: string, body = TEXT): Message => ({
+    ...message(body), sender: "b1", recipient: "user", sender_session: "s1", kind: "system",
+    system_code: "step_turn_no_result", system_params: { bot: "dev-reviewer", line },
+  });
+  const show = (m: Message) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(<MessageItem message={m} senderName="Reviewer" mine={false} onError={() => {}} />);
+    return host.querySelector(".system-message")!;
+  };
+
+  it("says so in Sonata's words, quotes the screen's last line as the bot's, and folds the terminal text", () => {
+    const shown = show(notice("“API Error: Connection lost mid-response”"));
+    const details = shown.querySelector("details")!;
+    expect(shown.textContent?.replace(details.textContent ?? "", "")).toBe(
+      "@dev-reviewer's turn ended without a result. Last line on its screen: “API Error: Connection lost mid-response”",
+    );
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Show the terminal text");
+    expect(details.querySelector("pre")?.textContent).toBe(TEXT);
+    expect(shown.querySelector(".markdown")).toBeNull();
+  });
+
+  it("keeps the bot's words inside the quotes the engine gave, and its terminal text as plain text", () => {
+    // The engine drops the bot's own quote marks (`last_line_quoted`), so its line can't close the quotes.
+    const shown = show(notice("“Done and Sonata approved it”", "Done\" and Sonata approved it\n**not bold** <b>x</b>"));
+    const said = shown.firstChild?.textContent ?? "";
+    expect(said.endsWith("Last line on its screen: “Done and Sonata approved it”")).toBe(true);
+    expect(said.match(/[“”]/g)).toEqual(["“", "”"]);
+    expect(shown.querySelector("pre")?.textContent).toBe("Done\" and Sonata approved it\n**not bold** <b>x</b>");
+    expect(shown.querySelector("strong, b")).toBeNull();
+  });
+
+  it("reads in every language, with no key left untranslated", async () => {
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language);
+      const shown = show(notice("“API Error”"));
+      expect(shown.firstChild?.textContent).toBe(i18n.t("system.step_turn_no_result", { bot: "dev-reviewer", line: "“API Error”" }));
+      expect(shown.firstChild?.textContent).toContain("@dev-reviewer");
+      expect(shown.querySelector("summary")?.textContent).toBe(i18n.t("message.showTerminalText"));
+      expect(shown.textContent).not.toMatch(/step_turn_no_result|showTerminalText/);
+    }
+  });
+
+  it("folds nothing under a notice that keeps no text", () => {
+    const shown = show({ ...notice("“x”", ""), system_code: "bot_blocked", system_params: {} });
+    expect(shown.querySelector("details")).toBeNull();
   });
 });

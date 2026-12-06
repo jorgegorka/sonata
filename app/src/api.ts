@@ -240,16 +240,18 @@ export interface Verified { passed: number; total: number }
 /** A step on a delivery's card: done, the one it is at, still ahead, or where a delivery that ended stopped. */
 export interface StepMark { name: string; state: "done" | "current" | "ahead" | "stopped" }
 /** Where a delivery stands. `question` is a bot's question that waits for the user's answer, in the bot's words on one
- * line; `dialog` is a dialog in the terminal of the bot `handle` that waits for the user, without its words; `paused`
+ * line; `dialog` is a dialog in the terminal of the bot `handle` that waits for the user, without its words; `stuck`: the
+ * bot `handle` can't go on, its terminal not running (it failed to start), and the user sees why on the task; `paused`
  * covers every pause but an approval; `stopped` is failed, blocked or cancelled. `part_needs_you`: the delivery is at a
- * step that runs parts, and the part that runs waits for the user (its `now` is `question`, `dialog`, `approval` or
- * `paused`), who answers on the part's task. */
+ * step that runs parts, and the part that runs waits for the user (its `now` is `question`, `dialog`, `stuck`,
+ * `approval` or `paused`), who answers on the part's task. */
 export type DeliveryNow =
   | { kind: "not_started" }
   | { kind: "working"; step: string; round: RoundView | null }
   | { kind: "changes_requested"; step: string; round: number; max: number }
   | { kind: "question"; step: string; round: RoundView | null; handle: string; question: string }
   | { kind: "dialog"; step: string; round: RoundView | null; handle: string }
+  | { kind: "stuck"; step: string; round: RoundView | null; handle: string }
   | { kind: "approval"; step: string; files: string[]; changed: boolean }
   | { kind: "paused"; glance: RunGlance }
   | { kind: "done"; verified: Verified | null }

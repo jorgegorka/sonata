@@ -9,6 +9,10 @@ use crate::ids::new_id;
 
 pub const USER: &str = "user";
 
+/// The system code of the notice that a workflow step's or a part's turn ended without its result. Its body keeps
+/// the bot's terminal text, which the chat folds under the notice.
+pub const NO_RESULT: &str = "step_turn_no_result";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {

@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, Mutex};
 
 use crate::attachments;
 use crate::context::{write_bot_files, SkillCopy};
-use crate::envelope::{envelope, language_name, raw_output_body, silent_turn_note, Origin};
+use crate::envelope::{envelope, language_name, last_line_quoted, raw_output_body, silent_turn_note, Origin};
 use crate::handle::{derive_handle, is_valid_handle};
 use crate::ids::new_id;
 use crate::limits::Skip;
@@ -300,6 +300,8 @@ fn view_of(live: &HashMap<String, Live>, session: Session) -> SessionView {
 }
 
 const TITLE_MAX: usize = 60;
+/// The most characters of the last line of a bot's screen that the notice of a turn without its result quotes.
+const NO_RESULT_LINE_MAX: usize = 120;
 
 fn session_title(body: &str) -> Option<String> {
     first_line(body, TITLE_MAX)
@@ -1579,6 +1581,10 @@ impl Engine {
             }
             return;
         }
+        if to_user && self.owes_a_result(&session) {
+            self.post_no_result(&session, &who, text, flight);
+            return;
+        }
         let body = if text.trim().is_empty() {
             self.notice(session_id, "no_output_captured", json!({}));
             silent_turn_note(&who.bot)
@@ -1625,6 +1631,46 @@ impl Engine {
         }
         if let (MessageStatus::Queued, Some(asker)) = (status, &flight.sender_session) {
             tokio::spawn(self.pump_session(asker));
+        }
+    }
+
+    /// Whether a turn of `session` owes a result: a workflow step's that is open, or a part's that runs. Its
+    /// terminal text then is no answer for the user, and the engine asks the bot again (`after_step_turn`, or the
+    /// line `envelope` adds for a request a bot made).
+    fn owes_a_result(&self, session: &Session) -> bool {
+        let owes = self.store.open_visit_of_session(&session.id).map(|open| open.is_some()).and_then(|step| {
+            if step {
+                return Ok(true);
+            }
+            self.store.session_runs_part(&session.id)
+        });
+        owes.unwrap_or_else(|e| {
+            tracing::error!(bot = %self.handle_of(&session.bot_id), session = session.number, error = %e, "could not read whether the session owes a result; its terminal text is posted as it is");
+            false
+        })
+    }
+
+    /// Tells the user that a step's or a part's turn ended without its result, in Sonata's words, with the last line
+    /// of the bot's screen quoted as the bot's (`last_line_quoted`). The whole terminal text is kept as the notice's
+    /// body, folded under it in the chat, and is what the step hands on if the user picks its outcome
+    /// (`Store::last_reply_since`).
+    fn post_no_result(&self, session: &Session, who: &Who, text: &str, flight: &InFlight) {
+        let line = last_line_quoted(text, NO_RESULT_LINE_MAX).unwrap_or_default();
+        let notice = NewMessage {
+            body: text.trim_end().to_string(),
+            chain_id: flight.chain_id.clone(),
+            hop: flight.hop + 1,
+            in_reply_to: Some(flight.message_id.clone()),
+            ..NewMessage::system(session, NO_RESULT, json!({"bot": who.bot, "line": line}))
+        };
+        match self.store.insert_message(&notice) {
+            Ok(message) => {
+                tracing::info!(bot = %who.bot, session = who.session, message_id = %flight.message_id, "a step's or a part's turn ended without its result; the user is told, with its terminal text folded");
+                self.emit(UiEvent::MessageAdded { message });
+            }
+            Err(e) => {
+                tracing::error!(bot = %who.bot, session = who.session, message_id = %flight.message_id, error = %e, "could not store the notice of a turn without its result")
+            }
         }
     }
 

@@ -33,7 +33,7 @@ impl Engine {
     /// workflow ticked in Delivery setup, or that has a copy of the code.
     pub async fn project_overview(&self) -> Result<ProjectOverview> {
         let items = self.list_work_items().await?;
-        let dialogs = self.dialogs().await;
+        let attention = self.attention().await;
         let ticked = self.store.delivery_settings()?.map(|s| s.workflows).unwrap_or_default();
         let copies: HashMap<String, DeliveryWorkspace> =
             self.store.delivery_copy_rows()?.into_iter().map(|c| (c.work_item_id.clone(), c)).collect();
@@ -44,7 +44,7 @@ impl Engine {
             let roles = route.def.steps.iter().any(|s| s.role.is_some());
             let is_ticked = route.workflow_id.as_ref().is_some_and(|id| ticked.contains(id));
             if roles || is_ticked || copies.contains_key(&root.id) {
-                deliveries.push((at, self.delivery(root, route, &items, copies.get(&root.id), &dialogs)?));
+                deliveries.push((at, self.delivery(root, route, &items, copies.get(&root.id), &attention)?));
             } else if workflow_stage(&route.name).is_some() {
                 old.push(root);
             }
@@ -62,12 +62,17 @@ impl Engine {
         Ok(ProjectOverview { deliveries, earlier, needs_you, waiting })
     }
 
-    /// The sessions whose bot waits on a dialog in its terminal: running and needing the user's attention, as
-    /// `answer_dialog` takes them. Read once, so that every card reads the same moment.
-    async fn dialogs(&self) -> HashSet<String> {
+    /// The sessions that need the user's attention, read once, so that every card reads the same moment.
+    async fn attention(&self) -> Attention {
         let live = self.inner.live.lock().await;
-        let waiting = live.iter().filter(|(_, l)| l.status == BotStatus::NeedsAttention && l.rt.is_some());
-        waiting.map(|(id, _)| id.clone()).collect()
+        let mut attention = Attention::default();
+        for (id, l) in live.iter().filter(|(_, l)| l.status == BotStatus::NeedsAttention) {
+            match l.rt {
+                Some(_) => attention.dialogs.insert(id.clone()),
+                None => attention.stuck.insert(id.clone()),
+            };
+        }
+        attention
     }
 
     /// The workflow the root task runs; None for a task a bot works on alone, such as a chat or the setup check.
@@ -97,14 +102,14 @@ impl Engine {
         route: Route,
         items: &[WorkItem],
         copy: Option<&DeliveryWorkspace>,
-        dialogs: &HashSet<String>,
+        attention: &Attention,
     ) -> Result<DeliveryGlance> {
         let visits = match &route.run {
             Some(run) => self.store.run_visits(&run.id)?,
             None => Vec::new(),
         };
-        let parts = self.parts_of(root, &route.def, &visits, items, dialogs)?;
-        let own = self.now_of(root, route.run.as_ref(), &visits, dialogs)?;
+        let parts = self.parts_of(root, &route.def, &visits, items, attention)?;
+        let own = self.now_of(root, route.run.as_ref(), &visits, attention)?;
         let now = with_parts(own, route.run.as_ref(), &visits, &parts);
         let ended = finished(&now);
         let result = if ended { last_result(&visits) } else { None };
@@ -123,13 +128,14 @@ impl Engine {
 
     /// Where the delivery stands: from its run's status, the step it is at and what it waits for. A running delivery
     /// whose bot asked the user a question waits for the answer, whatever its step does meanwhile; else one whose
-    /// bot's terminal shows a dialog (`dialogs`) waits for the user to answer it.
+    /// bot's terminal shows a dialog (`Attention::dialogs`) waits for the user to answer it; else one whose bot can't
+    /// go on (`Attention::stuck`) waits for the user to look at its task.
     fn now_of(
         &self,
         root: &WorkItem,
         run: Option<&WorkflowRun>,
         visits: &[Visit],
-        dialogs: &HashSet<String>,
+        attention: &Attention,
     ) -> Result<DeliveryNow> {
         let ended = root.outcome.as_deref().filter(|o| STOPPED.contains(o));
         let stopped = |otherwise: &str| DeliveryNow::Stopped { outcome: ended.unwrap_or(otherwise).to_string() };
@@ -157,8 +163,10 @@ impl Engine {
                 let round = looped.map(|(review, r)| RoundView { step: name(review), round: r.round, max: r.max });
                 if let Some((handle, question)) = self.question_of(root, visits)? {
                     DeliveryNow::Question { step, round, handle, question }
-                } else if let Some(handle) = self.dialog_of(root, visits, dialogs)? {
+                } else if let Some(handle) = self.bot_among(root, visits, &attention.dialogs)? {
                     DeliveryNow::Dialog { step, round, handle }
+                } else if let Some(handle) = self.bot_among(root, visits, &attention.stuck)? {
+                    DeliveryNow::Stuck { step, round, handle }
                 } else {
                     match looped {
                         Some((review, r)) if at.is_some_and(|at| at.id != review.id) => {
@@ -202,11 +210,11 @@ impl Engine {
         Ok(None)
     }
 
-    /// The bot of the delivery whose terminal shows a dialog that waits for the user (`dialogs`): the open step's bot
-    /// first, then any other bot of the task, as for a question. Gives the bot's handle alone: the dialog's words are
-    /// the terminal's, and the task's board card shows them where the user answers.
-    fn dialog_of(&self, root: &WorkItem, visits: &[Visit], dialogs: &HashSet<String>) -> Result<Option<String>> {
-        for id in chats_of(root, visits).filter(|id| dialogs.contains(id.as_str())) {
+    /// The bot of the delivery whose session is among `sessions` (`Attention`): the open step's bot first, then any
+    /// other bot of the task, as for a question. Gives the bot's handle alone: what its terminal shows, a dialog or why
+    /// it didn't start, stays in the task's board card and chat, where the user answers it.
+    fn bot_among(&self, root: &WorkItem, visits: &[Visit], sessions: &HashSet<String>) -> Result<Option<String>> {
+        for id in chats_of(root, visits).filter(|id| sessions.contains(id.as_str())) {
             let Some(session) = self.store.get_session(id)? else { continue };
             let Some(bot) = self.store.get_bot(&session.bot_id)? else { continue };
             return Ok(Some(bot.handle));
@@ -261,7 +269,7 @@ impl Engine {
         def: &WorkflowDef,
         visits: &[Visit],
         items: &[WorkItem],
-        dialogs: &HashSet<String>,
+        attention: &Attention,
     ) -> Result<Option<Parts>> {
         let runs_parts = |id: &str| workflow::step(def, id).is_some_and(|s| s.automatic_child_review);
         let chats: HashSet<&str> =
@@ -289,21 +297,21 @@ impl Engine {
         Ok(Some(Parts {
             done: parts.iter().filter(|w| w.outcome.as_deref() == Some("succeeded")).count() as u32,
             total,
-            running: self.running_part(&parts, total, dialogs)?,
+            running: self.running_part(&parts, total, attention)?,
             waiting: parts.iter().find_map(|w| w.waiting.clone()),
         }))
     }
 
     /// The first of `parts`, in plan order, whose workflow run is on, and where it stands: read from its own run as a
-    /// delivery's own `now` is (`now_of`), its bot's question and dialog included.
-    fn running_part(&self, parts: &[&WorkItem], total: u32, dialogs: &HashSet<String>) -> Result<Option<PartNow>> {
+    /// delivery's own `now` is (`now_of`), its bot's question, dialog and failed start included.
+    fn running_part(&self, parts: &[&WorkItem], total: u32, attention: &Attention) -> Result<Option<PartNow>> {
         for (at, part) in parts.iter().enumerate() {
             let Some(id) = part.workflow_run_id.as_deref() else { continue };
             let Some(run) = self.store.get_run(id)? else { continue };
             if !matches!(run.status, RunStatus::Running | RunStatus::Paused) {
                 continue;
             }
-            let now = self.now_of(part, Some(&run), &self.store.run_visits(&run.id)?, dialogs)?;
+            let now = self.now_of(part, Some(&run), &self.store.run_visits(&run.id)?, attention)?;
             return Ok(Some(PartNow { number: at as u32 + 1, total, task: (*part).clone(), now }));
         }
         Ok(None)
@@ -338,6 +346,15 @@ impl Engine {
     }
 }
 
+/// The sessions that need the user's attention (`BotStatus::NeedsAttention`): `dialogs`, whose terminal runs and
+/// shows a dialog, as `answer_dialog` takes them; and `stuck`, whose terminal isn't running, as when it failed to
+/// start: the chat says so and restarts it.
+#[derive(Default)]
+struct Attention {
+    dialogs: HashSet<String>,
+    stuck: HashSet<String>,
+}
+
 fn name(step: &Step) -> String {
     step.name.trim().to_string()
 }
@@ -354,7 +371,7 @@ fn finished(now: &DeliveryNow) -> bool {
 
 /// Where the delivery stands with its parts. A step that runs parts works for as long as they run, so while the
 /// delivery's own bots wait for nothing from the user, the part that runs and waits for the user makes the delivery
-/// wait for the user on that part: its bot's question or dialog, its approval or its pause.
+/// wait for the user on that part: its bot's question or dialog, its bot that can't go on, its approval or its pause.
 fn with_parts(own: DeliveryNow, run: Option<&WorkflowRun>, visits: &[Visit], parts: &Option<Parts>) -> DeliveryNow {
     let at_parts = run.and_then(|run| run_step(run, visits)).is_some_and(|step| step.automatic_child_review);
     let working = matches!(own, DeliveryNow::Working { .. } | DeliveryNow::ChangesRequested { .. });
@@ -363,6 +380,7 @@ fn with_parts(own: DeliveryNow, run: Option<&WorkflowRun>, visits: &[Visit], par
             part.now,
             DeliveryNow::Question { .. }
                 | DeliveryNow::Dialog { .. }
+                | DeliveryNow::Stuck { .. }
                 | DeliveryNow::Approval { .. }
                 | DeliveryNow::Paused { .. }
         )
@@ -374,7 +392,9 @@ fn with_parts(own: DeliveryNow, run: Option<&WorkflowRun>, visits: &[Visit], par
 }
 
 /// Whether the delivery waits for the user only through the part that runs: the board then says the part needs the
-/// user, and the delivery's task with it, while the delivery's own bots and run wait for nothing from the user.
+/// user, and the delivery's task with it, while the delivery's own bots and run wait for nothing from the user. A
+/// delivery whose own bot asks, waits on a dialog or can't go on (`Question`, `Dialog`, `Stuck`) waits for the user
+/// itself, so it is listed too.
 fn waits_through_part(delivery: &DeliveryGlance) -> bool {
     let own = matches!(
         delivery.now,

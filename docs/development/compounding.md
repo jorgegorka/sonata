@@ -283,7 +283,10 @@ Every key exists in `app/locales/en.json`, `es.json`, `de.json` and `fr.json`; `
 error and system codes. English values below.
 
 - **Overview** (`ProjectOverview.tsx`): `overview.now.dialog` = "Waiting on a dialog in @{{bot}}'s terminal ·
-  {{step}}"; `overview.now.planCheck` = "Checking the plan after part {{number}}"; `overview.testFirst` = "Test first:
+  {{step}}"; `overview.now.stuck` = "@{{bot}} can't go on: see the task · {{step}}"; `overview.now.stuckRound` =
+  "@{{bot}} can't go on: see the task · {{step}} · round {{round}} of {{max}}"; `overview.now.partStuck` = "@{{bot}}
+  can't go on: see the task · Part {{number}} of {{total}}, {{title}}: {{now}}" (a bot whose terminal didn't start;
+  **Open task** opens the task, the part's for a part); `overview.now.planCheck` = "Checking the plan after part {{number}}"; `overview.testFirst` = "Test first:
   “{{command}}” failed before the fix and passes after it."; `overview.testChanged` = "The fix also changed the test:
   {{files}}"; `overview.reviewSkipped` = "Review skipped: the task asked for none. @{{bot}}'s tests passed."
 - **Lessons** (new Overview section, delivery card): `lessons.title` = "Lessons"; `lessons.intro` = "Short notes for
@@ -310,8 +313,10 @@ error and system codes. English values below.
   `board.visitSkipped` = "Skipped"; `work.instructionsChanged` = "Instructions updated after part {{number}} by
   @{{bot}}"; `work.whatChanged` = "What changed".
 - **System notices:** `system.review_not_skipped` = "The task asked for no review, but @{{bot}} handed in no test run,
-  so @{{reviewer}} reviews the change."; `system.step_turn_no_result` = "@{{bot}}'s turn ended without a result, and
-  Sonata asked it again. Last line on its screen: “{{line}}”"; `system.copy_programs_stopped_one`/`_other` = "Sonata
+  so @{{reviewer}} reviews the change."; `system.step_turn_no_result` = "@{{bot}}'s turn ended without a result. Last
+  line on its screen: {{line}}", where the engine gives `line` already quoted (“…”, `envelope::last_line_quoted`),
+  the terminal text folded under it as `message.showTerminalText` = "Show the terminal text";
+  `system.copy_programs_stopped_one`/`_other` = "Sonata
   stopped {{count}} program(s) a bot left running in the copy: {{names}}"; `system.copy_programs_left` = "Still
   running in the copy, not started by a bot: {{names}}. Sonata left them running."; `system.bot_programs_running` =
   "@{{bot}} left programs running in the copy: {{names}}"; `system.plan_check_skipped` = "@{{bot}} didn't check the

@@ -268,6 +268,7 @@ pub enum DeliveryNow {
     ChangesRequested { step: String, round: u32, max: u32 },   // a maker works on a review's changes
     Question { step: String, round: Option<RoundView>, handle: String, question: String },   // a bot asked the PM
     Dialog { step: String, round: Option<RoundView>, handle: String },   // a bot's terminal shows a dialog
+    Stuck { step: String, round: Option<RoundView>, handle: String },    // a bot can't go on: its terminal didn't start
     Approval { step: String, files: Vec<String>, changed: bool },
     Paused { glance: RunGlance },          // every other pause; the UI reuses WorkflowPause
     Done { verified: Option<Verified> },
@@ -282,7 +283,7 @@ pub struct PartNow {
     pub total: u32,
     pub task: WorkItem,                    // the part's board task, where the PM answers its bot
     pub now: DeliveryNow,                  // its run, read as a delivery's own: Working, ChangesRequested,
-                                           // Question, Dialog, Approval or Paused
+                                           // Question, Dialog, Stuck, Approval or Paused
 }
 pub struct EarlierDelivery { pub title: String, pub root_task_id: String, pub tasks: Vec<WorkItem> }
 ```
@@ -304,7 +305,8 @@ the rare calls made without a project (startup recovery). `OrchestrationChanged`
 already has it (`engine.rs:125-128`).
 
 A session that starts or stops needing the user's attention (`BotStatus::NeedsAttention`, as when its bot waits on a
-dialog in its terminal, `bot_blocked`) changes whether its task needs the user, so the engine sends
+dialog in its terminal, `bot_blocked`, or its terminal failed to start) changes whether its task needs the user, so
+the engine sends
 `WorkItemsChanged` with the session's own project (`publish_session_statuses`, `engine.rs`), named from the session's
 row even by an engine of no project, and the Overview reads again.
 
@@ -881,10 +883,19 @@ database:
     (`BotStatus::NeedsAttention` with a terminal, as `answer_dialog` takes it), the
     open step's bot first, then any other bot of the task. It carries the bot's
     handle and the step and round `Working` would show, and none of the dialog's
-    words: the task's board card shows the terminal and answers the dialog. A bot
-    whose terminal failed to start also needs attention, but has no dialog, so its
-    delivery reads `Working`. Once the dialog closes it is `Working` or
-    `ChangesRequested` again;
+    words: the task's board card shows the terminal and answers the dialog. Once
+    the dialog closes it is `Working` or `ChangesRequested` again;
+  - `Stuck` when no question is open, no bot of the delivery waits on a dialog, and
+    a bot of the delivery can't go on: its session needs the user's attention and
+    has no terminal (`BotStatus::NeedsAttention` without one). Every case is a
+    terminal that failed to start: the bot's start or its runtime failed, its
+    provider can't run here, its folder is missing or outside the project, or its
+    files couldn't be written. A failed delivery to a terminal that still runs, and
+    a bot stopped at a usage limit, keep the terminal and read `Dialog`, as the
+    board's card answers them. The open step's bot comes first, then any other bot
+    of the task. It carries the bot's handle and the step and round `Working` would
+    show; the task's chat says its bot isn't running, why when Sonata knows, and
+    restarts it. Once its terminal runs it is `Working` or `ChangesRequested` again;
   - `Verified` from the last `covers_approved` step's receipt (§3.8);
   - `failed_before`: the steps whose latest result passed with checks that already
     failed before the change (§3.17);
@@ -897,10 +908,11 @@ database:
     the waiting list ("Waits for its turn");
   - `PartNeedsYou` when the delivery is at a step that runs parts, its own `now` is
     `Working` or `ChangesRequested`, and its running part's `now` is `Question`,
-    `Dialog`, `Approval` or `Paused`. The card's headline then names the part and
-    what it waits for, quotes a part's bot's question as the bot's words, names the
-    bot whose terminal shows a dialog, shows the part's pause once, and **Answer on
-    the task board** opens the part's task;
+    `Dialog`, `Stuck`, `Approval` or `Paused`. The card's headline then names the
+    part and what it waits for, quotes a part's bot's question as the bot's words,
+    names the bot whose terminal shows a dialog or that can't go on, shows the part's
+    pause once, and **Answer on the task board** (**Open task** for a bot that can't
+    go on) opens the part's task;
   - `copy` from the `delivery_workspaces` row. A delivery that has ended and whose
     copy is still `ready` reads `removing`: Sonata removes it once no bot of the
     task is starting and no failed removal waits to be tried again (§3.14).
@@ -1189,7 +1201,15 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
 `delivery_proposal`. `deliveryWorkflowOwnCopy` stays in the list.
 
 - **New errors:** the codes in §4.1 to §4.3.
-- **System:** `system.delivery_proposal` = "Suggested task: {{title}} ({{workflow}})".
+- **System:** `system.delivery_proposal` = "Suggested task: {{title}} ({{workflow}})";
+  `system.step_turn_no_result` = "@{{bot}}'s turn ended without a result. Last line
+  on its screen: {{line}}", where `line` is the screen's last non-empty line as the
+  engine quotes it (`envelope::last_line_quoted`: flattened, quote marks dropped,
+  cut to 120 characters, in “ ”). A turn of a step's or a running part's session
+  that ends without `sbot reply` posts it to the PM in place of the `raw_fallback`
+  message, its terminal text kept as the notice's body and folded under it in the
+  chat as `message.showTerminalText` = "Show the terminal text". A plain chat's turn
+  still posts `raw_fallback`, and a part's text to its planner's bot is unchanged.
 - **Chat card:** `proposal.suggested` = "Suggested: {{workflow}}",
   `proposal.why` = "Why @{{bot}} suggests it" (the label that marks the why as the
   bot's), `proposal.open` = "Review and create".
@@ -1247,7 +1267,12 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   on a dialog in @{{bot}}'s terminal · {{step}} · round {{round}} of {{max}}";
   `overview.now.partDialog` = "Waiting on a dialog in @{{bot}}'s terminal · Part
   {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the step and round
-  of the part whose bot's terminal shows the dialog; `overview.now.partWaits` = "Waiting for
+  of the part whose bot's terminal shows the dialog; `overview.now.stuck` = "@{{bot}}
+  can't go on: see the task · {{step}}"; `overview.now.stuckRound` = "@{{bot}} can't
+  go on: see the task · {{step}} · round {{round}} of {{max}}";
+  `overview.now.partStuck` = "@{{bot}} can't go on: see the task · Part {{number}} of
+  {{total}}, {{title}}: {{now}}", where `now` is the step and round of the part whose
+  bot can't go on; `overview.now.partWaits` = "Waiting for
   you · Part {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the
   part's approval or pause as a delivery's own would read; `overview.copyFailed` = "Sonata couldn't prepare
   the code for this task. Ask whoever set up this project to check Delivery
@@ -1401,6 +1426,9 @@ stays "The setup passed its check." when nothing else failed.
     Check the requirements". The card names the bot and shows none of the
     dialog's words; **Answer on the task board** opens the task (the part's, for a
     part's bot), whose board card shows the terminal with Continue and Cancel;
+  - a bot that can't go on: "@dev-writer can't go on: see the task · Make the
+    change". **Open task**, as the primary action, opens the task (the part's, for
+    a part's bot), whose chat says the bot isn't running and restarts it;
   - "Parts: 2 of 5 done" for Large;
   - "Review the change passed. 1 check already failed before this change: tests"
     for each step whose latest result passed with such checks (§3.17);

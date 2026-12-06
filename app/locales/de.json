@@ -282,6 +282,7 @@
     "you": "Du",
     "queued": "In der Warteschlange",
     "rawOutput": "Rohausgabe (der Bot war fertig, ohne eine Antwort zu senden)",
+    "showTerminalText": "Terminaltext anzeigen",
     "interrupted": "Unterbrochen: Der Bot hat aufgehört, bevor er fertig war.",
     "cancel": "Abbrechen",
     "cancelled": "Abgebrochen",
@@ -454,7 +455,8 @@
     "workflow_changes_requested": "Änderungen angefordert in {{step}}: {{note}}",
     "workflow_decision_answered": "{{question}} Du hast geantwortet: {{answer}}",
     "onboarding_ready": "Ihre Workflow-Vorschläge sind zur Prüfung im Einrichtungsassistenten bereit.",
-    "delivery_proposal": "Vorgeschlagene Aufgabe: {{title}} ({{workflow}})"
+    "delivery_proposal": "Vorgeschlagene Aufgabe: {{title}} ({{workflow}})",
+    "step_turn_no_result": "Die Arbeit von @{{bot}} endete ohne Ergebnis. Letzte Zeile auf seinem Bildschirm: {{line}}"
   },
   "about": {
     "logoAlt": "Das Sonata-Logo",
@@ -1235,6 +1237,9 @@
       "dialog": "Ein Dialog im Terminal von @{{bot}} wartet auf Sie · {{step}}",
       "dialogRound": "Ein Dialog im Terminal von @{{bot}} wartet auf Sie · {{step}} · Runde {{round}} von {{max}}",
       "partDialog": "Ein Dialog im Terminal von @{{bot}} wartet auf Sie · Teil {{number}} von {{total}}, {{title}}: {{now}}",
+      "stuck": "@{{bot}} kann nicht weitermachen: Sehen Sie sich die Aufgabe an · {{step}}",
+      "stuckRound": "@{{bot}} kann nicht weitermachen: Sehen Sie sich die Aufgabe an · {{step}} · Runde {{round}} von {{max}}",
+      "partStuck": "@{{bot}} kann nicht weitermachen: Sehen Sie sich die Aufgabe an · Teil {{number}} von {{total}}, {{title}}: {{now}}",
       "approval": "Bereit für Ihre Freigabe",
       "approvalChanged": "Seit Ihrer Freigabe geändert. Geben Sie es erneut frei.",
       "done": "Fertig",

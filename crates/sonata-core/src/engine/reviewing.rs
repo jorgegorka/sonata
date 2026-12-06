@@ -161,6 +161,16 @@ impl Engine {
                     Some(params) => out.push_str(&format!("\n[{at}] notice: {code} {params}")),
                     None => out.push_str(&format!("\n[{at}] notice: {code}")),
                 }
+                // The terminal text the notice of a turn without its result keeps (`NO_RESULT`): the bot's, marked as
+                // its raw output as a fallback is, never as Sonata's words. Another notice's body (an approval's, for
+                // later steps) is the engine's and stays out.
+                if code == NO_RESULT && !m.body.is_empty() {
+                    let from = self.end_label(&m.sender, m.sender_session.as_deref());
+                    out.push_str(&format!(
+                        "\n[{at}] {from} → user (raw terminal output; the turn ended without its result)\n{}",
+                        m.body
+                    ));
+                }
                 continue;
             }
             let from = self.end_label(&m.sender, m.sender_session.as_deref());

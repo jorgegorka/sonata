@@ -396,6 +396,12 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Dry, TRIAL, "quick_fix_unstarted", "A Quick fix task is created without starting: no run, no copy"),
     check(Runs::Dry, TRIAL, "overview_not_started", "The Overview shows that task as \"Waiting for you to start it\""),
     check(Runs::Dry, TRIAL, "no_bot_started", "No bot was started"),
+    check(
+        Runs::Live,
+        TRIAL,
+        "raw_none",
+        "No bot's terminal text reached the PM as a message from a step's or a part's session",
+    ),
     check(Runs::Both, TRIAL, "baseline", "The practice checkout is as it was; only sonata/ refs added; no stash"),
     check(Runs::Both, TRIAL, "runtime_stopped", "The runtime stopped cleanly"),
     check(Runs::Both, TRIAL, "no_process_left", "No trial process is left; observers are only listed"),
@@ -925,15 +931,16 @@ fn part_text(key: &str, part: &Value, now: String, more: &[(&str, String)], w: &
     w.t(key, &[words.as_slice(), &[("now", now)], more].concat())
 }
 
-/// A bot's dialog (`dialogText`): the bot whose terminal shows it, by its handle alone, then the step and its round.
-fn dialog_text(now: &Value, w: &Words) -> String {
+/// A bot that waits for the PM, as `key` says (`dialog`: a dialog in its terminal; `stuck`: it can't go on): the bot by
+/// its handle alone, then the step and its round, under `{key}Round`.
+fn bot_text(key: &str, now: &Value, w: &Words) -> String {
     let (bot, step) = (("bot", text(&now["handle"])), ("step", text(&now["step"])));
     match present(&now["round"]) {
         Some(round) => w.t(
-            "overview.now.dialogRound",
+            &format!("overview.now.{key}Round"),
             &[bot, step, ("round", text(&round["round"])), ("max", text(&round["max"]))],
         ),
-        None => w.t("overview.now.dialog", &[bot, step]),
+        None => w.t(&format!("overview.now.{key}"), &[bot, step]),
     }
 }
 
@@ -953,7 +960,8 @@ fn now_text(now: &Value, w: &Words) -> String {
             ),
             None => w.t("overview.now.question", &[("step", text(&now["step"]))]),
         },
-        "dialog" => dialog_text(now, w),
+        "dialog" => bot_text("dialog", now, w),
+        "stuck" => bot_text("stuck", now, w),
         "approval" if now["changed"].as_bool() == Some(true) => w.t("overview.now.approvalChanged", &[]),
         "approval" => w.t("overview.now.approval", &[]),
         "paused" => pause_text(&now["glance"], w),
@@ -962,13 +970,17 @@ fn now_text(now: &Value, w: &Words) -> String {
             let outcome = now["outcome"].as_str().filter(|o| STOPPED.contains(o)).unwrap_or("failed");
             w.t(&format!("overview.now.stopped_{outcome}"), &[])
         }
-        // The part that waits for the PM, then where its bot asks or waits on a dialog, or what its run waits for.
+        // The part that waits for the PM, then where its bot asks, waits on a dialog or can't go on, or what its run
+        // waits for.
         "part_needs_you" => {
             let (part, own) = (&now["part"], &now["part"]["now"]);
             match own["kind"].as_str() {
                 Some("question") => part_text("overview.now.partQuestion", part, step_text(own, w), &[], w),
                 Some("dialog") => {
                     part_text("overview.now.partDialog", part, step_text(own, w), &[("bot", text(&own["handle"]))], w)
+                }
+                Some("stuck") => {
+                    part_text("overview.now.partStuck", part, step_text(own, w), &[("bot", text(&own["handle"]))], w)
                 }
                 _ => part_text("overview.now.partWaits", part, now_text(own, w), &[], w),
             }
@@ -2122,6 +2134,49 @@ fn browser_lines(told: &[(String, &str)], proven: bool) -> (Status, String) {
     }
 }
 
+/// Where a step's or a part's bot owed its result: the session, from when and until when (milliseconds; none: still
+/// open). A step's visit owes it from its start to its end, a part's task sessions from the part's start to its end.
+#[derive(Debug, Clone, Serialize)]
+struct Owed {
+    session: String,
+    from: i64,
+    to: Option<i64>,
+}
+
+/// Whether no terminal dump reached the PM from a step's or a part's session (raw_none): of `messages`, a
+/// `raw_fallback` to the user that a session sent while it `owed` a result. Such a turn posts the notice
+/// `step_turn_no_result` instead (T17), the bot's terminal text folded under it; the live trial of 2026-12-06 saw "API
+/// Error: Connection lost mid-response" reach the PM as a message of its own. The dumps found, by message, come last.
+/// Not observed when no step or part session was seen.
+fn raw_none(messages: &[Message], owed: &[Owed]) -> (Status, String, Vec<String>) {
+    if owed.is_empty() {
+        return (Status::NotObserved, "no step's or part's session was seen".into(), vec![]);
+    }
+    let owes = |m: &Message, at: i64| {
+        owed.iter()
+            .any(|o| m.sender_session.as_deref() == Some(&*o.session) && at >= o.from && o.to.is_none_or(|to| at <= to))
+    };
+    let dumps: Vec<String> = messages
+        .iter()
+        .filter(|m| m.kind == MessageKind::RawFallback && m.recipient == USER)
+        .filter(|m| millis(&m.created_at).is_some_and(|at| owes(m, at)))
+        .map(|m| m.id.clone())
+        .collect();
+    let sessions = owed.iter().map(|o| &o.session).collect::<BTreeSet<_>>().len();
+    match dumps.len() {
+        0 => (
+            Status::Passed,
+            format!("no terminal text reached the PM as a message from the {sessions} step and part session(s)"),
+            dumps,
+        ),
+        n => (
+            Status::Failed,
+            format!("{n} terminal dump(s) reached the PM from a step's or a part's session: {}", dumps.join(", ")),
+            dumps,
+        ),
+    }
+}
+
 /// Whether each `failed_before` check that an accepted receipt made, `used` as (receipt, check), stands on the setup
 /// check's record `setup`, as Sonata's rule asks (`gates::failed_before`): the setup check's bot reported a check of
 /// the same name `failed`, with the same command. Not observed when no bot used `failed_before`: a refused receipt
@@ -2788,6 +2843,7 @@ impl Ctx<'_> {
         if self.t.args.scenarios.contains(&Scenario::Setup) {
             self.browser_line().await;
         }
+        self.terminal_dumps().await;
         Ok(())
     }
 
@@ -3739,6 +3795,54 @@ impl Ctx<'_> {
         }
         let (status, detail) = browser_lines(&told, proven);
         self.t.check("setup_browser_line", status, detail, json!({"browser_proven": proven, "messages": seen}));
+    }
+
+    /// Records whether no bot's terminal text reached the PM as a message from a step's or a part's session
+    /// (raw_none), read from the sessions of every step of the tasks the scenarios created and of their parts, and from
+    /// the parts' own sessions, as the engine stored their messages.
+    async fn terminal_dumps(&self) {
+        let items = match self.scoped(&[]) {
+            Ok(engine) => engine.list_work_items().await.unwrap_or_default(),
+            Err(_) => vec![],
+        };
+        let created = self.tasks.lock().unwrap().clone();
+        let tasks = created.iter().flat_map(|task| {
+            std::iter::once(task.clone()).chain(below(&items, task).into_iter().map(|w| w.id.clone()))
+        });
+        let mut owed = Vec::new();
+        for task in tasks {
+            let Ok(seen) = self.look(&task).await else { continue };
+            for visit in seen.run.iter().flat_map(|run| &run.visits) {
+                let (Some(session), Some(from)) = (&visit.session_id, millis(&visit.started_at)) else { continue };
+                let to = visit.ended_at.as_deref().and_then(millis);
+                owed.push(Owed { session: session.clone(), from, to });
+            }
+            let part = &seen.item;
+            if part.orchestration_id.is_none() {
+                continue;
+            }
+            let Some(from) = millis(&part.created_at) else { continue };
+            let to = part.finished_at.as_deref().and_then(millis);
+            for session in part.primary_session_id.iter().chain(&part.session_ids) {
+                owed.push(Owed { session: session.clone(), from, to });
+            }
+        }
+        let store = self.store();
+        let sessions: BTreeSet<&str> = owed.iter().map(|o| &*o.session).collect();
+        let mut messages = BTreeMap::new();
+        for session in sessions {
+            for message in store.messages_of_session(session).unwrap_or_default() {
+                messages.insert(message.id.clone(), message);
+            }
+        }
+        let messages: Vec<Message> = messages.into_values().collect();
+        let (status, detail, dumps) = raw_none(&messages, &owed);
+        let dumps: Vec<Value> = messages
+            .iter()
+            .filter(|m| dumps.contains(&m.id))
+            .map(|m| json!({"message": m.id, "session": m.sender_session, "at": m.created_at}))
+            .collect();
+        self.t.check("raw_none", status, detail, json!({"owed": owed, "dumps": dumps}));
     }
 
     /// The file an approval pause asks the PM to approve, from the engine's record of the approval: its snapshot,
@@ -5061,6 +5165,43 @@ mod tests {
     }
 
     #[test]
+    fn no_terminal_dump_reaches_the_pm_from_a_step_or_a_part_but_a_plain_chat_may_send_one() {
+        let sent = |id: &str, session: &str, to: &str, at: &str, kind: &str, code: Option<&str>| {
+            let mut message = said(id, "bot", to, at, kind, code, false);
+            message.sender_session = Some(session.into());
+            message
+        };
+        let at = |t: &str| millis(t).unwrap();
+        // A step's visit that ended, and a part that still runs.
+        let owed = [
+            Owed { session: "step".into(), from: at("2026-12-06T14:00:00Z"), to: Some(at("2026-12-06T14:30:00Z")) },
+            Owed { session: "part".into(), from: at("2026-12-06T14:10:00Z"), to: None },
+        ];
+        let clean = [
+            // Before the step and after it: the PM's plain chat with the same session.
+            sent("before", "step", USER, "2026-12-06T13:59:00Z", "raw_fallback", None),
+            sent("after", "step", USER, "2026-12-06T14:31:00Z", "raw_fallback", None),
+            // The notice T17 posts instead, the terminal text folded under it.
+            sent("notice", "step", USER, "2026-12-06T14:05:00Z", "system", Some("step_turn_no_result")),
+            // A part's terminal text to its planner's bot, which reads it.
+            sent("planner", "part", "planner-bot", "2026-12-06T14:20:00Z", "raw_fallback", None),
+            // A session that owes nothing.
+            sent("chat", "chat", USER, "2026-12-06T14:05:00Z", "raw_fallback", None),
+        ];
+        let (status, detail, dumps) = raw_none(&clean, &owed);
+        assert_eq!((status, dumps.len()), (Status::Passed, 0), "{detail}");
+        assert!(detail.contains("2 step and part session(s)"), "{detail}");
+
+        let in_step = sent("dump", "step", USER, "2026-12-06T14:12:00Z", "raw_fallback", None);
+        let in_part = sent("lost", "part", USER, "2026-12-06T15:00:00Z", "raw_fallback", None);
+        let (status, detail, dumps) = raw_none(&[clean.as_slice(), &[in_step, in_part]].concat(), &owed);
+        assert_eq!((status, dumps), (Status::Failed, vec!["dump".to_string(), "lost".to_string()]), "{detail}");
+        assert!(detail.contains("2 terminal dump(s)"), "{detail}");
+
+        assert_eq!(raw_none(&clean, &[]).0, Status::NotObserved, "no step or part session was seen");
+    }
+
+    #[test]
     fn a_failed_before_check_stands_only_on_the_setup_checks_record() {
         let check = |status: &str, command: &str| -> Check {
             serde_json::from_value(json!({"name": "tests", "command": command, "exit_code": 1, "status": status,
@@ -5396,6 +5537,21 @@ mod tests {
         assert_eq!(
             now_text(&json!({"kind": "part_needs_you", "part": part}), &w),
             "Waiting on a dialog in @dev-reviewer's terminal · Part 1 of 2, Add the button: Review the change · round 2 of 3"
+        );
+    }
+
+    #[test]
+    fn a_bot_that_cant_go_on_reads_on_the_headline_as_the_app_shows_it() {
+        let w = Words::english();
+        let own = json!({"kind": "stuck", "step": "Make the change", "round": null, "handle": "dev-writer"});
+        assert_eq!(now_text(&own, &w), "@dev-writer can't go on: see the task · Make the change");
+        let looped = json!({"kind": "stuck", "step": "Review the change", "handle": "dev-reviewer",
+                            "round": {"step": "Review the change", "round": 2, "max": 3}});
+        assert_eq!(now_text(&looped, &w), "@dev-reviewer can't go on: see the task · Review the change · round 2 of 3");
+        let part = json!({"number": 1, "total": 2, "task": {"title": "Add the button"}, "now": looped});
+        assert_eq!(
+            now_text(&json!({"kind": "part_needs_you", "part": part}), &w),
+            "@dev-reviewer can't go on: see the task · Part 1 of 2, Add the button: Review the change · round 2 of 3"
         );
     }
 

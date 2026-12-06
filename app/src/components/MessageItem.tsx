@@ -78,6 +78,14 @@ export default memo(function MessageItem({ message, senderName, senderHandle, mi
           ...resetTime(message.system_params, i18n.language),
           defaultValue: message.system_code ?? "",
         })}
+        {/* A step's or a part's turn that ended without its result keeps the bot's terminal text, folded: evidence,
+            never shown as a message of its own. */}
+        {message.system_code === "step_turn_no_result" && message.body !== "" && (
+          <details className="raw-output">
+            <summary>{t("message.showTerminalText")}</summary>
+            <pre>{message.body}</pre>
+          </details>
+        )}
       </div>
     );
   }

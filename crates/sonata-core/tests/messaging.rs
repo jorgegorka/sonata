@@ -165,6 +165,22 @@ async fn bots_lists_the_teammates_with_their_role_and_status() {
     );
 }
 
+/// A plain chat, with no workflow step and no part, owes no result: the terminal text of a turn that ended without a
+/// reply is still the bot's answer to the user, folded as raw output, and no notice of a missing result comes with it.
+#[tokio::test]
+async fn a_plain_chats_turn_without_a_reply_still_answers_the_user_with_its_terminal_text() {
+    let h = harness();
+    let (researcher, _, hello) = team(&h).await;
+    h.rt.state().output = "Reading the files.\nAPI Error: Connection lost mid-response\n".into();
+    finish_turn(&h, "w1:p1").await;
+
+    let thread = h.engine.user_thread(&researcher.id).unwrap();
+    let raw = thread.iter().find(|m| m.kind == MessageKind::RawFallback).expect("the terminal text, as today");
+    assert_eq!(raw.body, "Reading the files.\nAPI Error: Connection lost mid-response");
+    assert_eq!((raw.recipient.as_str(), raw.in_reply_to.as_deref()), (USER, Some(hello.id.as_str())));
+    assert!(thread.iter().all(|m| m.system_code.as_deref() != Some(NO_RESULT)), "{thread:?}");
+}
+
 #[tokio::test]
 async fn raw_output_reaches_the_asking_bot_with_a_label() {
     let h = harness();

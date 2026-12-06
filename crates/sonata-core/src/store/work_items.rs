@@ -646,6 +646,18 @@ impl Store {
         )?)
     }
 
+    /// Whether the chat `session` works on a part: a task of a plan, still running (as `part_running_conn` reads a
+    /// part), so that its turns owe the plan a result.
+    pub fn session_runs_part(&self, session: &str) -> Result<bool> {
+        self.check_owner("sessions", session)?;
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_item_sessions s JOIN work_items w ON w.id = s.work_item_id \
+             WHERE s.session_id = ?1 AND w.orchestration_id IS NOT NULL AND json_extract(w.execution, '$.state') = 'running')",
+            [session],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn stage_work_item_result(
         &self,
         session: &str,
