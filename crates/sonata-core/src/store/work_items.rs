@@ -551,6 +551,22 @@ impl Store {
         Ok(())
     }
 
+    /// The unfinished task on the board whose own workflow run is `run`: a root task or a part. A chat's entry has no
+    /// task (`execution`), so a run a chat started is no task's.
+    pub fn open_task_of_run(&self, run: &str) -> Result<Option<String>> {
+        self.check_owner("workflow_runs", run)?;
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM work_items WHERE workflow_run_id=?1 AND execution IS NOT NULL AND state!='finished' ORDER BY rowid LIMIT 1",
+                [run],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn work_item_cancelled_session(&self, session: &str) -> Result<bool> {
         self.check_owner("sessions", session)?;
         Ok(self.conn.lock().unwrap().query_row("SELECT EXISTS(SELECT 1 FROM work_items w JOIN work_item_sessions s ON s.work_item_id=w.id WHERE s.session_id=?1 AND w.outcome='cancelled')", [session], |r| r.get(0))?)

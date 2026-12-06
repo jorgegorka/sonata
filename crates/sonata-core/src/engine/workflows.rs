@@ -1108,7 +1108,15 @@ impl Engine {
     }
 
     pub async fn stop_run(&self, run_id: &str) -> Result<()> {
-        self.run_by_id(run_id)?;
+        let run = self.run_by_id(run_id)?;
+        if matches!(run.status, RunStatus::Running | RunStatus::Paused) {
+            if let Some(task) = self.store.open_task_of_run(run_id)? {
+                // A task's own run ends with its task. Stopping it is the task's Cancel, so the board, the Overview and
+                // the task's copy of the code end as they do for a cancelled task, and the two can't drift apart.
+                tracing::info!(workflow = %run.name, "the user stopped the workflow run of a task; the task is cancelled");
+                return self.cancel_work_item(&task).await;
+            }
+        }
         let Some(run) = self.store.stop_workflow_run(run_id)? else { return Ok(()) };
         self.emit_run(&run);
         let visits = self.store.run_visits(run_id)?;

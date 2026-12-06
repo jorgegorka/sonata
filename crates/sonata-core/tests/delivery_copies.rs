@@ -7,6 +7,7 @@ use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest};
 use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use serde_json::json;
+use sonata_core::engine::UiEvent;
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, Plan, TaskSpec, TaskState};
 use sonata_core::refusal::Refusal;
@@ -791,6 +792,103 @@ async fn cancelled_failed_and_removed_tasks_lose_their_copies() {
     }
     assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
     assert_eq!(sonata_branches(&d.repo), Vec::<String>::new());
+}
+
+/// What the board shows of how a task ended.
+async fn ending(d: &Delivery, id: &str) -> (String, Option<String>, TaskState, Option<String>) {
+    let ended = item(d, id).await;
+    let task = ended.execution.expect("a task");
+    (ended.state, ended.outcome, task.state, task.review)
+}
+
+#[tokio::test]
+async fn stopping_a_tasks_run_ends_the_task_as_cancelling_it_does_and_removes_its_copy() {
+    let d = delivery();
+    let stopped = task(&d, &d.code, "Add CSV export");
+    let cancelled = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    let made = copy_row(&d, &stopped.id).expect("the task has a copy");
+    let mut ui = d.h.engine.subscribe_ui();
+
+    d.h.engine.stop_run(run_id(&stopped)).await.unwrap();
+    let told = events(&mut ui);
+    d.h.engine.cancel_work_item(&cancelled.id).await.unwrap();
+
+    let ended = ending(&d, &stopped.id).await;
+    let expected = ("finished".to_string(), Some("cancelled".to_string()), TaskState::Cancelled, None);
+    assert_eq!(ended, expected);
+    assert_eq!(ended, ending(&d, &cancelled.id).await, "exactly as a cancelled task");
+    assert_eq!(run_status(&d, &stopped), RunStatus::Stopped);
+    assert_removed(&d, &stopped);
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), None, "its branch had nothing on it");
+    assert!(told.iter().any(|e| matches!(e, UiEvent::WorkItemsChanged { .. })), "the board hears of it: {told:?}");
+    let run = |e: &UiEvent| match e {
+        UiEvent::WorkflowRunChanged { project_id, run_id, status, .. } => {
+            Some((project_id.clone(), run_id.clone(), *status))
+        }
+        _ => None,
+    };
+    let runs: Vec<_> = told.iter().filter_map(run).collect();
+    let stop = (Some(stopped.project_id.clone()), run_id(&stopped).to_string(), RunStatus::Stopped);
+    assert_eq!(runs, [stop], "the run's card hears of it once");
+
+    // Stopping it again changes nothing.
+    d.h.engine.stop_run(run_id(&stopped)).await.unwrap();
+    assert_eq!(ending(&d, &stopped.id).await, expected);
+    assert_eq!(copy_row(&d, &stopped.id).map(|row| row.status), Some(WorkspaceStatus::Removed));
+}
+
+#[tokio::test]
+async fn stopping_a_tasks_run_saves_the_copys_uncommitted_work_under_a_leftovers_ref() {
+    let d = delivery();
+    let stopped = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &stopped.id).unwrap();
+    let copy = Path::new(&made.path);
+    std::fs::write(copy.join("draft.txt"), "half done\n").unwrap();
+    let head = git_in(copy, &["rev-parse", "HEAD"]);
+
+    d.h.engine.stop_run(run_id(&stopped)).await.unwrap();
+
+    let row = assert_removed(&d, &stopped);
+    let leftovers = format!("refs/sonata/leftovers/{}", stopped.id);
+    assert_eq!(row.leftovers.as_deref(), Some(leftovers.as_str()));
+    assert_eq!(d.repo.git(&["rev-parse", &format!("{leftovers}^")]), head, "on top of the copy's last commit");
+    assert_eq!(d.repo.git(&["show", &format!("{leftovers}:draft.txt")]), "half done");
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(head), "the branch is kept");
+}
+
+#[tokio::test]
+async fn stopping_a_run_a_chat_started_stops_that_run_alone() {
+    let d = delivery();
+    let master = master_of(&d).await;
+    let root = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let planning = new_task("Plan the export", Executor::Bot { handle: master.handle.clone() }, Some(&root), false);
+    let planning = d.h.engine.create_work_item(planning).unwrap();
+    settle().await;
+    // One run a chat inside the delivery started, and one a chat outside any task started.
+    let inside = chat_of(&d, &planning.id).await;
+    let run =
+        BridgeCommand::WorkflowRun { name: d.other.name.clone(), body: "Check the wording.".into(), files: vec![] };
+    assert!(d.h.engine.handle_bridge(request(&pane(&d.h, &inside), run)).await.ok);
+    let alone = d.h.engine.start_workflow(&d.other.id, "Write the notes.", &[]).unwrap();
+    settle().await;
+    let store = Store::open(&d.h.paths.db_path()).unwrap();
+    let runs = [&inside, &alone].map(|chat| store.latest_run_of_session(&chat.id).unwrap().expect("the chat's run"));
+
+    for run in &runs {
+        d.h.engine.stop_run(&run.id).await.unwrap();
+    }
+
+    for run in &runs {
+        assert_eq!(d.h.engine.get_workflow_run(&run.id).unwrap().run.status, RunStatus::Stopped, "{}", run.request);
+    }
+    for (id, what) in [(&root.id, "the delivery"), (&planning.id, "the subtask"), (&alone.id, "the chat")] {
+        let going = item(&d, id).await;
+        assert!(going.state != "finished" && going.outcome.is_none(), "{what} goes on: {going:?}");
+    }
+    assert_kept(&d, &root, "the delivery still works in it");
 }
 
 #[tokio::test]
@@ -1901,6 +1999,39 @@ async fn the_next_part_starts_once_the_user_stops_a_parts_run() {
     let a = card(&d, &run, "a").await;
     d.h.engine.stop_run(a.workflow_run_id.as_deref().expect("part a runs a workflow")).await.unwrap();
     assert_eq!(states(&d, &run), [Cancelled, Running]);
+}
+
+#[tokio::test]
+async fn stopping_a_parts_run_ends_that_part_as_cancelling_it_does_and_the_delivery_goes_on() {
+    use TaskState::{Cancelled, Running, Waiting};
+    let d = delivery();
+    let part = |key| TaskSpec { executor: run_by(&d.other), ..bot_part(key, &d.reviewer) };
+    let (root, run) = planned(&d, &d.code, vec![part("a"), part("b")]).await;
+    let a = card(&d, &run, "a").await;
+    // Part a's step plans pieces of its own.
+    let step = open_step(&d, &a);
+    d.h.engine.pump_session(&step.id).await;
+    let asked = d.h.engine.get_workflow_run(run_id(&a)).unwrap().visits.pop().expect("its step").request_message;
+    let tasks = vec![bot_part("a1", &d.writer)];
+    let plan = Plan { title: "Pieces".into(), goal: "Build part a in pieces.".into(), tasks };
+    let pieces = d.h.engine.start_orchestration(&step.id, &asked, "pieces", plan).unwrap();
+    assert_eq!((states(&d, &run), states(&d, &pieces)), (vec![Running, Waiting], vec![Running]));
+
+    d.h.engine.stop_run(run_id(&a)).await.unwrap();
+
+    let ended = ending(&d, &a.id).await;
+    assert_eq!((ended.0.as_str(), ended.1.as_deref(), ended.2), ("finished", Some("cancelled"), Cancelled));
+    assert_eq!(run_status(&d, &a), RunStatus::Stopped);
+    assert_eq!(states(&d, &pieces), [Cancelled], "its pieces end with it");
+    assert_eq!(states(&d, &run), [Cancelled, Running], "the next part takes its turn");
+    let going = item(&d, &root.id).await;
+    assert_eq!((going.state.as_str(), going.outcome), ("working", None), "the delivery goes on");
+    assert_eq!(run_status(&d, &root), RunStatus::Running);
+    assert_kept(&d, &root, "the delivery's other parts still work in it");
+
+    let b = card(&d, &run, "b").await;
+    d.h.engine.cancel_work_item(&b.id).await.unwrap();
+    assert_eq!(ended, ending(&d, &b.id).await, "exactly as a cancelled part");
 }
 
 /// Write by `writer` → Approve by the user (approved → Done, changes requested → Write).

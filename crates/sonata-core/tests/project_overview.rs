@@ -335,6 +335,9 @@ async fn every_other_pause_shows_the_run_glance_and_a_stopped_delivery_says_so()
         [("Fix the import button label", &DeliveryNow::NotStarted), ("Fix the export button label", &stopped)],
         "unfinished deliveries come first"
     );
+    let ended = &view.deliveries[1].task;
+    let ending = (ended.state.as_str(), ended.outcome.as_deref());
+    assert_eq!(ending, ("finished", Some("cancelled")), "the board says the same");
     assert_eq!(view.waiting.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [later.id.as_str()]);
 }
 

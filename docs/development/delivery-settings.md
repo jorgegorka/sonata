@@ -387,7 +387,10 @@ no task is unfinished, runs a workflow run that is running or paused, or has a
 chat that started such a run or coordinates an active plan. Finished covers Done,
 failed, cancelled (`engine/work_items.rs:15-66`), and the task chat being removed,
 which finishes and archives the task through the trigger at
-`store/work_items.rs:53-55`. One pass runs at a time. For each row:
+`store/work_items.rs:53-55`. Stopping a task's own run (Stop the run, `stop_run`)
+cancels the task through `cancel_work_item`, so it counts as cancelled; a run a
+chat started is no task's, and stopping it ends only the run. One pass runs at a
+time. For each row:
 
 0. Nothing runs until the row names Sonata's own copy: plain `project_id` and
    `work_item_id`, `path` exactly `<canonical deliveries>/<project>/<id>/code`,

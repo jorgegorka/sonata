@@ -644,8 +644,9 @@ the options):
   bot's result reaches it through the existing wake after results
   (`reconcile_work_items`). T7 adds the dispatch where none ran: after a part is
   cancelled (`cancel_orchestration`), after the user stops a part's run
-  (`stop_run`), and after a user's action ends one (`moved_by_user`: Continue
-  anyway, an answer, an approval).
+  (`stop_run`, which cancels the part as Cancel does, with the pieces it planned,
+  and leaves the root and its copy alone), and after a user's action ends one
+  (`moved_by_user`: Continue anyway, an answer, an approval).
 - A waiting part's card says "Waits for its turn: parts of one delivery run one at
   a time because they share one copy of the code." A waiting part has no chat yet,
   so its card is the board's Pending card (`WorkBoard.tsx`), not a `TaskCard`. The
