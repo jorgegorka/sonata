@@ -17,7 +17,7 @@ use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
 use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{check_role_pairs, vendor, vendor_name};
-use crate::workflow::prompts::{self, CodeBrief, CodeCopy};
+use crate::workflow::prompts::{self, BrowserCheck, CodeBrief, CodeCopy};
 
 /// The oldest Git whose worktree commands the engine relies on.
 const OLDEST_GIT: (u32, u32) = (2, 17);
@@ -372,6 +372,25 @@ impl Engine {
         Ok(SetupCheck { status, checked_at: Some(probe.started_at), items, task_id: probe.task_id })
     }
 
+    /// What the last setup check of the project `project` found about browser testing, for its deliveries' bots: only
+    /// once the check is over, for the settings saved now, and when its browser check passed or failed. Nothing when
+    /// the check never ran, still runs or is outdated, or when it skipped the browser or got no word on it.
+    fn browser_check(&self, project: &str, settings: &DeliverySettings) -> Result<Option<BrowserCheck>> {
+        let check = self.for_project(project)?.setup_check(settings)?;
+        if !matches!(check.status, SetupStatus::Passed | SetupStatus::Problems) {
+            return Ok(None);
+        }
+        let Some(browser) = check.items.iter().find(|item| item.name == BROWSER && !item.missing) else {
+            return Ok(None);
+        };
+        let works = match browser.result {
+            CheckResult::Passed => true,
+            CheckResult::Failed => false,
+            CheckResult::Skipped => return Ok(None),
+        };
+        Ok(check.checked_at.as_deref().and_then(local_day).map(|checked_on| BrowserCheck { works, checked_on }))
+    }
+
     fn check_task(&self, task: &str) -> Result<CheckTask> {
         let message = match self.store.work_item_result(task)? {
             Some((state, _)) if state != FINISHED => return Ok(CheckTask::Running),
@@ -398,8 +417,9 @@ impl Engine {
             return Ok(Workspace::None);
         }
         let commits = !self.is_setup_check(&root)?;
+        let browser = self.browser_check(&root.project_id, &settings)?;
         if !settings.separate_copies {
-            return Ok(Workspace::Ready(brief(None, &settings, commits)));
+            return Ok(Workspace::Ready(brief(None, &settings, commits, browser)));
         }
         let claim = self.copy_claim(item, &settings).map_err(|error| Refusal::DeliveryCopyFailed { error })?;
         let made = match self.store.claim_delivery_copy(&claim)? {
@@ -420,7 +440,7 @@ impl Engine {
             },
         };
         match made {
-            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings, commits))),
+            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings, commits, browser))),
             Err(error) => Err(Refusal::DeliveryCopyFailed { error }.into()),
         }
     }
@@ -522,7 +542,8 @@ impl Engine {
             None if !settings.separate_copies && self.delivers(&root, &settings)? => None,
             _ => return Ok(None),
         };
-        Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?)))
+        let browser = self.browser_check(&root.project_id, &settings)?;
+        Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?, browser)))
     }
 
     /// Removes the copies of deliveries that are over: the task is finished or gone, and nothing below it still
@@ -1257,9 +1278,14 @@ fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
     CheckItem { detail, evidence, ..item(name, result) }
 }
 
-/// What a delivery's bots are told: the task's `copy` when it has one, else the settings' repository, and to commit
-/// their work when it `commits`.
-fn brief(copy: Option<&DeliveryWorkspace>, settings: &DeliverySettings, commits: bool) -> CodeBrief {
+/// What a delivery's bots are told: the task's `copy` when it has one, else the settings' repository, to commit
+/// their work when it `commits`, and what the setup check found about browser testing.
+fn brief(
+    copy: Option<&DeliveryWorkspace>,
+    settings: &DeliverySettings,
+    commits: bool,
+    browser: Option<BrowserCheck>,
+) -> CodeBrief {
     let (repository, base_branch) = match copy {
         Some(row) => (row.repository.clone(), row.base_branch.clone()),
         None => (settings.repository.clone(), settings.base_branch.clone()),
@@ -1276,7 +1302,14 @@ fn brief(copy: Option<&DeliveryWorkspace>, settings: &DeliverySettings, commits:
         read_only: false,
         test_command: settings.test_command.clone(),
         test_environment: settings.test_environment.clone(),
+        browser,
     }
+}
+
+/// The local day of `at`, a time as the store writes it: `YYYY-MM-DD`.
+fn local_day(at: &str) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&chrono::Utc);
+    Some(crate::schedule::local_date(at, &chrono::Local).format("%Y-%m-%d").to_string())
 }
 
 /// `sonata/<slug>-<suffix>`: the title's words in lowercase ASCII joined by `-`, at most 40 characters, else

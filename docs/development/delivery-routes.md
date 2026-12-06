@@ -681,13 +681,25 @@ This replaces the skill's "Only Define spec and Implement change may edit and
 commit" rule with engine text.
 
 The per-batch QA probe goes away with `coordinator.py`. `CodeBrief` gains
-`browser: Option<bool>`, from the last setup check's browser item when it passed or
-failed for the current settings (`engine/delivery.rs:345-368`). The Code section
-says "Browser testing works here (checked on <date>)" or "Browser testing did not
-work in the setup check". It says nothing when the check never ran. The Check the
-requirements instructions say to test in a browser only when the request changes
-what users see and browser testing works. Otherwise the bot names the gap in
-`limitations`. Phase 2's Q6 anticipated this.
+`browser: Option<BrowserCheck>`: whether browser testing worked, and the local day
+the check ran (`YYYY-MM-DD`). `browser_check` (`engine/delivery.rs`) fills it from
+the last setup check (`setup_check`) when the check is over, is for the current
+settings, and its browser item passed or failed. Every brief carries it: a task's
+start (`ensure_copy`) and later steps (`root_brief`, which `run_brief`,
+`session_brief` and `opener_brief` use). `for_role` keeps it. After the tests line,
+the Code section says "Browser testing works here (checked on <date>)." or "Browser
+testing did not work in the setup check.", the same for every role.
+
+It says nothing when the check never ran, is still running or is outdated. It also
+says nothing when the browser item was skipped (browser testing is off in the
+settings) or not reported (`missing`). A browser check the bot reported as
+`failed`, `blocked` or `skipped` reads as failed, as the setup check shows it.
+
+The setup check's own instructions show a version 2 `qa_probe` receipt without a
+candidate (§3.9), and the engine reads its `tests` and `browser` checks as before.
+The Check the requirements instructions say to test in a browser only when the
+request changes what users see and browser testing works. Otherwise the bot names
+the gap in `limitations`. Phase 2's Q6 anticipated this.
 
 ### 3.11 Bot text in step prompts
 
@@ -1342,11 +1354,17 @@ and `workflow-packs/development/skills/dev-delivery/references/receipts.md`.
 Locales: yes.
 
 **T10. The setup check takes over the per-batch probe.**
-*Goal:* §3.10 (browser line). *Files:* `workflow/prompts.rs` (`CodeBrief`,
-`code_section`), `engine/delivery.rs` (`brief`, setup check result). *Tests first*
-(`tests/delivery.rs`):
-- the Code section says browser testing works after a passed check, didn't work
-  after a failed one, and is silent before any check or after settings changed.
+*Goal:* §3.10 (browser line, version 2 example). *Files:* `workflow/prompts.rs`
+(`CodeBrief`, `BrowserCheck`, `code_section`, `setup_check_instructions`),
+`engine/delivery.rs` (`brief`, `browser_check`). *Tests first* (`tests/delivery.rs`
+and `prompts` unit tests):
+- the Code section says browser testing works after a passed check, with the day,
+  didn't work after a failed one, the same for every role, and is silent before
+  any check, while it runs, after settings changed, and when the browser item was
+  skipped or not reported;
+- a setup check that hands in a version 2 receipt without a candidate gets its
+  tests and browser results, and a version 1 receipt is still read;
+- the setup check's instructions show a valid version 2 receipt.
 
 *Accept:* `cargo test -p sonata-core --test delivery --lib prompts`. Pack: no.
 Locales: no.

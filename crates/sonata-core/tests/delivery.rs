@@ -899,9 +899,28 @@ fn task_folder_exists(s: &Setup, id: &str) -> bool {
     project_deliveries(s).join(id).exists()
 }
 
-/// The check task's bot writes `files` (name and text) into its evidence folder and hands in a `qa_probe` receipt
-/// with `checks`, which cite them by their full paths.
+/// The check task's bot writes `files` (name and text) into its evidence folder and hands in a version 2 `qa_probe`
+/// receipt with `checks`, which cite them by their full paths, as the check's instructions show it: no candidate.
 async fn report(s: &Setup, id: &str, verdict: &str, files: &[(&str, &str)], checks: Value) {
+    let receipt = json!({ "version": 2, "stage": "qa_probe", "verdict": verdict, "specs": [], "checks": checks,
+        "coverage": [], "limitations": [] });
+    hand_in_receipt(s, id, files, receipt).await;
+}
+
+/// A version 1 `qa_probe` receipt with `checks`, which names the check task's copy as its candidate.
+fn version_1(s: &Setup, id: &str, verdict: &str, checks: Value) -> Value {
+    let sha = s.repo.git(&["rev-parse", "main"]);
+    json!({
+        "version": 1, "stage": "qa_probe", "verdict": verdict,
+        "candidate": { "repository": canonical(s.repo.path()), "worktree": evidence_folder(s, id).with_file_name("code"),
+            "branch": "sonata/check", "base_sha": sha, "head_sha": sha, "dirty": false },
+        "specs": [], "checks": checks, "coverage": []
+    })
+}
+
+/// The check task's bot writes `files` (name and text) into its evidence folder and hands in `receipt`, in which
+/// `<evidence>` stands for that folder.
+async fn hand_in_receipt(s: &Setup, id: &str, files: &[(&str, &str)], receipt: Value) {
     let session = check_session(s, id).await;
     let folder = evidence_folder(s, id);
     let mut paths = Vec::new();
@@ -909,15 +928,8 @@ async fn report(s: &Setup, id: &str, verdict: &str, files: &[(&str, &str)], chec
         std::fs::write(folder.join(name), text).unwrap();
         paths.push(folder.join(name).display().to_string());
     }
-    let checks = serde_json::to_string(&checks).unwrap().replace("<evidence>", &folder.display().to_string());
-    let sha = s.repo.git(&["rev-parse", "main"]);
-    let receipt = serde_json::from_value(json!({
-        "version": 1, "stage": "qa_probe", "verdict": verdict,
-        "candidate": { "repository": canonical(s.repo.path()), "worktree": folder.with_file_name("code"),
-            "branch": "sonata/check", "base_sha": sha, "head_sha": sha, "dirty": false },
-        "specs": [], "checks": serde_json::from_str::<Value>(&checks).unwrap(), "coverage": []
-    }))
-    .unwrap();
+    let receipt = serde_json::to_string(&receipt).unwrap().replace("<evidence>", &folder.display().to_string());
+    let receipt = serde_json::from_str(&receipt).unwrap();
     let pane = pane(&s.h, &session);
     let command = bridge_proto::BridgeCommand::Result {
         receipt: Some(receipt),
@@ -1286,6 +1298,21 @@ async fn a_qa_probe_receipt_gives_the_tests_and_browser_results() {
 }
 
 #[tokio::test]
+async fn an_older_bots_version_1_qa_probe_receipt_is_still_read() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
+
+    let receipt = version_1(&s, &id, "passed", json!([tests_passed(), browser_passed()]));
+    hand_in_receipt(&s, &id, &files, receipt).await;
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(&results(&view)[4..], &named(&[("tests", "passed"), ("browser", "passed")])[..]);
+    assert_eq!(status(&view), "passed");
+}
+
+#[tokio::test]
 async fn a_check_the_bot_did_not_report_failed_as_not_reported() {
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
@@ -1388,4 +1415,138 @@ async fn concurrent_checks_make_one_check_task() {
     assert_eq!(made, 1);
     let tasks = s.h.engine.list_work_items().await.unwrap();
     assert_eq!(tasks.iter().filter(|t| t.title == CHECK_TITLE).count(), 1, "{tasks:?}");
+}
+
+// The setup check's word on browser testing, in the Code section of later deliveries.
+
+/// Starts a delivery titled `title` in the ticked workflow and returns the request its writer got, which carries
+/// the Code section.
+fn delivery_request(s: &Setup, title: &str) -> String {
+    let instructions = format!("{title}, please.");
+    let delivery = sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: title.into(),
+        instructions: instructions.clone(),
+        executor: sonata_core::orchestration::Executor::Workflow { name: s.workflow.name.clone() },
+        manual_start: false,
+        depends_on: vec![],
+        files: vec![],
+    };
+    s.h.engine.create_work_item(delivery).unwrap();
+    let [request] = &received(s, &s.writer, &instructions)[..] else { panic!("one request for {title}") };
+    request.clone()
+}
+
+/// The messages `bot` got whose text contains `needle`.
+fn received(s: &Setup, bot: &Bot, needle: &str) -> Vec<String> {
+    let mut bodies = Vec::new();
+    for session in s.h.engine.sessions_of(&bot.id).unwrap() {
+        for message in s.h.engine.session_messages(&session.id).unwrap() {
+            if message.recipient_session.as_ref() == Some(&session.id) && message.body.contains(needle) {
+                bodies.push(message.body);
+            }
+        }
+    }
+    bodies
+}
+
+/// The writer of the delivery whose request contains `needle` hands in its step's result, so its reviewer is asked.
+async fn writer_hands_in(s: &Setup, needle: &str) {
+    let sessions = s.h.engine.sessions_of(&s.writer.id).unwrap();
+    let session = sessions
+        .into_iter()
+        .find(|session| s.h.engine.session_messages(&session.id).unwrap().iter().any(|m| m.body.contains(needle)))
+        .expect("the writer's session");
+    s.h.engine.pump_session(&session.id).await;
+    let pane = pane(&s.h, &session);
+    let command = bridge_proto::BridgeCommand::Result {
+        receipt: None,
+        body: "Wrote the spec.".into(),
+        files: vec![],
+        outcome: None,
+        verdict: None,
+        decision: None,
+    };
+    let response = s.h.engine.handle_bridge(request(&pane, command)).await;
+    assert!(response.ok, "{response:?}");
+    finish_turn(&s.h, &pane).await;
+}
+
+/// The day the last setup check ran, as the bots are told it.
+fn checked_on(view: &DeliveryView) -> String {
+    let at = view.check.checked_at.as_deref().expect("a check");
+    let at = chrono::DateTime::parse_from_rfc3339(at).unwrap();
+    at.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
+}
+
+/// The request names the tests and says nothing about a browser.
+fn silent_on_the_browser(request: &str) -> bool {
+    request.contains("\nTests: `npm test`\n") && !request.to_lowercase().contains("browser")
+}
+
+#[tokio::test]
+async fn deliveries_are_told_browser_testing_works_after_a_passed_check_for_the_current_settings_only() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let before = delivery_request(&s, "Add CSV export");
+    assert!(silent_on_the_browser(&before), "no check yet: {before}");
+
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let during = delivery_request(&s, "Add PDF export");
+    assert!(silent_on_the_browser(&during), "the check runs: {during}");
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
+    report(&s, &id, "passed", &files, json!([tests_passed(), browser_passed()])).await;
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(status(&view), "passed");
+    let line = format!(
+        "\nTests: `npm test`\nBrowser testing works here (checked on {}).\nTest environment: ",
+        checked_on(&view)
+    );
+    let after = delivery_request(&s, "Add XML export");
+    assert_eq!(after.matches(&line).count(), 1, "{after}");
+    writer_hands_in(&s, "Add XML export, please.").await;
+    let [reviewed] = &received(&s, &s.reviewer, "Add XML export, please.")[..] else { panic!("one review request") };
+    assert_eq!(reviewed.matches(&line).count(), 1, "a later step is told too: {reviewed}");
+
+    let changed = DeliverySettingsInput { test_environment: "Start Redis too.".into(), ..valid(&s) };
+    assert_eq!(status(&s.h.engine.save_delivery_settings(changed).unwrap()), "outdated");
+    let outdated = delivery_request(&s, "Add JSON export");
+    assert!(outdated.contains("Start Redis too.") && silent_on_the_browser(&outdated), "outdated: {outdated}");
+}
+
+#[tokio::test]
+async fn deliveries_are_told_browser_testing_did_not_work_after_a_check_failed_it() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let browser_failed = json!({ "name": "browser", "status": "failed", "reason": "The page did not load.",
+            "evidence": ["<evidence>/page.png"] });
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "a blank page")];
+
+    report(&s, &id, "failed", &files, json!([tests_passed(), browser_failed])).await;
+
+    assert_eq!(word(item(&s.h.engine.delivery_settings().unwrap(), "browser").result), "failed");
+    let request = delivery_request(&s, "Add CSV export");
+    let line = "\nTests: `npm test`\nBrowser testing did not work in the setup check.\nTest environment: ";
+    assert_eq!(request.matches(line).count(), 1, "{request}");
+}
+
+#[tokio::test]
+async fn deliveries_are_told_nothing_of_the_browser_when_the_check_skipped_it_or_got_no_word_on_it() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    report(&s, &id, "passed", &[("tests.log", "All 12 tests passed")], json!([tests_passed()])).await;
+    assert!(item(&s.h.engine.delivery_settings().unwrap(), "browser").missing);
+    let unreported = delivery_request(&s, "Add CSV export");
+    assert!(silent_on_the_browser(&unreported), "not reported: {unreported}");
+
+    s.h.engine.save_delivery_settings(DeliverySettingsInput { browser_qa: false, ..valid(&s) }).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    report(&s, &id, "passed", &[("tests.log", "All 12 tests passed")], json!([tests_passed()])).await;
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!((word(item(&view, "browser").result), status(&view)), ("skipped".into(), "passed".into()));
+    let skipped = delivery_request(&s, "Add PDF export");
+    assert!(silent_on_the_browser(&skipped), "skipped: {skipped}");
 }

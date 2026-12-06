@@ -222,6 +222,16 @@ pub struct CodeBrief {
     pub read_only: bool,
     pub test_command: String,
     pub test_environment: String,
+    /// What the last setup check found about browser testing, when it is for the current settings and its browser
+    /// check passed or failed.
+    pub browser: Option<BrowserCheck>,
+}
+
+/// Whether browser testing worked in the setup check, and the day the check ran, `YYYY-MM-DD`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserCheck {
+    pub works: bool,
+    pub checked_on: String,
 }
 
 impl CodeBrief {
@@ -246,7 +256,8 @@ pub struct CodeCopy {
 }
 
 /// The Code section of a delivery's messages. A line whose value is empty is left out, work that commits nothing
-/// is not asked to commit, and a bot that only reads the code is told to change no file in it.
+/// is not asked to commit, and a bot that only reads the code is told to change no file in it. Whether browser
+/// testing worked in the setup check follows the tests, for every bot alike.
 pub fn code_section(brief: &CodeBrief) -> String {
     let mut lines = vec!["Code:".to_string()];
     let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
@@ -279,6 +290,15 @@ pub fn code_section(brief: &CodeBrief) -> String {
     if let Some(command) = Some(brief.test_command.trim()).filter(|c| !c.is_empty()) {
         lines.push(format!("Tests: `{command}`"));
     }
+    match &brief.browser {
+        Some(BrowserCheck { works: true, checked_on }) => {
+            lines.push(format!("Browser testing works here (checked on {checked_on})."))
+        }
+        Some(BrowserCheck { works: false, .. }) => {
+            lines.push("Browser testing did not work in the setup check.".into())
+        }
+        None => {}
+    }
     if let Some(environment) = Some(brief.test_environment.trim()).filter(|e| !e.is_empty()) {
         lines.push(format!("Test environment: {environment}"));
     }
@@ -286,7 +306,8 @@ pub fn code_section(brief: &CodeBrief) -> String {
 }
 
 /// What the bot of the setup check is asked: to run the tests and to open a page in its browser, as the settings
-/// ask, and to hand in a `qa_probe` receipt with the checks `tests` and `browser`. The Code section follows.
+/// ask, and to hand in a version 2 `qa_probe` receipt with the checks `tests` and `browser`, which names no
+/// candidate. The Code section follows.
 pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
     let command = settings.test_command.trim();
     let (code, place) = match settings.separate_copies {
@@ -326,10 +347,9 @@ pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
          `blocked` when a tool or access is missing), the command it ran and its exit code, the full paths of the \
          files that show it as evidence, and a reason when it did not pass. The receipt's verdict is `passed` when \
          every check passed, `blocked` when a tool or access is missing, and `failed` otherwise. For example:\n\
-         {{\"version\": 1, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"candidate\": {{\"repository\": \
-         \"<repository>\", \"worktree\": \"<the folder you worked in>\", \"branch\": \"<its branch>\", \"base_sha\": \
-         \"<full commit>\", \"head_sha\": \"<full commit>\", \"dirty\": false}}, \"specs\": [], \"checks\": \
-         [{example}\"status\": \"passed\", \"evidence\": [\"<full path of the file>\"]}}], \"coverage\": []}}\n\n\
+         {{\"version\": 2, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"specs\": [], \"checks\": \
+         [{example}\"status\": \"passed\", \"evidence\": [\"<full path of the file>\"]}}], \"coverage\": [], \
+         \"limitations\": []}}\n\n\
          When you are done, send the result with its evidence receipt: `sbot result --receipt <file> --file \
          <evidence>`, with one `--file` for each evidence file and a short report on stdin.",
         steps.join("\n")
@@ -952,6 +972,46 @@ mod tests {
             read_only: false,
             test_command: "npm test".into(),
             test_environment: "Start Postgres first.\nThen seed it.".into(),
+            browser: None,
+        }
+    }
+
+    /// `brief`, after a setup check for the current settings in which browser testing `works` or did not.
+    fn browser_checked(copy: bool, works: bool) -> CodeBrief {
+        CodeBrief { browser: Some(BrowserCheck { works, checked_on: "2026-12-04".into() }), ..brief(copy) }
+    }
+
+    #[test]
+    fn the_code_section_says_whether_browser_testing_worked_in_the_setup_check() {
+        assert_eq!(
+            code_section(&browser_checked(false, true)),
+            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
+             testing works here (checked on 2026-12-04).\nTest environment: Start Postgres first.\nThen seed it."
+        );
+        assert_eq!(
+            code_section(&browser_checked(false, false)),
+            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
+             testing did not work in the setup check.\nTest environment: Start Postgres first.\nThen seed it."
+        );
+        let untested =
+            CodeBrief { test_command: String::new(), test_environment: String::new(), ..browser_checked(true, true) };
+        assert!(code_section(&untested).ends_with("copy.\nBrowser testing works here (checked on 2026-12-04)."));
+        for copy in [true, false] {
+            let section = code_section(&brief(copy));
+            assert!(!section.to_lowercase().contains("browser"), "no setup check to go by: {section}");
+        }
+    }
+
+    #[test]
+    fn every_role_is_told_the_same_about_the_browser() {
+        for (works, line) in [
+            (true, "\nBrowser testing works here (checked on 2026-12-04).\n"),
+            (false, "\nBrowser testing did not work in the setup check.\n"),
+        ] {
+            for role in [Some(DeliveryRole::Writer), Some(DeliveryRole::Reviewer), Some(DeliveryRole::Qa), None] {
+                let section = code_section(&browser_checked(true, works).for_role(role));
+                assert_eq!(section.matches(line).count(), 1, "{role:?}: {section}");
+            }
         }
     }
 
@@ -1090,11 +1150,9 @@ mod tests {
              exit code, the full paths of the files that show it as evidence, and a reason when it did not pass. The \
              receipt's verdict is `passed` when every check passed, `blocked` when a tool or access is missing, and \
              `failed` otherwise. For example:\n\
-             {\"version\": 1, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"candidate\": {\"repository\": \
-             \"<repository>\", \"worktree\": \"<the folder you worked in>\", \"branch\": \"<its branch>\", \"base_sha\": \
-             \"<full commit>\", \"head_sha\": \"<full commit>\", \"dirty\": false}, \"specs\": [], \"checks\": \
-             [{\"name\": \"tests\", \"command\": \"npm test\", \"exit_code\": 0, \"status\": \"passed\", \"evidence\": \
-             [\"<full path of the file>\"]}], \"coverage\": []}\n\n\
+             {\"version\": 2, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"specs\": [], \"checks\": [{\"name\": \
+             \"tests\", \"command\": \"npm test\", \"exit_code\": 0, \"status\": \"passed\", \"evidence\": [\"<full path \
+             of the file>\"]}], \"coverage\": [], \"limitations\": []}\n\n\
              When you are done, send the result with its evidence receipt: `sbot result --receipt <file> --file \
              <evidence>`, with one `--file` for each evidence file and a short report on stdin."
         );
@@ -1124,5 +1182,16 @@ mod tests {
         let receipt = example(&setup_check_instructions(&checked(command, true, true, "")));
         assert_eq!(receipt.stage, bridge_proto::receipt::Stage::QaProbe);
         assert_eq!(receipt.checks[0].command.as_deref(), Some(command));
+    }
+
+    #[test]
+    fn the_example_receipt_is_a_valid_version_2_receipt_without_a_candidate() {
+        for settings in
+            [checked("npm test", true, true, ""), checked("", true, false, ""), checked("cargo test", false, false, "")]
+        {
+            let receipt = example(&setup_check_instructions(&settings));
+            assert_eq!((receipt.version, receipt.candidate.as_ref()), (2, None), "{settings:?}");
+            assert_eq!(receipt.validate(), Ok(()), "{settings:?}");
+        }
     }
 }
