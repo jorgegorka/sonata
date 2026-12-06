@@ -256,6 +256,8 @@ The route proves from receipts and commits that a test failed before the fix and
    them in the setup check as a notice, "Bots can also use these tools from your own setup: node_repl (Codex)", read
    from the top-level `mcpServers` of `~/.claude.json` (not `claude mcp list`, which starts every server) and `~/.codex/config.toml` (§8, Q13). Codex's other bundled plugins add skills only: leave
    them. A shell command that opens apps: no guard without a sandbox; the Code section's line stays the only cover.
+   The product owner's answer on claude.ai connectors was "no claude.ai connectors": every Claude bot starts with
+   `ENABLE_CLAUDEAI_MCP_SERVERS=false` and `"disableClaudeAiConnectors":true` in its `--settings` (`ClaudeAdapter`).
 6. **Terminal dumps reaching the PM** (Large feature, finding 5). When a bot's turn ends without `sbot reply`, its
    terminal text is posted as a `raw_fallback` message (`engine.rs:1582-1612`). In a workflow step or a part, the
    engine already reminds the bot. There, post a system notice instead, `step_turn_no_result`, with the screen's

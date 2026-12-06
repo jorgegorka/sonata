@@ -50,7 +50,7 @@ async fn first_message_starts_bot_and_delivers_envelope() {
         [
             "--dangerously-skip-permissions",
             "--settings",
-            r#"{"skipDangerousModePermissionPrompt":true}"#,
+            r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#,
             "--disallowedTools",
             "AskUserQuestion",
             "--session-id"
@@ -62,7 +62,10 @@ async fn first_message_starts_bot_and_delivers_envelope() {
     assert_eq!(spec.cwd, h.paths.bot_dir("researcher"));
     assert_eq!(
         spec.env,
-        BTreeMap::from([("SBOT_SOCKET".to_string(), h.paths.bridge_socket().to_string_lossy().into_owned())])
+        BTreeMap::from([
+            ("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()),
+            ("SBOT_SOCKET".to_string(), h.paths.bridge_socket().to_string_lossy().into_owned()),
+        ])
     );
     assert!(spec.cwd.join("AGENTS.md").is_file());
     assert_eq!(
@@ -139,6 +142,40 @@ async fn grok_starts_and_resumes_without_the_users_memory_only_when_its_cli_list
     assert!(s.starts[1].args.contains(&no_memory), "{:?}", s.starts[1].args);
     assert!(s.starts[2].args.contains(&no_memory), "{:?}", s.starts[2].args);
     assert!(s.starts[2].args.ends_with(&["--resume".to_string(), chosen]), "{:?}", s.starts[2].args);
+}
+
+#[tokio::test]
+async fn claude_starts_and_resumes_without_the_users_claude_ai_connectors_and_no_other_cli_gets_the_switch() {
+    let h = harness();
+    let switch = "ENABLE_CLAUDEAI_MCP_SERVERS";
+    let (bot, _) = bot_with_delivered(&h, "hello").await;
+    let chosen = saved_session(&h, &bot.id).await.expect("id stored once the start succeeded");
+    h.engine.on_runtime_event(RuntimeEvent::Exited { pane_id: "w1:p1".into() }).await;
+    settle().await;
+    h.engine.queue_user_message(&bot.id, "again").unwrap();
+    h.engine.pump(&bot.id).await;
+    {
+        let s = h.rt.state();
+        assert_eq!(s.starts[0].env.get(switch).map(String::as_str), Some("false"), "{:?}", s.starts[0].env);
+        assert_eq!(s.starts[1].env.get(switch).map(String::as_str), Some("false"), "{:?}", s.starts[1].env);
+        assert!(s.starts[1].args.ends_with(&["--resume".to_string(), chosen]), "{:?}", s.starts[1].args);
+        for start in &s.starts[..2] {
+            let at = start.args.iter().position(|a| a == "--settings").expect("--settings");
+            let settings: serde_json::Value = serde_json::from_str(&start.args[at + 1]).unwrap();
+            assert_eq!(settings["disableClaudeAiConnectors"], true, "{:?}", start.args);
+        }
+    }
+
+    for provider in [Provider::Codex, Provider::Grok, Provider::Opencode] {
+        let other = h.engine.create_bot(NewBot { provider, ..claude_bot(provider.as_str()) }).unwrap();
+        h.engine.queue_user_message(&other.id, "hello").unwrap();
+        h.engine.pump(&other.id).await;
+        let s = h.rt.state();
+        let spec = s.starts.last().unwrap();
+        assert_eq!(spec.kind, provider.as_str());
+        assert!(!spec.env.contains_key(switch), "{provider:?}: {:?}", spec.env);
+        assert!(!spec.args.iter().any(|a| a.contains("disableClaudeAiConnectors")), "{:?}", spec.args);
+    }
 }
 
 #[tokio::test]

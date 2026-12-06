@@ -624,10 +624,12 @@ Where it goes:
 The Code section's line on the user's own browser, screen and apps is only an
 instruction, and the bots run with their approval prompts off. So Sonata also
 starts every Claude, Codex and Grok bot, in a delivery or not, Master included,
-without the tools that act on the user's own desktop and browser, and without
-the memory of the user's other work (`provider.rs`, `ClaudeAdapter::launch_args`,
-`CODEX_OFF` and `GrokAdapter::launch_args`). The same options go into a fresh
-start and a resume.
+without the tools that act on the user's own desktop, browser and accounts, and
+without the memory of the user's other work (`provider.rs`,
+`ClaudeAdapter::launch_args` and `::launch_env`, `CODEX_OFF` and
+`GrokAdapter::launch_args`). The same options and environment go into a fresh
+start and a resume: the engine sets a bot's `LaunchSpec.env` from the adapter's
+`launch_env`, and Herdr starts the bot's terminal with it (`tab.create`).
 
 - **Claude Code: `--no-chrome`.** Claude in Chrome drives the user's real
   Chrome, signed in as them. Claude Code refuses an option it doesn't know
@@ -657,6 +659,21 @@ start and a resume.
   adds it only when the installed `grok --help` lists it, read the same way
   (`BotRuntime::cli_help`); Grok 1.0.104 lists it ("Disable cross-session memory
   for this process").
+- **Claude Code: `ENABLE_CLAUDEAI_MCP_SERVERS=false` and
+  `"disableClaudeAiConnectors":true`.** The product owner's answer: no claude.ai
+  connectors. They are the servers Claude Code fetches from the user's claude.ai
+  account (Gmail, Slack, Atlassian...), and they act as the user. Claude Code's
+  docs (environment variables; MCP, "Disable claude.ai connectors") say either
+  switch stops Claude Code from fetching them; both act only on those
+  connectors, not on the servers in the user's own configuration. The variable
+  goes into the bot's environment (`ClaudeAdapter::launch_env`), the setting
+  into the `--settings` JSON Sonata already passes. There are two because an
+  `env` block in the user's own Claude settings could override the variable
+  (Claude Code writes those values over the ones it inherited), while the
+  setting's `true` wins from any settings source, managed settings included.
+  Neither is gated on `--help`: a Claude Code that doesn't know the variable
+  ignores it. The docs don't say how a Claude Code older than the setting treats
+  the unknown key in `--settings`; that is untested.
 
 The MCP servers the user added can't be turned off safely. For Codex,
 `-c mcp_servers.<name>.enabled=false` for a server the user hasn't configured
@@ -679,7 +696,8 @@ setup: node_repl (Codex)" (`deliverySetup.mcpServers`).
   starts the user's server commands, takes as long as the slowest server, and
   prints commands and addresses that can hold secrets. A folder's own servers
   (under `projects`, or in a `.mcp.json`) are left out: a bot starts in its own
-  folder.
+  folder. The claude.ai connectors are left out too: the bots start without
+  them, and the notice names only what the bots can use.
 - **Codex: the `[mcp_servers.<name>]` tables of `~/.codex/config.toml`,** read
   with a TOML parser, without those set `enabled = false`.
 - **Names only** (`user_mcp.rs`). A server's command, arguments, environment,
@@ -693,9 +711,8 @@ setup: node_repl (Codex)" (`deliverySetup.mcpServers`).
 
 Not covered:
 
-- MCP servers the setup check doesn't name: Claude Code's plugin servers,
-  managed servers and claude.ai connectors (which Claude Code fetches from the
-  user's account), the configuration of a `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+- MCP servers the setup check doesn't name: Claude Code's plugin servers and
+  managed servers, the configuration of a `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
   set elsewhere, and Grok's and OpenCode's servers.
 - Codex's other bundled plugins (`browser`, `chrome`, `computer-use`) stay on;
   they add skills, and their tools come from the features and servers above.

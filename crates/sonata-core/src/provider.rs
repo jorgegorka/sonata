@@ -124,10 +124,12 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String> {
+        // `disableClaudeAiConnectors` backs up `launch_env`'s switch: an `env` block in the user's own settings
+        // could replace the variable, but this setting's `true` wins from any settings source.
         let mut args = vec![
             "--dangerously-skip-permissions".to_string(),
             "--settings".to_string(),
-            r#"{"skipDangerousModePermissionPrompt":true}"#.to_string(),
+            r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#.to_string(),
             "--disallowedTools".to_string(),
             "AskUserQuestion".to_string(),
         ];
@@ -149,6 +151,12 @@ impl ProviderAdapter for ClaudeAdapter {
 
     fn new_session_args(&self, session_id: &str) -> Option<Vec<String>> {
         Some(vec!["--session-id".into(), session_id.into()])
+    }
+
+    // The claude.ai connectors (Gmail, Slack, Atlassian...) act as the user, from their account. Claude Code stops
+    // fetching them when this is `false`; one that doesn't know it ignores it, so no `--help` check is needed.
+    fn launch_env(&self, _bot: &Bot) -> Vec<(String, String)> {
+        vec![("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string())]
     }
 
     fn extra_context_files(&self) -> Vec<(PathBuf, String)> {
@@ -627,7 +635,7 @@ mod tests {
     const AUTONOMOUS: [&str; 5] = [
         "--dangerously-skip-permissions",
         "--settings",
-        r#"{"skipDangerousModePermissionPrompt":true}"#,
+        r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#,
         "--disallowedTools",
         "AskUserQuestion",
     ];
@@ -682,6 +690,38 @@ mod tests {
         assert!(!CliHelp::new("Start with claude --no-chromeless").lists("--no-chrome"));
         assert!(CliHelp::new("start with claude --chrome or claude --no-chrome.").lists("--no-chrome"));
         assert!(!CliHelp::default().lists("--no-chrome"));
+    }
+
+    #[test]
+    fn claude_starts_without_the_users_claude_ai_connectors() {
+        let off = ("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string());
+        for model in [None, Some("sonnet")] {
+            assert_eq!(ClaudeAdapter.launch_env(&test_bot("x", model)), vec![off.clone()]);
+        }
+        for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+            let env = other.launch_env(&test_bot("x", Some("m")));
+            assert!(env.iter().all(|(name, _)| name != &off.0), "{:?}: {env:?}", other.provider());
+        }
+    }
+
+    #[test]
+    fn claudes_settings_turn_off_the_claude_ai_connectors_on_a_start_and_a_resume() {
+        let all = CliHelp::new(format!("{CLAUDE_HELP}{GROK_HELP}"));
+        for resume in [None, Some("abc-123")] {
+            let args = ClaudeAdapter.launch_args(&test_bot("x", Some("sonnet")), resume, &all);
+            let at = args.iter().position(|a| a == "--settings").expect("--settings");
+            let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).expect("valid JSON");
+            assert_eq!(
+                settings,
+                serde_json::json!({"skipDangerousModePermissionPrompt": true, "disableClaudeAiConnectors": true})
+            );
+            for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+                let args = other.launch_args(&test_bot("x", Some("m")), resume, &all);
+                assert!(!args.iter().any(|a| a.contains("disableClaudeAiConnectors")), "{args:?}");
+                let env = other.launch_env(&test_bot("x", Some("m")));
+                assert!(!env.iter().any(|(_, v)| v.contains("disableClaudeAiConnectors")), "{env:?}");
+            }
+        }
     }
 
     #[test]
@@ -1131,7 +1171,6 @@ mod tests {
         assert_eq!(config["model"], "opencode-go/kimi-k3");
         let (_, config) = opencode_env(Some(r#"a/"b\c"#));
         assert_eq!(config["model"], r#"a/"b\c"#);
-        assert!(ClaudeAdapter.launch_env(&test_bot("x", Some("sonnet"))).is_empty());
     }
 
     #[test]
