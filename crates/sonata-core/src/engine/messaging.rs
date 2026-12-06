@@ -1,11 +1,11 @@
-use bridge_proto::{BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode, GATES_PROTOCOL_VERSION};
+use bridge_proto::{BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, ErrorCode, RECEIPT_V2_PROTOCOL_VERSION};
 
 use super::*;
 use crate::attachments::{self, AttachmentError};
 use crate::store::Route;
 
 /// The newest bridge protocol the app reads.
-const SUPPORTED_PROTOCOL_VERSION: u32 = GATES_PROTOCOL_VERSION;
+const SUPPORTED_PROTOCOL_VERSION: u32 = RECEIPT_V2_PROTOCOL_VERSION;
 
 pub const MASTER_HOP_FACTOR: i64 = 5;
 

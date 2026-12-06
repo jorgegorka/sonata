@@ -1,7 +1,12 @@
 mod support;
-use bridge_proto::{receipt::Receipt, BridgeCommand};
+use bridge_proto::{
+    receipt::{Candidate, Receipt},
+    BridgeCommand, BridgeRequest,
+};
 use serde_json::json;
-use sonata_core::{model::*, orchestration::*, store::Store, work_items::NewWorkItem};
+use sonata_core::receipts::{RecordedReceipt, Stamp};
+use sonata_core::work_items::{NewWorkItem, WorkItem};
+use sonata_core::{model::*, orchestration::*, store::Store};
 use support::*;
 
 fn receipt(spec: &str, evidence: &str) -> Receipt {
@@ -883,4 +888,299 @@ async fn a_coordinator_outcome_ignores_receipts_reported_by_its_children() {
         .unwrap();
     assert_eq!(item.state, "finished");
     assert_eq!(item.outcome.as_deref(), Some("succeeded"));
+}
+
+// Receipt version 2: the bot gives what it knows, and Sonata stamps the rest at a workflow step.
+
+/// A project whose code is a real Git checkout, delivered by "Build": Write → Review, a review loop of Write for up to
+/// 3 rounds (passed → Done, changes_needed → Write).
+struct Delivery {
+    h: Harness,
+    repo: GitRepo,
+    writer: Bot,
+    reviewer: Bot,
+}
+
+fn delivery(separate_copies: bool) -> Delivery {
+    let h = harness_after(|_| {});
+    let repo = git_repo();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let reviewer = h.engine.create_bot(codex_bot("Reviewer")).unwrap();
+    let to = |to: &str, outcome: Option<&str>| Arrow { to: to.into(), outcome: outcome.map(Into::into) };
+    let write = Step {
+        instructions: "Write the change.".into(),
+        arrows: vec![to("review", None)],
+        ..Step::bot("write", "Write", &writer.id)
+    };
+    let review = Step {
+        instructions: "Review the change.".into(),
+        arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
+        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3 }),
+        ..Step::bot("review", "Review", &reviewer.id)
+    };
+    let def = WorkflowDef {
+        version: 2,
+        start: Some("write".into()),
+        steps: vec![write, review],
+        start_pos: None,
+        done_pos: None,
+    };
+    let build =
+        h.engine.create_workflow(NewWorkflow { name: "Build".into(), when_to_use: String::new(), def }).unwrap();
+    h.engine
+        .save_delivery_settings(DeliverySettingsInput {
+            repository: repo.path().display().to_string(),
+            base_branch: "main".into(),
+            separate_copies,
+            workflows: vec![build.id],
+            test_command: "npm test".into(),
+            test_environment: "Start Postgres first.".into(),
+            browser_qa: false,
+            roles: DeliveryRoles::default(),
+            publication: None,
+        })
+        .unwrap();
+    Delivery { h, repo, writer, reviewer }
+}
+
+/// Starts a task that runs Build; Write's step opens.
+async fn build_task(d: &Delivery) -> WorkItem {
+    let task =
+        d.h.engine
+            .create_work_item(NewWorkItem {
+                parent_id: None,
+                title: "Add CSV export".into(),
+                instructions: "Add CSV export, please.".into(),
+                executor: Executor::Workflow { name: "Build".into() },
+                manual_start: false,
+                depends_on: vec![],
+                files: vec![],
+            })
+            .unwrap();
+    settle().await;
+    task
+}
+
+fn copy_of(d: &Delivery, task: &WorkItem) -> DeliveryWorkspace {
+    Store::open(&d.h.paths.db_path()).unwrap().delivery_copy(&task.id).unwrap().expect("the task's copy")
+}
+
+/// The step conversation of `bot` that the run has open.
+fn open_session(h: &Harness, bot: &Bot) -> Session {
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    let open = |s: &Session| store.open_visit_of_session(&s.id).unwrap().is_some();
+    h.engine.sessions_of(&bot.id).unwrap().into_iter().find(open).expect("an open step")
+}
+
+/// A version 2 receipt at `stage` with `verdict`: no candidate, scope or round. Its one check cites `log`.
+fn v2(stage: &str, verdict: &str, log: &std::path::Path) -> Receipt {
+    serde_json::from_value(json!({
+        "version": 2, "stage": stage, "verdict": verdict, "specs": [],
+        "checks": [{"name": "Tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": [log]}],
+        "coverage": []
+    }))
+    .unwrap()
+}
+
+/// `session` hands in `report` with its log, and ends its turn. Returns the receipt Sonata recorded.
+async fn hand_in_v2(h: &Harness, session: &Session, stage: &str, verdict: &str) -> RecordedReceipt {
+    let log = h.paths.data_dir.join(format!("{stage}-{verdict}-{}.log", session.id));
+    std::fs::write(&log, "All tests passed").unwrap();
+    let command = BridgeCommand::Result {
+        receipt: Some(v2(stage, verdict, &log)),
+        body: format!("{stage}: {verdict}."),
+        files: vec![log.display().to_string()],
+        outcome: None,
+        verdict: None,
+        decision: None,
+    };
+    let pane = pane(h, session);
+    let response = h.engine.handle_bridge(request(&pane, command)).await;
+    assert!(response.ok, "{response:?}");
+    finish_turn(h, &pane).await;
+    let id = response.message_id.expect("the result's message");
+    let mut message = Store::open(&h.paths.db_path()).unwrap().get_message(&id).unwrap().expect("the result");
+    assert_eq!(message.receipts.len(), 1);
+    message.receipts.remove(0)
+}
+
+fn candidate(copy: &DeliveryWorkspace, head: &str, dirty: bool) -> Option<Candidate> {
+    Some(Candidate {
+        repository: copy.repository.clone(),
+        worktree: copy.path.clone(),
+        branch: copy.branch.clone(),
+        base_sha: copy.base_sha.clone(),
+        head_sha: head.into(),
+        dirty,
+    })
+}
+
+#[tokio::test]
+async fn a_version_2_receipt_needs_protocol_4_which_the_app_accepts() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let parent = root(&h, &bot).await;
+    let log = h.paths.data_dir.join("check.log");
+    std::fs::write(&log, "Passed").unwrap();
+    let command = BridgeCommand::Result {
+        body: "Done".into(),
+        files: vec![log.display().to_string()],
+        outcome: None,
+        verdict: None,
+        decision: None,
+        receipt: Some(v2("implement_change", "passed", &log)),
+    };
+    for v in [bridge_proto::GATES_PROTOCOL_VERSION, bridge_proto::RECEIPT_V2_PROTOCOL_VERSION + 1] {
+        let refused = h.engine.handle_bridge(BridgeRequest { v, ..request(&pane(&h, &parent), command.clone()) }).await;
+        assert_eq!(refused.error.map(|e| e.code), Some(bridge_proto::ErrorCode::UnsupportedVersion), "protocol {v}");
+    }
+    let current = request(&pane(&h, &parent), command);
+    assert_eq!(current.v, 4);
+    let response = h.engine.handle_bridge(current).await;
+    assert!(response.ok, "{response:?}");
+    let message = Store::open(&h.paths.db_path()).unwrap().get_message(&response.message_id.unwrap()).unwrap().unwrap();
+    let [recorded] = &message.receipts[..] else { panic!("one receipt") };
+    assert_eq!((recorded.report.version, recorded.report.candidate.as_ref()), (2, None));
+    assert_eq!(recorded.stamp, None, "a task outside a workflow step gets no stamp");
+}
+
+#[tokio::test]
+async fn the_stamp_carries_the_run_the_step_the_review_round_and_the_copys_head_and_dirty_state() {
+    let d = delivery(true);
+    let task = build_task(&d).await;
+    let run_id = task.workflow_run_id.clone().expect("the task's run");
+    let copy = copy_of(&d, &task);
+    let code = std::path::PathBuf::from(&copy.path);
+    std::fs::write(code.join("export.csv"), "id\n").unwrap();
+    git_in(&code, &["add", "export.csv"]);
+    git_in(&code, &["commit", "-q", "-m", "Export"]);
+    let first = git_in(&code, &["rev-parse", "HEAD"]);
+    assert_ne!(first, copy.base_sha);
+
+    let written = hand_in_v2(&d.h, &open_session(&d.h, &d.writer), "implement_change", "passed").await;
+    assert_eq!(written.report.candidate, None, "the bot gave none");
+    assert_eq!(
+        written.stamp,
+        Some(Stamp {
+            run_id: run_id.clone(),
+            step: "Write".into(),
+            scope_key: None,
+            review_round: None,
+            candidate: candidate(&copy, &first, false),
+        })
+    );
+
+    std::fs::write(code.join("README.md"), "# Shop\n\nWork in progress.\n").unwrap();
+    let round_1 = hand_in_v2(&d.h, &open_session(&d.h, &d.reviewer), "review_change", "changes_needed").await;
+    let scope = Some(format!("{run_id}/review"));
+    assert_eq!(
+        round_1.stamp,
+        Some(Stamp {
+            run_id: run_id.clone(),
+            step: "Review".into(),
+            scope_key: scope.clone(),
+            review_round: Some(1),
+            candidate: candidate(&copy, &first, true),
+        })
+    );
+
+    git_in(&code, &["commit", "-q", "-am", "Notes"]);
+    let second = git_in(&code, &["rev-parse", "HEAD"]);
+    hand_in_v2(&d.h, &open_session(&d.h, &d.writer), "implement_change", "passed").await;
+    let round_2 = hand_in_v2(&d.h, &open_session(&d.h, &d.reviewer), "review_change", "passed").await;
+    let stamp = round_2.stamp.expect("a stamp");
+    assert_eq!((stamp.scope_key, stamp.review_round), (scope, Some(2)));
+    assert_eq!(stamp.candidate, candidate(&copy, &second, false));
+    assert_eq!(d.h.engine.get_workflow_run(&run_id).unwrap().run.status, RunStatus::Finished);
+}
+
+/// The engine's Git becomes a script at `<bin>/git` that writes each command to `<bin>/calls` and then `then`s.
+fn watched_git(d: &Delivery, then: &str) -> tempfile::TempDir {
+    let bin = tempfile::tempdir().unwrap();
+    let calls = bin.path().join("calls");
+    let real = d.repo.git(&["--exec-path"]);
+    let then = then.replace("{real}", &real);
+    script(&bin.path().join("git"), &format!("echo \"$PWD $*\" >> '{}'\n{then}", calls.display()));
+    d.h.engine.set_command_path(bin.path().display().to_string());
+    bin
+}
+
+fn calls(bin: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(bin.path().join("calls")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn with_separate_copies_off_the_stamp_has_no_candidate_and_no_git_runs_in_the_users_checkout() {
+    let d = delivery(false);
+    let before = checkout(&d.repo);
+    let git = watched_git(&d, "exec '{real}/git' \"$@\"");
+    let task = build_task(&d).await;
+    let run_id = task.workflow_run_id.clone().expect("the task's run");
+    std::fs::write(d.repo.path().join("export.csv"), "id\n").unwrap();
+
+    let written = hand_in_v2(&d.h, &open_session(&d.h, &d.writer), "implement_change", "passed").await;
+    let reviewed = hand_in_v2(&d.h, &open_session(&d.h, &d.reviewer), "review_change", "changes_needed").await;
+    assert_eq!(
+        written.stamp,
+        Some(Stamp {
+            run_id: run_id.clone(),
+            step: "Write".into(),
+            scope_key: None,
+            review_round: None,
+            candidate: None
+        })
+    );
+    assert_eq!(
+        reviewed.stamp,
+        Some(Stamp {
+            run_id: run_id.clone(),
+            step: "Review".into(),
+            scope_key: Some(format!("{run_id}/review")),
+            review_round: Some(1),
+            candidate: None,
+        })
+    );
+    assert_eq!(calls(&git), "", "Sonata ran no Git for the stamps");
+    std::fs::remove_file(d.repo.path().join("export.csv")).unwrap();
+    assert_eq!(checkout(&d.repo), before);
+}
+
+#[tokio::test]
+async fn a_git_failure_records_no_candidate_and_keeps_the_bots_result() {
+    let (log, _guard) = capture();
+    let d = delivery(true);
+    let task = build_task(&d).await;
+    let run_id = task.workflow_run_id.clone().expect("the task's run");
+    let git = watched_git(&d, "echo 'fatal: something broke' >&2\nexit 128");
+
+    let written = hand_in_v2(&d.h, &open_session(&d.h, &d.writer), "implement_change", "passed").await;
+    assert_eq!(
+        written.stamp,
+        Some(Stamp {
+            run_id: run_id.clone(),
+            step: "Write".into(),
+            scope_key: None,
+            review_round: None,
+            candidate: None
+        })
+    );
+    assert!(calls(&git).contains("/code rev-parse --verify HEAD"), "Git was asked in the copy: {}", calls(&git));
+    assert!(log.text().contains("something broke"), "the failure is logged: {}", log.text());
+    let view = d.h.engine.get_workflow_run(&run_id).unwrap();
+    assert_eq!(view.visits.last().map(|v| v.step_id.as_str()), Some("review"), "the run moved on");
+}
+
+#[test]
+fn a_receipt_recorded_before_stamps_reads_without_one_and_writes_none() {
+    let old = json!({
+        "id": "r1", "submitted_at": "2026-11-30T12:00:00Z", "bot_id": "b1", "session_id": "s1",
+        "provider": "claude", "model": null,
+        "report": serde_json::to_value(receipt("/evidence/spec.md", "/evidence/check.log")).unwrap(),
+        "artifacts": []
+    });
+    let read: RecordedReceipt = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(read.stamp, None);
+    assert_eq!(read.report.candidate.as_ref().map(|c| c.branch.as_str()), Some("feature"));
+    assert_eq!(serde_json::to_value(&read).unwrap(), old, "no stamp is written for a receipt without one");
 }

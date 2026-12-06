@@ -87,6 +87,7 @@ impl Engine {
                 model: bot.model,
                 report,
                 artifacts,
+                stamp: None,
             });
         }
         Ok(result)

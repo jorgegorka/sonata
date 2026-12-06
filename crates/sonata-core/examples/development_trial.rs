@@ -116,9 +116,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && view.run.tasks.len() == 1
                 && view.run.tasks.iter().all(|t| t.state == TaskState::Succeeded && t.review.is_some()
                     && t.receipts.len() == 1 && t.receipts.iter().all(|r| {
-                        let c = &r.report.candidate;
-                        c.repository == original.display().to_string() && c.worktree == worktree.display().to_string()
-                            && c.branch == branch && c.base_sha == head && c.head_sha == head
+                        r.report.candidate.as_ref().is_some_and(|c| {
+                            c.repository == original.display().to_string() && c.worktree == worktree.display().to_string()
+                                && c.branch == branch && c.base_sha == head && c.head_sha == head
+                        })
                             && r.report.stage == bridge_proto::receipt::Stage::ReviewChange
                             && r.report.scope_key.as_deref() == Some("early:delivery-notes")
                             && r.report.review_round == Some(1)

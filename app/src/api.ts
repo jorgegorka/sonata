@@ -126,15 +126,22 @@ export interface ReceiptCheck {
 export interface ReceiptCoverage {
   spec_id: string; requirement_id: string; status: EvidenceStatus; evidence: string[]; reason?: string | null;
 }
+export interface ReceiptCandidate { repository: string; worktree: string; branch: string; base_sha: string; head_sha: string; dirty: boolean }
+/** What Sonata recorded about a receipt handed in at a workflow step; never from the bot. */
+export interface ReceiptStamp {
+  run_id: string; step: string; scope_key?: string | null; review_round?: number | null; candidate?: ReceiptCandidate | null;
+}
 export interface RecordedReceipt {
   id: string; submitted_at: string; bot_id: string; session_id: string; provider: Provider; model: string | null;
   report: {
     version: number; stage: ReceiptStage; verdict: "passed" | "changes_needed" | "blocked" | "failed";
-    candidate: { repository: string; worktree: string; branch: string; base_sha: string; head_sha: string; dirty: boolean };
+    /** Required in version 1; a version 2 receipt may leave it out. */
+    candidate?: ReceiptCandidate | null;
     specs: { id: string; file: string }[]; scope_key?: string | null; review_round?: number | null;
     checks: ReceiptCheck[]; coverage: ReceiptCoverage[]; limitations: string[];
   };
   artifacts: { reference: string; attachment: Attachment }[];
+  stamp?: ReceiptStamp | null;
 }
 export interface ReceiptArtifactState { receipt_id: string; index: number; available: boolean }
 

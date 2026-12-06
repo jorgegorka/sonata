@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { MessageLink } from "./MessageLink";
 import { useProjectApi } from "../projectContext";
-import type { RecordedReceipt, ReceiptArtifactState, Orchestration, OrchestrationTaskState } from "../api";
+import type { RecordedReceipt, ReceiptArtifactState, ReceiptCandidate, Orchestration, OrchestrationTaskState } from "../api";
 import { opensPrograms } from "../files";
 
 export type Decision = { state?: OrchestrationTaskState; review: string | null; topLevel?: boolean };
@@ -34,11 +34,18 @@ export default function ReceiptDetails({ receipts = [], messageId, decisions, on
     return () => { live = false; };
   }, [expanded, messageId, api]);
   if (!receipts.length) return <p className="muted receipt-missing">{t("receipt.missing")}</p>;
+  const code = (candidate: ReceiptCandidate, dirty: string) => <>
+    {(["repository", "worktree", "branch", "base_sha", "head_sha"] as const).map((key) => <Fragment key={key}><dt>{t(`receipt.${key}`)}</dt><dd><code>{candidate[key]}</code></dd></Fragment>)}
+    <dt>{t("receipt.workingTree")}</dt><dd>{dirty}</dd>
+  </>;
+  const scope = (key: string | null | undefined, round: number | null | undefined) => key && <><dt>{t("receipt.scope")}</dt><dd>{key} {round != null && t("receipt.round", { n: round })}</dd></>;
   return <details className="receipt-details" onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary>{t("receipt.title", { count: receipts.length })}</summary>
     <p className="muted">{t("receipt.explanation")}</p>
     {receipts.map((record) => {
       const r = record.report;
+      const stamp = record.stamp;
+      const reported = r.candidate ? code(r.candidate, t(r.candidate.dirty ? "receipt.dirty" : "receipt.clean")) : null;
       const evidence = (references: string[]) => <ul className="receipt-evidence">{[...new Set(references)].map((reference) => {
         const index = record.artifacts.findIndex((a) => a.reference === reference);
         const artifact = record.artifacts[index];
@@ -65,7 +72,7 @@ export default function ReceiptDetails({ receipts = [], messageId, decisions, on
           <dt>{t("receipt.identity")}</dt><dd><code>{record.id}</code></dd>
           <dt>{t("receipt.submitted")}</dt><dd><time dateTime={record.submitted_at}>{new Date(record.submitted_at).toLocaleString(i18n.language)}</time></dd>
           <dt>{t("receipt.submitter")}</dt><dd>{record.provider} · {record.model ?? t("receipt.providerDefault")}<br /><code>{record.bot_id} / {record.session_id}</code></dd>
-          {r.scope_key && <><dt>{t("receipt.scope")}</dt><dd>{r.scope_key} {r.review_round != null && t("receipt.round", { n: r.review_round })}</dd></>}
+          {!stamp && scope(r.scope_key, r.review_round)}
         </dl>
         <div className="receipt-parent">
           <strong>{t("receipt.parentDecision")}</strong>
@@ -74,9 +81,23 @@ export default function ReceiptDetails({ receipts = [], messageId, decisions, on
             {decisions[record.id].state && <p>{t("receipt.sourceState", { state: t(`orchestration.state.${decisions[record.id].state}`) })}</p>}
             {decisions[record.id].review && <p>{decisions[record.id].review}</p>}</> : <p className="muted">{t("receipt.decisionElsewhere")}</p>}
         </div>
-        <h5>{t("receipt.candidate")}</h5>
-        <dl>{(["repository", "worktree", "branch", "base_sha", "head_sha"] as const).map((key) => <Fragment key={key}><dt>{t(`receipt.${key}`)}</dt><dd><code>{r.candidate[key]}</code></dd></Fragment>)}
-          <dt>{t("receipt.workingTree")}</dt><dd>{t(r.candidate.dirty ? "receipt.dirty" : "receipt.clean")}</dd></dl>
+        {stamp ? <>
+          <section aria-label={t("receipt.recorded")}>
+            <h5>{t("receipt.recorded")}</h5>
+            <dl>
+              <dt>{t("receipt.step")}</dt><dd>{stamp.step} {stamp.review_round != null && t("receipt.round", { n: stamp.review_round })}</dd>
+              <dt>{t("receipt.run")}</dt><dd><code>{stamp.run_id}</code></dd>
+              {stamp.candidate && code(stamp.candidate, t(stamp.candidate.dirty ? "receipt.changes" : "receipt.noChanges"))}
+            </dl>
+          </section>
+          {(reported || r.scope_key) && <section aria-label={t("receipt.reported")}>
+            <h5>{t("receipt.reported")}</h5>
+            <dl>{scope(r.scope_key, r.review_round)}{reported}</dl>
+          </section>}
+        </> : reported && <>
+          <h5>{t("receipt.candidate")}</h5>
+          <dl>{reported}</dl>
+        </>}
         <h5>{t("receipt.specs")}</h5>
         {r.specs.length ? r.specs.map((s) => <div key={s.id}><strong>{s.id}</strong>{evidence([s.file])}</div>) : <p className="muted">{t("receipt.none")}</p>}
         <h5>{t("receipt.checks")}</h5>

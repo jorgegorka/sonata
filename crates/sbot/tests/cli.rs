@@ -278,6 +278,42 @@ async fn result_without_gates_keeps_its_protocol() {
 }
 
 #[tokio::test]
+async fn a_version_2_receipt_is_sent_on_protocol_4() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.md"), "R1: Notes").unwrap();
+    let receipt = serde_json::json!({
+        "version": 2, "stage": "review_change", "verdict": "blocked",
+        "specs": [{"id": "notes", "file": "spec.md"}],
+        "checks": [{"name": "Tests", "status": "blocked", "reason": "No test runner"}],
+        "coverage": []
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    for extra in [&[][..], &["--verdict", "blocked"][..]] {
+        let args = [&["result", "--receipt", "receipt.json", "--file", "spec.md"][..], extra].concat();
+        let request = sent(Some(dir.path()), &args).await;
+        assert_eq!(request["v"], 4, "{request}");
+        assert_eq!(request["receipt"]["version"], 2);
+        assert!(request["receipt"]["candidate"].is_null(), "{request}");
+        assert!(request["receipt"]["scope_key"].is_null() && request["receipt"]["review_round"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn a_version_2_receipt_with_a_review_round_is_refused_before_it_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let receipt = serde_json::json!({
+        "version": 2, "stage": "review_change", "verdict": "blocked", "scope_key": "batch:task", "review_round": 1,
+        "specs": [], "checks": [], "coverage": []
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let nowhere = Path::new("/nonexistent/bridge.sock");
+    let args = ["result", "--receipt", "receipt.json"];
+    let (ok, _, stderr) = sbot_in(Some(dir.path()), &[], &args, Some("w1:p1"), nowhere, Some("Done.")).await;
+    assert!(!ok);
+    assert!(stderr.contains("Sonata records the review round."), "{stderr}");
+}
+
+#[tokio::test]
 async fn an_option_without_a_decision_is_a_usage_error() {
     let stderr = usage_error(&["result", "--option", "A"]).await;
     assert!(stderr.contains("required arguments were not provided") && stderr.contains("--decision"), "{stderr}");

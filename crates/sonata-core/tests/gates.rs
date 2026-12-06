@@ -602,7 +602,7 @@ async fn a_verdict_needs_protocol_3_which_the_app_accepts() {
     old.v = bridge_proto::RECEIPT_PROTOCOL_VERSION;
     assert_eq!(code(h.engine.handle_bridge(old).await), Some(ErrorCode::UnsupportedVersion));
     let mut future = result_of(&review_pane, "LGTM", None, Some(Verdict::Passed));
-    future.v = bridge_proto::GATES_PROTOCOL_VERSION + 1;
+    future.v = bridge_proto::RECEIPT_V2_PROTOCOL_VERSION + 1;
     assert_eq!(code(h.engine.handle_bridge(future).await), Some(ErrorCode::UnsupportedVersion));
     let current = result_of(&review_pane, "LGTM", None, Some(Verdict::Passed));
     assert_eq!(current.v, 3);
@@ -2862,6 +2862,46 @@ async fn an_approved_file_without_acceptance_criteria_has_nothing_to_cover() {
     let passed = hand_in_command(&h, &check, checked(&h, "passed", &spec, &[])).await;
     assert!(passed.ok, "{passed:?}");
     assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+}
+
+/// `checked` as a version 2 receipt at `verify_completion`: no candidate, scope or round.
+fn checked_v2(h: &Harness, verdict: &str, spec: &str, passed: &[&str]) -> BridgeCommand {
+    let mut command = checked(h, verdict, spec, passed);
+    if let BridgeCommand::Result { receipt: Some(report), .. } = &mut command {
+        report.version = 2;
+        report.stage = bridge_proto::receipt::Stage::VerifyCompletion;
+        report.candidate = None;
+    }
+    command
+}
+
+#[tokio::test]
+async fn a_version_2_receipt_covers_the_approved_requirements_through_the_specs_sonata_bound() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, check, run) = at_check(&h, &t, NOTES).await;
+    let spec = draft(&h, "check", "notes.md", NOTES);
+
+    let partly = submit(&h, &check, checked_v2(&h, "passed", &spec, &["R1"])).await;
+    let missing = "A passed verdict here must cover every requirement the user approved. Missing:";
+    assert_eq!(refused(partly), (ErrorCode::BadRequest, format!("{missing} notes:R2.")));
+    let newer = draft(&h, "check-newer", "notes.md", &format!("{NOTES}\nA note on sync.\n"));
+    let elsewhere = submit(&h, &check, checked_v2(&h, "passed", &newer, &["R1", "R2"])).await;
+    assert_eq!(refused(elsewhere), (ErrorCode::BadRequest, format!("{missing} notes:R1, notes:R2.")));
+    unmoved(&h, &check, 3, "Checked: passed.");
+
+    let all = hand_in_command(&h, &check, checked_v2(&h, "passed", &spec, &["R1", "R2"])).await;
+    assert!(all.ok, "{all:?}");
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+    let result = h.engine.session_messages(&check.id).unwrap().into_iter().find(|m| m.body == "Checked: passed.");
+    let receipt = result.expect("the check's result").receipts.remove(0);
+    assert_eq!((receipt.report.version, receipt.report.candidate.as_ref()), (2, None));
+    let stamp = receipt.stamp.as_ref().expect("Sonata stamped the receipt");
+    assert_eq!(
+        (stamp.run_id.as_str(), stamp.step.as_str(), stamp.candidate.as_ref()),
+        (run.id.as_str(), "Check", None)
+    );
+    assert_eq!(h.engine.verified(&run.id, &receipt).unwrap(), Some(Verified { passed: 2, total: 2 }));
 }
 
 #[tokio::test]

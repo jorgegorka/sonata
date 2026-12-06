@@ -1348,6 +1348,7 @@ mod tests {
             artifacts: bound
                 .map(|f| crate::receipts::EvidenceBinding { reference: f.name.clone(), attachment: (*f).clone() })
                 .collect(),
+            stamp: None,
         }
     }
 

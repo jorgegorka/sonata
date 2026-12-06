@@ -1,4 +1,4 @@
-# Development receipt contract (version 1)
+# Development receipt contract (version 2)
 
 Sonata remains the orchestrator. Its existing parent review (`awaiting_review` and
 `reviews`) decides whether a child is accepted. A receipt records evidence; it is
@@ -19,26 +19,38 @@ identity cannot be truthfully established, a coordinated child may return a
 receipt-less blocked explanation; its parent must resolve the missing context
 before accepting evidence.
 
-A receipt has `version: 1`, a `stage`, a `verdict`, `specs`, `candidate`, `checks`,
-`coverage`, and optional `limitations` (defaults to an empty list). Review stages also require `scope_key` and
-`review_round` (1 or more). Stages are `define_spec`, `review_spec`, `break_down_spec`,
-`implement_change`, `review_change`, `verify_completion`, `prepare_pr`,
-`deliver_batch`, and `qa_probe`. Verdicts are `passed`, `changes_needed`,
-`blocked`, and `failed`. Successfully reporting findings is a completed review
-execution; it does not mean the reviewed code was accepted.
-Only `review_spec`, `review_change`, and `verify_completion` accept a
-`review_round`; other stages must omit it.
+A receipt has `version: 2`, a `stage`, a `verdict`, `specs`, `checks`,
+`coverage`, an optional `candidate`, and optional `limitations` (defaults to an
+empty list). It gives only what the bot knows; Sonata records the rest itself (see
+"What Sonata records"). A version 2 receipt leaves `scope_key` and `review_round`
+out: Sonata refuses one that has either with "Sonata records the review round.
+Leave scope_key and review_round out of a version 2 receipt." Stages are
+`define_spec`, `review_spec`, `break_down_spec`, `implement_change`,
+`review_change`, `verify_completion`, `prepare_pr`, `deliver_batch`, and
+`qa_probe`. Verdicts are `passed`, `changes_needed`, `blocked`, and `failed`.
+Successfully reporting findings is a completed review execution; it does not mean
+the reviewed code was accepted.
+
+Version 1 is still accepted, with its own rules. A version 1 receipt must give its
+`candidate`. Review stages also require `scope_key` and `review_round` (1 or
+more); only `review_spec`, `review_change`, and `verify_completion` accept a
+`review_round`, and other stages must omit it. The Development pack's coordinator
+(`Dev: Deliver batch`) checks a child's candidate, scope and round itself, so bots
+working for it keep sending version 1.
 
 Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
 claims. The parent checks the actual repository before acceptance and rejects a
 receipt for another worktree, branch, revision, or spec snapshot. The core does
-not execute receipt commands. It runs Git to display Overview progress and to
-manage delivery copies, the separate copies of the code that delivery tasks work in.
-Both paths must be absolute. Commit hashes contain exactly 40 or 64 hexadecimal
-characters. The CLI uses bridge protocol 2 for receipt submissions, so an older
-app refuses them instead of silently dropping the evidence; calls without a
-receipt remain on protocol 1.
+not execute receipt commands. It runs Git to display Overview progress, to
+manage delivery copies, the separate copies of the code that delivery tasks work
+in, and to read a copy's commit for a receipt's stamp.
+When a receipt gives a candidate, in either version, both paths must be absolute
+and commit hashes contain exactly 40 or 64 hexadecimal characters. The CLI uses
+bridge protocol 2 for a version 1 receipt and protocol 4 for a version 2 receipt,
+so an older app refuses them instead of silently dropping the evidence or
+misreading a receipt without a candidate; calls without a receipt remain on
+protocol 1.
 
 Each spec reference contains an `id` and the attached `file` path. A check records
 `name`, optional `command` and `exit_code`, `status` (`passed`, `failed`, `skipped`,
@@ -62,6 +74,27 @@ at submission. This records configuration, not a provider-side model attestation
 It computes SHA-256 from the copied
 bytes. Agent-provided hashes cannot become engine-recorded facts.
 
+## What Sonata records
+
+On a receipt handed in at a workflow step, Sonata records a stamp beside the
+receipt, never taken from the bot:
+
+- the run and the step's name;
+- for the review step of a review loop, the scope `<run id>/<review step id>` and
+  the review round, counted as the run's view counts it;
+- when the run's delivery works in its own copy of the code, the candidate as
+  Sonata reads it there: the repository, the copy, its branch and its base from
+  Sonata's record of the copy, and the copy's commit and whether it has
+  uncommitted changes (`git rev-parse --verify HEAD` and
+  `git --no-optional-locks status --porcelain` in the copy, with hooks off).
+
+With separate copies off, Sonata records no candidate: it runs no Git in the
+user's own checkout for this. When Git fails, Sonata records the receipt without
+a candidate and logs why; the bot's result stands. A receipt handed in outside a
+workflow step has no stamp, and neither do receipts recorded before stamps
+existed. The receipt view shows the stamp under "Recorded by Sonata" and the bot's
+own candidate, scope and round, if it gave any, under "Reported by the bot".
+
 ## Workflow verdict steps
 
 A workflow step that reports a verdict (`Verdict: required`, `Verdict: with
@@ -78,10 +111,12 @@ it for a verdict that has an arrow: that verdict moves the work on only with a
 valid receipt.
 
 The engine, not the receipt, counts review rounds, from the run's history. A
-receipt's `review_round` is therefore any whole number from 1 and does not limit
-the rounds; the development coordinator still caps its own review loops (see
-"Coordinator policy"). A result with `--verdict` or `--decision` uses bridge
-protocol 3, so an older app refuses it instead of routing it as a plain result.
+version 1 receipt's `review_round` is therefore any whole number from 1 and does
+not limit the rounds; the development coordinator still caps its own review loops
+(see "Coordinator policy"). A result with `--verdict` or `--decision` uses bridge
+protocol 3, so an older app refuses it instead of routing it as a plain result. A
+result needs the newest protocol any of its parts needs: with a version 2 receipt,
+protocol 4.
 
 ## Snapshot and storage
 

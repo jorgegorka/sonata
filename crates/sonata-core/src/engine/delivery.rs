@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::Component;
 use std::time::Duration;
 
-use bridge_proto::receipt::{CheckStatus as Reported, Stage};
+use bridge_proto::receipt::{Candidate, CheckStatus as Reported, Stage};
 use sha2::{Digest, Sha256};
 
 use super::git::{self, GitError};
@@ -462,14 +462,54 @@ impl Engine {
     /// separate copies are on, the row is ready and names Sonata's own copy (`copy_folders`), and its folder is there.
     /// None otherwise, so a removed copy never makes an approved file count as removed.
     fn ready_copy(&self, root: Option<RootTask>) -> Result<Option<PathBuf>> {
+        Ok(self.ready_folders(root)?.map(|(_, folders)| folders.code))
+    }
+
+    /// `ready_copy`, with the copy's row and the folder of its task.
+    fn ready_folders(&self, root: Option<RootTask>) -> Result<Option<(DeliveryWorkspace, CopyFolders)>> {
         let Some(root) = root else { return Ok(None) };
         let store = self.store.scoped(&root.project_id);
         if !store.delivery_settings()?.is_some_and(|settings| settings.separate_copies) {
             return Ok(None);
         }
-        let row = store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready);
-        let code = row.and_then(|row| self.copy_folders(&row).ok()).map(|folders| folders.code);
-        Ok(code.filter(|code| real(code) && code.is_dir()))
+        let Some(row) = store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready) else {
+            return Ok(None);
+        };
+        let folders = self.copy_folders(&row).ok().filter(|folders| real(&folders.code) && folders.code.is_dir());
+        Ok(folders.map(|folders| (row, folders)))
+    }
+
+    /// The code a receipt handed in at a step of the run `run_id` is about, as Sonata reads it in the copy the run's
+    /// delivery works in (`ready_copy`): the repository, copy, branch and base of the copy's row, and the copy's HEAD
+    /// and whether it has changes no commit holds. None without a ready copy: with separate copies off, Sonata runs no
+    /// Git in the user's own checkout for this. None too when Git fails, which is logged; the bot's result stands
+    /// without it.
+    pub(super) fn run_candidate(&self, run_id: &str) -> Result<Option<Candidate>> {
+        let Some((row, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        match self.read_candidate(&row, &folders) {
+            Ok(candidate) => Ok(Some(candidate)),
+            Err(error) => {
+                tracing::warn!(task = %row.work_item_id, %error, "could not read the copy of the code for a receipt; recorded it without the candidate");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Reads the copy's HEAD and status, without taking Git's optional locks. Git looks for the repository in the
+    /// copy only, never in a folder around Sonata's.
+    fn read_candidate(&self, row: &DeliveryWorkspace, folders: &CopyFolders) -> std::result::Result<Candidate, String> {
+        let ceiling = [("GIT_CEILING_DIRECTORIES", text(&folders.task)?)];
+        let git = |args: &[&str]| self.git_with(&folders.code, args, &ceiling, git::TIMEOUT).map_err(|e| e.to_string());
+        let head = git(&["rev-parse", "--verify", "HEAD"])?.trim().to_string();
+        let dirty = !git(&["--no-optional-locks", "status", "--porcelain"])?.trim().is_empty();
+        Ok(Candidate {
+            repository: row.repository.clone(),
+            worktree: text(&folders.code)?.to_string(),
+            branch: row.branch.clone(),
+            base_sha: row.base_sha.clone(),
+            head_sha: head,
+            dirty,
+        })
     }
 
     /// The root's copy while it is ready, or the repository when the root is a delivery without separate copies.

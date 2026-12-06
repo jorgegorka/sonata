@@ -1,7 +1,9 @@
 //! Agent-reported evidence. The engine separately records submitter and file hashes.
 use serde::{Deserialize, Serialize};
 
-pub const RECEIPT_VERSION: u32 = 1;
+/// The receipt version bots are taught. Version 1, which also names the candidate, the review scope and the round,
+/// is still accepted.
+pub const RECEIPT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,8 +87,11 @@ pub struct Receipt {
     pub version: u32,
     pub stage: Stage,
     pub verdict: Verdict,
-    pub candidate: Candidate,
+    /// Required in version 1, optional in version 2.
+    #[serde(default)]
+    pub candidate: Option<Candidate>,
     pub specs: Vec<SpecReference>,
+    /// Version 1 only: in version 2 Sonata records the review scope and round itself.
     #[serde(default)]
     pub scope_key: Option<String>,
     #[serde(default)]
@@ -99,30 +104,18 @@ pub struct Receipt {
 
 impl Receipt {
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != RECEIPT_VERSION {
-            return Err("Unsupported receipt version.".into());
-        }
-        let c = &self.candidate;
-        if !std::path::Path::new(&c.repository).is_absolute()
-            || !std::path::Path::new(&c.worktree).is_absolute()
-            || c.branch.trim().is_empty()
-            || !sha(&c.base_sha)
-            || !sha(&c.head_sha)
-        {
-            return Err(
-                "Receipt candidate requires absolute repository/worktree paths, a branch and full commit hashes."
-                    .into(),
-            );
-        }
-        if self.stage.is_review()
-            && (self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty()) || !matches!(self.review_round, Some(1..)))
-        {
-            return Err("Review receipts require scope_key and review_round from 1.".into());
-        }
-        if self.review_round.is_some()
-            && (!self.stage.is_review() || self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty()))
-        {
-            return Err("Only review stages may record a review round.".into());
+        match self.version {
+            1 => self.validate_v1()?,
+            2 => {
+                if self.scope_key.is_some() || self.review_round.is_some() {
+                    return Err(
+                        "Sonata records the review round. Leave scope_key and review_round out of a version 2 receipt."
+                            .into(),
+                    );
+                }
+                self.candidate.as_ref().map(candidate).transpose()?;
+            }
+            _ => return Err("Unsupported receipt version.".into()),
         }
         let mut specs = std::collections::HashSet::new();
         for spec in &self.specs {
@@ -177,6 +170,24 @@ impl Receipt {
         }
         Ok(())
     }
+    /// Version 1's own rules: the candidate, and a review stage's scope and round.
+    fn validate_v1(&self) -> Result<(), String> {
+        let Some(c) = &self.candidate else {
+            return Err("A version 1 receipt needs a candidate. Add it, or send version 2 and leave it out.".into());
+        };
+        candidate(c)?;
+        if self.stage.is_review()
+            && (self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty()) || !matches!(self.review_round, Some(1..)))
+        {
+            return Err("Review receipts require scope_key and review_round from 1.".into());
+        }
+        if self.review_round.is_some()
+            && (!self.stage.is_review() || self.scope_key.as_ref().is_none_or(|s| s.trim().is_empty()))
+        {
+            return Err("Only review stages may record a review round.".into());
+        }
+        Ok(())
+    }
     pub fn evidence(&self) -> impl Iterator<Item = &str> {
         self.specs
             .iter()
@@ -188,6 +199,19 @@ impl Receipt {
 /// HTTP(S) evidence is kept as an unverified external link rather than an attached file.
 pub fn external(reference: &str) -> bool {
     reference.starts_with("https://") || reference.starts_with("http://")
+}
+fn candidate(c: &Candidate) -> Result<(), String> {
+    if !std::path::Path::new(&c.repository).is_absolute()
+        || !std::path::Path::new(&c.worktree).is_absolute()
+        || c.branch.trim().is_empty()
+        || !sha(&c.base_sha)
+        || !sha(&c.head_sha)
+    {
+        return Err(
+            "Receipt candidate requires absolute repository/worktree paths, a branch and full commit hashes.".into()
+        );
+    }
+    Ok(())
 }
 fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
@@ -222,19 +246,24 @@ mod tests {
         }
     }
 
+    fn candidate() -> Candidate {
+        Candidate {
+            repository: "/repo".into(),
+            worktree: "/repo-wt".into(),
+            branch: "feature/notes".into(),
+            base_sha: SHA.into(),
+            head_sha: SHA.into(),
+            dirty: false,
+        }
+    }
+
+    /// A version 1 receipt: it gives its candidate, and a review stage its scope and round.
     fn receipt(stage: Stage, verdict: Verdict, checks: Vec<Check>) -> Receipt {
         Receipt {
-            version: RECEIPT_VERSION,
+            version: 1,
             stage,
             verdict,
-            candidate: Candidate {
-                repository: "/repo".into(),
-                worktree: "/repo-wt".into(),
-                branch: "feature/notes".into(),
-                base_sha: SHA.into(),
-                head_sha: SHA.into(),
-                dirty: false,
-            },
+            candidate: Some(candidate()),
             specs: vec![SpecReference { id: "notes".into(), file: "/evidence/notes.md".into() }],
             scope_key: stage.is_review().then(|| "batch:task:notes".into()),
             review_round: stage.is_review().then_some(1),
@@ -324,6 +353,99 @@ mod tests {
         implement.scope_key = Some("batch:task:notes".into());
         implement.review_round = Some(1);
         assert!(implement.validate().is_err());
+    }
+
+    /// A version 2 receipt: what the bot knows, with no candidate, scope or round.
+    fn v2(stage: Stage, verdict: Verdict, checks: Vec<Check>) -> Receipt {
+        Receipt { version: 2, candidate: None, scope_key: None, review_round: None, ..receipt(stage, verdict, checks) }
+    }
+
+    fn passed_v2(stage: Stage) -> Receipt {
+        v2(stage, Verdict::Passed, vec![check(CheckStatus::Passed, &["/evidence/test.log"])])
+    }
+
+    const RECORDS_THE_ROUND: &str =
+        "Sonata records the review round. Leave scope_key and review_round out of a version 2 receipt.";
+
+    #[test]
+    fn version_2_is_current_and_versions_1_and_2_are_accepted() {
+        assert_eq!(RECEIPT_VERSION, 2);
+        for version in [0, 3] {
+            let receipt = Receipt { version, ..passed() };
+            assert_eq!(receipt.validate(), Err("Unsupported receipt version.".into()), "version {version}");
+        }
+    }
+
+    #[test]
+    fn a_version_2_receipt_without_a_candidate_is_valid_at_every_stage() {
+        for stage in [Stage::ImplementChange, Stage::ReviewChange, Stage::VerifyCompletion, Stage::QaProbe] {
+            assert_eq!(passed_v2(stage).validate(), Ok(()), "{stage:?}");
+            assert_eq!(v2(stage, Verdict::ChangesNeeded, vec![]).validate(), Ok(()), "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_2_receipt_with_a_scope_or_a_round_is_refused() {
+        for stage in [Stage::ImplementChange, Stage::ReviewChange] {
+            let scoped = Receipt { scope_key: Some("batch:task:notes".into()), ..passed_v2(stage) };
+            assert_eq!(scoped.validate(), Err(RECORDS_THE_ROUND.into()), "{stage:?}");
+            let rounded = Receipt { review_round: Some(1), ..passed_v2(stage) };
+            assert_eq!(rounded.validate(), Err(RECORDS_THE_ROUND.into()), "{stage:?}");
+            let both = Receipt { scope_key: Some("s".into()), review_round: Some(2), ..passed_v2(stage) };
+            assert_eq!(both.validate(), Err(RECORDS_THE_ROUND.into()), "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_2_receipt_that_gives_a_candidate_has_it_checked_as_version_1_does() {
+        let given = Receipt { candidate: Some(candidate()), ..passed_v2(Stage::ReviewChange) };
+        assert_eq!(given.validate(), Ok(()));
+        let bad = "Receipt candidate requires absolute repository/worktree paths, a branch and full commit hashes.";
+        for broken in [
+            Candidate { repository: "repo".into(), ..candidate() },
+            Candidate { worktree: "wt".into(), ..candidate() },
+            Candidate { branch: " ".into(), ..candidate() },
+            Candidate { head_sha: "abc".into(), ..candidate() },
+        ] {
+            let receipt = Receipt { candidate: Some(broken.clone()), ..passed_v2(Stage::ReviewChange) };
+            assert_eq!(receipt.validate(), Err(bad.into()), "{broken:?}");
+        }
+    }
+
+    #[test]
+    fn a_version_2_receipt_keeps_the_rules_for_checks_and_verdicts() {
+        let unbacked = v2(Stage::ImplementChange, Verdict::Passed, vec![]);
+        assert!(unbacked.validate().unwrap_err().contains("passed verdict needs"));
+        let mut failed = check(CheckStatus::Failed, &["/evidence/test.log"]);
+        failed.exit_code = Some(0);
+        let unexplained = v2(Stage::ReviewChange, Verdict::ChangesNeeded, vec![failed]);
+        assert!(unexplained.validate().unwrap_err().contains("exited 0"));
+        let mut passing = passed_v2(Stage::ImplementChange);
+        passing.checks.push(check(CheckStatus::Failed, &["/evidence/other.log"]));
+        assert!(passing.validate().is_err());
+    }
+
+    #[test]
+    fn a_version_1_receipt_still_needs_its_candidate() {
+        let missing = Receipt { candidate: None, ..passed() };
+        assert_eq!(
+            missing.validate(),
+            Err("A version 1 receipt needs a candidate. Add it, or send version 2 and leave it out.".into())
+        );
+    }
+
+    #[test]
+    fn a_version_2_receipt_reads_without_a_candidate_and_still_refuses_unknown_fields() {
+        let json = serde_json::json!({
+            "version": 2, "stage": "qa_probe", "verdict": "blocked", "specs": [],
+            "checks": [{"name": "browser", "status": "blocked", "reason": "No browser"}], "coverage": []
+        });
+        let read: Receipt = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!((read.version, read.stage, read.candidate.as_ref()), (2, Stage::QaProbe, None));
+        assert_eq!(read.validate(), Ok(()));
+        let mut unknown = json;
+        unknown["head_sha"] = serde_json::json!("b".repeat(40));
+        assert!(serde_json::from_value::<Receipt>(unknown).unwrap_err().to_string().contains("unknown field"));
     }
 
     #[test]

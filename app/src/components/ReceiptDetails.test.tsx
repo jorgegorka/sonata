@@ -45,6 +45,56 @@ it("keeps agent verdicts, candidate claims and engine provenance distinct", asyn
   expect(host.textContent).toContain("No browser acceptance");
 });
 
+const stamp = {
+  run_id: "run-1", step: "Review", scope_key: "run-1/review", review_round: 3,
+  candidate: { repository: "/repo", worktree: "/copy", branch: "sonata/notes", base_sha: "d".repeat(40), head_sha: "e".repeat(40), dirty: true },
+};
+const part = (label: string) => host.querySelector(`[aria-label="${label}"]`)?.textContent ?? null;
+
+it("shows what Sonata recorded apart from what the bot reported", async () => {
+  vi.spyOn(api, "receiptArtifacts").mockResolvedValue([]);
+  await mount([{ ...record, stamp }]);
+  const recorded = part("Recorded by Sonata");
+  expect(recorded).toContain("Review");
+  expect(recorded).toContain("round 3");
+  expect(recorded).toContain("run-1");
+  expect(recorded).toContain("sonata/notes");
+  expect(recorded).toContain("e".repeat(40));
+  expect(recorded).toContain("Uncommitted changes");
+  expect(recorded).not.toContain("b".repeat(40));
+  const reported = part("Reported by the bot");
+  expect(reported).toContain("batch:task");
+  expect(reported).toContain("round 2");
+  expect(reported).toContain("/candidate");
+  expect(reported).toContain("b".repeat(40));
+  expect(reported).toContain("Clean reported");
+  expect(reported).not.toContain("e".repeat(40));
+});
+
+it("shows only what Sonata recorded when the bot reported no candidate, scope or round", async () => {
+  vi.spyOn(api, "receiptArtifacts").mockResolvedValue([]);
+  const v2 = { ...record, report: { ...record.report, version: 2, candidate: null, scope_key: null, review_round: null } };
+  await mount([{ ...v2, stamp: { ...stamp, scope_key: null, review_round: null, candidate: { ...stamp.candidate, dirty: false } } }]);
+  expect(part("Recorded by Sonata")).toContain("No uncommitted changes");
+  expect(part("Reported by the bot")).toBeNull();
+  expect(host.textContent).not.toContain("Candidate reported by agent");
+  await mount([{ ...v2, stamp: { ...stamp, candidate: null } }]);
+  expect(part("Recorded by Sonata")).toContain("round 3");
+  expect(part("Recorded by Sonata")).not.toContain("Repository");
+  await mount([v2]);
+  expect(part("Recorded by Sonata")).toBeNull();
+  expect(host.textContent).not.toContain("Candidate reported by agent");
+});
+
+it("names Sonata's record and the bot's report in all supported languages", async () => {
+  for (const language of ["en", "es", "fr", "de"]) {
+    await i18n.changeLanguage(language); await mount([{ ...record, stamp }]);
+    expect(host.textContent).not.toContain("receipt.");
+    expect(part(i18n.t("receipt.recorded"))).toContain(i18n.t("receipt.changes"));
+    expect(part(i18n.t("receipt.reported"))).toContain(i18n.t("receipt.clean"));
+  }
+});
+
 it("opens a source artifact by its stored receipt identity inside an aggregate result", async () => {
   vi.spyOn(api, "receiptArtifacts").mockResolvedValue([{ receipt_id: record.id, index: 0, available: true }, { receipt_id: record.id, index: 1, available: false }]);
   const open = vi.spyOn(api, "openReceiptArtifact").mockResolvedValue(undefined);

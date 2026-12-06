@@ -365,16 +365,19 @@ fn a_result_carries_its_verdict_and_one_without_leaves_it_out() {
     assert!(matches!(old, BridgeCommand::Result { verdict: None, .. }), "{old:?}");
 }
 
-fn with_receipt(verdict: Option<receipt::Verdict>) -> BridgeCommand {
-    let report = serde_json::from_value(json!({
+fn version_1() -> receipt::Receipt {
+    serde_json::from_value(json!({
         "version": 1, "stage": "implement_change", "verdict": "blocked",
         "candidate": { "repository": "/repo", "worktree": "/repo/w", "branch": "b",
             "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
         "specs": [], "checks": [], "coverage": []
     }))
-    .unwrap();
+    .unwrap()
+}
+
+fn with_receipt(verdict: Option<receipt::Verdict>) -> BridgeCommand {
     BridgeCommand::Result {
-        receipt: Some(report),
+        receipt: Some(version_1()),
         body: "Blocked.".into(),
         files: vec![],
         outcome: None,
@@ -392,6 +395,44 @@ fn only_a_result_with_a_verdict_needs_protocol_3() {
     assert_eq!(with_receipt(None).protocol_version(), RECEIPT_PROTOCOL_VERSION);
     assert_eq!(BridgeCommand::Bots.protocol_version(), PROTOCOL_VERSION);
     assert_eq!(BridgeCommand::OrchestrationCatalog.protocol_version(), RECEIPT_PROTOCOL_VERSION);
+}
+
+/// A version 2 receipt: no candidate, scope or round, which Sonata records itself.
+fn version_2() -> receipt::Receipt {
+    serde_json::from_value(json!({
+        "version": 2, "stage": "review_change", "verdict": "blocked",
+        "specs": [], "checks": [], "coverage": []
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_version_2_receipt_needs_protocol_4_whatever_else_the_request_carries() {
+    assert_eq!(RECEIPT_V2_PROTOCOL_VERSION, 4);
+    let result = |verdict, decision| BridgeCommand::Result {
+        receipt: Some(version_2()),
+        body: "Blocked.".into(),
+        files: vec![],
+        outcome: None,
+        verdict,
+        decision,
+    };
+    assert_eq!(result(None, None).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
+    assert_eq!(result(Some(receipt::Verdict::Blocked), None).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
+    assert_eq!(result(None, Some(recoverable())).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
+    let finish = |receipt| BridgeCommand::OrchestrationFinish {
+        receipt: Some(receipt),
+        id: "process".into(),
+        revision: 3,
+        body: "Done".into(),
+        files: vec![],
+    };
+    assert_eq!(finish(version_2()).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
+    assert_eq!(
+        finish(version_1()).protocol_version(),
+        RECEIPT_PROTOCOL_VERSION,
+        "a version 1 receipt keeps protocol 2"
+    );
 }
 
 fn asking(decision: Option<DecisionRequest>) -> BridgeCommand {

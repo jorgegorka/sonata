@@ -3,6 +3,7 @@ use bridge_proto::{BridgeResponse, DecisionRequest, ErrorCode};
 
 use super::messaging::{conversation_removed, file_error_code, internal, not_a_bot, refuse, Caller, PostKind, Target};
 use super::*;
+use crate::receipts::Stamp;
 use crate::store::Question;
 use crate::workflow::gates::{self, StepReport};
 
@@ -67,6 +68,28 @@ fn decision_of(request: DecisionRequest) -> std::result::Result<DecisionRequest,
 }
 
 impl Engine {
+    /// What Sonata records about a receipt handed in at the open visit `visit` of `run`: the run and the step; for a
+    /// loop's review step, its scope and its round as the run's glance counts it; and the delivery's copy of the code
+    /// as Sonata reads it (`run_candidate`).
+    fn stamp(&self, run: &WorkflowRun, visit: &Visit) -> Result<Stamp> {
+        let step = crate::workflow::step(&run.def, &visit.step_id);
+        let (scope_key, review_round) = match step.filter(|step| step.review.is_some()) {
+            Some(review) => {
+                let visits = self.store.run_visits(&run.id)?;
+                let round = gates::loop_round(run, &visits).filter(|(at, _)| at.id == review.id).map(|(_, r)| r.round);
+                (Some(format!("{}/{}", run.id, review.id)), round)
+            }
+            None => (None, None),
+        };
+        Ok(Stamp {
+            run_id: run.id.clone(),
+            step: step.map_or_else(|| visit.step_id.clone(), |step| step.name.trim().to_string()),
+            scope_key,
+            review_round,
+            candidate: self.run_candidate(&run.id)?,
+        })
+    }
+
     pub(super) async fn bridge_ask(
         &self,
         pane_id: &str,
@@ -129,6 +152,7 @@ impl Engine {
         if body.trim().is_empty() {
             return refuse(ErrorCode::EmptyBody, "A final result is required.");
         }
+        let mut stamped = receipts.to_vec();
         let report = match self.store.open_visit_of_session(&from.session_id) {
             Ok(Some((run, visit))) => {
                 let checked = match crate::workflow::step(&run.def, &visit.step_id) {
@@ -145,10 +169,17 @@ impl Engine {
                     None => Ok(StepReport { outcome, verdict, decision: None }),
                 };
                 let asked = decision.map(decision_of).transpose();
-                match checked.and_then(|report| Ok(StepReport { decision: asked?, ..report })) {
+                let report = match checked.and_then(|report| Ok(StepReport { decision: asked?, ..report })) {
                     Ok(report) => report,
                     Err(error) => return refuse(ErrorCode::BadRequest, error),
+                };
+                if !stamped.is_empty() {
+                    match self.stamp(&run, &visit) {
+                        Ok(stamp) => stamped.iter_mut().for_each(|receipt| receipt.stamp = Some(stamp.clone())),
+                        Err(e) => return internal(e),
+                    }
                 }
+                report
             }
             _ if decision.is_some() => return refuse(ErrorCode::BadRequest, NO_STEP_FOR_DECISION),
             _ if outcome.is_some() => return refuse(ErrorCode::BadRequest, NO_STEP_FOR_OUTCOME),
@@ -160,6 +191,7 @@ impl Engine {
             }
             _ => StepReport::default(),
         };
+        let receipts = &stamped[..];
         let staged = self.store.stage_work_item_result(&from.session_id, &body, files, Some(&report), receipts);
         match staged {
             Ok(true) => {

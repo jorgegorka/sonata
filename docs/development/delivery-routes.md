@@ -204,7 +204,7 @@ pub struct Stamp {
     pub run_id: String,
     pub step: String,                    // the step's name at the time
     pub scope_key: Option<String>,       // "<run id>/<review step id>" for a review-loop step
-    pub review_round: Option<u32>,       // gates::round of that step
+    pub review_round: Option<u32>,       // that step's round, as gates::loop_round counts it
     pub candidate: Option<Candidate>,    // read from the delivery's copy (§3.9)
 }
 ```
@@ -640,17 +640,24 @@ standing approvals (`gates::verified` for the count).
 
 ### 3.9 Receipt version 2 stamps
 
-On a receipt handed in at a workflow step (`engine/asking.rs:137`), the engine
-fills `RecordedReceipt.stamp`:
+On a receipt handed in at a workflow step (`engine/asking.rs`, `bridge_result_inner`,
+once the step's checks pass and before the result is held or recorded, so a held
+result keeps its stamp), the engine fills `RecordedReceipt.stamp` (`Engine::stamp`):
 
-- `scope_key` and `review_round` when the step is a loop's review step, from
-  `gates::round` (`workflow/gates.rs:361-364`);
+- `run_id` and `step`, the step's name;
+- `scope_key` (`<run id>/<review step id>`) and `review_round` when the step is a
+  loop's review step, from `gates::loop_round`, the function the glance uses (it
+  counts with `gates::round`);
 - `candidate` when the run's delivery has a ready copy (`ready_copy`,
-  `engine/delivery.rs:451-460`). It reads `rev-parse HEAD` and
-  `--no-optional-locks status --porcelain` in the copy, through `engine/git.rs`.
-  Repository, worktree, branch and base come from the `delivery_workspaces` row.
-  With separate copies off, it records no candidate: Sonata doesn't run Git in the
-  user's own checkout for this.
+  `engine/delivery.rs`; `Engine::run_candidate`). It reads `rev-parse --verify HEAD`
+  and `--no-optional-locks status --porcelain` in the copy, through `engine/git.rs`
+  (hooks off, no prompts, timeouts), with `GIT_CEILING_DIRECTORIES` at the task's
+  folder as when saving leftovers. Repository, worktree, branch and base come from
+  the `delivery_workspaces` row. With separate copies off, it records no candidate:
+  Sonata doesn't run Git in the user's own checkout for this. A Git failure records
+  no candidate and is logged; the bot's result is not refused.
+
+Receipts handed in outside a workflow step get no stamp.
 
 A version 1 receipt is still accepted and validated as today. When both exist, the
 UI shows the stamp as "Recorded by Sonata" and the bot's fields as "Reported by the

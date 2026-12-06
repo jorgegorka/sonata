@@ -81,7 +81,7 @@ export function deliveryView(delivery: DeliveryProgress, overview: ProjectOvervi
     // A finished delivery keeps the result recorded at completion; its worktree may be gone.
     const current = delivery.settled || approved && delivery.candidate_current && latest.every(w => {
       const receipt = records.get(w.id)?.receipts.slice(-1)[0];
-      return receipt?.report.candidate.head_sha === delivery.head_sha && !receipt?.report.candidate.dirty
+      return receipt?.report.candidate?.head_sha === delivery.head_sha && !receipt?.report.candidate?.dirty
         && receipt.report.specs.length === delivery.specs.length
         && delivery.specs.every(spec => {
           const reference = receipt.report.specs.find(s => s.id === spec.id);

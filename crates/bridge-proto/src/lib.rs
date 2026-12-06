@@ -7,18 +7,30 @@ pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
 /// A result that reports a workflow step's verdict or asks the user a decision. An older app must refuse it
 /// rather than drop either.
 pub const GATES_PROTOCOL_VERSION: u32 = 3;
+/// A result that carries a version 2 receipt, which may leave its candidate out. An older app must refuse it
+/// rather than misread it.
+pub const RECEIPT_V2_PROTOCOL_VERSION: u32 = 4;
 
 impl BridgeCommand {
+    /// The oldest protocol that reads all this command carries: the newest of what each of its parts needs.
     pub fn protocol_version(&self) -> u32 {
-        match self {
+        let own = match self {
             Self::Result { verdict: Some(_), .. } | Self::Result { decision: Some(_), .. } => GATES_PROTOCOL_VERSION,
-            Self::OrchestrationCatalog
-            | Self::OrchestrationTrack { .. }
-            | Self::OrchestrationLookup { .. }
-            | Self::Result { receipt: Some(_), .. }
-            | Self::OrchestrationFinish { receipt: Some(_), .. } => RECEIPT_PROTOCOL_VERSION,
+            Self::OrchestrationCatalog | Self::OrchestrationTrack { .. } | Self::OrchestrationLookup { .. } => {
+                RECEIPT_PROTOCOL_VERSION
+            }
             _ => PROTOCOL_VERSION,
-        }
+        };
+        let receipt = match self {
+            Self::Result { receipt: Some(receipt), .. } | Self::OrchestrationFinish { receipt: Some(receipt), .. } => {
+                match receipt.version {
+                    1 => RECEIPT_PROTOCOL_VERSION,
+                    _ => RECEIPT_V2_PROTOCOL_VERSION,
+                }
+            }
+            _ => PROTOCOL_VERSION,
+        };
+        own.max(receipt)
     }
 }
 

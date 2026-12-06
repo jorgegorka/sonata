@@ -17,6 +17,26 @@ pub struct RecordedReceipt {
     pub model: Option<String>,
     pub report: bridge_proto::receipt::Receipt,
     pub artifacts: Vec<EvidenceBinding>,
+    /// None for a receipt handed in outside a workflow step, and for one recorded before Sonata stamped receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Stamp>,
+}
+
+/// What Sonata recorded about a receipt handed in at a workflow step; never from the bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub run_id: String,
+    /// The step's name at the time.
+    pub step: String,
+    /// `<run id>/<review step id>`, when the step is a loop's review step.
+    #[serde(default)]
+    pub scope_key: Option<String>,
+    /// The review step's round, counted as the run's glance counts it.
+    #[serde(default)]
+    pub review_round: Option<u32>,
+    /// The delivery's copy of the code as Sonata read it, when the run works in one.
+    #[serde(default)]
+    pub candidate: Option<bridge_proto::receipt::Candidate>,
 }
 
 pub(crate) fn extend_unique(target: &mut Vec<RecordedReceipt>, receipts: &[RecordedReceipt]) {
