@@ -100,6 +100,41 @@ pub fn run_push(command: Command, timeout: Duration) -> Result<String, GitError>
     Err(GitError::Failed { command: label, code: ran.status.code(), message })
 }
 
+/// Whether `ancestor` is an ancestor of `commit`, or the same commit, in the repository at `dir`, with the variables
+/// `env` too: `git merge-base --is-ancestor`, which answers with its exit code, 0 for yes and 1 for no. Any other end
+/// is an error, a commit the repository doesn't have among them.
+pub fn is_ancestor(
+    search_path: Option<&OsStr>,
+    dir: &Path,
+    env: &[(&str, &str)],
+    ancestor: &str,
+    commit: &str,
+) -> Result<bool, GitError> {
+    let asked = command_with(search_path, Some(dir), &["merge-base", "--is-ancestor", ancestor, commit], env);
+    match run(asked, TIMEOUT) {
+        Ok(_) => Ok(true),
+        Err(GitError::Failed { code: Some(1), .. }) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// The files the commits `from` and `to` differ in, in the repository at `dir` with the variables `env` too, by their
+/// place in it, `/`-separated and sorted: `git diff --name-only`, without rename detection, so a moved file counts at
+/// both places, and with `-z`, so no name is quoted.
+pub fn changed_files(
+    search_path: Option<&OsStr>,
+    dir: &Path,
+    env: &[(&str, &str)],
+    from: &str,
+    to: &str,
+) -> Result<Vec<String>, GitError> {
+    let args = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", from, to, "--"];
+    let listed = run(command_with(search_path, Some(dir), &args, env), TIMEOUT)?;
+    let mut files: Vec<String> = listed.split('\0').filter(|name| !name.is_empty()).map(str::to_string).collect();
+    files.sort();
+    Ok(files)
+}
+
 /// What a program that ran to its end printed, and how it ended.
 pub(crate) struct Ran {
     pub status: ExitStatus,
@@ -188,4 +223,74 @@ fn read_all(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>>
         let _ = sender.send(bytes);
     });
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No configuration of the user's or the system's, for the test's own Git and the engine's alike.
+    const ISOLATED: [(&str, &str); 2] = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let identity = [("GIT_AUTHOR_NAME", "Proof test"), ("GIT_AUTHOR_EMAIL", "proof@example.test")];
+        let committer = [("GIT_COMMITTER_NAME", "Proof test"), ("GIT_COMMITTER_EMAIL", "proof@example.test")];
+        let mut command = Command::new("git");
+        command.arg("-C").arg(dir).args(args).envs(ISOLATED).envs(identity).envs(committer);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Writes `files` and commits them; returns the commit.
+    fn commit(dir: &Path, files: &[(&str, &str)], message: &str) -> String {
+        for (name, text) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+            git(dir, &["add", name]);
+        }
+        git(dir, &["commit", "-q", "-m", message]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// A repository whose `main` has the base, the test's commit and the fix's, and a branch `other` from the base.
+    fn history() -> (tempfile::TempDir, [String; 4]) {
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]);
+        git(repo.path(), &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let base = commit(repo.path(), &[("src/price.js", "1\n"), ("README.md", "# Shop\n")], "Base");
+        let tested = commit(repo.path(), &[("test/price test.js", "fails\n")], "Test");
+        let fixed = commit(repo.path(), &[("src/price.js", "2\n"), ("test/price test.js", "passes\n")], "Fix");
+        git(repo.path(), &["checkout", "-q", "-b", "other", &base]);
+        let other = commit(repo.path(), &[("src/other.js", "3\n")], "Other");
+        (repo, [base, tested, fixed, other])
+    }
+
+    #[test]
+    fn a_commit_is_an_ancestor_of_the_commits_it_leads_to_and_of_none_beside_it() {
+        let (repo, [base, tested, fixed, other]) = history();
+        let ancestor = |a: &str, b: &str| is_ancestor(None, repo.path(), &ISOLATED, a, b);
+        assert!(ancestor(&tested, &fixed).unwrap());
+        assert!(ancestor(&base, &fixed).unwrap());
+        assert!(ancestor(&fixed, &fixed).unwrap(), "a commit leads to itself");
+        assert!(!ancestor(&fixed, &tested).unwrap(), "not the other way");
+        assert!(!ancestor(&tested, &other).unwrap(), "a branch beside it");
+        let gone = "d".repeat(40);
+        let error = ancestor(&gone, &fixed).unwrap_err();
+        assert!(matches!(&error, GitError::Failed { code, .. } if *code != Some(1)), "an error, not a no: {error}");
+    }
+
+    #[test]
+    fn the_files_two_commits_differ_in_are_named_by_their_place_whatever_their_name() {
+        let (repo, [base, tested, fixed, _]) = history();
+        let changed = |a: &str, b: &str| changed_files(None, repo.path(), &ISOLATED, a, b).unwrap();
+        assert_eq!(changed(&base, &tested), ["test/price test.js"]);
+        assert_eq!(changed(&tested, &fixed), ["src/price.js", "test/price test.js"]);
+        git(repo.path(), &["checkout", "-q", "main"]);
+        git(repo.path(), &["mv", "test/price test.js", "test/prices.test.js"]);
+        git(repo.path(), &["commit", "-q", "-m", "Move"]);
+        let moved = git(repo.path(), &["rev-parse", "HEAD"]);
+        assert_eq!(changed(&fixed, &moved), ["test/price test.js", "test/prices.test.js"], "a move counts at both");
+    }
 }

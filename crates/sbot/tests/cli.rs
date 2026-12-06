@@ -335,6 +335,37 @@ async fn a_passed_receipt_with_a_check_that_failed_before_is_sent_for_the_app_to
     assert_eq!(request["receipt"]["checks"][0]["status"], "failed_before");
 }
 
+/// A passed receipt may rest on a new test that fails as expected: sbot sends it, and the app holds it against the
+/// step's proof rule. One without the test's output is refused before it is sent, as the app would refuse it.
+#[tokio::test]
+async fn a_passed_receipt_resting_on_a_test_that_fails_as_expected_is_sent_and_one_without_its_output_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("new-test.log"), "1 failing: keeps the zero in small cents").unwrap();
+    let check = serde_json::json!({"name": "new test", "command": "npm test -- price.test.js", "exit_code": 1,
+                                   "status": "failed_as_expected", "reason": "Shows 1.5 instead of 1.50.",
+                                   "evidence": ["new-test.log"]});
+    let receipt = |check: &serde_json::Value| {
+        serde_json::json!({"version": 2, "stage": "implement_change", "verdict": "passed", "specs": [],
+                           "checks": [check], "coverage": []})
+    };
+    std::fs::write(dir.path().join("receipt.json"), receipt(&check).to_string()).unwrap();
+    let args = ["result", "--receipt", "receipt.json", "--file", "new-test.log"];
+    let request = sent(Some(dir.path()), &args).await;
+    assert_eq!(request["v"], 4, "{request}");
+    assert_eq!(request["receipt"]["verdict"], "passed");
+    assert_eq!(request["receipt"]["checks"][0]["status"], "failed_as_expected");
+
+    let mut unshown = check;
+    unshown["evidence"] = serde_json::json!(["https://ci.example.com/run/1"]);
+    std::fs::write(dir.path().join("receipt.json"), receipt(&unshown).to_string()).unwrap();
+    let nowhere = Path::new("/nonexistent/bridge.sock");
+    let (ok, _, stderr) =
+        sbot_in(Some(dir.path()), &[], &["result", "--receipt", "receipt.json"], Some("w1:p1"), nowhere, Some("Done."))
+            .await;
+    assert!(!ok);
+    assert!(stderr.contains("A failed_as_expected check needs the command that runs the test"), "{stderr}");
+}
+
 #[tokio::test]
 async fn a_version_2_receipt_with_a_review_round_is_refused_before_it_is_sent() {
     let dir = tempfile::tempdir().unwrap();

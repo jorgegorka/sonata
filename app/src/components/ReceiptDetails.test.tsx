@@ -146,6 +146,22 @@ it("says in all supported languages that a check already failed before the chang
   }
 });
 
+const showsDefect: RecordedReceipt = { ...knownFailure, report: { ...knownFailure.report, stage: "implement_change",
+  checks: [{ name: "new test", status: "failed_as_expected", command: "npm test -- price.test.js", exit_code: 1,
+    reason: "Shows 1.5 instead of 1.50.", evidence: ["/source/log"] }] } };
+
+it("labels a test that fails as expected as showing the defect, in all supported languages", async () => {
+  vi.spyOn(api, "receiptArtifacts").mockResolvedValue([]);
+  await mount([showsDefect]);
+  expect(host.textContent).toContain("new test · Failed as expected (shows the defect)");
+  expect(host.querySelector(".receipt-failed-before")).toBeNull();
+  for (const language of ["en", "es", "fr", "de"]) {
+    await i18n.changeLanguage(language); await mount([showsDefect]);
+    expect(host.textContent).not.toContain("receipt.");
+    expect(host.textContent).toContain(i18n.t("receipt.status.failed_as_expected"));
+  }
+});
+
 it("provides receipt labels in all supported languages", async () => {
   for (const language of ["en", "es", "fr", "de"]) {
     await i18n.changeLanguage(language); await mount();

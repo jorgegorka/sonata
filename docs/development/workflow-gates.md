@@ -61,7 +61,15 @@ pub enum StepKind { #[default] Bot, Approval }
 pub enum Evidence { #[default] None, Receipt }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VerdictRule { #[serde(default)] pub evidence: Evidence }
+pub struct VerdictRule {
+    #[serde(default)] pub evidence: Evidence,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub covers_approved: bool,   // delivery-routes.md §2.2
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub proves: Option<Proof>,     // compounding.md §2.4
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proof { FailsFirst, PassesAfter }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewLoop {
@@ -122,6 +130,13 @@ the text format keeps it from the step it edits. The app carries it from T23 on.
 `ReviewLoop.scaled` (compounding.md §2.3) marks a review a task may ask to skip (§3.3). It is false by default and
 left out of the JSON when false, like `lessons`, and an edit in the text format keeps it too. The pack sets it on
 Review the change in Dev: Quick fix and Dev: Feature.
+
+`VerdictRule.proves` (compounding.md §2.4) is what a passed verdict of the step proves of a defect, from its own
+receipt and the commits: `fails_first`, a committed test fails because of it, or `passes_after`, that test passes
+after the fix (§3.2). It is left out of the JSON when unset, so older definitions and exports read the same. The text
+format has no line for it: an edit keeps it from the step of the same name while the step still reports a verdict,
+and the workflow editor keeps it while its evidence boxes change. TypeScript: `proves?: "fails_first" |
+"passes_after"`.
 
 ### 2.2 Vendor detection (`workflow/gates.rs`, new)
 
@@ -341,6 +356,28 @@ the final visit's recorded verdict before `own_verdict`. A run that ends with a
 `succeeded`. For the same reason, parent acceptance
 (`store/orchestration.rs:438-452`) also looks at the child workflow's final visit
 verdict.
+
+**Proof of a defect** (compounding.md §2.4). Wherever a receipt is handed in, a `failed_as_expected` check is refused
+unless the caller's open step has `proves: fails_first` (`gates::shows_defect`), so that no result can hide a failure
+behind it. A passed verdict at a step with `proves` is then held against the step's own receipt, once Sonata stamped
+it, before the result can be held or recorded (`Engine::proof`, `engine/proofs.rs`):
+
+- `fails_first` (`gates::fails_first`): the receipt has exactly one `failed_as_expected` check; its stamped candidate
+  is clean and its head is not the commit the work started from (the copy's base, or the part's start), so a commit
+  holds the test; the project's setup check (`setup_record`) did not record a check with the same command
+  (`same_command`) as `failed`. At the review step of a loop, the checker, the command and the head must be those of
+  the maker's latest proof.
+- `passes_after` (`gates::passes_after`): the run has a proof, the latest that a step with `fails_first` recorded; the
+  receipt has a passed check of its command shown by a file the bot attached; the candidate is clean, at another
+  commit than the failing one, and that commit leads to it (`git merge-base --is-ancestor` in the copy,
+  `git::is_ancestor`).
+
+Sonata records what it checked beside the receipt's stamp (`Stamp.proof`, `ProofStamp`): the command, the commit
+where the test failed and, after the fix, the commit where it passes and `changed_again`, the files the commits up to
+the failing one changed that the fix changed again (`git diff --name-only --no-renames` in the copy,
+`git::changed_files`). A fix that changed the test is not refused for it; a Git failure there is logged and records
+none. A step with `passes_after` gets an engine line in its "Your step": "Run `<command>`, the test that failed before
+the fix." (`prompts::proof_line`), the command in a code span it can't leave (`envelope::code_span`).
 
 `pick_outcome` (`engine/workflows.rs:747-765`) is refused for verdict steps
 (`WorkflowOwnVerdict`). The user cannot invent a bot's verdict. `RunGlance.gated`
@@ -586,6 +623,24 @@ approval step, a bot on an approval step) reuse `workflowBadDefinition`.
   - over 200 characters once on one line (`envelope::flat`): `The lesson is 201 characters long. Shorten it to one line of up to 200 characters, or hand in again without --lesson.`
 
   A refused result is not recorded and the run stays where it was.
+- Proof of a defect (§3.2). A refused result is not recorded and the run stays where it was.
+  - a `failed_as_expected` check where no step proves a defect with it: `A failed_as_expected check shows a defect, so only a step that proves one with a failing test takes it, and step "Fix" doesn't. Record a check that fails as failed, or as failed_before if the setup check saw it fail, and hand in again.` (outside a workflow step: `…, and this conversation has no open step. …`)
+  - `fails_first`, no such check: `Step "Reproduce" proves the defect with a test that fails. A passed verdict here needs a receipt with a failed_as_expected check: the command that runs the new test, its exit code, a reason that names the defect, and its output.`
+  - `fails_first`, more than one: `Record one failed_as_expected check, for the command that runs the new test; this receipt has 2.`
+  - `fails_first`, no candidate: `Sonata could not read the delivery's copy of the code, so it can't tell which commit holds the test. Hand in blocked and say so.`
+  - `fails_first`, uncommitted changes: `The copy of the code has changes that no commit holds, so its commit doesn't show what failed. Commit the test, or remove what your run left, then hand in again.`
+  - `fails_first`, at the start: `The copy of the code is still at the commit this work started from, so the test isn't committed. Commit the test alone, without a fix, then hand in again.`
+  - `fails_first`, a command the setup check saw fail: `` `npm test` already failed before this change, so its failure doesn't show the defect. Run only the new test and record that command. ``
+  - `fails_first` at a loop's checker: `Step "Check" confirms the failing test of step "Reproduce", which handed in none. Hand in blocked and say so.` / ``Step "Check" confirms the test step "Reproduce" saw fail: run its command, `npm test -- price.test.js`, and record that command.`` / `Step "Check" confirms the test at the commit where step "Reproduce" saw it fail, 0123456789ab, but the copy of the code is at fedcba987654. A check changes no commits: hand in blocked and say why.`
+  - `passes_after`, no proof: `Sonata has no test in this run that failed before the fix: no step proved the defect. Hand in blocked and say so.`
+  - `passes_after`, no passed check of the command with its output attached: ``A passed verdict here needs a passed check of `npm test -- price.test.js`, the test that failed before the fix, with its output attached. Run it and record that command.``
+  - `passes_after`, no candidate: `Sonata could not read the delivery's copy of the code, so it can't tell which commit the test passes at. Hand in blocked and say so.`
+  - `passes_after`, uncommitted changes: `The copy of the code has changes that no commit holds, so its commit doesn't show what passes. If the fix isn't committed, hand in changes_needed; if your run left files, remove them and hand in again.`
+  - `passes_after`, the failing commit: `The copy of the code is still at the commit where the test failed, 0123456789ab, so no fix is committed. Hand in changes_needed and say so.`
+  - `passes_after`, not its ancestor: `The commit where the test failed, 0123456789ab, is not in the history of the copy's commit fedcba987654: the test's commit was changed or dropped. Hand in blocked and say so.` / Git failed: `Sonata could not tell whether the fix comes after the commit where the test failed: <Git's error>. Hand in blocked and say so.`
+
+  A command a bot recorded is shown in a code span it can't leave (`envelope::code_span`); a commit by its first 12
+  characters.
 
 ### 4.3 Dispatch and user actions
 

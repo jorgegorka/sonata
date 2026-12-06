@@ -13,7 +13,8 @@ use crate::store::{
 };
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{
-    code_section, finished_body, latest_results, no_review_line, reminder_body, visit_body, Author, LeftRunning, Seen,
+    code_section, finished_body, latest_results, no_review_line, proof_line, reminder_body, visit_body, Author,
+    LeftRunning, Seen,
 };
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, run_step, with_role_bots};
@@ -379,6 +380,15 @@ impl Engine {
         let instructions = match review {
             Some(review) => format!("{}\n{}", step.instructions.trim(), no_review_line(&self.step_handle(review))),
             None => step.instructions.clone(),
+        };
+        // A step whose test passes after the fix is told which test failed before it (compounding.md §2.4).
+        let proof = match gates::proves(step) {
+            Some(Proof::PassesAfter) => self.latest_proof(run, visits, None)?,
+            _ => None,
+        };
+        let instructions = match proof {
+            Some(proof) => format!("{}\n{}", instructions.trim(), proof_line(&proof.command)),
+            None => instructions,
         };
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &instructions, finish);
         let title = match run.request.trim() {

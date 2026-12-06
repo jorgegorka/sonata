@@ -561,6 +561,19 @@ describe("the workflow editor", () => {
     expect(saved("update_workflow").def.steps[1].verdict).toEqual({ evidence: "receipt", covers_approved: true });
   });
 
+  it("keeps the proof a step gives of a defect while its evidence boxes change", async () => {
+    const proving: Workflow = { ...plain, def: { ...plain.def, steps: plain.def.steps.map((s) =>
+      s.id === "review" ? { ...s, verdict: { evidence: "receipt" as const, proves: "passes_after" as const } } : s) } };
+    await mount(proving);
+    await click(node("review")!);
+    await click(field<HTMLInputElement>("Must check every requirement you approved"));
+    await click(field<HTMLInputElement>("Must check every requirement you approved"));
+    await click(field<HTMLInputElement>("Requires test evidence"));
+    await click(field<HTMLInputElement>("Requires test evidence"));
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1].verdict).toEqual({ evidence: "receipt", proves: "passes_after" });
+  });
+
   it("warns inline when both steps use the same AI company, or one is unknown", async () => {
     await mount(plain);
     await click(node("review")!);

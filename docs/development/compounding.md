@@ -142,19 +142,21 @@ The route proves from receipts and commits that a test failed before the fix and
   `failed_before` does. A `passed` verdict may include it, and it counts as the local-file-backed check that a passed
   verdict needs. `sbot` validates with the same code.
 - **The engine rule.** `VerdictRule.proves: Option<Proof>` with `fails_first` or `passes_after`, checked by
-  `gates::proof` in `bridge_result_inner` after the stamp is made (`engine/asking.rs:191`) and before the result is
-  stored. A `failed_as_expected` check at a step without `proves: fails_first` is refused, so it can't hide a failure
-  anywhere else.
-  - **fails_first.** The passed receipt has a `failed_as_expected` check; its stamped candidate is clean and its head
+  `Engine::proof` (`engine/proofs.rs`; `gates::fails_first`, `gates::passes_after`) in `bridge_result_inner` after the
+  stamp is made (`engine/asking.rs`) and before the result is stored. A `failed_as_expected` check at a step without
+  `proves: fails_first` is refused (`gates::shows_defect`), so it can't hide a failure anywhere else. What Sonata
+  checked is recorded beside the receipt's stamp (`Stamp.proof`, `ProofStamp`); `Engine::latest_proof` reads the
+  run's latest.
+  - **fails_first.** The passed receipt has exactly one `failed_as_expected` check; its stamped candidate is clean and its head
     is not the copy's base (or the part's start): the test is committed. The command must not be one the setup check
     recorded `failed` (`setup_record`, `engine/delivery.rs:443`): "`npm test` already failed before this change, so
     its failure doesn't show the defect. Run only the new test and record that command." At the checker of a loop
     (the confirm step below), the command and the head must equal the maker's latest proof.
   - **passes_after.** The run has a proof, the run's latest passed `fails_first` result. The receipt has a `passed`
-    check with the same command (`same_command`); the candidate is clean, its head differs from the proof's head, and
+    check with the same command (`same_command`) and its output attached; the candidate is clean, its head differs from the proof's head, and
     the proof's head is its ancestor (`git merge-base --is-ancestor`, in the copy, `engine/git.rs`). If files the
-    proof's commits changed have changed again since, that is not a refusal: the engine records them, and the PM and
-    the review see "The fix also changed the test: <files>".
+    proof's commits changed have changed again since, that is not a refusal: the engine records them
+    (`ProofStamp.changed_again`), and the PM and the review see "The fix also changed the test: <files>" (T26).
 - **The route.** Reproduce the defect (writer: a test that fails, committed alone, nothing fixed; `proves:
   fails_first`) → Check the reproduction (reviewer: a loop with maker Reproduce, 2 rounds, independent of it; reruns
   the command at the same commit and judges that it fails for the reported reason; `proves: fails_first`) → Fix the
@@ -448,7 +450,8 @@ task always one; the depth fixed after start. *Accept:* `cargo test -p sonata-co
 --test development_routes`, `npm --prefix app test`. Pack: yes. Locales: yes.
 
 **T25. Proof checks.** *Goal:* §2.4 (engine). *Depends:* none. *Files:* `crates/bridge-proto/src/receipt.rs`,
-`model.rs` (`VerdictRule.proves`), `workflow/gates.rs` (`proof`), `engine/asking.rs`, `engine/git.rs` (ancestry),
+`model.rs` (`VerdictRule.proves`), `workflow/gates.rs` (`shows_defect`, `fails_first`, `passes_after`), new
+`engine/proofs.rs` (`Engine::proof`), `engine/asking.rs`, `engine/git.rs` (ancestry),
 `workflow/prompts.rs` (the command line), `receipt-contract.md`, `references/receipts.md`. *Tests first:*
 receipt validation of `failed_as_expected`; refused at a step without `proves`; each fails_first and passes_after
 refusal; changed test files recorded. *Accept:* `cargo test -p bridge-proto`, `cargo test -p sonata-core --test

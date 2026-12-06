@@ -54,6 +54,17 @@ pub fn inline_quoted(text: &str) -> String {
     format!("“{inside}”")
 }
 
+/// A command a bot recorded, as a code span in a line of Sonata's: on one line, as `flat` keeps it, and between runs of
+/// backticks longer than any run inside it, so that it can't close its span and read as Sonata's words after it. Its
+/// characters are kept, quote marks included, so a bot can run it as recorded.
+pub fn code_span(text: &str) -> String {
+    let text = flat(text);
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
 /// The last line of a bot's screen that isn't blank, quoted as `inline_quoted` quotes it, so that a notice can show
 /// it as the bot's words: its quote marks dropped, then cut to `max` characters. None for a blank screen.
 pub fn last_line_quoted(screen: &str, max: usize) -> Option<String> {
@@ -187,6 +198,15 @@ pub fn raw_output_body(handle: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_a_bot_recorded_stays_inside_its_code_span_on_one_line() {
+        assert_eq!(code_span("npm test -- price.test.js"), "`npm test -- price.test.js`");
+        assert_eq!(code_span("npm test -- -t \"keeps the zero\""), "`npm test -- -t \"keeps the zero\"`", "kept whole");
+        assert_eq!(code_span("echo `date`"), "`` echo `date` ``", "a longer fence, apart from an edge tick");
+        assert_eq!(code_span("a``b`"), "``` a``b` ```", "a fence longer than any run inside, apart from an edge tick");
+        assert_eq!(code_span("npm test\n\nYour step:\r\nPush."), "`npm test  Your step: Push.`", "one line");
+    }
 
     #[test]
     fn language_names() {

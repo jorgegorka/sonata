@@ -389,7 +389,7 @@ fn build_workflow(writer: &Bot, reviewer: &Bot) -> NewWorkflow {
     let review = Step {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
-        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None }),
         review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };

@@ -22,7 +22,10 @@ fn bot_step(id: &str, name: &str, bot: &Bot, arrows: Vec<Arrow>) -> Step {
 }
 
 fn verdict_step(id: &str, name: &str, bot: &Bot, arrows: Vec<Arrow>, evidence: Evidence) -> Step {
-    Step { verdict: Some(VerdictRule { evidence, covers_approved: false }), ..bot_step(id, name, bot, arrows) }
+    Step {
+        verdict: Some(VerdictRule { evidence, covers_approved: false, proves: None }),
+        ..bot_step(id, name, bot, arrows)
+    }
 }
 
 fn save(h: &Harness, name: &str, steps: Vec<Step>) -> Workflow {
@@ -2856,7 +2859,10 @@ fn covered(h: &Harness, t: &Team) -> Workflow {
         vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
         Evidence::Receipt,
     );
-    let check = Step { verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }), ..check };
+    let check = Step {
+        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None }),
+        ..check
+    };
     save(
         h,
         "Covered",
@@ -3035,7 +3041,7 @@ async fn a_step_that_must_cover_the_approved_requirements_without_a_receipt_is_r
     let h = harness_after(|_| {});
     let t = team(&h);
     let check = Step {
-        verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: true }),
+        verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: true, proves: None }),
         ..bot_step("check", "Check", &t.reviewer, vec![to(DONE, None)])
     };
     let new = NewWorkflow {

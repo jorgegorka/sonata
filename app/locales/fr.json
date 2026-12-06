@@ -1231,7 +1231,8 @@
       "blocked": "Bloqué",
       "failed": "Échec",
       "skipped": "Ignoré",
-      "failed_before": "Échouait déjà avant ce changement"
+      "failed_before": "Échouait déjà avant ce changement",
+      "failed_as_expected": "A échoué comme prévu (montre le défaut)"
     },
     "parentDecision": "État et revue de la tâche source",
     "sourceState": "Tâche source : {{state}}",

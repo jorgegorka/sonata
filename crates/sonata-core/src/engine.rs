@@ -50,6 +50,7 @@ mod orchestration;
 mod overview;
 pub mod processes;
 mod projects;
+mod proofs;
 mod proposals;
 mod publication;
 pub use publication::ForgeResolver;

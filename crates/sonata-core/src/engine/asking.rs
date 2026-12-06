@@ -83,6 +83,7 @@ impl Engine {
             scope_key,
             review_round,
             candidate: self.run_candidate(&run.id)?,
+            proof: None,
         })
     }
 
@@ -196,6 +197,10 @@ impl Engine {
                     Ok(report) => report,
                     Err(error) => return refuse(ErrorCode::BadRequest, error),
                 };
+                // A check that fails as expected stands only where the step proves a defect with it.
+                if let Some(why) = receipts.iter().find_map(|r| gates::shows_defect(step, &r.report).err()) {
+                    return refuse(ErrorCode::BadRequest, why);
+                }
                 if let Some(text) = lesson.as_deref() {
                     let round = match step.map(|step| self.review_round(&run, step)).transpose() {
                         Ok(round) => round.flatten(),
@@ -212,6 +217,20 @@ impl Engine {
                         Err(e) => return internal(e),
                     }
                 }
+                // A passed verdict at a step that proves a defect proves it from its own stamped receipt and the
+                // commits, and Sonata records the proof beside the stamp.
+                if let Some(step) = step.filter(|_| report.verdict == Some(Verdict::Passed)) {
+                    let own = stamped.iter().rposition(|r| r.session_id == from.session_id);
+                    match self.proof(&run, step, own.map(|i| &stamped[i])) {
+                        Ok(Ok(proof)) => {
+                            if let Some(stamp) = own.and_then(|i| stamped[i].stamp.as_mut()) {
+                                stamp.proof = proof;
+                            }
+                        }
+                        Ok(Err(refusal)) => return refuse(ErrorCode::BadRequest, refusal),
+                        Err(e) => return internal(e),
+                    }
+                }
                 report
             }
             _ if decision.is_some() => return refuse(ErrorCode::BadRequest, NO_STEP_FOR_DECISION),
@@ -225,6 +244,10 @@ impl Engine {
             _ if lesson.is_some() => {
                 let outside = gates::lesson(None, None, &StepReport::default(), "");
                 return refuse(ErrorCode::BadRequest, outside.err().unwrap_or_default());
+            }
+            _ if receipts.iter().any(|r| gates::claims_failed_as_expected(&r.report)) => {
+                let outside = receipts.iter().find_map(|r| gates::shows_defect(None, &r.report).err());
+                return refuse(ErrorCode::BadRequest, outside.unwrap_or_default());
             }
             _ => StepReport::default(),
         };

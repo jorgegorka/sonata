@@ -652,6 +652,14 @@ impl Engine {
         self.ready_copy(self.store.root_task_of_run(run_id)?)
     }
 
+    /// The copy of the code of the run `run_id` while the engine may read it (`ready_copy`), with the folder Git stops
+    /// looking for a repository at (`GIT_CEILING_DIRECTORIES`), as `read_candidate` runs Git there: in the copy only,
+    /// never in a folder around Sonata's.
+    pub(super) fn run_copy_git(&self, run_id: &str) -> Result<Option<(PathBuf, String)>> {
+        let Some((_, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        Ok(text(&folders.task).ok().map(|task| (folders.code.clone(), task.to_string())))
+    }
+
     /// The copy of the code the bots of the work the chat `session` belongs to work in, while the engine may read it.
     pub(super) fn session_copy(&self, session: &str) -> Result<Option<PathBuf>> {
         self.ready_copy(self.store.root_task_of_session(session)?)
@@ -1545,7 +1553,11 @@ fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
     let result = match check.status {
         Reported::Passed => CheckResult::Passed,
         Reported::Failed if name == TESTS => CheckResult::AlreadyFailing,
-        Reported::Failed | Reported::Skipped | Reported::Blocked | Reported::FailedBefore => CheckResult::Failed,
+        Reported::Failed
+        | Reported::Skipped
+        | Reported::Blocked
+        | Reported::FailedBefore
+        | Reported::FailedAsExpected => CheckResult::Failed,
     };
     let detail = check.reason.filter(|reason| !reason.trim().is_empty());
     CheckItem { detail, evidence, ..item(name, result) }

@@ -1231,7 +1231,8 @@
       "blocked": "Blocked",
       "failed": "Failed",
       "skipped": "Skipped",
-      "failed_before": "Already failed before this change"
+      "failed_before": "Already failed before this change",
+      "failed_as_expected": "Failed as expected (shows the defect)"
     },
     "parentDecision": "Source task status and review",
     "sourceState": "Source task: {{state}}",

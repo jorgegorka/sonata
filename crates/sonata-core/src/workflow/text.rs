@@ -169,7 +169,7 @@ impl Header {
                 COVERING => (Evidence::Receipt, true),
                 _ => return Err(rules()),
             };
-            self.verdict = Some(VerdictRule { evidence, covers_approved });
+            self.verdict = Some(VerdictRule { evidence, covers_approved, proves: None });
         } else if let Some(value) = line.strip_prefix(REVIEWS) {
             if self.reviews.is_some() {
                 return twice(REVIEWS);
@@ -338,7 +338,11 @@ pub fn parse_text(
                 .map(|at| ids[at].clone())
                 .ok_or_else(|| format!("Step \"{}\": \"{name}\" is not a step of this workflow.", b.name))
         };
-        // The text has no line for a loop's lessons or its scale: an edit keeps them from the step of the same name.
+        // The text has no line for the proof a step gives of a defect: an edit keeps it from the step of the same
+        // name, while the step still reports a verdict.
+        let proves = kept(&b.name).and_then(|s| s.verdict.as_ref()).and_then(|rule| rule.proves);
+        let verdict = b.header.verdict.clone().map(|rule| VerdictRule { proves, ..rule });
+        // Nor for a loop's lessons or its scale: an edit keeps them from the step of the same name.
         let was = kept(&b.name).and_then(|s| s.review.as_ref());
         let (lessons, scaled) = (was.is_some_and(|r| r.lessons), was.is_some_and(|r| r.scaled));
         let review = b.header.reviews.as_deref().map(|value| review_of(&b.name, value, id_of)).transpose()?;
@@ -357,7 +361,7 @@ pub fn parse_text(
             arrows,
             pos,
             kind,
-            verdict: b.header.verdict.clone(),
+            verdict,
             review,
             independent_of,
             role,
@@ -376,7 +380,7 @@ pub fn parse_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{DeliveryRole, Evidence, Pos, ReviewLoop, VerdictRule, APPROVED, CHANGES_REQUESTED};
+    use crate::model::{DeliveryRole, Evidence, Pos, Proof, ReviewLoop, VerdictRule, APPROVED, CHANGES_REQUESTED};
 
     fn arrow(to: &str, outcome: Option<&str>) -> Arrow {
         Arrow { to: to.into(), outcome: outcome.map(Into::into) }
@@ -539,7 +543,7 @@ mod tests {
         w.when_to_use = "A feature that needs a spec.".into();
         let [plan, implement, review, test] = &mut w.def.steps[..] else { unreachable!() };
         plan.arrows = vec![arrow("review", None)];
-        review.verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false });
+        review.verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None });
         review.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2, lessons: false, scaled: false });
         review.independent_of = vec!["plan".into()];
         review.arrows = vec![arrow("test", Some("passed")), arrow("plan", Some("changes_needed"))];
@@ -587,7 +591,7 @@ mod tests {
     #[test]
     fn a_verdict_that_must_cover_the_approved_requirements_round_trips() {
         let mut w = gated();
-        w.def.steps[2].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true });
+        w.def.steps[2].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None });
         let text = write(&w);
         assert_eq!(
             text,
@@ -624,6 +628,22 @@ mod tests {
         assert_eq!(parse_text(&text, bot_id_of, Some(&w.def)).unwrap(), w);
         let fresh = parse_text(&text, bot_id_of, None).unwrap();
         assert!(!fresh.def.steps[2].review.as_ref().unwrap().scaled, "a new workflow scales none");
+    }
+
+    /// Nor for the proof a step gives of a defect: an edit keeps it by the step's name while the step reports a verdict,
+    /// and a new workflow proves nothing.
+    #[test]
+    fn an_edit_keeps_the_proof_a_step_gives() {
+        let mut w = gated();
+        w.def.steps[2].verdict.as_mut().unwrap().proves = Some(Proof::PassesAfter);
+        let text = write(&w);
+        assert_eq!(text, GATED, "the text does not show it");
+        assert_eq!(parse_text(&text, bot_id_of, Some(&w.def)).unwrap(), w);
+        let fresh = parse_text(&text, bot_id_of, None).unwrap();
+        assert_eq!(fresh.def.steps[2].verdict.as_ref().unwrap().proves, None, "a new workflow proves nothing");
+        let required = text.replace("Verdict: with evidence\n", "Verdict: required\n");
+        let edited = parse_text(&required, bot_id_of, Some(&w.def)).unwrap();
+        assert_eq!(edited.def.steps[2].verdict.as_ref().unwrap().proves, Some(Proof::PassesAfter), "kept by the step");
     }
 
     /// The gated workflow, where Implement takes the bot that writes the code from the project's Delivery setup.
@@ -670,7 +690,7 @@ mod tests {
                     Subtasks: automatic\npassed -> Done\nchanges_needed -> Write\n\nCheck.\n";
         let check = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(1);
         assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false, scaled: false }));
-        assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::None, covers_approved: false }));
+        assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::None, covers_approved: false, proves: None }));
         assert_eq!(check.independent_of, ["s1"]);
         assert!(check.automatic_child_review);
         assert_eq!(check.instructions, "Check.");

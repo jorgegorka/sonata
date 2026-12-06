@@ -6,12 +6,13 @@ use bridge_proto::DecisionRequest;
 
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
-use crate::envelope::flat;
+use crate::envelope::{code_span, flat};
 use crate::model::{
-    Approval, ApprovalStatus, Arrow, Attachment, Bot, DeliveryRoles, Evidence, IndependenceNow, PauseReason, Provider,
-    ReviewLoop, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE, LESSON_MAX,
+    Approval, ApprovalStatus, Arrow, Attachment, Bot, DeliveryRoles, Evidence, IndependenceNow, PauseReason, Proof,
+    Provider, ReviewLoop, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
+    LESSON_MAX,
 };
-use crate::receipts::RecordedReceipt;
+use crate::receipts::{ProofStamp, RecordedReceipt};
 use crate::Refusal;
 
 /// The AI companies Sonata recognizes, with the names the user sees.
@@ -607,6 +608,218 @@ fn same_command(a: &str, b: &str) -> bool {
     a.split_whitespace().eq(b.split_whitespace())
 }
 
+/// Whether `receipt` has a check that fails as expected, which only a step whose test fails first takes.
+pub fn claims_failed_as_expected(receipt: &Receipt) -> bool {
+    receipt.checks.iter().any(|check| check.status == CheckStatus::FailedAsExpected)
+}
+
+/// The proof a passed verdict of `step` gives of a defect (`VerdictRule.proves`); None for a step that proves none.
+pub fn proves(step: &Step) -> Option<Proof> {
+    step.verdict.as_ref().and_then(|rule| rule.proves)
+}
+
+/// The rule for a check that fails as expected, run wherever a receipt is handed in: failing is the point of such a
+/// check only where a step proves a defect with a test that fails first (`proves: fails_first`), so that no result
+/// anywhere else can hide a failure behind it. `step` is the step of the caller's open visit, None outside a workflow
+/// step. Err: the English refusal, which tells the bot what to record instead.
+pub fn shows_defect(step: Option<&Step>, receipt: &Receipt) -> Result<(), String> {
+    if !claims_failed_as_expected(receipt) || step.and_then(proves) == Some(Proof::FailsFirst) {
+        return Ok(());
+    }
+    let here = match step {
+        Some(step) => format!("step \"{}\" doesn't", flat(&step.name).trim()),
+        None => "this conversation has no open step".to_string(),
+    };
+    Err(format!(
+        "A failed_as_expected check shows a defect, so only a step that proves one with a failing test takes it, and \
+         {here}. Record a check that fails as failed, or as failed_before if the setup check saw it fail, and hand in \
+         again."
+    ))
+}
+
+/// The step whose proof the checker of a loop confirms (the loop's maker), with the maker's latest proof.
+pub struct Confirms<'a> {
+    pub maker: &'a Step,
+    pub proof: Option<&'a ProofStamp>,
+}
+
+/// The rule for a passed verdict at a step whose test fails first (`proves: fails_first`, compounding.md §2.4), run
+/// once Sonata stamped `receipt`, the step's own: it has one `failed_as_expected` check, and Sonata read the copy of
+/// the code clean at a commit after the one the work started from (`part_start` for a part of a delivery, else the
+/// copy's base), so a commit holds the test. The project's setup check (`setup`) must not have seen the command
+/// fail, or its failure would show nothing new. At the checker of a loop, `confirms` names the maker, whose latest
+/// proof the checker must rerun: the same command at the same commit. Ok: the proof Sonata records. Err: the English
+/// refusal; the result is not recorded.
+pub fn fails_first(
+    step: &Step,
+    receipt: Option<&RecordedReceipt>,
+    setup: &SetupRecord,
+    part_start: Option<&str>,
+    confirms: Option<Confirms>,
+) -> Result<ProofStamp, String> {
+    let name = flat(&step.name).trim().to_string();
+    let showing: Vec<&Check> = receipt
+        .map(|r| r.report.checks.iter().filter(|c| c.status == CheckStatus::FailedAsExpected).collect())
+        .unwrap_or_default();
+    let check = match &showing[..] {
+        [] => {
+            return Err(format!(
+                "Step \"{name}\" proves the defect with a test that fails. A passed verdict here needs a receipt with \
+                 a failed_as_expected check: the command that runs the new test, its exit code, a reason that names \
+                 the defect, and its output."
+            ))
+        }
+        [one] => *one,
+        many => {
+            return Err(format!(
+                "Record one failed_as_expected check, for the command that runs the new test; this receipt has {}.",
+                many.len()
+            ))
+        }
+    };
+    let command = check.command.as_deref().unwrap_or_default().trim().to_string();
+    let Some(code) = receipt.and_then(|r| r.stamp.as_ref()).and_then(|stamp| stamp.candidate.as_ref()) else {
+        return Err("Sonata could not read the delivery's copy of the code, so it can't tell which commit holds the \
+                    test. Hand in blocked and say so."
+            .into());
+    };
+    if code.dirty {
+        return Err("The copy of the code has changes that no commit holds, so its commit doesn't show what failed. \
+                    Commit the test, or remove what your run left, then hand in again."
+            .into());
+    }
+    if code.head_sha == part_start.unwrap_or(&code.base_sha) {
+        return Err("The copy of the code is still at the commit this work started from, so the test isn't \
+                    committed. Commit the test alone, without a fix, then hand in again."
+            .into());
+    }
+    if let SetupRecord::Checked(checks) = setup {
+        let seen = |c: &&Check| {
+            c.status == CheckStatus::Failed && c.command.as_deref().is_some_and(|ran| same_command(ran, &command))
+        };
+        if checks.iter().any(|c| seen(&c)) {
+            return Err(format!(
+                "{} already failed before this change, so its failure doesn't show the defect. Run only the new test \
+                 and record that command.",
+                code_span(&command)
+            ));
+        }
+    }
+    if let Some(Confirms { maker, proof }) = confirms {
+        let maker = flat(&maker.name).trim().to_string();
+        let Some(proof) = proof else {
+            return Err(format!(
+                "Step \"{name}\" confirms the failing test of step \"{maker}\", which handed in none. Hand in blocked \
+                 and say so."
+            ));
+        };
+        if !same_command(&proof.command, &command) {
+            return Err(format!(
+                "Step \"{name}\" confirms the test step \"{maker}\" saw fail: run its command, {}, and record that \
+                 command.",
+                code_span(&proof.command)
+            ));
+        }
+        if proof.failed_at != code.head_sha {
+            return Err(format!(
+                "Step \"{name}\" confirms the test at the commit where step \"{maker}\" saw it fail, {}, but the copy \
+                 of the code is at {}. A check changes no commits: hand in blocked and say why.",
+                short(&proof.failed_at),
+                short(&code.head_sha)
+            ));
+        }
+    }
+    Ok(ProofStamp {
+        proves: Proof::FailsFirst,
+        command,
+        failed_at: code.head_sha.clone(),
+        passes_at: None,
+        changed_again: Vec::new(),
+    })
+}
+
+/// The rule for a passed verdict at a step whose test passes after the fix (`proves: passes_after`, compounding.md
+/// §2.4), run once Sonata stamped `receipt`, the step's own: `proof`, the run's latest proof that the test failed
+/// first, exists; the receipt has a passed check of its command (`same_command`) shown by a file the bot attached;
+/// and Sonata read the copy of the code clean at another commit than the failing one, which leads to it: `ancestor`
+/// answers whether its first commit is an ancestor of its second (`git merge-base --is-ancestor` in the copy). Ok:
+/// the proof Sonata records, without the files the fix changed again, which the engine reads. Err: the English
+/// refusal; the result is not recorded.
+pub fn passes_after(
+    receipt: Option<&RecordedReceipt>,
+    proof: Option<&ProofStamp>,
+    ancestor: impl FnOnce(&str, &str) -> Result<bool, String>,
+) -> Result<ProofStamp, String> {
+    let Some(proof) = proof else {
+        return Err("Sonata has no test in this run that failed before the fix: no step proved the defect. Hand in \
+                    blocked and say so."
+            .into());
+    };
+    let attached = |receipt: &RecordedReceipt, shown: &String| {
+        !bridge_proto::receipt::external(shown) && receipt.artifacts.iter().any(|bound| &bound.reference == shown)
+    };
+    let rerun = |receipt: &RecordedReceipt, check: &Check| {
+        check.status == CheckStatus::Passed
+            && check.command.as_deref().is_some_and(|command| same_command(command, &proof.command))
+            && check.evidence.iter().any(|shown| attached(receipt, shown))
+    };
+    let Some(receipt) = receipt.filter(|r| r.report.checks.iter().any(|check| rerun(r, check))) else {
+        return Err(format!(
+            "A passed verdict here needs a passed check of {}, the test that failed before the fix, with its output \
+             attached. Run it and record that command.",
+            code_span(&proof.command)
+        ));
+    };
+    let Some(code) = receipt.stamp.as_ref().and_then(|stamp| stamp.candidate.as_ref()) else {
+        return Err("Sonata could not read the delivery's copy of the code, so it can't tell which commit the test \
+                    passes at. Hand in blocked and say so."
+            .into());
+    };
+    if code.dirty {
+        return Err("The copy of the code has changes that no commit holds, so its commit doesn't show what passes. \
+                    If the fix isn't committed, hand in changes_needed; if your run left files, remove them and hand \
+                    in again."
+            .into());
+    }
+    if code.head_sha == proof.failed_at {
+        return Err(format!(
+            "The copy of the code is still at the commit where the test failed, {}, so no fix is committed. Hand in \
+             changes_needed and say so.",
+            short(&proof.failed_at)
+        ));
+    }
+    match ancestor(&proof.failed_at, &code.head_sha) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(format!(
+                "The commit where the test failed, {}, is not in the history of the copy's commit {}: the test's \
+                 commit was changed or dropped. Hand in blocked and say so.",
+                short(&proof.failed_at),
+                short(&code.head_sha)
+            ))
+        }
+        Err(why) => {
+            return Err(format!(
+                "Sonata could not tell whether the fix comes after the commit where the test failed: {}. Hand in \
+                 blocked and say so.",
+                why.trim_end_matches('.')
+            ))
+        }
+    }
+    Ok(ProofStamp {
+        proves: Proof::PassesAfter,
+        command: proof.command.clone(),
+        failed_at: proof.failed_at.clone(),
+        passes_at: Some(code.head_sha.clone()),
+        changed_again: Vec::new(),
+    })
+}
+
+/// A commit as a refusal names it: its first 12 characters.
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
 /// The outcome Sonata records for a review it skipped because the task asked for none (compounding.md §2.3).
 pub const SKIPPED: &str = "skipped";
 
@@ -657,6 +870,7 @@ fn status_word(status: CheckStatus) -> &'static str {
         CheckStatus::Skipped => "skipped",
         CheckStatus::Blocked => "blocked",
         CheckStatus::FailedBefore => "failed_before",
+        CheckStatus::FailedAsExpected => "failed_as_expected",
     }
 }
 
@@ -1092,7 +1306,7 @@ mod tests {
             Step { independent_of: vec!["write".into()], ..Step::bot("review", "Review", "b") },
             Step { role: Some(crate::model::DeliveryRole::Reviewer), ..Step::bot("review", "Review", "") },
             Step {
-                verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }),
+                verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None }),
                 ..Step::bot("check", "Check", "b")
             },
         ];
@@ -1248,7 +1462,7 @@ mod tests {
 
     fn evidenced(arrows: Vec<Arrow>) -> Step {
         Step {
-            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None }),
             ..with_arrows(arrows)
         }
     }
@@ -2157,7 +2371,7 @@ mod tests {
     }
 
     fn checker(covers_approved: bool) -> Step {
-        let rule = VerdictRule { evidence: Evidence::Receipt, covers_approved };
+        let rule = VerdictRule { evidence: Evidence::Receipt, covers_approved, proves: None };
         Step {
             verdict: Some(rule),
             ..with_arrows(vec![arrow(DONE, Some("passed")), arrow("write", Some("changes_needed"))])
@@ -2372,6 +2586,293 @@ mod tests {
             why(&claiming("tests", "npm test"), &later).as_deref(),
             Some("the setup check recorded `tests` as passed"),
             "the last report of a check counts"
+        );
+    }
+
+    // Proof of a defect (compounding.md §2.4): the commit the work started from, the test's and the fix's.
+    const BASE: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+    const TESTED: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+    const FIXED: &str = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2";
+    const NEW_TEST: &str = "npm test -- price.test.js";
+
+    /// A step that proves a defect as `proof` says, or proves nothing.
+    fn proving(proof: Option<Proof>) -> Step {
+        let rule = VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: proof };
+        Step { verdict: Some(rule), ..Step::bot("repro", "Reproduce the defect", "b") }
+    }
+
+    /// The check of the new test, as `status`, run with `command` and shown by `log`.
+    fn new_test(status: CheckStatus, command: &str) -> serde_json::Value {
+        let exit_code = if status == CheckStatus::Passed { 0 } else { 1 };
+        serde_json::json!({"name": "new test", "command": command, "exit_code": exit_code, "status": status,
+                           "reason": "Shows 1.5 instead of 1.50.", "evidence": ["test.log"]})
+    }
+
+    /// A passed receipt with `checks`, stamped on a copy of the code at `head`, clean or not; no candidate for None.
+    fn handed(checks: Vec<serde_json::Value>, head: Option<(&str, bool)>) -> RecordedReceipt {
+        let log = file("test.log", "t1", "/e/1/test.log");
+        let mut receipt = citing(&[], &[&log]);
+        receipt.report.version = 2;
+        receipt.report.candidate = None;
+        receipt.report.checks = serde_json::from_value(serde_json::Value::Array(checks)).unwrap();
+        let candidate = head.map(|(head, dirty)| bridge_proto::receipt::Candidate {
+            repository: "/repo".into(),
+            worktree: "/copy/code".into(),
+            branch: "sonata/fix-the-cents".into(),
+            base_sha: BASE.into(),
+            head_sha: head.into(),
+            dirty,
+        });
+        receipt.stamp = Some(crate::receipts::Stamp {
+            run_id: "run".into(),
+            step: "Reproduce the defect".into(),
+            scope_key: None,
+            review_round: None,
+            candidate,
+            proof: None,
+        });
+        receipt
+    }
+
+    /// The proof that the test failed first, at commit `at`.
+    fn failed_at(at: &str) -> ProofStamp {
+        ProofStamp {
+            proves: Proof::FailsFirst,
+            command: NEW_TEST.into(),
+            failed_at: at.into(),
+            passes_at: None,
+            changed_again: vec![],
+        }
+    }
+
+    const NOTHING_FAILED: SetupRecord = SetupRecord::Missing("no setup check has run for the current Delivery setup");
+
+    #[test]
+    fn a_check_that_fails_as_expected_stands_only_at_a_step_whose_test_fails_first() {
+        let showing = handed(vec![new_test(CheckStatus::FailedAsExpected, NEW_TEST)], Some((TESTED, false))).report;
+        assert!(claims_failed_as_expected(&showing));
+        assert_eq!(shows_defect(Some(&proving(Some(Proof::FailsFirst))), &showing), Ok(()));
+        let again =
+            "Record a check that fails as failed, or as failed_before if the setup check saw it fail, and hand \
+                     in again.";
+        assert_eq!(
+            shows_defect(None, &showing),
+            Err(format!(
+                "A failed_as_expected check shows a defect, so only a step that proves one with a failing test takes \
+                 it, and this conversation has no open step. {again}"
+            ))
+        );
+        for step in [proving(None), proving(Some(Proof::PassesAfter)), Step::bot("repro", "Reproduce the defect", "b")]
+        {
+            assert_eq!(
+                shows_defect(Some(&step), &showing),
+                Err(format!(
+                    "A failed_as_expected check shows a defect, so only a step that proves one with a failing test \
+                     takes it, and step \"Reproduce the defect\" doesn't. {again}"
+                )),
+                "{:?}",
+                step.verdict
+            );
+        }
+        let passing = handed(vec![new_test(CheckStatus::Passed, NEW_TEST)], Some((TESTED, false))).report;
+        assert!(!claims_failed_as_expected(&passing));
+        assert_eq!(shows_defect(None, &passing), Ok(()), "nothing to hold");
+        assert_eq!(proves(&proving(Some(Proof::PassesAfter))), Some(Proof::PassesAfter));
+        assert_eq!(proves(&Step::bot("fix", "Fix", "b")), None);
+    }
+
+    #[test]
+    fn a_test_fails_first_when_a_clean_commit_after_the_start_holds_it_and_the_setup_check_never_saw_it_fail() {
+        let repro = proving(Some(Proof::FailsFirst));
+        let shown = handed(vec![new_test(CheckStatus::FailedAsExpected, NEW_TEST)], Some((TESTED, false)));
+        assert_eq!(fails_first(&repro, Some(&shown), &NOTHING_FAILED, None, None), Ok(failed_at(TESTED)));
+        let suite = SetupRecord::Checked(vec![tests(CheckStatus::Failed, Some("npm test"))]);
+        assert_eq!(fails_first(&repro, Some(&shown), &suite, None, None), Ok(failed_at(TESTED)), "another command");
+        let spaced = handed(vec![new_test(CheckStatus::FailedAsExpected, " npm  test -- price.test.js ")], None);
+        let spaced = RecordedReceipt { stamp: shown.stamp.clone(), ..spaced };
+        assert_eq!(
+            fails_first(&repro, Some(&spaced), &NOTHING_FAILED, None, None).map(|p| p.command),
+            Ok("npm  test -- price.test.js".into()),
+            "as recorded, trimmed: spacing inside a quoted argument matters to the test runner"
+        );
+    }
+
+    #[test]
+    fn each_way_a_test_does_not_fail_first_is_refused() {
+        let repro = proving(Some(Proof::FailsFirst));
+        let refused = |receipt: &RecordedReceipt, setup: &SetupRecord, part_start: Option<&str>| {
+            fails_first(&repro, Some(receipt), setup, part_start, None).expect_err("a refusal")
+        };
+        let shown = |head| handed(vec![new_test(CheckStatus::FailedAsExpected, NEW_TEST)], head);
+        let none =
+            "Step \"Reproduce the defect\" proves the defect with a test that fails. A passed verdict here needs \
+                    a receipt with a failed_as_expected check: the command that runs the new test, its exit code, a \
+                    reason that names the defect, and its output.";
+        assert_eq!(fails_first(&repro, None, &NOTHING_FAILED, None, None), Err(none.into()), "no receipt");
+        let passing = handed(vec![new_test(CheckStatus::Passed, NEW_TEST)], Some((TESTED, false)));
+        assert_eq!(refused(&passing, &NOTHING_FAILED, None), none, "the test passes");
+        let two = handed(
+            vec![new_test(CheckStatus::FailedAsExpected, NEW_TEST), new_test(CheckStatus::FailedAsExpected, "npm t")],
+            Some((TESTED, false)),
+        );
+        assert_eq!(
+            refused(&two, &NOTHING_FAILED, None),
+            "Record one failed_as_expected check, for the command that runs the new test; this receipt has 2."
+        );
+        assert_eq!(
+            refused(&shown(None), &NOTHING_FAILED, None),
+            "Sonata could not read the delivery's copy of the code, so it can't tell which commit holds the test. \
+             Hand in blocked and say so."
+        );
+        assert_eq!(
+            refused(&shown(Some((TESTED, true))), &NOTHING_FAILED, None),
+            "The copy of the code has changes that no commit holds, so its commit doesn't show what failed. Commit \
+             the test, or remove what your run left, then hand in again."
+        );
+        let uncommitted = "The copy of the code is still at the commit this work started from, so the test isn't \
+                           committed. Commit the test alone, without a fix, then hand in again.";
+        assert_eq!(refused(&shown(Some((BASE, false))), &NOTHING_FAILED, None), uncommitted, "the copy's base");
+        assert_eq!(
+            refused(&shown(Some((TESTED, false))), &NOTHING_FAILED, Some(TESTED)),
+            uncommitted,
+            "a part's start"
+        );
+        assert_eq!(
+            fails_first(&repro, Some(&shown(Some((TESTED, false)))), &NOTHING_FAILED, Some(BASE), None),
+            Ok(failed_at(TESTED)),
+            "a part that started at the base"
+        );
+    }
+
+    #[test]
+    fn a_command_the_setup_check_saw_fail_shows_no_defect() {
+        let repro = proving(Some(Proof::FailsFirst));
+        let suite = handed(vec![new_test(CheckStatus::FailedAsExpected, "npm test")], Some((TESTED, false)));
+        let failing = |status, command| SetupRecord::Checked(vec![tests(status, Some(command))]);
+        assert_eq!(
+            fails_first(&repro, Some(&suite), &failing(CheckStatus::Failed, " npm   test"), None, None),
+            Err("`npm test` already failed before this change, so its failure doesn't show the defect. Run only the \
+                 new test and record that command."
+                .into()),
+            "spacing aside"
+        );
+        let named =
+            SetupRecord::Checked(vec![Check { name: "unit".into(), ..tests(CheckStatus::Failed, Some("npm test")) }]);
+        assert!(fails_first(&repro, Some(&suite), &named, None, None).is_err(), "whatever the check's name");
+        for status in [CheckStatus::Passed, CheckStatus::Blocked, CheckStatus::Skipped] {
+            assert_eq!(
+                fails_first(&repro, Some(&suite), &failing(status, "npm test"), None, None).map(|p| p.command),
+                Ok("npm test".into()),
+                "{status:?}: the setup check didn't see it fail"
+            );
+        }
+    }
+
+    #[test]
+    fn the_checker_of_a_reproduction_confirms_the_makers_command_at_the_makers_commit() {
+        let maker = proving(Some(Proof::FailsFirst));
+        let check =
+            Step { name: "Check the reproduction".into(), id: "check".into(), ..proving(Some(Proof::FailsFirst)) };
+        let made = failed_at(TESTED);
+        let confirms = |proof| Some(Confirms { maker: &maker, proof });
+        let rerun = |command, head| handed(vec![new_test(CheckStatus::FailedAsExpected, command)], Some((head, false)));
+        let same = rerun("npm  test --  price.test.js", TESTED);
+        assert_eq!(
+            fails_first(&check, Some(&same), &NOTHING_FAILED, None, confirms(Some(&made))),
+            Ok(ProofStamp { command: "npm  test --  price.test.js".into(), ..failed_at(TESTED) }),
+            "spacing aside"
+        );
+        assert_eq!(
+            fails_first(&check, Some(&same), &NOTHING_FAILED, None, confirms(None)),
+            Err("Step \"Check the reproduction\" confirms the failing test of step \"Reproduce the defect\", which \
+                 handed in none. Hand in blocked and say so."
+                .into())
+        );
+        assert_eq!(
+            fails_first(&check, Some(&rerun("npm test", TESTED)), &NOTHING_FAILED, None, confirms(Some(&made))),
+            Err("Step \"Check the reproduction\" confirms the test step \"Reproduce the defect\" saw fail: run its \
+                 command, `npm test -- price.test.js`, and record that command."
+                .into())
+        );
+        assert_eq!(
+            fails_first(&check, Some(&rerun(NEW_TEST, FIXED)), &NOTHING_FAILED, None, confirms(Some(&made))),
+            Err("Step \"Check the reproduction\" confirms the test at the commit where step \"Reproduce the defect\" \
+                 saw it fail, b1b1b1b1b1b1, but the copy of the code is at c2c2c2c2c2c2. A check changes no commits: \
+                 hand in blocked and say why."
+                .into())
+        );
+    }
+
+    /// Whether `ancestor` leads to `head`, as Git would answer in a copy where the test's commit leads to the fix's.
+    fn leads_to(ancestor: &str, head: &str) -> Result<bool, String> {
+        Ok((ancestor, head) == (TESTED, FIXED))
+    }
+
+    #[test]
+    fn a_test_passes_after_the_fix_at_a_clean_commit_its_failing_commit_leads_to() {
+        let fixed = handed(vec![new_test(CheckStatus::Passed, "npm test --  price.test.js ")], Some((FIXED, false)));
+        let proved = passes_after(Some(&fixed), Some(&failed_at(TESTED)), leads_to);
+        assert_eq!(
+            proved,
+            Ok(ProofStamp {
+                proves: Proof::PassesAfter,
+                command: NEW_TEST.into(),
+                failed_at: TESTED.into(),
+                passes_at: Some(FIXED.into()),
+                changed_again: vec![],
+            })
+        );
+    }
+
+    #[test]
+    fn each_way_a_test_does_not_pass_after_the_fix_is_refused() {
+        let proof = failed_at(TESTED);
+        let refused =
+            |receipt: &RecordedReceipt| passes_after(Some(receipt), Some(&proof), leads_to).expect_err("refused");
+        let fixed = |head| handed(vec![new_test(CheckStatus::Passed, NEW_TEST)], head);
+        assert_eq!(
+            passes_after(Some(&fixed(Some((FIXED, false)))), None, leads_to),
+            Err("Sonata has no test in this run that failed before the fix: no step proved the defect. Hand in \
+                 blocked and say so."
+                .into())
+        );
+        let unrun = "A passed verdict here needs a passed check of `npm test -- price.test.js`, the test that failed \
+                     before the fix, with its output attached. Run it and record that command.";
+        assert_eq!(passes_after(None, Some(&proof), leads_to), Err(unrun.into()), "no receipt");
+        let other = handed(vec![new_test(CheckStatus::Passed, "npm test")], Some((FIXED, false)));
+        assert_eq!(refused(&other), unrun, "another command");
+        let mut linked = fixed(Some((FIXED, false)));
+        linked.report.checks[0].evidence = vec!["https://ci.example.com/run/1".into()];
+        assert_eq!(refused(&linked), unrun, "its output only linked");
+        let mut unbound = fixed(Some((FIXED, false)));
+        unbound.artifacts.clear();
+        assert_eq!(refused(&unbound), unrun, "its output not attached");
+        assert_eq!(
+            refused(&fixed(None)),
+            "Sonata could not read the delivery's copy of the code, so it can't tell which commit the test passes \
+             at. Hand in blocked and say so."
+        );
+        assert_eq!(
+            refused(&fixed(Some((FIXED, true)))),
+            "The copy of the code has changes that no commit holds, so its commit doesn't show what passes. If the \
+             fix isn't committed, hand in changes_needed; if your run left files, remove them and hand in again."
+        );
+        assert_eq!(
+            refused(&fixed(Some((TESTED, false)))),
+            "The copy of the code is still at the commit where the test failed, b1b1b1b1b1b1, so no fix is \
+             committed. Hand in changes_needed and say so."
+        );
+        assert_eq!(
+            refused(&fixed(Some((BASE, false)))),
+            "The commit where the test failed, b1b1b1b1b1b1, is not in the history of the copy's commit \
+             a0a0a0a0a0a0: the test's commit was changed or dropped. Hand in blocked and say so."
+        );
+        let broken = |_: &str, _: &str| Err("git merge-base failed: fatal: Not a valid commit name".to_string());
+        assert_eq!(
+            passes_after(Some(&fixed(Some((FIXED, false)))), Some(&proof), broken),
+            Err("Sonata could not tell whether the fix comes after the commit where the test failed: git merge-base \
+                 failed: fatal: Not a valid commit name. Hand in blocked and say so."
+                .into())
         );
     }
 }

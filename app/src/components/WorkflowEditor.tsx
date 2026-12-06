@@ -15,6 +15,7 @@ import {
   type BotView,
   type DeliveryRoles,
   type NewWorkflow,
+  type VerdictRule,
   type Workflow,
   type WorkflowDef,
   type WorkflowPos,
@@ -85,6 +86,11 @@ const EMPTY: WorkflowDef = {
   start_pos: { x: (STEP_W - END_W) / 2, y: 0 },
   done_pos: { x: (STEP_W - END_W) / 2, y: END_H + GAP + STEP_H + GAP / 2 },
 };
+
+/** The proof a step's verdict gives of a defect, kept while its evidence boxes change: the editor has no box for it. */
+function proof(step: WorkflowStep): Pick<VerdictRule, "proves"> {
+  return step.verdict?.proves ? { proves: step.verdict.proves } : {};
+}
 
 function arrowAt(edgeId: string): { from: string; index: number } | null {
   const cut = edgeId.lastIndexOf(":");
@@ -422,7 +428,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                     type="checkbox"
                     checked={step.verdict?.evidence === "receipt"}
                     onChange={(e) =>
-                      editStep(step.id, { verdict: { evidence: e.target.checked ? "receipt" : "none" } })
+                      editStep(step.id, { verdict: { evidence: e.target.checked ? "receipt" : "none", ...proof(step) } })
                     }
                   />
                   {t("workflowEditor.requiresEvidence")}
@@ -436,8 +442,8 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                     onChange={(e) =>
                       editStep(step.id, {
                         verdict: e.target.checked
-                          ? { evidence: "receipt", covers_approved: true }
-                          : { evidence: "receipt" },
+                          ? { evidence: "receipt", covers_approved: true, ...proof(step) }
+                          : { evidence: "receipt", ...proof(step) },
                       })
                     }
                   />

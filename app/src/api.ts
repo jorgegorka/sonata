@@ -118,8 +118,9 @@ export interface Attachment {
   repo_path?: string;
 }
 export type ReceiptStage = "define_spec" | "review_spec" | "break_down_spec" | "implement_change" | "review_change" | "verify_completion" | "prepare_pr" | "deliver_batch" | "qa_probe";
-/** `failed_before`: the check fails as it did before the change, as the setup check recorded it; checks only. */
-export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked" | "failed_before";
+/** `failed_before`: the check fails as it did before the change, as the setup check recorded it; checks only.
+ * `failed_as_expected`: a new test fails because of the defect it shows, at a step that proves one; checks only. */
+export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked" | "failed_before" | "failed_as_expected";
 export interface ReceiptCheck {
   name: string; status: EvidenceStatus; command?: string | null; exit_code?: number | null;
   evidence: string[]; reason?: string | null;
@@ -128,9 +129,15 @@ export interface ReceiptCoverage {
   spec_id: string; requirement_id: string; status: EvidenceStatus; evidence: string[]; reason?: string | null;
 }
 export interface ReceiptCandidate { repository: string; worktree: string; branch: string; base_sha: string; head_sha: string; dirty: boolean }
+/** What Sonata checked of a test-first proof of a defect when a step that proves one passed. `changed_again`: the test's
+ * files that the fix changed again; absent when it changed none. */
+export interface ReceiptProof {
+  proves: Proof; command: string; failed_at: string; passes_at?: string | null; changed_again?: string[];
+}
 /** What Sonata recorded about a receipt handed in at a workflow step; never from the bot. */
 export interface ReceiptStamp {
   run_id: string; step: string; scope_key?: string | null; review_round?: number | null; candidate?: ReceiptCandidate | null;
+  proof?: ReceiptProof | null;
 }
 export interface RecordedReceipt {
   id: string; submitted_at: string; bot_id: string; session_id: string; provider: Provider; model: string | null;
@@ -454,11 +461,16 @@ export interface WorkflowArrow {
 
 export type StepKind = "bot" | "approval";
 
+/** What a passed verdict proves of a defect: its new test fails first, or passes after the fix. */
+export type Proof = "fails_first" | "passes_after";
+
 /** A verdict step's rule: `receipt` moves the run on only with test evidence. `covers_approved`, which needs a
- * receipt, moves it on with passed only once the receipt covers every requirement the user approved in the run. */
+ * receipt, moves it on with passed only once the receipt covers every requirement the user approved in the run.
+ * `proves`: a passed verdict proves a defect from its receipt and the commits; absent when it proves none. */
 export interface VerdictRule {
   evidence: "none" | "receipt";
   covers_approved?: boolean;
+  proves?: Proof;
 }
 
 /** The step a review step checks, and the rounds before the run asks the user. `lessons`: from round 2 on, the review

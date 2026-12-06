@@ -433,7 +433,7 @@ mod tests {
         w.def.steps[3].verdict = Some(VerdictRule::default());
         w.def.steps[3].arrows[1].outcome = Some(" Failed ".into());
         assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "verdict words are matched like outcomes");
-        w.def.steps[3].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true });
+        w.def.steps[3].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None });
         assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a receipt shows the approved requirements");
     }
 
@@ -650,7 +650,8 @@ mod tests {
             (
                 Box::new(|w| {
                     gated(w);
-                    review(w).verdict = Some(VerdictRule { evidence: Evidence::None, covers_approved: true });
+                    review(w).verdict =
+                        Some(VerdictRule { evidence: Evidence::None, covers_approved: true, proves: None });
                 }),
                 Refusal::WorkflowCoverageNeedsReceipt { step: "Review".into() },
             ),

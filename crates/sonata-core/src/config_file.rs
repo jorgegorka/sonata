@@ -467,7 +467,7 @@ mod tests {
         let review = FileStep {
             id: "s2".into(),
             name: "Review".into(),
-            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None }),
             review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false, scaled: false }),
             independent_of: vec!["s1".into()],
             ..plain_step()
@@ -494,7 +494,7 @@ mod tests {
         let review = |scaled| FileStep {
             id: "s2".into(),
             name: "Review".into(),
-            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None }),
             review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false, scaled }),
             ..plain_step()
         };
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn a_verdict_that_must_cover_the_approved_requirements_travels_as_a_gate() {
         let check = FileStep {
-            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None }),
             ..plain_step()
         };
         assert!(check.has_gates(), "older Sonata versions can't read it");

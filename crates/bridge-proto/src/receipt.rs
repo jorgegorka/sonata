@@ -42,6 +42,10 @@ pub enum CheckStatus {
     /// may include it. The bot can't know the project's history, so Sonata accepts it only when the project's setup
     /// check recorded the same check failing.
     FailedBefore,
+    /// The check fails, and failing is the point: a new test that shows the defect it was written for. A check only,
+    /// never a requirement. A passed verdict may include it, and it backs the verdict as a passed check does. Sonata
+    /// takes it only at a step that proves a defect (`VerdictRule.proves`), where it holds it against the commits.
+    FailedAsExpected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +146,16 @@ impl Receipt {
                             what fails, and an attached file with the output."
                     .into());
             }
+            if check.status == CheckStatus::FailedAsExpected
+                && (check.command.as_ref().is_none_or(|s| s.trim().is_empty())
+                    || check.exit_code.is_none_or(|code| code == 0)
+                    || check.reason.as_ref().is_none_or(|s| s.trim().is_empty())
+                    || !check.evidence.iter().any(|e| !external(e)))
+            {
+                return Err("A failed_as_expected check needs the command that runs the test, its nonzero exit code, \
+                            a reason that names the defect it shows, and an attached file with the output."
+                    .into());
+            }
             if check.command.is_some()
                 && matches!(check.status, CheckStatus::Passed | CheckStatus::Failed)
                 && check.exit_code.is_none()
@@ -174,17 +188,25 @@ impl Receipt {
                     "Requirements are never failed_before: each one passed, failed, was skipped or is blocked.".into(),
                 );
             }
+            if item.status == CheckStatus::FailedAsExpected {
+                return Err("Requirements are never failed_as_expected: each one passed, failed, was skipped or is \
+                            blocked."
+                    .into());
+            }
             status(item.status, item.reason.as_deref(), &item.evidence)?;
         }
-        // A failed_before check may stand in a passed verdict: the engine holds it against the setup check.
+        // A failed_before check may stand in a passed verdict: the engine holds it against the setup check. So may a
+        // failed_as_expected check: the engine holds it against the step's proof rule and the commits.
         if self.verdict == Verdict::Passed
             && (self.checks.iter().any(|c| matches!(c.status, CheckStatus::Failed | CheckStatus::Blocked))
                 || self.coverage.iter().any(|c| matches!(c.status, CheckStatus::Failed | CheckStatus::Blocked)))
         {
             return Err("A passed verdict cannot include failed or blocked checks/coverage.".into());
         }
+        // A test that shows the defect, with its output attached, is the evidence a step that proves one passes on.
+        let backs = |c: &Check| matches!(c.status, CheckStatus::Passed | CheckStatus::FailedAsExpected);
         if self.verdict == Verdict::Passed
-            && !self.checks.iter().any(|c| c.status == CheckStatus::Passed && c.evidence.iter().any(|e| !external(e)))
+            && !self.checks.iter().any(|c| backs(c) && c.evidence.iter().any(|e| !external(e)))
         {
             return Err("A passed verdict needs at least one passed check backed by an attached local file.".into());
         }
@@ -558,6 +580,80 @@ mod tests {
         let receipt =
             v2(Stage::ReviewChange, Verdict::Passed, vec![failed_before(Some(KNOWN), &["/evidence/tests.log"])]);
         assert!(receipt.validate().unwrap_err().contains("passed verdict needs"));
+    }
+
+    const DEFECT: &str = "Fails as reported: 'keeps the zero in small cents' gets 1.5 instead of 1.50.";
+
+    /// The check of a new test that fails because of the defect it was written to show.
+    fn failed_as_expected(reason: Option<&str>, evidence: &[&str]) -> Check {
+        Check {
+            name: "new test".into(),
+            command: Some("npm test -- price.test.js".into()),
+            exit_code: Some(1),
+            status: CheckStatus::FailedAsExpected,
+            reason: reason.map(str::to_string),
+            evidence: evidence.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_check_that_shows_the_defect_is_failed_as_expected_on_the_wire() {
+        let json = serde_json::json!({"name": "new test", "command": "npm test -- price.test.js", "exit_code": 1,
+            "status": "failed_as_expected", "reason": DEFECT, "evidence": ["/evidence/new-test.log"]});
+        let read: Check = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(read, failed_as_expected(Some(DEFECT), &["/evidence/new-test.log"]));
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+    }
+
+    #[test]
+    fn a_passed_verdict_may_rest_on_a_check_that_fails_as_expected() {
+        let alone = v2(
+            Stage::ImplementChange,
+            Verdict::Passed,
+            vec![failed_as_expected(Some(DEFECT), &["/evidence/new-test.log"])],
+        );
+        assert_eq!(alone.validate(), Ok(()), "its file backs the passed verdict");
+        let mut beside = passed_v2(Stage::ReviewChange);
+        beside.checks.push(failed_as_expected(Some(DEFECT), &["/evidence/new-test.log"]));
+        assert_eq!(beside.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_check_that_fails_as_expected_needs_its_command_a_nonzero_exit_code_a_reason_and_its_output() {
+        let needs = "A failed_as_expected check needs the command that runs the test, its nonzero exit code, a reason \
+                     that names the defect it shows, and an attached file with the output.";
+        let unexplained = [None, Some(" ")].map(|reason| failed_as_expected(reason, &["/evidence/new-test.log"]));
+        let unshown =
+            [&[][..], &["https://ci.example.com/run/1"][..]].map(|files| failed_as_expected(Some(DEFECT), files));
+        let shown = || failed_as_expected(Some(DEFECT), &["/evidence/new-test.log"]);
+        let unrun = [
+            Check { command: None, ..shown() },
+            Check { command: Some("  ".into()), ..shown() },
+            Check { exit_code: None, ..shown() },
+            Check { exit_code: Some(0), ..shown() },
+        ];
+        for broken in unexplained.into_iter().chain(unshown).chain(unrun) {
+            for verdict in [Verdict::Passed, Verdict::ChangesNeeded] {
+                let mut receipt = passed_v2(Stage::ImplementChange);
+                receipt.verdict = verdict;
+                receipt.checks.push(broken.clone());
+                assert_eq!(receipt.validate(), Err(needs.into()), "{verdict:?} {broken:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_requirement_is_never_failed_as_expected() {
+        let never = "Requirements are never failed_as_expected: each one passed, failed, was skipped or is blocked.";
+        let mut receipt = passed_v2(Stage::VerifyCompletion);
+        receipt.coverage.push(Coverage {
+            spec_id: "notes".into(),
+            requirement_id: "R1".into(),
+            status: CheckStatus::FailedAsExpected,
+            reason: Some(DEFECT.into()),
+            evidence: vec!["/evidence/new-test.log".into()],
+        });
+        assert_eq!(receipt.validate(), Err(never.into()));
     }
 
     #[test]

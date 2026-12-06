@@ -53,16 +53,16 @@ protocol 1.
 
 Each spec reference contains an `id` and the attached `file` path. A check records
 `name`, optional `command` and `exit_code`, `status` (`passed`, `failed`, `skipped`,
-`blocked`, or `failed_before`), evidence references, and a reason for a skipped or
-blocked check.
+`blocked`, `failed_before`, or `failed_as_expected`), evidence references, and a
+reason for a skipped or blocked check.
 A coverage entry records `spec_id`, `requirement_id`, status and evidence. IDs
 are qualified by spec: `delivery:R1` and `login:R1` are different requirements.
 A pass must have evidence; a skipped/blocked item explains why it was not run.
 An executed command (passed or failed) requires `exit_code`; a passing command
 must exit with 0. A failed check whose command exited 0 explains the failure in
 `reason`. A `passed` verdict cannot include failed or blocked checks or coverage,
-and it needs at least one passed check backed by an attached local file; links
-alone or skipped checks cannot make a receipt pass. Requirement IDs start with `R`, then a digit, then optional
+and it needs at least one passed or `failed_as_expected` check backed by an
+attached local file; links alone or skipped checks cannot make a receipt pass. Requirement IDs start with `R`, then a digit, then optional
 letters or digits (for example `R1`, `R12`, `R2a`).
 
 Local evidence references must resolve to a file supplied with `--file`. They
@@ -102,6 +102,38 @@ a problem. Where a passed review or check is shown, the Overview and the receipt
 view say plainly: "Passed. 1 check already failed before this change: tests",
 with the bot's reason quoted as its own words.
 
+## A test that shows the defect
+
+`failed_as_expected` marks a check that fails, where failing is the point: a new
+test that shows the defect it was written for. It is for checks only: a
+requirement is never `failed_as_expected`. It needs the `command` that runs the
+test, its nonzero `exit_code`, a `reason` that names the defect it shows, and an
+attached local file with the output. A `passed` verdict may include it, and it
+backs the verdict as a passed check does. `sbot` validates it with the same code.
+
+Sonata takes it only at a workflow step that proves a defect with a test that
+fails first (`proves: fails_first`). Anywhere else, at another step or outside a
+workflow step, the receipt is refused, so that no result can hide a failure
+behind it: "A failed_as_expected check shows a defect, so only a step that
+proves one with a failing test takes it, and step "Fix the defect" doesn't.
+Record a check that fails as failed, or as failed_before if the setup check saw
+it fail, and hand in again."
+
+A passed verdict at such a step proves the defect from the receipt and the
+commits. The receipt has one `failed_as_expected` check, and Sonata read the
+delivery's copy of the code clean at a commit after the one the work started
+from: a commit holds the test. When Sonata could not read the copy (separate
+copies off, or Git failed), it can't tell the commit, and the bot hands in
+`blocked`. The project's setup check must not have recorded
+the same command `failed` (spacing aside): "`npm test` already failed before this
+change, so its failure doesn't show the defect. Run only the new test and record
+that command." A step that checks the reproduction reruns the same command at
+the same commit. Later, a step that proves the test passes after the fix
+(`proves: passes_after`) needs a passed check of that command with its output
+attached, on a clean copy at a later commit that the failing one leads to. If
+the fix also changed the test's files, Sonata records them and refuses nothing
+for it.
+
 ## A change that asks for no review
 
 Where Delivery setup allows it, a task may ask for no review of its change. The
@@ -127,11 +159,16 @@ receipt, never taken from the bot:
   Sonata reads it there: the repository, the copy, its branch and its base from
   Sonata's record of the copy, and the copy's commit and whether it has
   uncommitted changes (`git rev-parse --verify HEAD` and
-  `git --no-optional-locks status --porcelain` in the copy, with hooks off).
+  `git --no-optional-locks status --porcelain` in the copy, with hooks off);
+- at a step that proves a defect, when its verdict passed: the proof Sonata
+  checked, that is the command of the test that failed before the fix and the
+  commit where it failed, and after the fix, the commit where it passes and the
+  test's files that the fix changed again.
 
 With separate copies off, Sonata records no candidate: it runs no Git in the
-user's own checkout for this. When Git fails, Sonata records the receipt without
-a candidate and logs why; the bot's result stands. A receipt handed in outside a
+user's own checkout for this, so no step can prove a defect there. When Git
+fails, Sonata records the receipt without a candidate and logs why; the bot's
+result stands. A receipt handed in outside a
 workflow step has no stamp, and neither do receipts recorded before stamps
 existed. The receipt view shows the stamp under "Recorded by Sonata" and the bot's
 own candidate, scope and round, if it gave any, under "Reported by the bot".

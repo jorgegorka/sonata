@@ -611,7 +611,10 @@ mod tests {
             "independent_of": ["spec"]
         });
         let step: Step = serde_json::from_value(review.clone()).unwrap();
-        assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
+        assert_eq!(
+            step.verdict,
+            Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None })
+        );
         assert_eq!(
             step.review,
             Some(ReviewLoop { maker: "spec".into(), max_rounds: 3, lessons: false, scaled: false })
@@ -620,7 +623,10 @@ mod tests {
         let mut covering = review.clone();
         covering["verdict"] = json!({"evidence": "receipt", "covers_approved": true});
         let step: Step = serde_json::from_value(covering.clone()).unwrap();
-        assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }));
+        assert_eq!(
+            step.verdict,
+            Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None })
+        );
         assert_eq!(serde_json::to_value(&step).unwrap(), covering);
 
         let approval: Step = serde_json::from_value(json!({
@@ -636,6 +642,23 @@ mod tests {
         assert_eq!(back, approval);
         let verdict: VerdictRule = serde_json::from_value(json!({})).unwrap();
         assert_eq!(verdict.evidence, Evidence::None);
+    }
+
+    /// A step that proves a defect names how: its test fails first, or passes after the fix. A step that proves
+    /// nothing is written as before, so a definition saved by 1.0.17 reads and writes the same.
+    #[test]
+    fn a_verdict_rule_names_the_proof_it_asks_for_and_is_written_as_before_without_one() {
+        let plain = json!({"evidence": "receipt"});
+        let rule: VerdictRule = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(rule.proves, None);
+        assert_eq!(serde_json::to_value(&rule).unwrap(), plain, "no proves key");
+        for (word, proof) in [("fails_first", Proof::FailsFirst), ("passes_after", Proof::PassesAfter)] {
+            let proving = json!({"evidence": "receipt", "proves": word});
+            let rule: VerdictRule = serde_json::from_value(proving.clone()).unwrap();
+            assert_eq!(rule, VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: Some(proof) });
+            assert_eq!(serde_json::to_value(&rule).unwrap(), proving);
+        }
+        assert!(serde_json::from_value::<VerdictRule>(json!({"proves": "passes"})).is_err());
     }
 
     #[test]
@@ -863,6 +886,22 @@ pub struct VerdictRule {
     /// A passed verdict must cover, in its receipt, every requirement of every file the user approved in this run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub covers_approved: bool,
+    /// What a passed verdict here must prove of a defect, from its receipt and the commits (`gates::fails_first`,
+    /// `gates::passes_after`, compounding.md §2.4). Left out when None, so a step that proves nothing is written as
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proves: Option<Proof>,
+}
+
+/// The test-first proof a step's passed verdict gives (`VerdictRule.proves`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proof {
+    /// A committed test fails because of the defect: the receipt's `failed_as_expected` check, on a clean copy
+    /// whose commit holds the test. The only step that may hand in `failed_as_expected`.
+    FailsFirst,
+    /// The test that failed first now passes, at a later commit that the failing one leads to.
+    PassesAfter,
 }
 
 /// The most characters a lesson takes, once on one line (`envelope::flat`).

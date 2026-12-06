@@ -1,10 +1,10 @@
 mod support;
 use bridge_proto::{
     receipt::{Candidate, Receipt},
-    BridgeCommand, BridgeRequest,
+    BridgeCommand, BridgeRequest, BridgeResponse,
 };
 use serde_json::json;
-use sonata_core::receipts::{RecordedReceipt, Stamp};
+use sonata_core::receipts::{ProofStamp, RecordedReceipt, Stamp};
 use sonata_core::work_items::{NewWorkItem, WorkItem};
 use sonata_core::{model::*, orchestration::*, store::Store};
 use support::*;
@@ -925,7 +925,7 @@ fn delivery(separate_copies: bool) -> Delivery {
     let review = Step {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
-        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: None }),
         review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
@@ -1082,6 +1082,7 @@ async fn the_stamp_carries_the_run_the_step_the_review_round_and_the_copys_head_
             scope_key: None,
             review_round: None,
             candidate: candidate(&copy, &first, false),
+            proof: None,
         })
     );
 
@@ -1096,6 +1097,7 @@ async fn the_stamp_carries_the_run_the_step_the_review_round_and_the_copys_head_
             scope_key: scope.clone(),
             review_round: Some(1),
             candidate: candidate(&copy, &first, true),
+            proof: None,
         })
     );
 
@@ -1142,7 +1144,8 @@ async fn with_separate_copies_off_the_stamp_has_no_candidate_and_no_git_runs_in_
             step: "Write".into(),
             scope_key: None,
             review_round: None,
-            candidate: None
+            candidate: None,
+            proof: None,
         })
     );
     assert_eq!(
@@ -1153,6 +1156,7 @@ async fn with_separate_copies_off_the_stamp_has_no_candidate_and_no_git_runs_in_
             scope_key: Some(format!("{run_id}/review")),
             review_round: Some(1),
             candidate: None,
+            proof: None,
         })
     );
     assert_eq!(calls(&git), "", "Sonata ran no Git for the stamps");
@@ -1176,7 +1180,8 @@ async fn a_git_failure_records_no_candidate_and_keeps_the_bots_result() {
             step: "Write".into(),
             scope_key: None,
             review_round: None,
-            candidate: None
+            candidate: None,
+            proof: None,
         })
     );
     assert!(calls(&git).contains("/code rev-parse --verify HEAD"), "Git was asked in the copy: {}", calls(&git));
@@ -1197,4 +1202,454 @@ fn a_receipt_recorded_before_stamps_reads_without_one_and_writes_none() {
     assert_eq!(read.stamp, None);
     assert_eq!(read.report.candidate.as_ref().map(|c| c.branch.as_str()), Some("feature"));
     assert_eq!(serde_json::to_value(&read).unwrap(), old, "no stamp is written for a receipt without one");
+}
+
+// Proof of a defect (compounding.md §2.4): a committed test fails first, then passes after the fix.
+
+/// The command of the new test the writer commits.
+const NEW_TEST: &str = "npm test -- price.test.js";
+
+/// A project whose code is a real Git checkout, delivered by "Fix": Reproduce, whose test fails first → Check, which
+/// confirms it (a loop of Reproduce, 2 rounds, its test failing first too) → Fix → Review, whose test passes after the
+/// fix (a loop of Fix, 3 rounds) → Done. The writer, a Claude bot, also runs the project's setup check.
+fn defect() -> Delivery {
+    let h = harness_after(|_| {});
+    let repo = git_repo();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let reviewer = h.engine.create_bot(codex_bot("Reviewer")).unwrap();
+    let to = |to: &str, outcome: Option<&str>| Arrow { to: to.into(), outcome: outcome.map(Into::into) };
+    let proving =
+        |proof| Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: Some(proof) });
+    let reviews =
+        |maker: &str, max_rounds| Some(ReviewLoop { maker: maker.into(), max_rounds, lessons: false, scaled: false });
+    let steps = vec![
+        Step {
+            instructions: "Write a test that fails because of the defect, and commit it alone.".into(),
+            arrows: vec![to("check", None)],
+            verdict: proving(Proof::FailsFirst),
+            ..Step::bot("reproduce", "Reproduce", &writer.id)
+        },
+        Step {
+            instructions: "Run the test at its commit.".into(),
+            arrows: vec![to("fix", Some("passed")), to("reproduce", Some("changes_needed"))],
+            verdict: proving(Proof::FailsFirst),
+            review: reviews("reproduce", 2),
+            ..Step::bot("check", "Check", &reviewer.id)
+        },
+        Step {
+            instructions: "Fix the defect.".into(),
+            arrows: vec![to("review", None)],
+            ..Step::bot("fix", "Fix", &writer.id)
+        },
+        Step {
+            instructions: "Review the fix.".into(),
+            arrows: vec![to(DONE, Some("passed")), to("fix", Some("changes_needed"))],
+            verdict: proving(Proof::PassesAfter),
+            review: reviews("fix", 3),
+            ..Step::bot("review", "Review", &reviewer.id)
+        },
+    ];
+    let def = WorkflowDef { version: 2, start: Some("reproduce".into()), steps, start_pos: None, done_pos: None };
+    let fix = h.engine.create_workflow(NewWorkflow { name: "Fix".into(), when_to_use: String::new(), def }).unwrap();
+    h.engine
+        .save_delivery_settings(DeliverySettingsInput {
+            repository: repo.path().display().to_string(),
+            base_branch: "main".into(),
+            separate_copies: true,
+            workflows: vec![fix.id],
+            test_command: "npm test".into(),
+            test_environment: String::new(),
+            browser_qa: false,
+            roles: DeliveryRoles { writer: Some(writer.id.clone()), reviewer: Some(reviewer.id.clone()), qa: None },
+            publication: None,
+            allow_no_review: false,
+        })
+        .unwrap();
+    Delivery { h, repo, writer, reviewer }
+}
+
+/// Starts a task that runs Fix; Reproduce's step opens. Returns the task and its copy of the code.
+async fn defect_task(d: &Delivery) -> (WorkItem, std::path::PathBuf) {
+    let task =
+        d.h.engine
+            .create_work_item(NewWorkItem {
+                parent_id: None,
+                title: "Keep the zero in small cents".into(),
+                instructions: "Prices under a euro lose their last zero.".into(),
+                executor: Executor::Workflow { name: "Fix".into() },
+                manual_start: false,
+                depends_on: vec![],
+                files: vec![],
+                review_depth: Default::default(),
+            })
+            .unwrap();
+    settle().await;
+    let code = std::path::PathBuf::from(copy_of(d, &task).path);
+    (task, code)
+}
+
+/// Writes `text` to `file` in the copy `code` and commits it. Returns the new commit.
+fn commit_in(code: &std::path::Path, file: &str, text: &str, message: &str) -> String {
+    let path = code.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    git_in(code, &["add", file]);
+    git_in(code, &["commit", "-q", "-m", message]);
+    git_in(code, &["rev-parse", "HEAD"])
+}
+
+/// The new test's check, run with `command`: failing as expected, with a reason, or passing.
+fn new_test(command: &str, shows_defect: bool) -> serde_json::Value {
+    match shows_defect {
+        true => json!({"name": "new test", "command": command, "exit_code": 1, "status": "failed_as_expected",
+                       "reason": "Shows 1.5 instead of 1.50."}),
+        false => json!({"name": "new test", "command": command, "exit_code": 0, "status": "passed"}),
+    }
+}
+
+/// `session` hands in a passed receipt at `stage` with `checks`, each shown by a log of its own, and ends its turn
+/// when Sonata takes it.
+async fn hand_in_checks(h: &Harness, session: &Session, stage: &str, checks: Vec<serde_json::Value>) -> BridgeResponse {
+    static HANDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut files = Vec::new();
+    let checks: Vec<serde_json::Value> = checks
+        .into_iter()
+        .map(|mut check| {
+            let n = HANDED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let log = h.paths.data_dir.join(format!("{stage}-{n}.log"));
+            std::fs::write(&log, "1 failing: keeps the zero in small cents").unwrap();
+            check["evidence"] = json!([log]);
+            files.push(log.display().to_string());
+            check
+        })
+        .collect();
+    let receipt = serde_json::from_value(json!({
+        "version": 2, "stage": stage, "verdict": "passed", "specs": [], "checks": checks, "coverage": []
+    }))
+    .unwrap();
+    let command = BridgeCommand::Result {
+        receipt: Some(receipt),
+        body: format!("{stage}: passed."),
+        files,
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
+    let pane = pane(h, session);
+    let response = h.engine.handle_bridge(request(&pane, command)).await;
+    if response.ok {
+        finish_turn(h, &pane).await;
+    }
+    response
+}
+
+/// The refusal Sonata gave, or None when it took the result.
+fn refusal(response: &BridgeResponse) -> Option<String> {
+    response.error.as_ref().map(|e| e.message.clone())
+}
+
+/// What Sonata recorded of the proof of the result `response` names.
+fn proof_of(h: &Harness, response: &BridgeResponse) -> Option<ProofStamp> {
+    let id = response.message_id.as_deref().expect("the result's message");
+    let message = Store::open(&h.paths.db_path()).unwrap().get_message(id).unwrap().expect("the result");
+    let [receipt] = &message.receipts[..] else { panic!("one receipt") };
+    receipt.stamp.as_ref().expect("a stamp").proof.clone()
+}
+
+/// The steps the run of `task` visited, in order.
+fn path(d: &Delivery, task: &WorkItem) -> Vec<String> {
+    let run = d.h.engine.get_workflow_run(task.workflow_run_id.as_deref().unwrap()).unwrap();
+    run.visits.into_iter().map(|v| v.step_id).collect()
+}
+
+/// What the step of `session` that is open now asks its bot.
+fn asked(h: &Harness, session: &Session) -> String {
+    let request = |m: &Message| m.workflow_mark.as_ref().is_some_and(|mark| mark.role == MarkRole::Request);
+    h.engine.session_messages(&session.id).unwrap().into_iter().rev().find(request).expect("the step's request").body
+}
+
+/// Reproduce commits the test and hands in its failing run; Check confirms it. Returns the test's commit.
+async fn reproduced(d: &Delivery, code: &std::path::Path) -> String {
+    let tested = commit_in(code, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n", "Test the cents");
+    let reproduce = open_session(&d.h, &d.writer);
+    let shown = hand_in_checks(&d.h, &reproduce, "implement_change", vec![new_test(NEW_TEST, true)]).await;
+    assert_eq!(refusal(&shown), None);
+    let check = open_session(&d.h, &d.reviewer);
+    let confirmed = hand_in_checks(&d.h, &check, "review_change", vec![new_test(NEW_TEST, true)]).await;
+    assert_eq!(refusal(&confirmed), None);
+    tested
+}
+
+/// Fix commits `file` with `text` and hands in. Returns the fix's commit.
+async fn fixed(d: &Delivery, code: &std::path::Path, file: &str, text: &str) -> String {
+    let head = commit_in(code, file, text, "Fix the cents");
+    let pane = pane(&d.h, &open_session(&d.h, &d.writer));
+    let response = d.h.engine.handle_bridge(result(&pane, "Fixed the cents.")).await;
+    assert!(response.ok, "{response:?}");
+    finish_turn(&d.h, &pane).await;
+    head
+}
+
+#[tokio::test]
+async fn a_defect_is_proved_by_a_test_that_fails_first_and_passes_after_the_fix_and_sonata_records_each_proof() {
+    let d = defect();
+    let (task, code) = defect_task(&d).await;
+    let tested = commit_in(&code, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n", "Test the cents");
+    let shown =
+        hand_in_checks(&d.h, &open_session(&d.h, &d.writer), "implement_change", vec![new_test(NEW_TEST, true)]).await;
+    let failed_first = ProofStamp {
+        proves: Proof::FailsFirst,
+        command: NEW_TEST.into(),
+        failed_at: tested.clone(),
+        passes_at: None,
+        changed_again: vec![],
+    };
+    assert_eq!(proof_of(&d.h, &shown), Some(failed_first.clone()));
+    let confirmed =
+        hand_in_checks(&d.h, &open_session(&d.h, &d.reviewer), "review_change", vec![new_test(NEW_TEST, true)]).await;
+    assert_eq!(proof_of(&d.h, &confirmed), Some(failed_first), "the checker's own proof, the same");
+
+    let head = fixed(&d, &code, "src/price.js", "export const cents = (n) => (n / 100).toFixed(2);\n").await;
+    let review = open_session(&d.h, &d.reviewer);
+    let step = asked(&d.h, &review);
+    assert!(
+        step.contains(
+            "Your step:\nReview the fix.\nRun `npm test -- price.test.js`, the test that failed before the fix."
+        ),
+        "the engine names the test: {step}"
+    );
+    let passed = hand_in_checks(&d.h, &review, "review_change", vec![new_test(NEW_TEST, false)]).await;
+    assert_eq!(
+        proof_of(&d.h, &passed),
+        Some(ProofStamp {
+            proves: Proof::PassesAfter,
+            command: NEW_TEST.into(),
+            failed_at: tested,
+            passes_at: Some(head),
+            changed_again: vec![],
+        })
+    );
+    assert_eq!(path(&d, &task), ["reproduce", "check", "fix", "review"]);
+    let run = d.h.engine.get_workflow_run(task.workflow_run_id.as_deref().unwrap()).unwrap();
+    assert_eq!(run.run.status, RunStatus::Finished);
+}
+
+#[tokio::test]
+async fn a_fix_that_also_changes_the_test_is_recorded_not_refused() {
+    let d = defect();
+    let (_task, code) = defect_task(&d).await;
+    let tested = reproduced(&d, &code).await;
+    let head = fixed(&d, &code, "test/price.test.js", "expect(cents(150)).toBe('1.5');\n").await;
+    let passed =
+        hand_in_checks(&d.h, &open_session(&d.h, &d.reviewer), "review_change", vec![new_test(NEW_TEST, false)]).await;
+    let proof = proof_of(&d.h, &passed).expect("the proof");
+    assert_eq!((proof.failed_at, proof.passes_at), (tested, Some(head)));
+    assert_eq!(proof.changed_again, ["test/price.test.js"], "the PM and the review are told");
+}
+
+/// A Claude bot's board task that is no workflow step hands in `checks`.
+async fn outside_a_step(checks: Vec<serde_json::Value>) -> BridgeResponse {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let session = root(&h, &bot).await;
+    hand_in_checks(&h, &session, "implement_change", checks).await
+}
+
+#[tokio::test]
+async fn a_check_that_fails_as_expected_is_refused_where_no_step_proves_a_defect() {
+    let again = "Record a check that fails as failed, or as failed_before if the setup check saw it fail, and hand in \
+                 again.";
+    let at = |step: &str| {
+        format!(
+            "A failed_as_expected check shows a defect, so only a step that proves one with a failing test takes it, \
+             and step \"{step}\" doesn't. {again}"
+        )
+    };
+    let showing = || vec![new_test(NEW_TEST, true), new_test("npm test", false)];
+    assert_eq!(
+        refusal(&outside_a_step(showing()).await),
+        Some(format!(
+            "A failed_as_expected check shows a defect, so only a step that proves one with a failing test takes it, \
+             and this conversation has no open step. {again}"
+        ))
+    );
+
+    let build = delivery(true);
+    build_task(&build).await;
+    let write = open_session(&build.h, &build.writer);
+    assert_eq!(refusal(&hand_in_checks(&build.h, &write, "implement_change", showing()).await), Some(at("Write")));
+
+    let d = defect();
+    let (task, code) = defect_task(&d).await;
+    reproduced(&d, &code).await;
+    commit_in(&code, "src/price.js", "export const cents = (n) => (n / 100).toFixed(2);\n", "Fix the cents");
+    let fix = open_session(&d.h, &d.writer);
+    assert_eq!(refusal(&hand_in_checks(&d.h, &fix, "implement_change", showing()).await), Some(at("Fix")));
+    assert_eq!(refusal(&hand_in_checks(&d.h, &fix, "implement_change", vec![new_test(NEW_TEST, false)]).await), None);
+    let review = open_session(&d.h, &d.reviewer);
+    assert_eq!(refusal(&hand_in_checks(&d.h, &review, "review_change", showing()).await), Some(at("Review")));
+    assert_eq!(path(&d, &task), ["reproduce", "check", "fix", "review"], "the refused results moved nothing");
+}
+
+#[tokio::test]
+async fn a_test_that_no_clean_commit_after_the_start_holds_does_not_fail_first() {
+    let d = defect();
+    let (task, code) = defect_task(&d).await;
+    let reproduce = open_session(&d.h, &d.writer);
+    let shown = || hand_in_checks(&d.h, &reproduce, "implement_change", vec![new_test(NEW_TEST, true)]);
+    assert_eq!(
+        refusal(&shown().await).as_deref(),
+        Some(
+            "The copy of the code is still at the commit this work started from, so the test isn't committed. Commit \
+             the test alone, without a fix, then hand in again."
+        )
+    );
+    std::fs::create_dir_all(code.join("test")).unwrap();
+    std::fs::write(code.join("test/price.test.js"), "expect(cents(150)).toBe('1.50');\n").unwrap();
+    git_in(&code, &["add", "test/price.test.js"]);
+    git_in(&code, &["commit", "-q", "-m", "Test the cents"]);
+    std::fs::write(code.join("notes.txt"), "left over\n").unwrap();
+    assert_eq!(
+        refusal(&shown().await).as_deref(),
+        Some(
+            "The copy of the code has changes that no commit holds, so its commit doesn't show what failed. Commit the \
+             test, or remove what your run left, then hand in again."
+        )
+    );
+    assert_eq!(path(&d, &task), ["reproduce"], "the run waits for Reproduce");
+    std::fs::remove_file(code.join("notes.txt")).unwrap();
+    assert_eq!(refusal(&shown().await), None);
+    assert_eq!(path(&d, &task), ["reproduce", "check"]);
+}
+
+/// The writer, which runs the setup check, hands in that `command` ran and some tests failed.
+async fn setup_check_saw_fail(d: &Delivery, command: &str) {
+    let id = d.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
+    settle().await;
+    let task = d.h.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == id).expect("the check task");
+    let session = d.h.engine.find_session_view(task.primary_session_id.as_deref().unwrap()).await.unwrap().session;
+    d.h.engine.pump_session(&session.id).await;
+    let log = d.h.paths.data_dir.join("setup-tests.log");
+    std::fs::write(&log, "3 passing, 1 failing").unwrap();
+    let receipt = serde_json::from_value(json!({
+        "version": 2, "stage": "qa_probe", "verdict": "failed", "specs": [], "coverage": [],
+        "checks": [{"name": "tests", "command": command, "exit_code": 1, "status": "failed",
+                    "reason": "1 of 4 fails: keeps the zero in small cents.", "evidence": [log]}]
+    }))
+    .unwrap();
+    let command = BridgeCommand::Result {
+        receipt: Some(receipt),
+        body: "Checked the setup.".into(),
+        files: vec![log.display().to_string()],
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
+    let pane = pane(&d.h, &session);
+    let response = d.h.engine.handle_bridge(request(&pane, command)).await;
+    assert!(response.ok, "{response:?}");
+    finish_turn(&d.h, &pane).await;
+}
+
+#[tokio::test]
+async fn a_command_the_setup_check_saw_fail_shows_no_defect() {
+    let d = defect();
+    setup_check_saw_fail(&d, "npm test").await;
+    let (task, code) = defect_task(&d).await;
+    commit_in(&code, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n", "Test the cents");
+    let reproduce = open_session(&d.h, &d.writer);
+    let suite = hand_in_checks(&d.h, &reproduce, "implement_change", vec![new_test("npm  test", true)]).await;
+    assert_eq!(
+        refusal(&suite).as_deref(),
+        Some(
+            "`npm  test` already failed before this change, so its failure doesn't show the defect. Run only the new \
+             test and record that command."
+        )
+    );
+    assert_eq!(path(&d, &task), ["reproduce"]);
+    let only = hand_in_checks(&d.h, &reproduce, "implement_change", vec![new_test(NEW_TEST, true)]).await;
+    assert_eq!(refusal(&only), None);
+}
+
+#[tokio::test]
+async fn the_check_reruns_the_reproductions_command_at_its_commit() {
+    let d = defect();
+    let (task, code) = defect_task(&d).await;
+    let tested = commit_in(&code, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n", "Test the cents");
+    let shown =
+        hand_in_checks(&d.h, &open_session(&d.h, &d.writer), "implement_change", vec![new_test(NEW_TEST, true)]).await;
+    assert_eq!(refusal(&shown), None);
+    let check = open_session(&d.h, &d.reviewer);
+    let rerun = |command: &'static str| hand_in_checks(&d.h, &check, "review_change", vec![new_test(command, true)]);
+    assert_eq!(
+        refusal(&rerun("npm test -- cents.test.js").await).as_deref(),
+        Some(
+            "Step \"Check\" confirms the test step \"Reproduce\" saw fail: run its command, `npm test -- price.test.js`, \
+             and record that command."
+        )
+    );
+    let moved = commit_in(&code, "src/price.js", "export const cents = (n) => (n / 100).toFixed(2);\n", "Fix too");
+    assert_eq!(
+        refusal(&rerun(NEW_TEST).await),
+        Some(format!(
+            "Step \"Check\" confirms the test at the commit where step \"Reproduce\" saw it fail, {}, but the copy of \
+             the code is at {}. A check changes no commits: hand in blocked and say why.",
+            &tested[..12],
+            &moved[..12]
+        ))
+    );
+    git_in(&code, &["reset", "-q", "--hard", &tested]);
+    assert_eq!(refusal(&rerun("npm test --  price.test.js").await), None, "spacing aside");
+    assert_eq!(path(&d, &task), ["reproduce", "check", "fix"]);
+}
+
+#[tokio::test]
+async fn each_way_the_fix_does_not_show_the_test_passing_is_refused() {
+    let d = defect();
+    let (task, code) = defect_task(&d).await;
+    let tested = reproduced(&d, &code).await;
+    let pane = pane(&d.h, &open_session(&d.h, &d.writer));
+    assert!(d.h.engine.handle_bridge(result(&pane, "Nothing to fix.")).await.ok);
+    finish_turn(&d.h, &pane).await;
+    let review = open_session(&d.h, &d.reviewer);
+    let checked = |checks| hand_in_checks(&d.h, &review, "review_change", checks);
+    assert_eq!(
+        refusal(&checked(vec![new_test("npm test", false)]).await).as_deref(),
+        Some(
+            "A passed verdict here needs a passed check of `npm test -- price.test.js`, the test that failed before \
+             the fix, with its output attached. Run it and record that command."
+        )
+    );
+    assert_eq!(
+        refusal(&checked(vec![new_test(NEW_TEST, false)]).await),
+        Some(format!(
+            "The copy of the code is still at the commit where the test failed, {}, so no fix is committed. Hand in \
+             changes_needed and say so.",
+            &tested[..12]
+        ))
+    );
+    std::fs::write(code.join("src-price.js"), "export const cents = (n) => (n / 100).toFixed(2);\n").unwrap();
+    assert_eq!(
+        refusal(&checked(vec![new_test(NEW_TEST, false)]).await).as_deref(),
+        Some(
+            "The copy of the code has changes that no commit holds, so its commit doesn't show what passes. If the fix \
+             isn't committed, hand in changes_needed; if your run left files, remove them and hand in again."
+        )
+    );
+    std::fs::remove_file(code.join("src-price.js")).unwrap();
+    let base = git_in(&code, &["rev-parse", "HEAD~1"]);
+    git_in(&code, &["reset", "-q", "--hard", &base]);
+    let rewritten = commit_in(&code, "src/price.js", "export const cents = (n) => (n / 100).toFixed(2);\n", "Fix");
+    assert_eq!(
+        refusal(&checked(vec![new_test(NEW_TEST, false)]).await),
+        Some(format!(
+            "The commit where the test failed, {}, is not in the history of the copy's commit {}: the test's commit \
+             was changed or dropped. Hand in blocked and say so.",
+            &tested[..12],
+            &rewritten[..12]
+        ))
+    );
+    assert_eq!(path(&d, &task), ["reproduce", "check", "fix", "review"], "the run waits for Review");
 }

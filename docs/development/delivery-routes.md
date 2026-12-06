@@ -1148,6 +1148,61 @@ provisional until the product owner confirms it (§10, Q10).
   still be called `failed_before`. The bot's reason names the failing tests and the
   PM sees it quoted beside the setup check's own reason in Delivery setup.
 
+### 3.18 A test that fails first, then passes after the fix (compounding.md §2.4)
+
+A bug fix shows the defect with a committed test that fails, then the same test
+passing after the fix. The bot's word for either is not enough: Sonata holds it
+against the receipt's own stamp, the setup check's record and the commits in the
+delivery's copy of the code.
+
+- **The step.** `VerdictRule.proves` (`model.rs`; workflow-gates.md §2.1) is
+  `fails_first` or `passes_after`, left out of the JSON when unset. A step with
+  neither proves nothing and takes no `failed_as_expected` check.
+- **Receipt.** A check may be `failed_as_expected`: the new test fails, and its
+  failure shows the defect. Checks only, never coverage. It needs its `command`, a
+  nonzero `exit_code`, a `reason` that names the defect and an attached local file
+  with the output (`Receipt::validate`). A `passed` verdict may include it, and it
+  counts as the passed check backed by a local file that verdict needs. `sbot`
+  validates with the same code.
+- **Where it is refused.** When a result is handed in (`bridge_result_inner`), a
+  `failed_as_expected` check is refused unless the open step has `proves:
+  fails_first`, outside a workflow step too (`gates::shows_defect`), so that no
+  verdict hides a failure behind it.
+- **Fails first.** After Sonata stamps the step's own receipt and before it holds
+  or records the result (`Engine::proof`, `engine/proofs.rs`;
+  `gates::fails_first`): exactly one `failed_as_expected` check; the stamped
+  candidate is clean and its head is not the commit the work started from (the
+  copy's base, or the part's start); the setup check did not record a check with
+  the same command (`same_command`, spacing aside) as `failed` (`setup_record`,
+  §3.17), whose failure would show nothing. At a loop's checker (`review.maker`),
+  the command and the head must be those of the maker's latest proof: a check
+  reruns the test, it changes no commits.
+- **Passes after.** (`gates::passes_after`) the run has a proof, the latest that a
+  step with `fails_first` recorded; the receipt has a `passed` check of its
+  command with its output attached; the candidate is clean, at another commit than
+  the failing one, and that commit leads to it (`git merge-base --is-ancestor` in
+  the copy, `git::is_ancestor`, `engine/git.rs`).
+- **What Sonata records.** Beside the receipt's stamp (`Stamp.proof`,
+  `ProofStamp`, `receipts.rs`): the proof asked for, the command as the bot
+  recorded it, the commit where the test failed and, after the fix, the commit
+  where it passes and `changed_again`: the files the commits up to the failing one
+  changed that the fix changed again (`git::changed_files`). A fix that also
+  changed the test is recorded, not refused; the overview line that names those
+  files is T26's. A Git failure there is logged and records none.
+  `Engine::latest_proof` reads the run's latest proof.
+- **What the bots are told.** A step with `passes_after` gets, in its "Your step",
+  "Run `<command>`, the test that failed before the fix." (`prompts::proof_line`,
+  `engine/workflows.rs` `visit_open`) once a step proved the defect. The command is
+  the bot's own text, kept as it is so the rerun matches, in a code span it can't
+  leave or break onto a new line (`envelope::code_span`). The pack's prompts carry
+  no rule of their own.
+- **What the PM sees.** The receipt view labels the check "Failed as expected
+  (shows the defect)" (`receipt.status.failed_as_expected`, four locales).
+- **What it can't tell.** That the one test is the defect's: the bot's reason
+  names it and the reviewer reads the test. A delivery without separate copies of
+  the code (`separate_copies` off) has no candidate, so its steps can't prove a defect
+  and are refused until they hand in blocked.
+
 ## 4. Validation rules and messages
 
 ### 4.1 Save, import and install (`Refusal`, `refusal.rs`; UI key `errors.<code>`)
@@ -1206,6 +1261,17 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
   setup check recorded no `tests` check", "the setup check recorded `tests` as
   passed" (or `blocked`, `skipped`), "the setup check recorded no command for
   `tests`" or "the setup check ran `npm run test:all` for `tests`".
+- A test that fails first, then passes after the fix (§3.18): "A failed_as_expected
+  check needs the command that runs the test, its nonzero exit code, a reason that
+  names the defect it shows, and an attached file with the output." /
+  "Requirements are never failed_as_expected: each one passed, failed, was skipped
+  or is blocked." / "A failed_as_expected check shows a defect, so only a step
+  that proves one with a failing test takes it, and step \"Fix\" doesn't. Record a
+  check that fails as failed, or as failed_before if the setup check saw it fail,
+  and hand in again." / "`npm test` already failed before this change, so its
+  failure doesn't show the defect. Run only the new test and record that
+  command." The others, for each way a test does not fail first or pass after,
+  are in workflow-gates.md §4.2.
 - `OrchestrationTrack`: "Sonata no longer tracks coordinator state. Dev: Deliver
   batch is retired; ask the user to start the work as Dev: Quick fix, Dev: Feature
   or Dev: Large feature." The 1.0.17 coordinator's bot sees it as the reason of

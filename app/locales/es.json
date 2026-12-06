@@ -1231,7 +1231,8 @@
       "blocked": "Bloqueado",
       "failed": "Fallido",
       "skipped": "Omitido",
-      "failed_before": "Ya fallaba antes de este cambio"
+      "failed_before": "Ya fallaba antes de este cambio",
+      "failed_as_expected": "Falló como se esperaba (muestra el defecto)"
     },
     "parentDecision": "Estado y revisión de la tarea de origen",
     "sourceState": "Tarea de origen: {{state}}",

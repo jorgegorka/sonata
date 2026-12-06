@@ -1,5 +1,5 @@
 //! Engine-recorded provenance, kept separate from agent assertions.
-use crate::model::{Attachment, Provider};
+use crate::model::{Attachment, Proof, Provider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,6 +37,30 @@ pub struct Stamp {
     /// The delivery's copy of the code as Sonata read it, when the run works in one.
     #[serde(default)]
     pub candidate: Option<bridge_proto::receipt::Candidate>,
+    /// At a step that proves a defect (`VerdictRule.proves`), what Sonata checked of the proof when the step passed.
+    /// Left out otherwise, so other stamps are written as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<ProofStamp>,
+}
+
+/// What Sonata checked of a test-first proof of a defect (compounding.md §2.4) when a step that proves one passed. The
+/// command is the one the receipt of the step that proved the test failing recorded; the rest Sonata read in the
+/// delivery's copy of the code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofStamp {
+    pub proves: Proof,
+    /// The command that runs the test that failed before the fix.
+    pub command: String,
+    /// The commit of the copy at which the test failed.
+    pub failed_at: String,
+    /// passes_after: the commit at which the test passes, which `failed_at` leads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes_at: Option<String>,
+    /// passes_after: the files the commits up to `failed_at` changed, the test's, that the commits after it changed
+    /// again: the fix also changed the test. Sonata records them for the user and the review, and refuses nothing for
+    /// it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_again: Vec<String>,
 }
 
 pub(crate) fn extend_unique(target: &mut Vec<RecordedReceipt>, receipts: &[RecordedReceipt]) {
