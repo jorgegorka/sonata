@@ -125,14 +125,6 @@ async fn project_overview(
     Ok(engine.request_project(project_id.as_deref(), &[])?.project_overview().await?)
 }
 #[tauri::command]
-fn connect_delivery(
-    engine: State<'_, Engine>,
-    project_id: Option<String>,
-    link: sonata_core::development::DeliveryLink,
-) -> Result<(), CommandError> {
-    Ok(engine.request_project(project_id.as_deref(), &[])?.connect_delivery(link)?)
-}
-#[tauri::command]
 async fn get_delivery_settings(
     engine: State<'_, Engine>,
     project_id: Option<String>,
@@ -1284,7 +1276,6 @@ fn main() {
             list_projects,
             list_orchestrations,
             project_overview,
-            connect_delivery,
             get_delivery_settings,
             save_delivery_settings,
             check_delivery_setup,

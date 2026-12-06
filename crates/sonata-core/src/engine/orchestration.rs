@@ -12,6 +12,11 @@ use sha2::{Digest, Sha256};
 
 pub const GUIDANCE: &str = include_str!("../../bundled/master/orchestration.md");
 
+/// The answer to an earlier Development pack's coordinator, which asks to track its batch at the end of `init`, after
+/// making its own worktree. Sonata records nothing; the coordinator passes this text on to its bot.
+const TRACKING_RETIRED: &str = "Sonata no longer tracks coordinator state. Dev: Deliver batch is retired; \
+                                ask the user to start the work as Dev: Quick fix, Dev: Feature or Dev: Large feature.";
+
 fn fingerprint<T: Serialize>(input: &T) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(input)?)))
 }
@@ -560,9 +565,7 @@ impl Engine {
         }
         let answer = flight.as_ref().map(|f| f.message_id.as_str());
         let result = match command {
-            BridgeCommand::OrchestrationTrack { state_path } => {
-                self.track_development(&caller.session_id, &state_path).map(|()| "{}".into())
-            }
+            BridgeCommand::OrchestrationTrack { .. } => return refuse(ErrorCode::BadRequest, TRACKING_RETIRED),
             BridgeCommand::OrchestrationLookup { key } => (|| -> Result<String> {
                 let run = self.store.orchestration_operation(&caller.session_id, &key)?;
                 Ok(serde_json::to_string_pretty(

@@ -41,9 +41,9 @@ Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
 claims. The parent checks the actual repository before acceptance and rejects a
 receipt for another worktree, branch, revision, or spec snapshot. The core does
-not execute receipt commands. It runs Git to display Overview progress, to
-manage delivery copies, the separate copies of the code that delivery tasks work
-in, and to read a copy's commit for a receipt's stamp.
+not execute receipt commands. It runs Git only to manage delivery copies, the
+separate copies of the code that delivery tasks work in, and to read a copy's
+commit for a receipt's stamp.
 When a receipt gives a candidate, in either version, both paths must be absolute
 and commit hashes contain exactly 40 or 64 hexadecimal characters. The CLI uses
 bridge protocol 2 for a version 1 receipt and protocol 4 for a version 2 receipt,

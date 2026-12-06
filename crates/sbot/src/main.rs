@@ -393,7 +393,9 @@ fn cli_session_id() -> Option<String> {
 
 #[derive(Subcommand)]
 enum OrchestrationCommand {
-    #[command(about = "Connect this delivery to the project overview using its coordinator state")]
+    // Retired with the earlier Development pack's coordinator, which still calls it from `init`: the app answers with
+    // a refusal that says why. Hidden, and forwarded so that coordinator reads it rather than a usage error.
+    #[command(hide = true)]
     Track {
         #[arg(long = "state")]
         state_path: String,

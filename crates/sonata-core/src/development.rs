@@ -1,11 +1,10 @@
 //! The earlier Development pack's deliveries: the work a coordinator registered, and its stage workflows by name.
 //! The Overview lists them under "Earlier deliveries" and no longer tracks them.
 use bridge_proto::receipt::Stage;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-pub use crate::workflow::requirements::requirement_ids;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A `project_deliveries` row. Sonata reads them and no longer writes any.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeliveryLink {
     pub root_task_id: String,

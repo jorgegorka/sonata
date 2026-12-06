@@ -20,8 +20,15 @@ async fn setup() -> Setup {
     setup_with(Provider::Claude).await
 }
 
+/// An earlier Development pack's coordinator still runs `sbot orchestration track` at the end of its `init`. The
+/// command is gone from the help but still reaches the app, so the coordinator reads why instead of a usage error.
 #[tokio::test]
-async fn orchestration_track_registers_the_owning_task_without_dispatching_work() {
+async fn orchestration_track_is_hidden_and_tells_an_old_coordinator_that_deliver_batch_is_retired() {
+    let nowhere = Path::new("/nonexistent/bridge.sock");
+    let (ok, help, stderr) = sbot(&["orchestration", "--help"], None, nowhere, None).await;
+    assert!(ok, "{stderr}");
+    assert!(help.contains("catalog") && !help.contains("track"), "{help}");
+
     let s = setup().await;
     let path = s._tmp.path().join("batch.json");
     std::fs::write(
@@ -34,15 +41,23 @@ async fn orchestration_track_registers_the_owning_task_without_dispatching_work(
     )
     .unwrap();
     let before = s.engine.list_work_items().await.unwrap();
-    for _ in 0..2 {
-        let (ok, _, error) =
-            sbot(&["orchestration", "track", "--state", path.to_str().unwrap()], Some("w1:p1"), &s.socket, None).await;
-        assert!(ok, "{error}");
-    }
+    let out = Command::new(env!("CARGO_BIN_EXE_sbot"))
+        .args(["orchestration", "track", "--state", path.to_str().unwrap()])
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("SBOT_SOCKET", &s.socket)
+        .env_remove("CODEX_THREAD_ID")
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "the app's refusal: {stderr}");
+    assert_eq!(
+        stderr.trim_end(),
+        "sbot: Sonata no longer tracks coordinator state. Dev: Deliver batch is retired; ask the user to start the \
+         work as Dev: Quick fix, Dev: Feature or Dev: Large feature."
+    );
     let overview = s.engine.project_overview().await.unwrap();
-    assert!(overview.deliveries.is_empty(), "the Overview no longer tracks a coordinator's batch");
-    let [earlier] = &overview.earlier[..] else { panic!("{:?}", overview.earlier) };
-    assert_eq!((earlier.root_task_id.as_str(), earlier.title.as_str()), (before[0].id.as_str(), "Notes delivery"));
+    assert!(overview.deliveries.is_empty() && overview.earlier.is_empty(), "nothing recorded: {overview:?}");
     let after = s.engine.list_work_items().await.unwrap();
     assert_eq!(after.len(), before.len());
     assert!(after.iter().all(|w| w.orchestration_id.is_none()));

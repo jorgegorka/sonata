@@ -796,23 +796,34 @@ How this settles O1 to O3:
 
 - **`coordinator.py` and `state.json`** leave the pack (§6). Nothing in the engine
   reads `state.json` after T14.
-- **`OrchestrationTrack`** (`engine/orchestration.rs:511-512`) answers with a
-  refusal (§4.4) instead of recording a state file. This does not stop an old
-  batch. The old coordinator calls `track` only from `init`, after it has made its
-  own worktree (`coordinator.py:297`, `:303`), and treats any failure as a warning:
-  it catches it and returns `dashboard_tracking_error` (`coordinator.py:302-306`;
-  a refusal exits `sbot` with 3, which it reads as `AppRefusal`, a kind of
-  `Blocked`, `:29-33`, `:75-80`). The variant stays in `bridge-proto`, and
-  `sbot orchestration track` stays as a hidden subcommand
-  (`crates/sbot/src/main.rs:371`, `:439`) so the old coordinator gets the §4.4
-  text, not a usage error. Remove both once no supported pack calls them.
+- **`OrchestrationTrack`** (`engine/orchestration.rs:569`) answers with a
+  refusal (§4.4) instead of recording a state file, and records nothing. The old
+  coordinator calls `track` only from `init`, after it has made its own worktree
+  and saved its state as created (in its last version, `132664b^`:
+  `coordinator.py:297`, `:299`, `:303`). A refusal exits `sbot` with 3, which it
+  reads as `AppRefusal`, a kind of `Blocked` (`:29-33`, `:75-80`). Only 1.0.17
+  shipped a coordinator that calls `track` (1.0.15 and 1.0.16 never do), and it
+  doesn't catch the failure: `init` ends with
+  `{"status": "blocked", "reason": "sbot: <§4.4 text>"}` and exit 2
+  (`git show 9dd9117:workflow-packs/development/skills/dev-delivery/scripts/coordinator.py`,
+  `:262`, `:265`, `:604-606`; the same file is in
+  `tests/fixtures/development-1.0.17.sonata.yaml`). The catch that turns the
+  failure into `dashboard_tracking_error` (`coordinator.py:302-306` in `132664b^`)
+  came after 1.0.17 and never shipped. Either way the bot reads the §4.4 text. The
+  batch is already created, so `dispatch` and the other commands still work
+  (`9dd9117`, `:592`): an old batch that goes on still runs in its own worktree.
+  The variant stays in `bridge-proto`, and `sbot orchestration track` stays as a
+  hidden subcommand (`crates/sbot/src/main.rs:398-402`, `:467`) so the old
+  coordinator gets the §4.4 text, not a usage error. Remove both once no supported
+  pack calls them.
   `OrchestrationCatalog` and `OrchestrationLookup` stay: they are generic.
 - **"Connect existing work"**: `connect_delivery` (`engine/development.rs:115-174`),
   `track_development` (`:177-203`), the Tauri command
   (`app/src-tauri/src/main.rs:128-133`, `:1287`) and `ConnectDelivery.tsx` are
   deleted. `store/development.rs` keeps only reading `delivery_links`.
 - **`development.rs`**: `DeliveryLink` stays for reading. `requirement_ids` moves
-  (§2.2). `workflow_stage` stays only to find earlier deliveries (§7). The rest goes.
+  (§2.2), and its re-export here goes: callers use `workflow::requirements`.
+  `workflow_stage` stays only to find earlier deliveries (§7). The rest goes.
 - **`deliveryWorkflowOwnCopy` stays, narrowed to the old pack.** An old Deliver
   batch still makes its own worktree after the app update (above), so ticking it in
   Delivery setup must still be refused, or the batch would get two copies with
@@ -927,9 +938,9 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
   scope_key and review_round out of a version 2 receipt."
 - `OrchestrationTrack`: "Sonata no longer tracks coordinator state. Dev: Deliver
   batch is retired; ask the user to start the work as Dev: Quick fix, Dev: Feature
-  or Dev: Large feature." The old coordinator's bot sees it inside the
-  `dashboard_tracking_error` that `init` returns (`coordinator.py:302-306`); the
-  batch itself carries on.
+  or Dev: Large feature." The 1.0.17 coordinator's bot sees it as the reason of
+  the `blocked` answer that `init` gives after making the batch's worktree; the
+  batch's other commands still work (§3.13).
 - `sbot board propose`: "Suggest a task only while answering the user's own
   message." (`ErrorCode::NotAllowed`, as every other refusal for want of the
   user's message) / "There is no workflow named \"X\" in this project." / "A suggested
@@ -1236,14 +1247,16 @@ two gaps T11a left:
   (`development.rs:77-89`) and have no role steps. Each shows its title and its
   tasks with their states, and opens the task. It shows no phases, no next step and
   no actions, and reads no Git or state file.
-- Sonata doesn't track them, but the app update doesn't stop them. Old batches,
-  running or new, keep working on the old pack's files: the coordinator still
-  makes its own worktree and runs its stages. The only change is that `init`
-  returns a tracking warning (`dashboard_tracking_error`, §3.13, §4.4), and the
-  batch shows only under "Earlier deliveries". This lasts until the admin updates
-  the pack. The update replaces the coordinator's files in the shared skill and
-  removes the old workflows, so batches still going after it stop working. Its
-  preview names the unfinished tasks that use the old workflows
+- Sonata doesn't track them, but the app update doesn't stop them. Old batches
+  keep working on the old pack's files: the coordinator still makes its own
+  worktree and runs its stages. The only change is that a 1.0.17 coordinator's
+  `init` answers `blocked` with the §4.4 text, after it has made the worktree
+  (§3.13). A running batch meets it only if it runs `init` again, and a new one
+  can still dispatch if its bot goes on. The batch shows only under "Earlier
+  deliveries". This lasts until the admin updates the pack. The update replaces
+  the coordinator's files in the shared skill and removes the old workflows, so
+  batches still going after it stop working. Its preview names the unfinished
+  tasks that use the old workflows
   (`builtinPack.oldBatches`), so the admin can finish or cancel them first
   (§10, Q4). They are the tasks not finished and not archived whose assigned
   workflow has a retired name, in the project being updated and in every project
@@ -1591,8 +1604,8 @@ changes (§5.6).
 - Track returns the §4.4 message as a refusal, and records nothing in
   `project_deliveries`;
 - `sbot orchestration track` is hidden from help, still sends the request, and
-  exits with 3 with the §4.4 text, so the old coordinator's `init` reports it as
-  `dashboard_tracking_error` and carries on (`crates/sbot/tests/cli.rs`);
+  exits with 3 with the §4.4 text, which the old coordinator's `init` reports as
+  its `blocked` reason (§3.13) (`crates/sbot/tests/cli.rs`);
 - nothing in `crates/` or `app/src` references `state_path` writes,
   `connect_delivery` or `projectProgress`.
 
@@ -1710,8 +1723,8 @@ Implementation proceeds with each recommendation as a provisional decision.
   Large routes need the fix.
 - **"Retire coordinator.py".** Retiring it from the pack and refusing `track` does
   not stop old batches: `track` runs at the end of `init`, after the worktree
-  exists, and its failure is only a warning (`coordinator.py:297-306`). So
-  `deliveryWorkflowOwnCopy` stays, narrowed to the old skill (§3.13), and old
-  batches end only when the pack is updated (§7).
+  exists and the batch is saved as created, so its failure blocks only `init`
+  (§3.13). So `deliveryWorkflowOwnCopy` stays, narrowed to the old skill (§3.13),
+  and old batches end only when the pack is updated (§7).
 - **Phase 2 doc** references have moved: `PauseReason` is at `model.rs:894`, and
   `MIGRATIONS` ends at `store.rs:201`.

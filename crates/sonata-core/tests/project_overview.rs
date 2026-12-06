@@ -6,9 +6,8 @@ mod support;
 use std::path::{Path, PathBuf};
 
 use bridge_proto::receipt::{Receipt, Verdict};
-use bridge_proto::{BridgeCommand, BridgeResponse};
+use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use serde_json::json;
-use sonata_core::development::DeliveryLink;
 use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProviders};
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
@@ -502,14 +501,17 @@ async fn earlier_deliveries_list_old_dev_tasks_and_connected_work_from_a_1_0_17_
     let batch = board_task(&h, None, "Search notes", workflow("Dev: Deliver batch"));
     let stage = board_task(&h, Some(&batch), "Define the search spec", workflow("Dev: Define spec"));
     board_task(&h, None, "Report", workflow(&own.name));
-    let store = Store::open(&h.paths.db_path()).unwrap();
-    let link = DeliveryLink {
-        root_task_id: chat.id.clone(),
-        title: "Notes feature".into(),
-        task_ids: vec![chat.id.clone()],
-        state_path: Some("/gone/state.json".into()),
-    };
-    store.save_delivery_link(&link).unwrap();
+    // The row 1.0.17 wrote when the user connected the chat's work to a delivery; Sonata no longer writes any.
+    let link = json!({
+        "root_task_id": chat.id, "title": "Notes feature", "task_ids": [chat.id], "state_path": "/gone/state.json"
+    });
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO project_deliveries SELECT id, project_id, ?2 FROM work_items WHERE id=?1",
+        [chat.id.clone(), link.to_string()],
+    )
+    .unwrap();
+    drop(db);
 
     let reopened = relaunch(&h);
     let view = reopened.engine.project_overview().await.unwrap();
@@ -534,4 +536,31 @@ async fn earlier_deliveries_list_old_dev_tasks_and_connected_work_from_a_1_0_17_
         ],
         "newest first, each with its tasks"
     );
+}
+
+/// What the engine answers an earlier pack's coordinator that asks it to track its batch (design §4.4).
+const TRACKING_RETIRED: &str = "Sonata no longer tracks coordinator state. Dev: Deliver batch is retired; \
+                                ask the user to start the work as Dev: Quick fix, Dev: Feature or Dev: Large feature.";
+
+#[tokio::test]
+async fn an_old_coordinator_asking_to_track_its_batch_is_refused_and_nothing_is_recorded() {
+    let h = harness_after(|_| {});
+    let (coordinator, _) = bot_with_delivered(&h, "Deliver the notes feature").await;
+    let state = h.paths.data_dir.join("batch.json");
+    let batch = json!({
+        "version": 1, "config": {"title": "Notes delivery", "branch": "feature/notes"},
+        "worktree": h.paths.data_dir, "head_sha": "a".repeat(40), "orchestration_id": null
+    });
+    std::fs::write(&state, serde_json::to_vec(&batch).unwrap()).unwrap();
+    let coordinator_pane = pane(&h, &h.engine.sessions_of(&coordinator.id).unwrap().remove(0));
+
+    let track = BridgeCommand::OrchestrationTrack { state_path: state.display().to_string() };
+    let answer = h.engine.handle_bridge(request(&coordinator_pane, track)).await;
+    assert!(!answer.ok, "{answer:?}");
+    let error = answer.error.expect("a refusal");
+    assert_eq!((error.code, error.message.as_str()), (ErrorCode::BadRequest, TRACKING_RETIRED));
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let rows: i64 = db.query_row("SELECT COUNT(*) FROM project_deliveries", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 0, "no delivery recorded");
+    assert!(h.engine.project_overview().await.unwrap().earlier.is_empty());
 }
