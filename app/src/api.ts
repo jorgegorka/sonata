@@ -544,6 +544,9 @@ export interface RunGlance {
   independence: IndependenceView | null;
   approval: ApprovalView | null;
   decision: DecisionView | null;
+  /** The Delivery role the step the run is at takes its bot from. Check again gives such a step whose bot was
+   * deleted the bot its role has now. */
+  role: DeliveryRole | null;
 }
 
 export type MarkRole = "request" | "reminder" | "result" | "finished";

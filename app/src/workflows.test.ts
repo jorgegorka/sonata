@@ -1404,6 +1404,7 @@ const glance = (over: Partial<RunGlance> = {}): RunGlance => ({
   independence: null,
   approval: null,
   decision: null,
+  role: null,
   ...over,
 });
 
@@ -1511,6 +1512,25 @@ describe("pauseText", () => {
     expect(pauseText(fixed, tEs)).toBe(
       "Review y Write ya usan empresas de IA distintas. Elige Comprobar de nuevo para continuar.",
     );
+  });
+
+  it("tells the user to choose another bot in Delivery setup when a role step's bot was removed", () => {
+    const missing = paused(
+      { kind: "bot_missing", step_id: "write" },
+      { step: "Write", role: "reviewer" },
+    );
+    expect(pauseText(missing, t)).toBe(
+      "The bot chosen for “Reviews the code” was removed. Choose another in Delivery setup, then Check again.",
+    );
+    expect(pauseText(missing, tEs)).toBe(
+      "Se eliminó el bot elegido para «Revisa el código». Elige otro en la configuración de entrega y luego pulsa Comprobar de nuevo.",
+    );
+    expect(
+      pauseText(
+        paused({ kind: "bot_missing", step_id: "write" }, { step: "Write" }),
+        t,
+      ),
+    ).toBe("Step Write has no bot");
   });
 
   it("keeps the texts of the earlier pauses, and says nothing while the run goes on", () => {

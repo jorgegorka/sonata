@@ -85,6 +85,11 @@ export default function WorkflowPause({ glance, onError, headline = true }: Prop
     default:
       body = (
         <div className="task-actions">
+          {pause.kind === "bot_missing" && glance.role && (
+            <button className="primary" disabled={busy} onClick={() => act(() => api.retryStep(run, null))}>
+              {t("board.workflowCheckAgain")}
+            </button>
+          )}
           {pause.kind === "visit_cap" && (
             <button className="primary" disabled={busy} onClick={() => act(() => api.anotherRound(run))}>
               {t("board.workflowAnotherRound")}

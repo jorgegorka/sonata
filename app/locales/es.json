@@ -121,6 +121,7 @@
     "workflowPaused_visit_cap": "{{step}} ya se ejecutó {{count}} veces",
     "workflowPaused_no_result": "{{step}} terminó sin elegir un resultado",
     "workflowPaused_bot_missing": "El paso {{step}} no tiene bot",
+    "workflowPaused_bot_missing_role": "Se eliminó el bot elegido para «{{role}}». Elige otro en la configuración de entrega y luego pulsa Comprobar de nuevo.",
     "workflowAnotherRound": "Otra ronda",
     "workflowGoOn": "Seguir",
     "workflowRemind": "Recordar a @{{handle}}",
@@ -1115,7 +1116,9 @@
     "discardTitle": "¿Descartar esta tarea?",
     "discardMessage": "Se eliminarán el borrador y los archivos adjuntos seleccionados.",
     "discard": "Descartar borrador",
-    "keepEditing": "Seguir editando"
+    "keepEditing": "Seguir editando",
+    "routeGroup": "Cambiar el código",
+    "routeNeedsSetup": "Este flujo de trabajo usa los bots elegidos en la configuración de entrega. Pide a quien configuró el proyecto que la termine."
   },
   "editor": {
     "discardTitle": "¿Descartar los cambios?",

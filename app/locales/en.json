@@ -121,6 +121,7 @@
     "workflowPaused_visit_cap": "{{step}} already ran {{count}} times",
     "workflowPaused_no_result": "{{step}} ended without choosing an outcome",
     "workflowPaused_bot_missing": "Step {{step}} has no bot",
+    "workflowPaused_bot_missing_role": "The bot chosen for “{{role}}” was removed. Choose another in Delivery setup, then Check again.",
     "workflowAnotherRound": "Another round",
     "workflowGoOn": "Go on",
     "workflowRemind": "Remind @{{handle}}",
@@ -1115,7 +1116,9 @@
     "discardTitle": "Discard this task?",
     "discardMessage": "Your draft and selected attachments will be removed.",
     "discard": "Discard draft",
-    "keepEditing": "Keep editing"
+    "keepEditing": "Keep editing",
+    "routeGroup": "Change the code",
+    "routeNeedsSetup": "This workflow uses the bots chosen in Delivery setup. Ask whoever set up the project to finish it."
   },
   "editor": {
     "discardTitle": "Discard changes?",

@@ -121,6 +121,7 @@
     "workflowPaused_visit_cap": "Schritt {{step}} lief schon {{count}}-mal",
     "workflowPaused_no_result": "Schritt {{step}} endete ohne gewähltes Ergebnis",
     "workflowPaused_bot_missing": "Schritt {{step}} hat keinen Bot",
+    "workflowPaused_bot_missing_role": "Der Bot, der für „{{role}}“ gewählt wurde, wurde entfernt. Wähle in der Auslieferungs-Einrichtung einen anderen und dann Erneut prüfen.",
     "workflowAnotherRound": "Noch eine Runde",
     "workflowGoOn": "Weiter",
     "workflowRemind": "@{{handle}} erinnern",
@@ -1115,7 +1116,9 @@
     "discardTitle": "Diese Aufgabe verwerfen?",
     "discardMessage": "Der Entwurf und die ausgewählten Anhänge werden entfernt.",
     "discard": "Entwurf verwerfen",
-    "keepEditing": "Weiter bearbeiten"
+    "keepEditing": "Weiter bearbeiten",
+    "routeGroup": "Code ändern",
+    "routeNeedsSetup": "Dieser Workflow nutzt die Bots, die in der Auslieferungs-Einrichtung gewählt sind. Bitte die Person, die das Projekt eingerichtet hat, die Einrichtung abzuschließen."
   },
   "editor": {
     "discardTitle": "Änderungen verwerfen?",

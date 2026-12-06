@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { BotView, DeliveryRoles, DeliveryView, Workflow, WorkflowStep } from "../api";
+import i18n from "../i18n";
+import WorkItemForm from "./WorkItemForm";
+
+const tauri = vi.hoisted(() => ({
+  invoked: [] as [string, unknown][],
+  workflows: [] as unknown[],
+  delivery: null as unknown,
+  deliveryFails: false,
+  refusal: null as unknown,
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (command: string, args: unknown) => {
+    tauri.invoked.push([command, args]);
+    if (command === "list_workflows") return Promise.resolve(tauri.workflows);
+    if (command === "get_delivery_settings")
+      return tauri.deliveryFails ? Promise.reject(new Error("unreadable")) : Promise.resolve(tauri.delivery);
+    if (command === "create_work_item" && tauri.refusal !== null) return Promise.reject(tauri.refusal);
+    return Promise.resolve(null);
+  },
+}));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: async () => true, open: async () => null }));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const bot = (id: string): BotView => ({ id, project_id: "default", handle: id, display_name: id, color: "#456789",
+  provider: "claude", model: null, instructions: "", config_version: 1, skill_ids: [], created_at: "t", updated_at: "t", status: "idle" });
+const bots = [bot("b-writer"), bot("b-reviewer")];
+const step = (id: string, extra: Partial<WorkflowStep> = {}): WorkflowStep => ({
+  id, name: id[0].toUpperCase() + id.slice(1), bot_id: "b-writer", instructions: "Do it.", arrows: [{ to: "done", outcome: null }], pos: null, ...extra,
+});
+const workflow = (id: string, name: string, steps: WorkflowStep[], when_to_use = ""): Workflow => ({
+  project_id: "default", id, name, when_to_use, created_at: "t", updated_at: "t",
+  def: { version: 1, start: steps[0].id, steps, start_pos: null, done_pos: null },
+});
+const approved = workflow("approved", "Approved plan", [
+  step("plan", { arrows: [{ to: "approve", outcome: null }] }),
+  step("approve", { kind: "approval", bot_id: "", arrows: [{ to: "done", outcome: "approved" }, { to: "plan", outcome: "changes_requested" }] }),
+]);
+const gone = workflow("gone", "Quick fix", [step("fix", { bot_id: "b-gone" })]);
+const feature = workflow("feature", "Dev: Feature", [
+  step("write", { bot_id: "", role: "writer", arrows: [{ to: "check", outcome: null }] }),
+  step("check", { bot_id: "", role: "reviewer" }),
+], "A change that needs a spec and a review.");
+const summary = workflow("summary", "Summary", [step("sum")], "Sums up a long thread.");
+const view = (roles: DeliveryRoles | null): DeliveryView => ({
+  settings: roles && { repository: "/code", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
+    test_environment: "", browser_qa: false, roles },
+  problems: [], check: { status: "not_checked", checked_at: null, items: [], task_id: null }, copies: 0,
+});
+const SETUP = "This workflow uses the bots chosen in Delivery setup. Ask whoever set up the project to finish it.";
+
+let root: Root, host: HTMLElement;
+const onSaved = vi.fn();
+async function mount(workflows: Workflow[], selected: string, delivery: DeliveryView | null = view(null)) {
+  tauri.workflows = workflows; tauri.delivery = delivery;
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root.render(<WorkItemForm creation={{ id: 1, executor: { kind: "workflow", id: selected } }} bots={bots}
+    siblings={[]} onClose={() => {}} onSaved={onSaved} />));
+}
+const form = () => host.querySelector<HTMLFormElement>(".work-form")!;
+const select = () => form().querySelector("select")!;
+const create = () => [...form().querySelectorAll("button")].find((b) => b.textContent === "Create task")!;
+async function describeTask(text: string) {
+  await act(async () => {
+    const box = form().querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function choose(value: string) {
+  await act(async () => { select().value = value; select().dispatchEvent(new Event("change", { bubbles: true })); });
+}
+const created = () => tauri.invoked.filter(([command]) => command === "create_work_item").map(([, args]) => args);
+
+describe("the task form", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  afterEach(async () => {
+    await act(async () => root.unmount()); host.remove();
+    tauri.invoked = []; tauri.deliveryFails = false; tauri.refusal = null; onSaved.mockReset();
+  });
+
+  it("creates a task with a workflow that has an approval step", async () => {
+    await mount([approved], "approved");
+    await describeTask("Plan the release");
+    expect(form().textContent).not.toContain("has no bot");
+    expect(create().disabled).toBe(false);
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: { parent_id: null, title: "", instructions: "Plan the release", manual_start: false,
+      depends_on: [], files: [], executor: { kind: "workflow", name: "Approved plan" } } }]);
+  });
+
+  it("still blocks a workflow whose step's own bot is gone", async () => {
+    await mount([gone], "gone");
+    await describeTask("Fix the typo");
+    expect(form().textContent).toContain("Step Fix has no bot.");
+    expect(create().disabled).toBe(true);
+  });
+
+  it("lists the workflows that change the code first, and says when to use the selected workflow", async () => {
+    await mount([summary, feature], "feature");
+    const groups = [...select().querySelectorAll("optgroup")].map((g) =>
+      [g.label, ...[...g.querySelectorAll("option")].map((o) => o.textContent)]);
+    expect(groups).toEqual([["Change the code", "Dev: Feature"], ["Bots", "b-writer", "b-reviewer"], ["Workflows", "Summary"]]);
+    expect(form().textContent).toContain("A change that needs a spec and a review.");
+    await choose("workflow:summary");
+    expect(form().textContent).toContain("Sums up a long thread.");
+    expect(form().textContent).not.toContain("A change that needs a spec and a review.");
+    await choose("bot:b-writer");
+    expect(form().textContent).not.toContain("Sums up a long thread.");
+  });
+
+  it("shows no code group when no workflow takes its bots from Delivery setup", async () => {
+    await mount([summary], "summary");
+    expect([...select().querySelectorAll("optgroup")].map((g) => g.label)).toEqual(["Bots", "Workflows"]);
+  });
+
+  it("asks for Delivery setup when the project has none", async () => {
+    await mount([feature], "feature", view(null));
+    await describeTask("Add dark mode");
+    expect(form().textContent).toContain(SETUP);
+    expect(form().textContent).not.toContain("has no bot");
+    expect(create().disabled).toBe(true);
+  });
+
+  it.each([
+    ["has no bot", { writer: "b-writer", reviewer: null, qa: null }],
+    ["has a bot no longer in the project", { writer: "b-writer", reviewer: "b-gone", qa: null }],
+  ])("asks for Delivery setup when a role the workflow uses %s", async (_, roles) => {
+    await mount([feature], "feature", view(roles));
+    await describeTask("Add dark mode");
+    expect(form().textContent).toContain(SETUP);
+    expect(create().disabled).toBe(true);
+  });
+
+  it("creates a task with a workflow whose roles have bots, whatever the roles it doesn't use", async () => {
+    await mount([feature], "feature", view({ writer: "b-writer", reviewer: "b-reviewer", qa: null }));
+    await describeTask("Add dark mode");
+    expect(form().textContent).not.toContain(SETUP);
+    expect(create().disabled).toBe(false);
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: expect.objectContaining({ executor: { kind: "workflow", name: "Dev: Feature" } }) }]);
+    expect(onSaved).toHaveBeenCalled();
+  });
+
+  it("leaves the check to Sonata when it can't read Delivery setup, and shows why Sonata refused, naming the role", async () => {
+    tauri.deliveryFails = true;
+    tauri.refusal = { code: "deliveryRoleNotSet", params: { role: "reviewer" } };
+    await mount([feature], "feature");
+    await describeTask("Add dark mode");
+    expect(form().textContent).not.toContain(SETUP);
+    await act(async () => create().click());
+    expect(form().textContent).toContain(
+      "Delivery setup has no bot for “Reviews the code”. Ask whoever set up the project to choose one.");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("reads Delivery setup once, when it opens", async () => {
+    await mount([summary, feature], "feature", view({ writer: "b-writer", reviewer: "b-reviewer", qa: null }));
+    await choose("workflow:summary");
+    await choose("workflow:feature");
+    expect(tauri.invoked.filter(([command]) => command === "get_delivery_settings")).toHaveLength(1);
+  });
+});

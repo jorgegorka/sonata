@@ -140,6 +140,19 @@ describe("the Workflows page", () => {
     expect(rows()[0].textContent).not.toContain("has no bot");
   });
 
+  it("doesn't say a step that takes its bot from Delivery setup has no bot, and runs its workflow as a new task", async () => {
+    const feature = workflow("w4", "Dev: Feature", "A change that needs a review.", [
+      { ...step("write", "Write", "", "check"), role: "writer" },
+      { ...step("check", "Check", "", "done"), role: "reviewer" },
+    ]);
+    await mount([feature]);
+    expect(rows()[0].textContent).toContain("Write → Check");
+    expect(rows()[0].textContent).not.toContain("has no bot");
+    await click(buttonIn(rows()[0], "Run"));
+    expect(handlers.onRun).toHaveBeenCalledWith("w4");
+    expect(tauri.invoked.map(([command]) => command)).not.toContain("start_workflow");
+  });
+
   it("it lists the rows", async () => {
     await mount([ticket, quick]);
     const [first, second] = rows();

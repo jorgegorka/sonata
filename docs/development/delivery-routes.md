@@ -859,7 +859,9 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   `board.workflowPaused_not_independent_unknown` changes to "Sonata can't tell which
   AI company @{{bot}} uses, so it can't check that {{step}} and {{other}} use
   different ones. Choose a model for @{{bot}}, or another bot, then Check again.";
-  `board.waitingTurn` = "Waits for its turn: parts of one delivery run one at a
+  `board.workflowPaused_bot_missing_role` = "The bot chosen for “{{role}}” was
+  removed. Choose another in Delivery setup, then Check again." (`{{role}}` as in
+  §4.1); `board.waitingTurn` = "Waits for its turn: parts of one delivery run one at a
   time because they share one copy of the code."; `receipt.recorded` = "Recorded by
   Sonata"; `receipt.reported` = "Reported by the bot".
 - **Overview (new):** `overview.now.not_started` = "Waiting for you to start it";
@@ -900,11 +902,17 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   today a workflow with an approval step can't be created from the task form. It
   must skip approval and role steps.
 - **Routes.** When the project has workflows with role steps, the executor select
-  shows them first, in a "Change the code" group. The workflow's `when_to_use`
-  shows under the select.
+  shows them first, in a "Change the code" group above the bots and the other
+  workflows. The selected workflow's `when_to_use` shows under the select.
 - **Setup missing.** A selected role workflow with Delivery setup missing, or with
-  a role unset, shows `work.routeNeedsSetup`, and **Create** is disabled. The
-  engine refuses too (§4.3).
+  a role unset or set to a bot no longer in the project, shows
+  `work.routeNeedsSetup`, and **Create** is disabled. The form reads Delivery setup
+  once, when it opens; until it has, or if it can't, it leaves the check to the
+  engine, which refuses too (§4.3) through the form's error line.
+- **Workflows page.** Its **Run** opens this form with the workflow selected, so a
+  role workflow run from there is a board task, a delivery, like any other. The
+  app has no direct run (`api.startWorkflow` is unused). The page's "has no bot"
+  line skips role steps, as it skips approval steps.
 - **From a suggestion.** The form opens filled in, with `work.drafted` above the
   request and "Suggested: Feature" next to the select. Every field stays editable.
 - **New delivery.** The Overview's **New delivery** opens the form with Dev:
@@ -944,7 +952,10 @@ suggestion in the form, saved only with **Save**).
   (`store/gates.rs:195`) to highlight the passed arrow. `RunView` gains
   `overrides: Vec<String>`, the ids of the review visits the user went on past with
   Continue anyway (`Store::run_overridden_visits`), and `runMapState` takes them.
-- Bot-missing on a role step offers **Check again** (§3.2).
+- Bot-missing on a role step (`RunGlance.role` set) says
+  `board.workflowPaused_bot_missing_role` and offers **Check again**
+  (`retry_step` with no note, §3.2). On a step with its own bot it stays as today:
+  no Check again. A refused Check again shows through the host's error display.
 - A part waiting for its turn shows `board.waitingTurn`.
 
 ### 5.6 Overview (`app/src/components/ProjectOverview.tsx`, rewritten)
@@ -1187,7 +1198,9 @@ WorkflowEditor locales`. Pack: no. Locales: yes.
 (`prepare_orchestration_tasks`, `dispatch_orchestration_task`), `engine/gates.rs`
 (`retry_step`, `check_again`), `store.rs` (`set_run_step_bot`, beside `get_run` at `:1544`),
 `store/delivery.rs` (`RootTask.roles`), `engine/delivery.rs` (`delivers`, `brief`),
-`workflow/prompts.rs` (`code_section`), `app/src/components/WorkItemForm.tsx`.
+`workflow/prompts.rs` (`code_section`), `app/src/components/WorkItemForm.tsx`,
+`app/src/components/WorkflowPause.tsx`, `app/src/workflows.ts` (`pauseText`),
+`app/src/api.ts` (`RunGlance.role`), `app/src/components/WorkflowsView.tsx`.
 *Tests first* (`tests/workflows.rs`, `tests/delivery_copies.rs`):
 - a task's run gets the role bots current at start, not at creation;
 - unset or deleted role bots refuse with the role named;
@@ -1198,11 +1211,12 @@ WorkflowEditor locales`. Pack: no. Locales: yes.
   other steps' bots alone;
 - reviewer and tester messages say not to change files;
 - vitest: the form allows a workflow with an approval step, and blocks a role
-  workflow without setup.
+  workflow without setup; a bot-missing pause on a role step offers Check again.
 
 *Accept:* `cargo test -p sonata-core --test workflows --test orchestration --test
-delivery_copies --test gates`, `npm --prefix app test -- WorkBoard`. Pack: no.
-Locales: yes (`work.routeNeedsSetup`, `work.routeGroup`).
+delivery_copies --test gates`, `npm --prefix app test -- WorkItemForm
+WorkflowPause workflows WorkflowsView WorkBoard`. Pack: no. Locales: yes
+(`work.routeNeedsSetup`, `work.routeGroup`, `board.workflowPaused_bot_missing_role`).
 
 **T7. Parts: accept only what passed; one part at a time.**
 *Goal:* §3.6 (acceptance, orchestration guide for coordinating steps), §3.7.

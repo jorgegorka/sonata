@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => "/state.json" })
 const rootItem: WorkItem = { id: "root", project_id: "default", parent_id: null, title: "Notes", instructions: "Deliver notes", state: "working", outcome: null,
   primary_session_id: "owner", session_ids: ["owner"], workflow_run_id: null, orchestration_id: null, execution: null, manual_start: false, created_at: "2026-12-01", finished_at: null, archived_at: null, result_message_id: null, depends_on: [] };
 const waiting: RunGlance = { run_id: "r1", name: "Spec", status: "paused", step: "Approve spec", handle: null, visit: 1,
-  pause: { kind: "approval", step_id: "approve" }, outcomes: [], holder: "writer", gated: false, round: null, independence: null, decision: null,
+  pause: { kind: "approval", step_id: "approve" }, outcomes: [], holder: "writer", gated: false, round: null, independence: null, decision: null, role: null,
   approval: { approval_id: "a1", step: "Approve spec", instructions: "Check the scope.", request_message_id: "m1",
     artifacts: [{ name: "spec.md", sha256: "1a2b" }], changed: [], removed: [], source_step: "Write spec",
     result_message_id: null } };

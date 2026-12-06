@@ -121,6 +121,7 @@
     "workflowPaused_visit_cap": "L'étape {{step}} a déjà été lancée {{count}} fois",
     "workflowPaused_no_result": "L'étape {{step}} s'est terminée sans choisir d'issue",
     "workflowPaused_bot_missing": "L'étape {{step}} n'a pas de bot",
+    "workflowPaused_bot_missing_role": "Le bot choisi pour « {{role}} » a été supprimé. Choisissez-en un autre dans la configuration de la livraison, puis Vérifier à nouveau.",
     "workflowAnotherRound": "Un tour de plus",
     "workflowGoOn": "Continuer",
     "workflowRemind": "Relancer @{{handle}}",
@@ -1115,7 +1116,9 @@
     "discardTitle": "Abandonner cette tâche ?",
     "discardMessage": "Le brouillon et les pièces jointes sélectionnées seront supprimés.",
     "discard": "Abandonner le brouillon",
-    "keepEditing": "Continuer à modifier"
+    "keepEditing": "Continuer à modifier",
+    "routeGroup": "Modifier le code",
+    "routeNeedsSetup": "Ce workflow utilise les bots choisis dans la configuration de la livraison. Demandez à la personne qui a configuré le projet de la terminer."
   },
   "editor": {
     "discardTitle": "Abandonner les modifications ?",

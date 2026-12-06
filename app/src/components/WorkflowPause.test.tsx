@@ -38,6 +38,7 @@ const paused = (pause: PauseReason, extra: Partial<RunGlance> = {}): RunGlance =
   independence: null,
   approval: null,
   decision: null,
+  role: null,
   ...extra,
 });
 
@@ -381,6 +382,36 @@ describe("a paused run's block", () => {
       const refusal = { code: "workflowSameVendor", params: { step: "Review", other: "Write", vendor: "Anthropic" } };
       tauri.refusal = refusal;
       await mount(pair(anthropic));
+      await press("Check again");
+      expect(onError).toHaveBeenCalledWith(refusal);
+      expect(button("Check again").disabled).toBe(false);
+    });
+  });
+
+  describe("a step whose bot was removed", () => {
+    const missing = (role: RunGlance["role"]) =>
+      paused({ kind: "bot_missing", step_id: "write" }, { step: "Write", handle: null, role });
+
+    it("says what to do when the step takes its bot from Delivery setup, and checks again with the bot its role has now", async () => {
+      await mount(missing("writer"));
+      expect(host.textContent).toContain(
+        "The bot chosen for “Writes the code” was removed. Choose another in Delivery setup, then Check again.",
+      );
+      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+      await press("Check again");
+      expect(actions()).toEqual([["retry_step", { runId: "r1", note: null }]]);
+    });
+
+    it("offers no Check again for a step with its own bot", async () => {
+      await mount(missing(null));
+      expect(host.textContent).toContain("Step Write has no bot");
+      expect(buttons().map((b) => b.textContent)).toEqual(["Stop the run"]);
+    });
+
+    it("hands a refusal of Check again to onError", async () => {
+      const refusal = { code: "deliveryRoleNotSet", params: { role: "writer" } };
+      tauri.refusal = refusal;
+      await mount(missing("writer"));
       await press("Check again");
       expect(onError).toHaveBeenCalledWith(refusal);
       expect(button("Check again").disabled).toBe(false);

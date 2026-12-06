@@ -3,10 +3,11 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { useTranslation } from "react-i18next";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
-import type { BotView, NewWorkItem, WorkItem, Workflow } from "../api";
+import type { BotView, DeliverySettings, NewWorkItem, WorkItem, Workflow } from "../api";
 import { useProjectApi } from "../projectContext";
 import { errorMessage } from "../errors";
 import { addFiles, fileName } from "../files";
+import { botOf, isApproval, usesRoles } from "../workflows";
 
 export interface TaskCreation {
   id: number;
@@ -59,6 +60,15 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
       .catch((e) => { if (!disposed) setWorkflowError(e); });
     return () => { disposed = true; };
   }, [api, attempt]);
+  // The Delivery setup, read once: workflows with role steps take their bots from it. Null when the project has none
+  // saved. Until it is read, or if the read fails, the form leaves the check to the engine, which refuses with the
+  // role named.
+  const [delivery, setDelivery] = useState<DeliverySettings | null | undefined>(undefined);
+  useEffect(() => {
+    let disposed = false;
+    api.getDeliverySettings().then((view) => { if (!disposed) setDelivery(view?.settings ?? null); }).catch(() => {});
+    return () => { disposed = true; };
+  }, [api]);
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -72,8 +82,16 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   }, []);
   const selectedBot = bots.find((b) => executor === `bot:${b.id}`);
   const selectedWorkflow = workflows.find((w) => executor === `workflow:${w.id}`);
-  const missingBot = selectedWorkflow?.def.steps.find((s) => !bots.some((b) => b.id === s.bot_id));
-  const canSubmit = instructions.trim() !== "" && Boolean(selectedBot || selectedWorkflow) && !missingBot;
+  const inProject = (botId: string) => bots.some((b) => b.id === botId);
+  const botSteps = selectedWorkflow?.def.steps.filter((s) => !isApproval(s)) ?? [];
+  const missingBot = botSteps.find((s) => !s.role && !inProject(s.bot_id));
+  const needsSetup = delivery !== undefined
+    && botSteps.some((s) => s.role && !inProject(botOf(s, delivery?.roles ?? null)));
+  const canSubmit = instructions.trim() !== "" && Boolean(selectedBot || selectedWorkflow) && !missingBot && !needsSetup;
+  const routes = workflows.filter((w) => usesRoles(w.def));
+  const otherWorkflows = workflows.filter((w) => !usesRoles(w.def));
+  const workflowOption = (w: Workflow) => <option key={w.id} value={`workflow:${w.id}`}>{w.name}</option>;
+  const whenToUse = selectedWorkflow?.when_to_use.trim() ?? "";
   const locked = busy || confirming;
   const dirty = title !== "" || instructions !== "" || files.length > 0 || manual
     || dependencies.length > 0 || executor !== initialExecutor;
@@ -137,15 +155,17 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
         {files.length > 0 && <ul className="pending-files task-files">{files.map((file) => <li key={file} className="chip"><Icon name="attach" /><span title={fileName(file)}>{fileName(file)}</span><button type="button" disabled={locked} className="icon-button" aria-label={t("chat.removeFile", { name: fileName(file) })} onClick={() => setFiles((all) => all.filter((f) => f !== file))}>×</button></li>)}</ul>}
         <div className="property-controls">
           <label className="property-select"><Icon name={selectedWorkflow ? "workflow" : "bot"} /><span className="sr-only">{t("work.selectExecutor")}</span>
-            <select value={executor} disabled={locked} title={selectedBot?.display_name ?? selectedWorkflow?.name ?? t("work.selectExecutor")} onChange={(e) => setExecutor(e.target.value)}>
+            <select value={executor} disabled={locked} title={selectedBot?.display_name ?? selectedWorkflow?.name ?? t("work.selectExecutor")} aria-describedby={whenToUse ? `${id}-when` : undefined} onChange={(e) => setExecutor(e.target.value)}>
               {!selectedBot && !selectedWorkflow && <option value={executor}>{t("work.selectExecutor")}</option>}
+              {routes.length > 0 && <optgroup label={t("work.routeGroup")}>{routes.map(workflowOption)}</optgroup>}
               <optgroup label={t("board.pickBots")}>{bots.map((b) => <option key={b.id} value={`bot:${b.id}`}>{b.display_name}</option>)}</optgroup>
-              <optgroup label={t("board.pickWorkflows")}>{workflows.map((w) => <option key={w.id} value={`workflow:${w.id}`}>{w.name}</option>)}</optgroup>
+              <optgroup label={t("board.pickWorkflows")}>{otherWorkflows.map(workflowOption)}</optgroup>
             </select>
           </label>
           <PropertyButton icon={manual ? "pause" : "play"} disabled={locked} aria-expanded={property === "start"} aria-controls={`${id}-start`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "start" ? null : "start"); }}>{t(manual ? "work.manual" : "work.automaticStart")}</PropertyButton>
           {siblings.length > 0 && <PropertyButton icon="dependency" disabled={locked} aria-expanded={property === "dependencies"} aria-controls={`${id}-dependencies`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "dependencies" ? null : "dependencies"); }}>{t("work.dependenciesLabel")}{dependencies.length > 0 && <span className="property-count">{dependencies.length}</span>}</PropertyButton>}
         </div>
+        {whenToUse && <p id={`${id}-when`} className="work-when">{whenToUse}</p>}
         {property === "start" && <fieldset id={`${id}-start`} className="property-panel" disabled={locked}><legend className="sr-only">{t("work.startMode")}</legend>
           <label className="work-check"><input type="radio" name={`${id}-start-mode`} checked={!manual} onChange={() => setManual(false)} />{t("work.automaticStart")}</label>
           <label className="work-check"><input type="radio" name={`${id}-start-mode`} checked={manual} onChange={() => setManual(true)} />{t("work.manual")}</label>
@@ -153,6 +173,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
         {property === "dependencies" && <fieldset id={`${id}-dependencies`} className="property-panel" disabled={locked}><legend className="sr-only">{t("work.dependenciesLabel")}</legend>{siblings.map((w) => <label key={w.id} className="work-check"><input type="checkbox" checked={dependencies.includes(w.id)} onChange={(e) => setDependencies((ids) => e.target.checked ? [...ids, w.id] : ids.filter((value) => value !== w.id))} /><span>{w.title}</span></label>)}</fieldset>}
         {workflowError != null && <div role="alert" className="error">{errorMessage(t, workflowError)} <button type="button" disabled={locked} onClick={() => setAttempt((n) => n + 1)}>{t("work.retry")}</button></div>}
         {missingBot && <p className="error" role="alert">{t("errors.workflowStepNoBot", { step: missingBot.name })}</p>}
+        {needsSetup && <p className="error" role="alert">{t("work.routeNeedsSetup")}</p>}
         {error != null && <div className="error" role="alert">{errorMessage(t, error)}</div>}
       </div>
       {dragging && <div className="task-drop-hint" role="status"><Icon name="attach" />{t("chat.dropHere")}</div>}

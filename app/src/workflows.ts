@@ -1144,6 +1144,12 @@ export function pauseText(g: RunGlance, t: Translate): string {
         bot: now?.bot ?? "",
       });
     }
+    case "bot_missing":
+      if (g.role)
+        return t("board.workflowPaused_bot_missing_role", {
+          role: t(`deliverySetup.${g.role}`),
+        });
+      return t("board.workflowPaused_bot_missing", { step });
     default:
       return t(`board.workflowPaused_${pause.kind}`, {
         step,

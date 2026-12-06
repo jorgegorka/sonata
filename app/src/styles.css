@@ -513,6 +513,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .property-count { background: var(--panel); border-radius: 4px; padding: 0 5px; font-variant-numeric: tabular-nums; }
 .property-select { padding: 0 0 0 8px; }
 .property-select select { min-width: 0; max-width: 230px; width: auto; padding: 5px 6px; border: 0; background: transparent; font-size: 12px; text-overflow: ellipsis; cursor: pointer; }
+.work-when { margin: 10px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .property-panel { min-width: 0; max-height: 180px; overflow-y: auto; margin: 12px 0 0; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .work-check { display: flex; align-items: flex-start; gap: var(--space-2); font-size: 13px; overflow-wrap: anywhere; }
 .work-check input { width: auto; flex: none; margin: 2px 0 0; }
