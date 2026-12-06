@@ -32,3 +32,8 @@ tracing-subscriber.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 sonata-core = { path = ".", features = ["test-util"] }
+
+# Opt-in trial of the Development routes; `test = true` so `cargo test` also runs its unit tests.
+[[example]]
+name = "delivery_routes_trial"
+test = true

@@ -102,6 +102,11 @@ are separate from the QA bot's receipts and must not be attributed to that bot.
 
 ## Live pack trial
 
+> **Historical.** This section describes the trial of the retired Development pack (Deliver batch and its
+> coordinator). `crates/sonata-core/examples/development_pack_trial.rs` no longer exists, so the replay command
+> below no longer runs. The Development routes are tried with `delivery_routes_trial`: see
+> [Live route trial](live-trial.md).
+
 The final trial is described by `crates/sonata-core/examples/development_pack_trial.rs`.
 It imports the complete pack with Codex writer/coordinator and Claude reviewer/QA,
 uses a fresh database and bot root, and lets the coordinator create the worktree.

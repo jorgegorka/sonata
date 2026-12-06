@@ -1,5 +1,9 @@
 # Early receipt trial (E01)
 
+> **Historical.** This records a trial of the retired Development pack (Deliver batch and its coordinator). The
+> program it names, `crates/sonata-core/examples/development_trial.rs`, no longer exists. The Development routes
+> are tried with `delivery_routes_trial`: see [Live route trial](live-trial.md).
+
 Passed on 2026-11-30 using the actual Herdr runtime, Claude review child and Codex
 parent through the Sonata bridge. Engine candidate: `66b51a913636a7eccb9294b3dbd96e5f1c10216c`.
 Local QA branch: `qa/flow-delivery-early`. No remote or forge operation was used.

@@ -1317,7 +1317,7 @@ Overview; set up Delivery once per project.
 - A lessons store, plan-sync, risk-tiered review (0/1/3), a test-first defect route.
 - Publication: pushing branches and opening draft pull requests. Delivery setup
   keeps the permission; Phase 4 acts on it in the engine.
-- The live trial (`crates/sonata-core/examples/development_pack_trial.rs`) per route.
+- The live trial per route. Phase 4 builds it: see [Live route trial](live-trial.md).
 - Parts side by side in one delivery (§10, Q1): Phase 3 runs them one at a time.
 - Copies for plain tasks assigned to a bot (Phase 2 Q8).
 - Changing what runs a task after it is created.

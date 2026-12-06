@@ -1,0 +1,3302 @@
+//! Opt-in trial of the Development routes (Dev: Quick fix, Dev: Feature and the Large feature's setup) against a
+//! small practice repository, with Sonata's engine in throwaway folders.
+//!
+//! `--dry` checks the harness itself and starts no AI provider: it builds the practice repository, imports the
+//! Development bundle, saves the Delivery setup, checks the routes and creates a Quick fix task without starting
+//! it. Its runtime refuses every bot start, so no Herdr pane opens. `--live` runs the scenarios with real Codex and
+//! Claude sessions, which costs real tokens; see docs/development/live-trial.md.
+//!
+//! It refuses to run unless SONATA_DATA_DIR and SONATA_BOTS_ROOT are fresh folders of one trial folder under
+//! /private/tmp/sonata-flow-qa/, so the user's own Sonata data and projects are never touched. The harness acts
+//! only as the PM and as the admin who sets the project up, through the engine methods the app's commands call; it
+//! never acts as a bot and never writes to the database.
+use async_trait::async_trait;
+use bridge_proto::receipt::Stage;
+use serde::{Serialize, Serializer};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sonata_core::{
+    detect,
+    engine::{Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders},
+    model::{
+        ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettingsInput, DeliveryWorkspace, Message,
+        MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, SetupStatus, WorkspaceStatus, USER,
+    },
+    orchestration::Executor,
+    paths::AppPaths,
+    receipts::RecordedReceipt,
+    runtime::{
+        herdr::HerdrRuntime, BotRuntime, Inspection, LaunchSpec, RuntimeBot, RuntimeError, RuntimeEvent, RuntimeHealth,
+    },
+    store::Store,
+    work_items::{NewWorkItem, WorkItem},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    path::{Component, Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::broadcast;
+
+type Res<T> = Result<T, String>;
+
+/// The only place a trial may keep its folders.
+const ISOLATION: &str = "/private/tmp/sonata-flow-qa";
+const BUNDLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../workflow-packs/development/development.sonata.yaml");
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+/// The app's English strings, so the PM texts below read as the app shows them.
+const EN: &str = include_str!("../../../app/locales/en.json");
+
+const QUICK_FIX: &str = "Dev: Quick fix";
+const FEATURE: &str = "Dev: Feature";
+const LARGE_FEATURE: &str = "Dev: Large feature";
+const ROUTES: [&str; 3] = [QUICK_FIX, FEATURE, LARGE_FEATURE];
+const WRITER: &str = "dev-writer";
+const REVIEWER: &str = "dev-reviewer";
+const QA: &str = "dev-qa";
+
+const DEFAULT_PORT: u16 = 4178;
+const POLL: Duration = Duration::from_secs(5);
+const HEARTBEAT: Duration = Duration::from_secs(60);
+/// As the app: `main.rs` WATCHDOG_EVERY and LOGIN_SHELL_LIMIT.
+const WATCHDOG_EVERY: Duration = Duration::from_secs(15);
+const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(10);
+/// How long a finished or stopped delivery may take to remove its copy before the check fails.
+const COPY_REMOVAL_WAIT: Duration = Duration::from_secs(180);
+/// How long Master may stay idle after its last reply before the suggestion counts as not made.
+const REPLY_GRACE: Duration = Duration::from_secs(60);
+/// Unplanned PM actions per scenario, with --allow-pm-recovery.
+const MAX_RECOVERIES: u32 = 2;
+
+const PROJECT_NAME: &str = "Price list trial";
+const QUICK_FIX_TITLE: &str = "Fix prices that lose a zero";
+const QUICK_FIX_REQUEST: &str = "Some prices on the price list lose a zero: the Pencil costs 1.05 but the page shows \
+1.5. Please fix it so every price shows two decimals. The failing test in test/price.test.js shows the problem.";
+const FEATURE_TITLE: &str = "Show the total on the price list";
+const FEATURE_REQUEST: &str = "Add a total to the price list page.
+
+What I need:
+- Below the list, a line \"Total: 53.54\" with the sum of all the item prices.
+- The total has two decimals, like the prices.
+- A test for the total.
+
+One existing test fails because of a known rounding bug in small prices. Another task fixes it, so please leave it as \
+it is.";
+const FEATURE_NOTE: &str = "Also show the currency symbol: the total should read \"Total: €53.54\".";
+/// A part of the note only the PM's words carry, to find it in the writer's next request.
+const FEATURE_NOTE_MARK: &str = "currency symbol";
+const MASTER_MESSAGE: &str = "Could you set up a small change for me? On the price list page, add one line under the \
+title that says \"Prices include VAT.\". Please suggest it as a task on the board so I can review it before it \
+starts, and don't change the code yourself.";
+
+const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name>]... \
+[--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery] [--port <n>]
+
+  scenarios: setup, quick-fix, feature, suggestion (default: all, in this order; --dry runs none of them)
+  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15 minutes unless given
+
+SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
+and SONATA_HERDR_BIN must name herdr. SONATA_TRIAL_SBOT_DIR names the folder with sbot (default: target/debug).";
+
+// ---------------------------------------------------------------------------------------------------------------
+// Arguments
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Scenario {
+    Setup,
+    QuickFix,
+    Feature,
+    Suggestion,
+}
+
+impl Scenario {
+    const ALL: [Scenario; 4] = [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion];
+
+    fn name(self) -> &'static str {
+        match self {
+            Scenario::Setup => "setup",
+            Scenario::QuickFix => "quick-fix",
+            Scenario::Feature => "feature",
+            Scenario::Suggestion => "suggestion",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    fn default_minutes(self) -> u64 {
+        match self {
+            Scenario::Setup => 15,
+            Scenario::QuickFix => 40,
+            Scenario::Feature => 60,
+            Scenario::Suggestion => 15,
+        }
+    }
+}
+
+impl fmt::Display for Scenario {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Dry,
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Args {
+    mode: Mode,
+    scenarios: Vec<Scenario>,
+    minutes: BTreeMap<Scenario, u64>,
+    allow_pm_recovery: bool,
+    port: u16,
+}
+
+impl Args {
+    fn timeout(&self, scenario: Scenario) -> Duration {
+        Duration::from_secs(60 * self.minutes.get(&scenario).copied().unwrap_or(scenario.default_minutes()))
+    }
+}
+
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
+    let (mut mode, mut scenarios, mut minutes, mut all_minutes) = (None, Vec::new(), BTreeMap::new(), None);
+    let (mut allow_pm_recovery, mut port) = (false, DEFAULT_PORT);
+    let mut args = args.into_iter();
+    let scenario = |name: &str| Scenario::parse(name.trim()).ok_or_else(|| format!("unknown scenario \"{name}\""));
+    let count = |text: &str| match text.trim().parse::<u64>() {
+        Ok(n) if (1..=600).contains(&n) => Ok(n),
+        _ => Err(format!("--timeout-minutes takes 1 to 600 minutes, not \"{text}\"")),
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dry" | "--live" => {
+                let chosen = if arg == "--dry" { Mode::Dry } else { Mode::Live };
+                if mode.replace(chosen).is_some_and(|before| before != chosen) {
+                    return Err("choose one of --dry and --live".into());
+                }
+            }
+            "--scenario" => {
+                let names = args.next().ok_or("--scenario needs a name")?;
+                for name in names.split(',') {
+                    scenarios.push(scenario(name)?);
+                }
+            }
+            "--timeout-minutes" => {
+                let value = args.next().ok_or("--timeout-minutes needs a number")?;
+                match value.split_once('=') {
+                    Some((name, n)) => {
+                        minutes.insert(scenario(name)?, count(n)?);
+                    }
+                    None => all_minutes = Some(count(&value)?),
+                }
+            }
+            "--allow-pm-recovery" => allow_pm_recovery = true,
+            "--port" => {
+                let value = args.next().ok_or("--port needs a number")?;
+                port = value.parse::<u16>().ok().filter(|p| *p >= 1024).ok_or(format!("bad --port \"{value}\""))?;
+            }
+            other => return Err(format!("unknown argument \"{other}\"")),
+        }
+    }
+    let mode = mode.ok_or("choose --dry or --live")?;
+    if scenarios.is_empty() {
+        scenarios = Scenario::ALL.to_vec();
+    }
+    // Always in the planned order: later scenarios read the Overview the earlier ones leave.
+    scenarios.sort();
+    scenarios.dedup();
+    let minutes = Scenario::ALL
+        .into_iter()
+        .map(|s| (s, minutes.get(&s).copied().or(all_minutes).unwrap_or(s.default_minutes())))
+        .collect();
+    Ok(Args { mode, scenarios, minutes, allow_pm_recovery, port })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Isolation
+
+#[derive(Debug, Clone, PartialEq)]
+struct Layout {
+    root: PathBuf,
+    data: PathBuf,
+    bots: PathBuf,
+}
+
+impl Layout {
+    fn fixture(&self) -> PathBuf {
+        self.root.join("fixture")
+    }
+}
+
+/// The trial folder both roots must share, by the paths alone: `/private/tmp/sonata-flow-qa/<trial>/<folder>`.
+fn layout_of(data: &Path, bots: &Path) -> Res<Layout> {
+    let isolation = Path::new(ISOLATION);
+    for (name, path) in [("SONATA_DATA_DIR", data), ("SONATA_BOTS_ROOT", bots)] {
+        // `components` drops a `.` in the middle, so the text is read as well.
+        let dots = path.to_string_lossy().split('/').any(|part| part == "." || part == "..");
+        if !path.is_absolute()
+            || dots
+            || path.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
+        {
+            return Err(format!("{name} must be an absolute path without . or .. ({})", path.display()));
+        }
+        if !path.starts_with(isolation) {
+            return Err(format!("{name} must be under {ISOLATION}/<trial>/ ({})", path.display()));
+        }
+    }
+    let root = data
+        .parent()
+        .filter(|root| root.parent() == Some(isolation))
+        .ok_or_else(|| format!("SONATA_DATA_DIR must be a folder of a trial folder: {ISOLATION}/<trial>/data"))?;
+    if bots.parent() != Some(root) {
+        return Err("SONATA_DATA_DIR and SONATA_BOTS_ROOT must be folders of the same trial folder".into());
+    }
+    if data == bots || data == root.join("fixture") || bots == root.join("fixture") {
+        return Err("SONATA_DATA_DIR and SONATA_BOTS_ROOT must be two different folders, neither named fixture".into());
+    }
+    Ok(Layout { root: root.into(), data: data.into(), bots: bots.into() })
+}
+
+/// Refuses a trial folder that was used before: both roots missing or empty, nothing else in the trial folder.
+fn refuse_used(layout: &Layout) -> Res<()> {
+    for path in [&layout.data, &layout.bots] {
+        if path.exists() {
+            let mut entries = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if entries.next().is_some() {
+                return Err(format!("{} is not empty: use a fresh trial folder", path.display()));
+            }
+        }
+    }
+    if layout.root.exists() {
+        let ours = [layout.data.file_name(), layout.bots.file_name()];
+        for entry in std::fs::read_dir(&layout.root).map_err(|e| format!("{}: {e}", layout.root.display()))? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            if !ours.contains(&Some(name.as_os_str())) {
+                return Err(format!(
+                    "{} already holds {}: use a fresh trial folder",
+                    layout.root.display(),
+                    name.to_string_lossy()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// After the folders exist: no link leads out of the isolation folder.
+fn refuse_links(paths: &[&Path]) -> Res<()> {
+    let isolation = std::fs::canonicalize(ISOLATION).map_err(|e| format!("{ISOLATION}: {e}"))?;
+    for path in paths {
+        let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !real.starts_with(&isolation) || real != *path {
+            return Err(format!("{} leads to {}: the trial keeps to {ISOLATION}", path.display(), real.display()));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Checks and results
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    Both,
+    Live,
+    Dry,
+}
+
+struct CheckDef {
+    id: &'static str,
+    group: &'static str,
+    runs: Runs,
+    title: &'static str,
+}
+
+const fn check(runs: Runs, group: &'static str, id: &'static str, title: &'static str) -> CheckDef {
+    CheckDef { id, group, runs, title }
+}
+
+const TRIAL: &str = "trial";
+const CHECKS: &[CheckDef] = &[
+    check(
+        Runs::Both,
+        TRIAL,
+        "isolation",
+        "The data and bot folders are fresh, in one trial folder under the isolation",
+    ),
+    check(Runs::Both, TRIAL, "sbot", "sbot is built and newer than its sources"),
+    check(Runs::Both, TRIAL, "providers", "Codex and Claude are installed (live: and signed in)"),
+    check(Runs::Both, TRIAL, "port_free_at_start", "Nothing listens on the page's port before the trial"),
+    check(Runs::Both, TRIAL, "fixture", "The practice repository has one commit on main with the planned files"),
+    check(Runs::Both, TRIAL, "fixture_tests", "The practice tests run: 3 pass and the rounding test fails, as planned"),
+    check(Runs::Both, TRIAL, "fixture_page", "The practice page serves the price list on the port"),
+    check(Runs::Both, TRIAL, "herdr", "Herdr answers with the protocol Sonata pins"),
+    check(Runs::Both, TRIAL, "project", "The project uses the practice repository; Master on the default provider"),
+    check(Runs::Both, TRIAL, "import", "The Development bundle imports with the chosen providers"),
+    check(Runs::Both, TRIAL, "bot_providers", "dev-writer on Codex, dev-reviewer and dev-qa on Claude, no model"),
+    check(Runs::Both, TRIAL, "delivery_settings", "The Delivery setup is saved as the app saves it, with no problems"),
+    check(Runs::Both, TRIAL, "routes_exist", "Dev: Quick fix, Dev: Feature and Dev: Large feature exist"),
+    check(Runs::Both, TRIAL, "routes_resolve", "Each role step resolves to its role's bot, as the task form checks"),
+    check(Runs::Dry, TRIAL, "quick_fix_unstarted", "A Quick fix task is created without starting: no run, no copy"),
+    check(Runs::Dry, TRIAL, "overview_not_started", "The Overview shows that task as \"Waiting for you to start it\""),
+    check(Runs::Dry, TRIAL, "no_bot_started", "No bot was started"),
+    check(Runs::Both, TRIAL, "baseline", "The practice checkout is as it was; only sonata/ refs added; no stash"),
+    check(Runs::Both, TRIAL, "runtime_stopped", "The runtime stopped cleanly"),
+    check(Runs::Both, TRIAL, "no_process_left", "No trial process is left"),
+    check(Runs::Both, TRIAL, "port_free_at_end", "Nothing listens on the page's port after the trial"),
+    check(Runs::Live, "setup", "setup_finished", "The setup check finished"),
+    check(Runs::Live, "setup", "setup_engine_items", "Repository, copy, roles and publication pass"),
+    check(Runs::Live, "setup", "setup_qa_probe", "The QA bot handed in a qa_probe receipt"),
+    check(Runs::Live, "setup", "setup_tests", "The tests item reports the practice repository's known failing test"),
+    check(Runs::Live, "setup", "setup_browser", "Browser testing works"),
+    check(Runs::Live, "quick-fix", "qf_started", "The Quick fix task was created and started"),
+    check(Runs::Live, "quick-fix", "qf_copy", "Its copy is under the data folder, on a sonata/* branch"),
+    check(Runs::Live, "quick-fix", "qf_commits", "The writer committed on the copy's branch"),
+    check(Runs::Live, "quick-fix", "qf_reviews", "Every review round handed in a verdict; the last one passed"),
+    check(Runs::Live, "quick-fix", "qf_correction_round", "A review asked for changes and a later round passed"),
+    check(Runs::Live, "quick-fix", "qf_finished", "The task finished and succeeded"),
+    check(Runs::Live, "quick-fix", "qf_copy_removed", "The copy was removed after the task finished"),
+    check(Runs::Live, "feature", "ft_started", "The Feature task was created and started"),
+    check(Runs::Live, "feature", "ft_spec_review", "The spec review passed before the approval"),
+    check(Runs::Live, "feature", "ft_first_approval", "The run asked the PM to approve the spec file"),
+    check(Runs::Live, "feature", "ft_changes_requested", "Request changes with a note was accepted"),
+    check(Runs::Live, "feature", "ft_note_reached_writer", "The note reached the writer's next spec step"),
+    check(Runs::Live, "feature", "ft_spec_back", "A changed spec came back for approval"),
+    check(Runs::Live, "feature", "ft_approved", "Approve was accepted"),
+    check(Runs::Live, "feature", "ft_approver", "Both answers are recorded as the user's"),
+    check(Runs::Live, "feature", "ft_spec_kept", "The spec on the delivered branch is the file the PM approved"),
+    check(Runs::Live, "feature", "ft_reviews", "Every change review handed in a verdict; the last one passed"),
+    check(Runs::Live, "feature", "ft_correction_round", "A review or check asked for changes and a later round passed"),
+    check(Runs::Live, "feature", "ft_final_check", "The requirements check passed"),
+    check(Runs::Live, "feature", "ft_coverage", "Every requirement of the approved spec is covered and passed"),
+    check(Runs::Live, "feature", "ft_note_in_code", "The currency symbol the note asked for is in the change"),
+    check(Runs::Live, "feature", "ft_finished", "The task finished and succeeded"),
+    check(Runs::Live, "feature", "ft_copy_removed", "The copy was removed after the task finished"),
+    check(Runs::Live, "suggestion", "sg_card", "Master answered with a task suggestion card"),
+    check(Runs::Live, "suggestion", "sg_route", "The card suggests an existing Development route"),
+    check(Runs::Live, "suggestion", "sg_route_quick_fix", "The card suggests Dev: Quick fix for a one-line change"),
+    check(Runs::Live, "suggestion", "sg_task_created", "The task was created from the card as the board creates it"),
+    check(Runs::Live, "suggestion", "sg_request_by", "The run records no bot as its requester (request_by NULL)"),
+    check(Runs::Live, "suggestion", "sg_copy", "The task got its copy of the code"),
+    check(Runs::Live, "suggestion", "sg_stopped", "Stop ended the run and the task"),
+    check(Runs::Live, "suggestion", "sg_copy_removed", "The copy was removed after the stop"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Passed,
+    Failed,
+    NotObserved,
+    SkippedDry,
+    SkippedLive,
+    NotSelected,
+}
+
+impl Status {
+    fn word(self) -> &'static str {
+        match self {
+            Status::Passed => "passed",
+            Status::Failed => "failed",
+            Status::NotObserved => "not_observed",
+            Status::SkippedDry => "skipped (dry)",
+            Status::SkippedLive => "skipped (live)",
+            Status::NotSelected => "skipped (not selected)",
+        }
+    }
+}
+
+impl Serialize for Status {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.word())
+    }
+}
+
+/// What a check ends as: what the trial recorded when it could run, else why it could not. A check the trial
+/// should have seen and did not stays `not_observed`; nothing is passed by default.
+fn settle(def: &CheckDef, recorded: Option<Status>, mode: Mode, selected: bool) -> Status {
+    match (mode, def.runs) {
+        (Mode::Dry, Runs::Live) => Status::SkippedDry,
+        (Mode::Live, Runs::Dry) => Status::SkippedLive,
+        _ if !selected => Status::NotSelected,
+        _ => recorded.unwrap_or(Status::NotObserved),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Record {
+    status: Status,
+    detail: String,
+    evidence: Value,
+}
+
+struct Results {
+    path: PathBuf,
+    head: Value,
+    mode: Mode,
+    scenarios: Vec<Scenario>,
+    records: BTreeMap<&'static str, Record>,
+    actions: Vec<Value>,
+    pauses: Vec<Value>,
+    snapshots: Vec<Value>,
+    receipts: Vec<Value>,
+    kept: BTreeSet<String>,
+    scenario_ends: BTreeMap<&'static str, String>,
+    bots_started: Vec<Value>,
+    cleanup: serde_json::Map<String, Value>,
+    outcome: String,
+    complete: bool,
+}
+
+impl Results {
+    fn settled(&self, def: &CheckDef) -> (Status, Option<&Record>) {
+        let selected = def.group == TRIAL || self.scenarios.iter().any(|s| s.name() == def.group);
+        let record = self.records.get(def.id);
+        (settle(def, record.map(|r| r.status), self.mode, selected), record)
+    }
+
+    fn json(&self) -> Value {
+        let mut summary: BTreeMap<&str, u32> = BTreeMap::new();
+        let checks: Vec<Value> = CHECKS
+            .iter()
+            .map(|def| {
+                let (status, record) = self.settled(def);
+                *summary.entry(status.word()).or_default() += 1;
+                let detail = match (record, status) {
+                    (Some(r), _) => r.detail.clone(),
+                    (None, Status::NotObserved) => "The trial did not get to see this.".into(),
+                    (None, _) => String::new(),
+                };
+                json!({
+                    "id": def.id, "group": def.group, "title": def.title, "status": status, "detail": detail,
+                    "evidence": record.map(|r| r.evidence.clone()).unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        json!({
+            "trial": self.head, "complete": self.complete, "outcome": self.outcome, "summary": summary,
+            "checks": checks, "scenarios": self.scenario_ends, "actions": self.actions, "pauses": self.pauses,
+            "overview_snapshots": self.snapshots, "receipts": self.receipts, "bots_started": self.bots_started,
+            "cleanup": self.cleanup,
+        })
+    }
+
+    fn failed(&self) -> Vec<&'static str> {
+        CHECKS.iter().filter(|def| self.settled(def).0 == Status::Failed).map(|def| def.id).collect()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The practice repository
+
+const PACKAGE_JSON: &str = r#"{
+  "name": "price-list",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A tiny shop price list.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  }
+}
+"#;
+const PRICE_JS: &str = r#"// Prices are kept in cents, so sums stay exact.
+function formatPrice(cents) {
+  const whole = Math.floor(cents / 100);
+  const rest = cents % 100;
+  return `${whole}.${rest}`;
+}
+
+module.exports = { formatPrice };
+"#;
+const ITEMS_JS: &str = r#"// The shop's items, priced in cents.
+module.exports = [
+  { name: "Notebook", cents: 1250 },
+  { name: "Pencil", cents: 105 },
+  { name: "Backpack", cents: 3999 },
+];
+"#;
+const PRICE_TEST_JS: &str = r#"const test = require("node:test");
+const assert = require("node:assert/strict");
+const { formatPrice } = require("../src/price");
+
+test("formats euros and cents", () => {
+  assert.equal(formatPrice(1999), "19.99");
+});
+
+test("keeps a trailing zero", () => {
+  assert.equal(formatPrice(1250), "12.50");
+});
+
+test("formats prices over a hundred", () => {
+  assert.equal(formatPrice(12345), "123.45");
+});
+
+test("keeps the zero in small cents", () => {
+  assert.equal(formatPrice(105), "1.05");
+});
+"#;
+const SERVER_JS: &str = r#"const http = require("node:http");
+const items = require("./src/items");
+const { formatPrice } = require("./src/price");
+
+const port = Number(process.env.PORT) || 4178;
+
+function escape(text) {
+  return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+}
+
+function page() {
+  const rows = items
+    .map((item) => {
+      const price = formatPrice(item.cents);
+      return `    <li><span class="name">${escape(item.name)}</span> <span class="price">${price}</span></li>`;
+    })
+    .join("\n");
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Price list</title></head>
+<body>
+  <h1>Price list</h1>
+  <ul id="items">
+${rows}
+  </ul>
+</body>
+</html>
+`;
+}
+
+http
+  .createServer((req, res) => {
+    if (req.url !== "/") {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("Not found\n");
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(page());
+  })
+  .listen(port, "127.0.0.1", () => console.log(`Price list on http://127.0.0.1:${port}/`));
+"#;
+const README_MD: &str = "# Price list
+
+A tiny shop price list: one page and its tests, no packages to install.
+
+- `npm test` runs the tests.
+- `npm start` serves the page on http://127.0.0.1:4178/ (set `PORT` for another port).
+";
+
+/// The practice repository's files, by path: a price formatter with a real bug, its tests and a page.
+fn fixture_files() -> [(&'static str, &'static str); 7] {
+    [
+        ("package.json", PACKAGE_JSON),
+        ("src/price.js", PRICE_JS),
+        ("src/items.js", ITEMS_JS),
+        ("test/price.test.js", PRICE_TEST_JS),
+        ("server.js", SERVER_JS),
+        ("README.md", README_MD),
+        (".gitignore", "node_modules/\n"),
+    ]
+}
+
+/// Git in the practice repository only, with no user or system configuration: the user's own Git settings stay as
+/// they are and cannot change what the harness reads.
+fn git(dir: &Path, args: &[&str]) -> Res<String> {
+    // Unit tests build the practice repository in a temporary folder, which may be anywhere on Linux.
+    let allowed = dir.starts_with(ISOLATION) || (cfg!(test) && dir.starts_with(std::env::temp_dir()));
+    if !allowed {
+        return Err(format!("the harness runs Git only under {ISOLATION}, not in {}", dir.display()));
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn make_fixture(dir: &Path) -> Res<()> {
+    std::fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, body) in fixture_files() {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    git(dir, &["init", "-q", "-b", "main"])?;
+    git(dir, &["config", "user.name", "Sonata Trial"])?;
+    git(dir, &["config", "user.email", "trial@sonata.invalid"])?;
+    git(dir, &["config", "commit.gpgsign", "false"])?;
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "-q", "-m", "Price list with its tests"])?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct Baseline {
+    head: String,
+    branch: String,
+    status: String,
+    refs: BTreeMap<String, String>,
+    stash: String,
+}
+
+fn read_baseline(dir: &Path) -> Res<Baseline> {
+    let refs = git(dir, &["for-each-ref", "--format=%(refname) %(objectname)"])?
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(name, sha)| (name.to_string(), sha.to_string())))
+        .collect();
+    Ok(Baseline {
+        head: git(dir, &["rev-parse", "HEAD"])?.trim().into(),
+        branch: git(dir, &["symbolic-ref", "--short", "HEAD"])?.trim().into(),
+        status: git(dir, &["status", "--porcelain=v1", "--untracked-files=all"])?,
+        refs,
+        stash: git(dir, &["stash", "list"])?,
+    })
+}
+
+/// Where the repository's checkout moved since `before`: Sonata may only add `sonata/*` branches and leftovers.
+fn compare_baseline(before: &Baseline, after: &Baseline) -> Vec<String> {
+    let mut problems = Vec::new();
+    if after.head != before.head {
+        problems.push(format!("HEAD moved from {} to {}", before.head, after.head));
+    }
+    if after.branch != before.branch {
+        problems.push(format!("the checkout is on {} instead of {}", after.branch, before.branch));
+    }
+    if after.status != before.status {
+        problems.push(format!("the checkout's status changed: {:?}", after.status));
+    }
+    for (name, sha) in &before.refs {
+        match after.refs.get(name) {
+            None => problems.push(format!("{name} is gone")),
+            Some(now) if now != sha => problems.push(format!("{name} moved from {sha} to {now}")),
+            Some(_) => {}
+        }
+    }
+    for name in after.refs.keys().filter(|name| !before.refs.contains_key(*name)) {
+        if !(name.starts_with("refs/heads/sonata/") || name.starts_with("refs/sonata/leftovers/")) {
+            problems.push(format!("{name} was added"));
+        }
+    }
+    if !after.stash.trim().is_empty() {
+        problems.push(format!("something was stashed: {}", after.stash.trim()));
+    }
+    problems
+}
+
+/// Passed and failed tests from Node's TAP report.
+fn tap_counts(output: &str) -> Option<(u32, u32)> {
+    let count = |key: &str| {
+        output.lines().find_map(|line| line.trim().strip_prefix(key).and_then(|n| n.trim().parse::<u32>().ok()))
+    };
+    Some((count("# pass")?, count("# fail")?))
+}
+
+/// The page as the practice repository serves it before any change: the list, with the bug showing.
+fn page_ok(body: &str) -> bool {
+    body.contains("<h1>Price list</h1>") && body.contains("Pencil") && body.contains(">1.5<")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The PM's words: a port of the app's `nowText`, `taskStatus` (ProjectOverview.tsx) and `pauseText` (workflows.ts)
+
+struct Words(Value);
+
+impl Words {
+    fn english() -> Self {
+        Words(serde_json::from_str(EN).expect("app/locales/en.json parses"))
+    }
+
+    /// The string at `key` with each `{{name}}` filled in; the key itself when missing, as i18next shows it.
+    fn t(&self, key: &str, vars: &[(&str, String)]) -> String {
+        let found = key.split('.').try_fold(&self.0, |at, part| at.get(part)).and_then(Value::as_str);
+        let mut text = found.unwrap_or(key).to_string();
+        for (name, value) in vars {
+            text = text.replace(&format!("{{{{{name}}}}}"), value);
+        }
+        text
+    }
+}
+
+/// A JSON value as text: strings as they are, null as nothing.
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn present(value: &Value) -> Option<&Value> {
+    Some(value).filter(|v| !v.is_null())
+}
+
+const STOPPED: [&str; 3] = ["failed", "blocked", "cancelled"];
+
+fn now_text(now: &Value, w: &Words) -> String {
+    match now["kind"].as_str().unwrap_or_default() {
+        "not_started" => w.t("overview.now.not_started", &[]),
+        "working" => match present(&now["round"]) {
+            Some(round) => w.t(
+                "overview.now.round",
+                &[("step", text(&now["step"])), ("round", text(&round["round"])), ("max", text(&round["max"]))],
+            ),
+            None => w.t("overview.now.working", &[("step", text(&now["step"]))]),
+        },
+        "changes_requested" => {
+            w.t("overview.now.changes_requested", &[("round", text(&now["round"])), ("max", text(&now["max"]))])
+        }
+        "approval" if now["changed"].as_bool() == Some(true) => w.t("overview.now.approvalChanged", &[]),
+        "approval" => w.t("overview.now.approval", &[]),
+        "paused" => pause_text(&now["glance"], w),
+        "done" => w.t("overview.now.done", &[]),
+        "stopped" => {
+            let outcome = now["outcome"].as_str().filter(|o| STOPPED.contains(o)).unwrap_or("failed");
+            w.t(&format!("overview.now.stopped_{outcome}"), &[])
+        }
+        other => format!("({other})"),
+    }
+}
+
+fn task_status(item: &Value, w: &Words) -> String {
+    if let Some(waiting) = present(&item["waiting"]).filter(|g| present(&g["pause"]).is_some()) {
+        return pause_text(waiting, w);
+    }
+    if item["waiting_turn"].as_bool() == Some(true) {
+        return w.t("board.waitingTurn", &[]);
+    }
+    match item["outcome"].as_str().filter(|o| STOPPED.contains(o)) {
+        Some(outcome) => w.t(&format!("orchestration.state.{outcome}"), &[]),
+        None => w.t(&format!("overview.taskStatus.{}", text(&item["state"])), &[]),
+    }
+}
+
+fn pause_text(g: &Value, w: &Words) -> String {
+    let Some(pause) = present(&g["pause"]) else { return String::new() };
+    let step = text(&g["step"]);
+    let role = |role: &Value| w.t(&format!("deliverySetup.{}", text(role)), &[]);
+    match pause["kind"].as_str().unwrap_or_default() {
+        "approval" => w.t(
+            "board.workflowPaused_approval",
+            &[("step", present(&g["approval"]).map_or(step.clone(), |a| text(&a["step"])))],
+        ),
+        "decision" => w.t(
+            "board.workflowPaused_decision",
+            &[("step", present(&g["decision"]).map_or(step.clone(), |d| text(&d["step"])))],
+        ),
+        "review_rounds" => {
+            let (round, max) = match present(&g["round"]) {
+                Some(r) => (text(&r["round"]), text(&r["max"])),
+                None => (text(&pause["rounds"]), text(&pause["rounds"])),
+            };
+            w.t("board.workflowPaused_review_rounds", &[("round", round), ("max", max)])
+        }
+        "verdict" => w.t(
+            "board.workflowPaused_verdict",
+            &[("step", step), ("verdict", w.t(&format!("verdict.{}", text(&pause["verdict"])), &[]))],
+        ),
+        "not_independent" => {
+            let pair = present(&g["independence"]);
+            let names = |extra: Vec<(&'static str, String)>| {
+                let mut vars = vec![
+                    ("step", pair.map_or(step.clone(), |p| text(&p["step"]))),
+                    ("other", pair.map_or(String::new(), |p| text(&p["other"]))),
+                ];
+                vars.extend(extra);
+                vars
+            };
+            let now = pair.map(|p| &p["now"]);
+            match now.and_then(|n| n["kind"].as_str()) {
+                Some("same_company") => {
+                    let vendor = now.map_or(String::new(), |n| text(&n["vendor"]));
+                    return w.t("board.workflowPaused_not_independent", &names(vec![("vendor", vendor)]));
+                }
+                Some("fixed") => return w.t("board.workflowPaused_not_independent_fixed", &names(vec![])),
+                _ => {}
+            }
+            // removedBot: the step of the two whose bot was removed, stuck when Check again can't give it one.
+            let removed =
+                pair.filter(|p| p["now"]["kind"] == "unknown" && text(&p["now"]["bot"]).is_empty()).map(|p| {
+                    let own = text(&p["bot"]).is_empty();
+                    let stuck = !(own && present(&g["role"]).is_some());
+                    (if own { text(&p["step"]) } else { text(&p["other"]) }, stuck)
+                });
+            match removed {
+                Some((step, true)) => w.t("board.workflowPaused_not_independent_removed", &[("step", step)]),
+                Some(_) if present(&g["role"]).is_some() => {
+                    w.t("board.workflowPaused_bot_missing_role", &[("role", role(&g["role"]))])
+                }
+                _ => {
+                    let bot = now.map_or(String::new(), |n| text(&n["bot"]));
+                    w.t("board.workflowPaused_not_independent_unknown", &names(vec![("bot", bot)]))
+                }
+            }
+        }
+        "bot_missing" if present(&g["role"]).is_some() => {
+            w.t("board.workflowPaused_bot_missing_role", &[("role", role(&g["role"]))])
+        }
+        "bot_missing" => w.t("board.workflowPaused_bot_missing", &[("step", step)]),
+        kind => w.t(&format!("board.workflowPaused_{kind}"), &[("step", step)]),
+    }
+}
+
+/// What the Overview says, as the PM reads it.
+fn overview_texts(view: &Value, w: &Words) -> Value {
+    let list = |key: &str| view[key].as_array().cloned().unwrap_or_default();
+    let tasks = |key: &str| {
+        list(key).iter().map(|item| json!({"task": item["title"], "status": task_status(item, w)})).collect::<Vec<_>>()
+    };
+    let deliveries: Vec<Value> = list("deliveries")
+        .iter()
+        .map(|d| {
+            let steps: Vec<String> = d["steps"]
+                .as_array()
+                .map(|steps| steps.iter().map(|m| format!("{} ({})", text(&m["name"]), text(&m["state"]))).collect())
+                .unwrap_or_default();
+            let verified = present(&d["now"]["verified"])
+                .map(|v| w.t("overview.now.verified", &[("passed", text(&v["passed"])), ("total", text(&v["total"]))]));
+            let parts = present(&d["parts"])
+                .map(|p| w.t("overview.parts", &[("done", text(&p["done"])), ("total", text(&p["total"]))]));
+            json!({
+                "task": d["task"]["title"], "route": d["route"], "now": now_text(&d["now"], w), "verified": verified,
+                "steps": steps, "parts": parts, "copy": d["copy"]["kind"], "task_status": task_status(&d["task"], w),
+            })
+        })
+        .collect();
+    let earlier: Vec<Value> = list("earlier").iter().map(|e| e["title"].clone()).collect();
+    json!({"deliveries": deliveries, "needs_you": tasks("needs_you"), "waiting": tasks("waiting"), "earlier": earlier})
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Runs
+
+/// A loop step's rounds in order, each with its verdict: the round Sonata stamped on the step's receipt, or the
+/// visit's place when no receipt carries one.
+fn review_rounds(visits: &[Value], step: &str) -> Vec<Value> {
+    visits
+        .iter()
+        .filter(|v| v["step"] == step && present(&v["verdict"]).is_some())
+        .enumerate()
+        .map(|(i, v)| {
+            let stamped = v["receipts"].as_array().and_then(|r| r.iter().find_map(|r| r["round"].as_u64()));
+            json!({"round": stamped.unwrap_or(i as u64 + 1), "verdict": v["verdict"], "visit": v["n"],
+                   "receipts": v["receipts"].as_array().map(|r| r.iter().map(|r| r["id"].clone()).collect::<Vec<_>>())})
+        })
+        .collect()
+}
+
+/// A round asked for changes and a later round of the same loop passed.
+fn correction_round(rounds: &[Value]) -> bool {
+    rounds
+        .iter()
+        .position(|r| r["verdict"] == "changes_needed")
+        .is_some_and(|first| rounds[first + 1..].iter().any(|r| r["verdict"] == "passed"))
+}
+
+fn last_verdict(rounds: &[Value]) -> Option<String> {
+    rounds.last().map(|r| text(&r["verdict"]))
+}
+
+/// A `delivery_proposal` card as the board's task form fills it in (`App.tsx` reviewProposal, `WorkItemForm`
+/// submit): the bot's title, its request as the instructions, its files, its route by name, started at once.
+fn proposal_task(card: &Message) -> Option<NewWorkItem> {
+    if card.system_code.as_deref() != Some("delivery_proposal") {
+        return None;
+    }
+    let params = card.system_params.as_ref()?;
+    let field = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_string);
+    let (title, workflow, _why, request) = (field("title")?, field("workflow")?, field("why")?, field("request")?);
+    Some(NewWorkItem {
+        parent_id: None,
+        title,
+        instructions: request,
+        executor: Executor::Workflow { name: workflow },
+        manual_start: false,
+        depends_on: vec![],
+        files: card.attachments.iter().map(|a| a.path.clone()).collect(),
+    })
+}
+
+fn task_input(title: &str, request: &str, route: &str, manual_start: bool) -> NewWorkItem {
+    NewWorkItem {
+        parent_id: None,
+        title: title.into(),
+        instructions: request.into(),
+        executor: Executor::Workflow { name: route.into() },
+        manual_start,
+        depends_on: vec![],
+        files: vec![],
+    }
+}
+
+fn route_of(input: &NewWorkItem) -> String {
+    match &input.executor {
+        Executor::Workflow { name } => name.clone(),
+        Executor::Bot { handle } => format!("@{handle}"),
+    }
+}
+
+fn word<T: Serialize>(value: &T) -> String {
+    text(&serde_json::to_value(value).unwrap_or(Value::Null))
+}
+
+fn why<E: fmt::Display + fmt::Debug>(e: E) -> String {
+    let (shown, debug) = (e.to_string(), format!("{e:?}"));
+    if debug.contains(&shown) && debug.len() <= shown.len() + 2 {
+        shown
+    } else {
+        format!("{shown} [{debug}]")
+    }
+}
+
+fn now_stamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The runtime the engine gets: Herdr, except that a dry trial refuses every bot start
+
+struct TrialRuntime {
+    herdr: Arc<HerdrRuntime>,
+    dry: bool,
+    starts: Mutex<Vec<Value>>,
+    stopped: Mutex<Option<Res<()>>>,
+}
+
+#[async_trait]
+impl BotRuntime for TrialRuntime {
+    async fn health(&self) -> Result<RuntimeHealth, RuntimeError> {
+        self.herdr.health().await
+    }
+
+    async fn start_bot(&self, spec: &LaunchSpec) -> Result<RuntimeBot, RuntimeError> {
+        if self.dry {
+            self.starts
+                .lock()
+                .unwrap()
+                .push(json!({"handle": spec.handle, "agent": spec.agent, "refused": true, "at": now_stamp()}));
+            return Err(RuntimeError::StartFailed("the dry trial starts no bot".into()));
+        }
+        let bot = self.herdr.start_bot(spec).await?;
+        self.starts
+            .lock()
+            .unwrap()
+            .push(json!({"handle": spec.handle, "agent": spec.agent, "pane": bot.pane_id, "at": now_stamp()}));
+        Ok(bot)
+    }
+
+    async fn prompt(&self, bot: &RuntimeBot, text: &str) -> Result<(), RuntimeError> {
+        self.herdr.prompt(bot, text).await
+    }
+
+    async fn inspect(&self, bot: &RuntimeBot) -> Result<Inspection, RuntimeError> {
+        self.herdr.inspect(bot).await
+    }
+
+    async fn read_output(&self, bot: &RuntimeBot, lines: u32) -> Result<String, RuntimeError> {
+        self.herdr.read_output(bot, lines).await
+    }
+
+    async fn snapshot(&self, bot: &RuntimeBot, lines: u32) -> Result<String, RuntimeError> {
+        self.herdr.snapshot(bot, lines).await
+    }
+
+    async fn terminal(&self, bot: &RuntimeBot, lines: u32) -> Result<String, RuntimeError> {
+        self.herdr.terminal(bot, lines).await
+    }
+
+    async fn send_keys(&self, bot: &RuntimeBot, keys: &[&str]) -> Result<(), RuntimeError> {
+        self.herdr.send_keys(bot, keys).await
+    }
+
+    async fn stop_bot(&self, bot: &RuntimeBot) -> Result<(), RuntimeError> {
+        self.herdr.stop_bot(bot).await
+    }
+
+    async fn shutdown(&self) {
+        let _ = self.shutdown_checked().await;
+    }
+
+    /// Stopping the Herdr session stops every pane in it; the trial records whether it did.
+    async fn shutdown_checked(&self) -> Result<(), RuntimeError> {
+        let result = self.herdr.shutdown_checked().await;
+        *self.stopped.lock().unwrap() = Some(result.clone().map_err(|e| e.to_string()));
+        result
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<RuntimeEvent> {
+        self.herdr.subscribe()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The machine around the trial
+
+/// The PATH, shell and language the app hands Herdr (`main.rs` user_env), so bots start as they would in the app.
+struct UserEnv {
+    search_path: String,
+    server_env: Vec<(String, String)>,
+}
+
+async fn user_env() -> UserEnv {
+    let shell = detect::user_shell();
+    let login = detect::login_shell_env(&shell, LOGIN_SHELL_LIMIT).await;
+    let home = dirs::home_dir().unwrap_or_default();
+    let search_path =
+        detect::search_path(login.as_ref().map(|e| e.path.as_str()), &home, std::env::var("PATH").ok().as_deref());
+    let apple_locale = detect::apple_locale().await;
+    let lang = detect::utf8_lang(login.as_ref().and_then(|e| e.lang.as_deref()), apple_locale.as_deref());
+    let server_env = vec![
+        ("PATH".to_string(), search_path.clone()),
+        ("SHELL".to_string(), shell.display().to_string()),
+        ("LANG".to_string(), lang),
+    ];
+    UserEnv { search_path, server_env }
+}
+
+fn on_path(name: &str, search_path: &str) -> Option<PathBuf> {
+    std::env::split_paths(search_path).map(|dir| dir.join(name)).find(|path| path.is_file())
+}
+
+fn newest_change(dir: &Path) -> Option<std::time::SystemTime> {
+    let mut newest = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let changed = if path.is_dir() { newest_change(&path) } else { entry.metadata().ok()?.modified().ok() };
+        newest = newest.max(changed);
+    }
+    newest
+}
+
+/// The folder with sbot, and whether it is built from the current sources: bots hand in results with it.
+fn sbot_dir() -> (PathBuf, Res<String>) {
+    let dir = std::env::var_os("SONATA_TRIAL_SBOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(REPO).join("target/debug"));
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    let built = std::fs::metadata(dir.join("sbot")).and_then(|m| m.modified());
+    let Ok(built) = built else {
+        return (dir.clone(), Err(format!("no sbot in {} (cargo build -p sbot)", dir.display())));
+    };
+    let sources =
+        ["crates/sbot", "crates/bridge-proto"].map(|crate_dir| newest_change(&Path::new(REPO).join(crate_dir)));
+    let result = match sources.into_iter().flatten().max() {
+        Some(changed) if changed > built => {
+            Err(format!("{}/sbot is older than its sources (cargo build -p sbot)", dir.display()))
+        }
+        _ => Ok(format!("{}/sbot", dir.display())),
+    };
+    (dir, result)
+}
+
+fn listening(port: u16) -> bool {
+    TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)).is_ok()
+}
+
+fn port_listeners(port: u16) -> Vec<String> {
+    let output = Command::new("lsof").args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpc"]).output();
+    let Ok(output) = output else { return vec![] };
+    let mut found = Vec::new();
+    let mut pid = String::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.to_string();
+        } else if let Some(c) = line.strip_prefix('c') {
+            found.push(format!("{pid} {c}"));
+        }
+    }
+    found
+}
+
+fn get_page(port: u16) -> Res<String> {
+    let mut stream = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_secs(2))
+        .map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(|e| e.to_string())?;
+    stream.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut body = String::new();
+    stream.read_to_string(&mut body).map_err(|e| e.to_string())?;
+    Ok(body)
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Proc {
+    pid: u32,
+    command: String,
+    cwd: Option<String>,
+}
+
+/// Processes that belong to the trial: named after its Herdr session or folder, or working inside the folder. The
+/// harness and the processes that started it are left out: a shell that ran it may name the trial folder.
+fn trial_processes(root: &Path, session: &str) -> Vec<Proc> {
+    let root_text = root.display().to_string();
+    let mut cwds: BTreeMap<u32, String> = BTreeMap::new();
+    if let Ok(output) = Command::new("lsof").args(["-nP", "-d", "cwd", "-Fpn"]).stderr(Stdio::null()).output() {
+        let mut pid = 0;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some(p) = line.strip_prefix('p') {
+                pid = p.parse().unwrap_or(0);
+            } else if let Some(n) = line.strip_prefix('n') {
+                cwds.insert(pid, n.to_string());
+            }
+        }
+    }
+    let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output() else { return vec![] };
+    let listed: Vec<(u32, u32, String)> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let (pid, parent) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+            Some((pid, parent, parts.collect::<Vec<_>>().join(" ")))
+        })
+        .collect();
+    let mut ancestors = BTreeSet::from([std::process::id()]);
+    let mut at = std::process::id();
+    while let Some(&(_, parent, _)) = listed.iter().find(|(pid, ..)| *pid == at) {
+        if parent <= 1 || !ancestors.insert(parent) {
+            break;
+        }
+        at = parent;
+    }
+    listed
+        .into_iter()
+        .filter(|(pid, _, command)| {
+            !ancestors.contains(pid) && !command.starts_with("ps ") && !command.starts_with("lsof ")
+        })
+        .filter_map(|(pid, _, command)| {
+            let cwd = cwds.get(&pid).cloned();
+            let ours = command.contains(&root_text)
+                || command.contains(session)
+                || cwd.as_deref().is_some_and(|c| Path::new(c).starts_with(root));
+            ours.then_some(Proc { pid, command, cwd })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The trial
+
+#[derive(Debug, Clone, Copy)]
+enum Who {
+    Admin,
+    Pm,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Plan {
+    Planned,
+    /// An unplanned PM answer to a pause, only with --allow-pm-recovery.
+    Recovery,
+    /// A stop so a run that ran out of time spends nothing more.
+    Safety,
+}
+
+struct Trial {
+    args: Args,
+    layout: Layout,
+    words: Words,
+    log: Mutex<std::fs::File>,
+    results: Mutex<Results>,
+    project: OnceLock<String>,
+    snapshots: AtomicU32,
+}
+
+impl Trial {
+    fn say(&self, line: impl AsRef<str>) {
+        let line = format!("{} {}", chrono::Local::now().format("%H:%M:%S"), line.as_ref());
+        println!("{line}");
+        let _ = writeln!(self.log.lock().unwrap(), "{line}");
+    }
+
+    fn save(&self) {
+        let results = self.results.lock().unwrap();
+        let body = serde_json::to_vec_pretty(&results.json()).unwrap_or_default();
+        if let Err(e) = std::fs::write(&results.path, body) {
+            eprintln!("could not write {}: {e}", results.path.display());
+        }
+    }
+
+    fn check(&self, id: &'static str, status: Status, detail: impl Into<String>, evidence: Value) {
+        debug_assert!(CHECKS.iter().any(|c| c.id == id), "unknown check {id}");
+        let detail = detail.into();
+        self.say(format!("[check] {id}: {} - {detail}", status.word()));
+        self.results.lock().unwrap().records.insert(id, Record { status, detail, evidence });
+        self.save();
+    }
+
+    fn passed_if(&self, id: &'static str, ok: bool, detail: impl Into<String>, evidence: Value) {
+        self.check(id, if ok { Status::Passed } else { Status::Failed }, detail, evidence);
+    }
+
+    /// Logs an action the harness took as the admin or the PM, with what came of it.
+    fn act<T>(
+        &self,
+        who: Who,
+        scenario: Option<Scenario>,
+        action: &str,
+        plan: Plan,
+        detail: Value,
+        result: Res<T>,
+    ) -> Res<T> {
+        let outcome = match &result {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("refused: {e}"),
+        };
+        let (who, plan) = (format!("{who:?}").to_lowercase(), format!("{plan:?}").to_lowercase());
+        let scope = scenario.map_or(String::new(), |s| format!("[{s}] "));
+        self.say(format!("{scope}[{who}] {action} ({plan}) {detail} -> {outcome}"));
+        self.results.lock().unwrap().actions.push(json!({
+            "at": now_stamp(), "who": who, "scenario": scenario.map(Scenario::name), "action": action,
+            "kind": plan, "detail": detail, "result": outcome,
+        }));
+        self.save();
+        result
+    }
+
+    fn cleanup_note(&self, key: &str, value: Value) {
+        self.results.lock().unwrap().cleanup.insert(key.into(), value);
+        self.save();
+    }
+
+    async fn snapshot(&self, engine: &Engine, label: &str) {
+        let Some(project) = self.project.get() else { return };
+        let view = match engine.request_project(Some(project), &[]) {
+            Ok(scoped) => scoped.project_overview().await.map_err(why),
+            Err(e) => Err(why(e)),
+        };
+        let view = match view.and_then(|v| serde_json::to_value(v).map_err(why)) {
+            Ok(view) => view,
+            Err(e) => return self.say(format!("[overview] could not read the Overview at {label}: {e}")),
+        };
+        let texts = overview_texts(&view, &self.words);
+        let name = format!("{:02}-{label}.json", self.snapshots.fetch_add(1, Ordering::SeqCst) + 1);
+        let body = json!({"label": label, "at": now_stamp(), "texts": texts, "overview": view});
+        let path = self.layout.root.join("overview").join(&name);
+        if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap_or_default()) {
+            self.say(format!("[overview] could not write {}: {e}", path.display()));
+        }
+        self.say(format!("[overview] {label}: {}", texts["deliveries"]));
+        self.results
+            .lock()
+            .unwrap()
+            .snapshots
+            .push(json!({"file": format!("overview/{name}"), "label": label, "texts": texts}));
+        self.save();
+    }
+
+    async fn run(&self) -> bool {
+        self.say(format!(
+            "Delivery routes trial, {} mode, scenarios {:?}, in {}",
+            if self.args.mode == Mode::Dry { "dry" } else { "live" },
+            self.args.scenarios.iter().map(|s| s.name()).collect::<Vec<_>>(),
+            self.layout.root.display()
+        ));
+        self.check(
+            "isolation",
+            Status::Passed,
+            "fresh folders of one trial folder; no link leads out",
+            json!({"root": self.layout.root, "data": self.layout.data, "bots": self.layout.bots}),
+        );
+        let user = user_env().await;
+        let mut refusals = self.preflight(&user).await;
+        let baseline = match self.fixture() {
+            Ok(baseline) => Some(baseline),
+            Err(e) => {
+                self.check("fixture", Status::Failed, e.clone(), Value::Null);
+                refusals.push(e);
+                None
+            }
+        };
+        // Bots would work on a practice repository that does not behave as planned.
+        let broken: Vec<&str> = ["fixture_tests", "fixture_page"]
+            .into_iter()
+            .filter(|id| self.results.lock().unwrap().records.get(id).is_some_and(|r| r.status == Status::Failed))
+            .collect();
+        if !broken.is_empty() {
+            refusals.push(format!("the practice repository failed {}", broken.join(", ")));
+        }
+        let herdr = std::env::var_os("SONATA_HERDR_BIN").map(PathBuf::from).filter(|p| p.is_file());
+        if herdr.is_none() {
+            let e = "SONATA_HERDR_BIN must name the herdr binary".to_string();
+            self.check("herdr", Status::Failed, e.clone(), Value::Null);
+            refusals.push(e);
+        }
+        let outcome = match (herdr, &baseline) {
+            (Some(herdr), Some(_)) if self.args.mode == Mode::Dry || refusals.is_empty() => {
+                self.with_engine(herdr, &user).await
+            }
+            _ => format!("refused before starting Sonata: {}", refusals.join("; ")),
+        };
+        self.closing_checks(baseline.as_ref());
+        let failed = {
+            let mut results = self.results.lock().unwrap();
+            results.outcome = outcome.clone();
+            results.complete = true;
+            results.failed()
+        };
+        self.save();
+        self.say(format!("Trial over: {outcome}"));
+        self.say(format!("Results: {}", self.layout.root.join("results.json").display()));
+        if !failed.is_empty() {
+            self.say(format!("Failed checks: {}", failed.join(", ")));
+        }
+        failed.is_empty()
+    }
+
+    /// What must hold before Sonata starts. A live trial refuses to start with any problem; a dry one records
+    /// them and goes on, since it starts no bot.
+    async fn preflight(&self, user: &UserEnv) -> Vec<String> {
+        let mut problems = Vec::new();
+        let (sbot, built) = sbot_dir();
+        match built {
+            Ok(path) => self.check("sbot", Status::Passed, path, json!({"dir": sbot})),
+            Err(e) => {
+                self.check("sbot", Status::Failed, e.clone(), json!({"dir": sbot}));
+                problems.push(e);
+            }
+        }
+        match self.args.mode {
+            // Found only: a dry trial runs no provider's command at all.
+            Mode::Dry => {
+                let found: BTreeMap<&str, Option<PathBuf>> =
+                    ["codex", "claude"].into_iter().map(|name| (name, on_path(name, &user.search_path))).collect();
+                let all = found.values().all(Option::is_some);
+                self.passed_if("providers", all, "looked up on the login shell's PATH; not run (dry)", json!(found));
+            }
+            Mode::Live => {
+                let mut found = BTreeMap::new();
+                for provider in [Provider::Codex, Provider::Claude] {
+                    let status = detect::detect(provider, &user.search_path).await;
+                    if status.logged_in != Some(true) {
+                        problems.push(format!("{} is not installed or not signed in", provider.as_str()));
+                    }
+                    found.insert(
+                        provider.as_str(),
+                        json!({"path": status.path, "version": status.version, "logged_in": status.logged_in}),
+                    );
+                }
+                let ok = found.values().all(|s| s["logged_in"] == true);
+                self.passed_if("providers", ok, "the app's own provider detection", json!(found));
+            }
+        }
+        let port = self.args.port;
+        if listening(port) {
+            let who = port_listeners(port);
+            self.check(
+                "port_free_at_start",
+                Status::Failed,
+                format!("port {port} is taken: {who:?}"),
+                json!({"port": port, "listeners": who}),
+            );
+            problems.push(format!("port {port} is taken"));
+        } else {
+            self.check("port_free_at_start", Status::Passed, format!("port {port} is free"), json!({"port": port}));
+        }
+        problems
+    }
+
+    /// The practice repository, its baseline and a look at it working as planned before any bot sees it.
+    fn fixture(&self) -> Res<Baseline> {
+        let dir = self.layout.fixture();
+        make_fixture(&dir)?;
+        let commits = git(&dir, &["rev-list", "--count", "HEAD"])?.trim().to_string();
+        let files: Vec<String> = git(&dir, &["ls-files"])?.lines().map(str::to_string).collect();
+        let mut planned: Vec<String> = fixture_files().iter().map(|(name, _)| name.to_string()).collect();
+        planned.sort();
+        let baseline = read_baseline(&dir)?;
+        let ok = commits == "1" && baseline.branch == "main" && baseline.status.is_empty() && files == planned;
+        let evidence = json!({"path": dir, "head": baseline.head, "branch": baseline.branch, "files": files});
+        self.passed_if(
+            "fixture",
+            ok,
+            format!("{commits} commit on {} at {}", baseline.branch, baseline.head),
+            evidence,
+        );
+        std::fs::write(
+            self.layout.root.join("baseline.json"),
+            serde_json::to_vec_pretty(&baseline).unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())?;
+
+        let tests = Command::new("node").args(["--test", "--test-reporter=tap"]).current_dir(&dir).output();
+        match tests {
+            Ok(output) => {
+                let report = String::from_utf8_lossy(&output.stdout).into_owned();
+                let counts = tap_counts(&report);
+                let detail = match counts {
+                    Some((pass, fail)) => format!("{pass} passed, {fail} failed"),
+                    None => "no TAP summary".into(),
+                };
+                self.passed_if("fixture_tests", counts == Some((3, 1)), detail, json!({"counts": counts}));
+            }
+            Err(e) => self.check("fixture_tests", Status::Failed, format!("could not run node: {e}"), Value::Null),
+        }
+
+        let port = self.args.port;
+        if listening(port) {
+            self.check("fixture_page", Status::Failed, format!("port {port} is taken"), Value::Null);
+        } else {
+            let server = Command::new("node")
+                .arg("server.js")
+                .current_dir(&dir)
+                .env("PORT", port.to_string())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            match server {
+                Ok(mut child) => {
+                    let begun = Instant::now();
+                    while !listening(port) && begun.elapsed() < Duration::from_secs(5) {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    let page = get_page(port);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    match page {
+                        Ok(body) => self.passed_if(
+                            "fixture_page",
+                            page_ok(&body),
+                            format!("http://127.0.0.1:{port}/ answered ({} bytes)", body.len()),
+                            json!({"sha256": sha256_hex(body.as_bytes())}),
+                        ),
+                        Err(e) => self.check("fixture_page", Status::Failed, e, Value::Null),
+                    }
+                }
+                Err(e) => self.check("fixture_page", Status::Failed, format!("could not start node: {e}"), Value::Null),
+            }
+        }
+        Ok(baseline)
+    }
+
+    /// Starts Sonata's engine as the app does, runs the trial in it and stops it, also on Ctrl-C.
+    async fn with_engine(&self, herdr: PathBuf, user: &UserEnv) -> String {
+        let paths = AppPaths::new(&self.layout.data, &self.layout.bots);
+        if let Err(e) =
+            paths.ensure().map_err(|e| e.to_string()).and_then(|()| refuse_links(&[&paths.data_dir, &paths.bots_root]))
+        {
+            return format!("refused: {e}");
+        }
+        let _lock = match paths.lock() {
+            Ok(lock) => lock,
+            Err(e) => return format!("refused: could not lock the data folder: {e}"),
+        };
+        let (sbot, _) = sbot_dir();
+        let guard = Arc::new(TrialRuntime {
+            herdr: HerdrRuntime::new_with_env(herdr, paths.herdr_session(), user.server_env.clone()),
+            dry: self.args.mode == Mode::Dry,
+            starts: Mutex::new(vec![]),
+            stopped: Mutex::new(None),
+        });
+        let store = match Store::open(&paths.db_path()) {
+            Ok(store) => store,
+            Err(e) => return format!("could not open the trial's database: {}", why(e)),
+        };
+        let engine = Engine::new(
+            store,
+            guard.clone(),
+            EngineConfig {
+                paths: paths.clone(),
+                sbot_dir: sbot,
+                fallback_lines: 200,
+                turn_start_grace: Some(Duration::from_secs(10)),
+            },
+        );
+        engine.set_system_language("en");
+        engine.set_command_path(user.search_path.clone());
+        if let Err(e) = engine.ensure_default_bots() {
+            self.say(format!("could not complete the default setup: {}", why(e)));
+        }
+        let _ = engine.sweep_evidence();
+        let events = engine.run_event_loop();
+        let watchdog = engine.run_watchdog(WATCHDOG_EVERY);
+        let bridge = sonata_core::bridge::serve(&paths.bridge_socket(), engine.clone());
+        let outcome = match bridge {
+            Err(e) => format!("could not serve the bridge: {e}"),
+            Ok(bridge) => {
+                let outcome = tokio::select! {
+                    result = self.inside(&engine, &paths) => match result {
+                        Ok(()) => "finished".to_string(),
+                        Err(e) => format!("stopped: {e}"),
+                    },
+                    signal = interrupted() => {
+                        self.say(format!("{signal}: stopping the trial and cleaning up"));
+                        format!("interrupted by {signal}")
+                    }
+                };
+                self.snapshot(&engine, "end").await;
+                bridge.abort();
+                outcome
+            }
+        };
+        engine.shutdown().await;
+        events.abort();
+        watchdog.abort();
+        let stopped = guard.stopped.lock().unwrap().clone();
+        match stopped {
+            Some(Ok(())) => self.check("runtime_stopped", Status::Passed, "the Herdr session stopped", Value::Null),
+            Some(Err(e)) => self.check("runtime_stopped", Status::Failed, e, Value::Null),
+            None => self.check("runtime_stopped", Status::Failed, "the runtime was not asked to stop", Value::Null),
+        }
+        let starts = guard.starts.lock().unwrap().clone();
+        if self.args.mode == Mode::Dry {
+            self.passed_if(
+                "no_bot_started",
+                starts.is_empty(),
+                format!("{} start(s) asked", starts.len()),
+                json!(starts),
+            );
+        }
+        self.results.lock().unwrap().bots_started = starts;
+        self.cleanup_note("herdr_session", json!(paths.herdr_session()));
+        outcome
+    }
+
+    /// The trial, once Sonata runs.
+    async fn inside(&self, engine: &Engine, paths: &AppPaths) -> Res<()> {
+        engine.recover().await.map_err(why)?;
+        match engine.runtime_health().await {
+            Ok(health) => self.check(
+                "herdr",
+                Status::Passed,
+                format!("herdr {} with protocol {}", health.version, health.protocol),
+                json!(health),
+            ),
+            Err(e) => {
+                self.check("herdr", Status::Failed, why(&e), Value::Null);
+                return Err("Herdr did not answer".into());
+            }
+        }
+        let fixture = self.layout.fixture();
+        let input = ProjectInput {
+            name: PROJECT_NAME.into(),
+            default_directory: Some(fixture.display().to_string()),
+            default_provider: Provider::Claude,
+        };
+        let detail = json!({"name": PROJECT_NAME, "folder": fixture, "provider": "claude"});
+        let project = self.act(
+            Who::Admin,
+            None,
+            "finish_project_setup",
+            Plan::Planned,
+            detail,
+            engine.finish_project_setup(input).map_err(why),
+        )?;
+        let _ = self.project.set(project.id.clone());
+        let ctx = Ctx {
+            t: self,
+            engine: engine.clone(),
+            project: project.id,
+            reader: Store::open(&paths.db_path()).map_err(why)?,
+            db: paths.db_path(),
+            recoveries: Mutex::new(BTreeMap::new()),
+        };
+        ctx.set_up().await?;
+        match self.args.mode {
+            Mode::Dry => ctx.dry().await,
+            Mode::Live => ctx.live().await,
+        }
+    }
+
+    /// After Sonata stopped: the practice repository, the processes and the port.
+    fn closing_checks(&self, baseline: Option<&Baseline>) {
+        match baseline.map(|before| (before, read_baseline(&self.layout.fixture()))) {
+            Some((before, Ok(after))) => {
+                let problems = compare_baseline(before, &after);
+                let added: Vec<&String> = after.refs.keys().filter(|r| !before.refs.contains_key(*r)).collect();
+                let detail = if problems.is_empty() {
+                    format!("unchanged; {} ref(s) added", added.len())
+                } else {
+                    problems.join("; ")
+                };
+                self.passed_if(
+                    "baseline",
+                    problems.is_empty(),
+                    detail,
+                    json!({"before": before, "after": after, "added_refs": added}),
+                );
+            }
+            Some((_, Err(e))) => self.check("baseline", Status::Failed, e, Value::Null),
+            None => {}
+        }
+        let session = AppPaths::new(&self.layout.data, &self.layout.bots).herdr_session();
+        let mut left = trial_processes(&self.layout.root, &session);
+        if !left.is_empty() {
+            // Stops only what the trial's bots and runtime started; a shell the user opened elsewhere in the trial
+            // folder, such as in the practice repository, is reported and left alone.
+            let ours = |p: &Proc| {
+                p.command.contains(&session)
+                    || p.cwd.as_deref().is_some_and(|c| {
+                        Path::new(c).starts_with(&self.layout.data) || Path::new(c).starts_with(&self.layout.bots)
+                    })
+            };
+            let stopped: Vec<u32> = left.iter().filter(|p| ours(p)).map(|p| p.pid).collect();
+            for pid in &stopped {
+                let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+            }
+            self.say(format!("left after the runtime stopped: {left:?}; sent TERM to {stopped:?}"));
+            self.cleanup_note("terminated", json!(stopped));
+            std::thread::sleep(Duration::from_secs(2));
+            left = trial_processes(&self.layout.root, &session);
+        }
+        self.passed_if(
+            "no_process_left",
+            left.is_empty(),
+            format!("{} trial process(es) left", left.len()),
+            json!(left),
+        );
+        let port = self.args.port;
+        let listeners = port_listeners(port);
+        let free = !listening(port) && listeners.is_empty();
+        self.passed_if(
+            "port_free_at_end",
+            free,
+            format!("port {port}: {listeners:?}"),
+            json!({"port": port, "listeners": listeners}),
+        );
+    }
+}
+
+async fn interrupted() -> &'static str {
+    use tokio::signal::unix::{signal, SignalKind};
+    async fn on(kind: SignalKind) {
+        match signal(kind) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    }
+    tokio::select! {
+        _ = on(SignalKind::interrupt()) => "Ctrl-C",
+        _ = on(SignalKind::terminate()) => "SIGTERM",
+        _ = on(SignalKind::hangup()) => "SIGHUP",
+    }
+}
+
+/// What the harness reads about a task while it waits.
+struct Seen {
+    item: WorkItem,
+    run: Option<RunView>,
+}
+
+enum Ended {
+    Finished,
+    /// At an expected pause.
+    Paused(RunGlance),
+    /// The scenario stops here, for the reason given.
+    GaveUp(String),
+}
+
+struct Ctx<'t> {
+    t: &'t Trial,
+    engine: Engine,
+    project: String,
+    /// A second connection to the trial's database, for reading what no engine method shows.
+    reader: Store,
+    db: PathBuf,
+    recoveries: Mutex<BTreeMap<Scenario, u32>>,
+}
+
+impl Ctx<'_> {
+    /// The engine for this project, as each app command asks for it (`request_project`).
+    fn scoped(&self, targets: &[(&str, &str)]) -> Res<Engine> {
+        self.engine.request_project(Some(&self.project), targets).map_err(why)
+    }
+
+    fn store(&self) -> Store {
+        self.reader.scoped(&self.project)
+    }
+
+    fn pm<T>(&self, scenario: Scenario, action: &str, plan: Plan, detail: Value, result: Res<T>) -> Res<T> {
+        self.t.act(Who::Pm, Some(scenario), action, plan, detail, result)
+    }
+
+    async fn snapshot(&self, label: &str) {
+        self.t.snapshot(&self.engine, label).await;
+    }
+
+    // -- Setting up, as the admin does once
+
+    async fn set_up(&self) -> Res<()> {
+        let engine = self.scoped(&[])?;
+        let fixture = self.t.layout.fixture();
+        let master = engine.master_bot().map_err(why)?;
+        let project = engine.current_project().map_err(why)?;
+        let ok = project.default_directory.as_deref() == Some(&*fixture.display().to_string())
+            && master.as_ref().is_some_and(|m| m.provider == Provider::Claude && m.model.is_none());
+        self.t.passed_if(
+            "project",
+            ok,
+            format!(
+                "project {} in {}, Master on {}",
+                project.id,
+                project.default_directory.as_deref().unwrap_or("no folder"),
+                master.as_ref().map_or("nothing".into(), |m| word(&m.provider))
+            ),
+            json!({
+                "project": project.id, "folder": project.default_directory,
+                "master": master.as_ref().map(|m| json!({"handle": m.handle, "provider": m.provider,
+                                                         "model": m.model})),
+            }),
+        );
+
+        let bundle = std::fs::canonicalize(BUNDLE).map_err(|e| format!("{BUNDLE}: {e}"))?;
+        let providers: ImportProviders =
+            [(WRITER, Provider::Codex), (REVIEWER, Provider::Claude), (QA, Provider::Claude)]
+                .into_iter()
+                .map(|(handle, provider)| (handle.to_string(), ImportProvider { provider, model: None }))
+                .collect();
+        let chosen = json!({"bundle": bundle, "providers": providers});
+        let preview = engine.preview_config_import_with_providers(&bundle, &providers).map_err(why);
+        let preview = self.t.act(Who::Admin, None, "preview_config_import", Plan::Planned, chosen.clone(), preview)?;
+        let imported =
+            engine.import_config_with_providers(&bundle, ImportMode::AddNew, &preview.token, &providers).map_err(why);
+        let report = match self.t.act(Who::Admin, None, "import_config", Plan::Planned, chosen, imported)? {
+            ImportOutcome::Done { report } => report,
+            ImportOutcome::Changed { .. } => {
+                self.t.check("import", Status::Failed, "the bundle changed between preview and import", Value::Null);
+                return Err("the import did not happen".into());
+            }
+        };
+        let written: Vec<String> = report.written.iter().map(|w| w.name.clone()).collect();
+        self.t.passed_if("import", report.error.is_none(), format!("wrote {}", written.join(", ")), json!(report));
+        if report.error.is_some() {
+            return Err("the import failed".into());
+        }
+
+        let bots = engine.list_bots().await.map_err(why)?;
+        let bot = |handle: &str| bots.iter().map(|b| &b.bot).find(|b| b.handle == handle);
+        let mut ids = BTreeMap::new();
+        let mut ok = true;
+        let mut seen = BTreeMap::new();
+        for (handle, provider) in [(WRITER, Provider::Codex), (REVIEWER, Provider::Claude), (QA, Provider::Claude)] {
+            match bot(handle) {
+                Some(b) => {
+                    ok &= b.provider == provider && b.model.is_none();
+                    ids.insert(handle, b.id.clone());
+                    seen.insert(handle, json!({"id": b.id, "provider": b.provider, "model": b.model}));
+                }
+                None => {
+                    ok = false;
+                    seen.insert(handle, Value::Null);
+                }
+            }
+        }
+        let shown: Vec<String> =
+            seen.iter().map(|(handle, bot)| format!("{handle} on {}", text(&bot["provider"]))).collect();
+        self.t.passed_if("bot_providers", ok, shown.join(", "), json!(seen));
+        if ids.len() != 3 {
+            return Err("the bundle's bots are missing".into());
+        }
+
+        let port = self.t.args.port;
+        let input = DeliverySettingsInput {
+            repository: fixture.display().to_string(),
+            base_branch: "main".into(),
+            separate_copies: true,
+            workflows: vec![],
+            test_command: "npm test".into(),
+            test_environment: format!(
+                "Node.js only; there are no packages to install. Start the page with `PORT={port} npm start` and open \
+                 http://127.0.0.1:{port}/ . Stop the server when you are done."
+            ),
+            browser_qa: true,
+            roles: DeliveryRoles {
+                writer: ids.get(WRITER).cloned(),
+                reviewer: ids.get(REVIEWER).cloned(),
+                qa: ids.get(QA).cloned(),
+            },
+            publication: None,
+        };
+        let detail = json!({"repository": input.repository, "base_branch": "main", "test_command": "npm test",
+                            "browser_qa": true, "roles": input.roles, "publication": null});
+        // Saving runs Git, so the app keeps it off the async workers.
+        let saving = tokio::task::spawn_blocking({
+            let engine = engine.clone();
+            move || engine.save_delivery_settings(input)
+        })
+        .await
+        .map_err(why)
+        .and_then(|saved| saved.map_err(why));
+        let view = self.t.act(Who::Admin, None, "save_delivery_settings", Plan::Planned, detail, saving)?;
+        let settings = view.settings.clone();
+        let ok = view.problems.is_empty()
+            && settings.as_ref().is_some_and(|s| {
+                s.repository == fixture.display().to_string()
+                    && s.base_branch == "main"
+                    && s.test_command == "npm test"
+                    && s.publication.is_none()
+                    && s.roles.writer.as_ref() == ids.get(WRITER)
+                    && s.roles.reviewer.as_ref() == ids.get(REVIEWER)
+                    && s.roles.qa.as_ref() == ids.get(QA)
+            });
+        self.t.passed_if("delivery_settings", ok, format!("{} problem(s)", view.problems.len()), json!(view));
+
+        let workflows = engine.list_workflows().map_err(why)?;
+        let missing: Vec<&str> = ROUTES.iter().copied().filter(|r| !workflows.iter().any(|w| w.name == *r)).collect();
+        self.t.passed_if(
+            "routes_exist",
+            missing.is_empty(),
+            if missing.is_empty() { "all three".to_string() } else { format!("missing {}", missing.join(", ")) },
+            json!(workflows.iter().map(|w| &w.name).collect::<Vec<_>>()),
+        );
+
+        // As the task form's `needsSetup` (WorkItemForm.tsx, `botOf`): a role step takes the bot its role chose,
+        // which must be a bot of the project; here also the one the trial chose for that role.
+        let roles = settings.map(|s| s.roles).unwrap_or_default();
+        let expected = |role: DeliveryRole| match role {
+            DeliveryRole::Writer => WRITER,
+            DeliveryRole::Reviewer => REVIEWER,
+            DeliveryRole::Qa => QA,
+        };
+        let mut ok = missing.is_empty();
+        let mut resolved = BTreeMap::new();
+        for flow in workflows.iter().filter(|w| ROUTES.contains(&w.name.as_str())) {
+            let mut steps = Vec::new();
+            for step in flow.def.steps.iter().filter(|s| s.kind.is_bot()) {
+                let bot_id = match step.role {
+                    Some(role) if step.bot_id.is_empty() => roles.bot(role).unwrap_or_default().to_string(),
+                    _ => step.bot_id.clone(),
+                };
+                let found = bots.iter().map(|b| &b.bot).find(|b| b.id == bot_id);
+                let handle = found.map(|b| b.handle.clone());
+                ok &= match step.role {
+                    Some(role) => handle.as_deref() == Some(expected(role)),
+                    None => found.is_some(),
+                };
+                steps.push(
+                    json!({"step": step.name, "role": step.role, "bot": handle, "provider": found.map(|b| b.provider)}),
+                );
+            }
+            resolved.insert(flow.name.clone(), steps);
+        }
+        self.t.passed_if("routes_resolve", ok, "role steps checked as the task form checks them", json!(resolved));
+        Ok(())
+    }
+
+    // -- Dry
+
+    async fn dry(&self) -> Res<()> {
+        let engine = self.scoped(&[])?;
+        let input = task_input(QUICK_FIX_TITLE, QUICK_FIX_REQUEST, QUICK_FIX, true);
+        let detail = json!({"title": QUICK_FIX_TITLE, "route": QUICK_FIX, "manual_start": true});
+        let created = engine.create_work_item(input).map_err(why);
+        let item = self.t.act(Who::Pm, None, "create_work_item", Plan::Planned, detail, created)?;
+        let listed = engine.list_work_items().await.map_err(why)?;
+        let now = listed.iter().find(|w| w.id == item.id);
+        let copy = self.store().delivery_copy(&item.id).map_err(why)?;
+        let (state, run) = (now.map(|w| w.state.clone()), now.and_then(|w| w.workflow_run_id.clone()));
+        let ok = state.as_deref() == Some("pending") && run.is_none() && copy.is_none();
+        let detail = format!(
+            "task {} is {}, {}, {}",
+            item.id,
+            state.as_deref().unwrap_or("gone"),
+            run.as_deref().map_or("no run".into(), |r| format!("run {r}")),
+            copy.as_ref().map_or("no copy".into(), |c| format!("copy {}", c.path))
+        );
+        let evidence = json!({"task": item.id, "state": state, "run": run, "copy": copy});
+        self.t.passed_if("quick_fix_unstarted", ok, detail, evidence);
+        let view = serde_json::to_value(engine.project_overview().await.map_err(why)?).map_err(why)?;
+        let card =
+            view["deliveries"].as_array().and_then(|d| d.iter().find(|d| d["task"]["id"] == item.id.as_str()).cloned());
+        let shown = card.as_ref().map(|d| now_text(&d["now"], &self.t.words));
+        let expected = self.t.words.t("overview.now.not_started", &[]);
+        self.t.passed_if(
+            "overview_not_started",
+            shown.as_deref() == Some(expected.as_str()),
+            format!("the Overview says \"{}\"", shown.as_deref().unwrap_or("nothing")),
+            json!({"now": card.map(|d| d["now"].clone()), "text": shown}),
+        );
+        self.snapshot("dry").await;
+        Ok(())
+    }
+
+    // -- Live
+
+    async fn live(&self) -> Res<()> {
+        for &scenario in &self.t.args.scenarios {
+            self.t.say(format!(
+                "== scenario {scenario}, up to {} minutes ==",
+                self.t.args.timeout(scenario).as_secs() / 60
+            ));
+            let result = match scenario {
+                Scenario::Setup => self.setup_check().await,
+                Scenario::QuickFix => self.quick_fix().await,
+                Scenario::Feature => self.feature().await,
+                Scenario::Suggestion => self.suggestion().await,
+            };
+            let end = result.unwrap_or_else(|e| format!("stopped: {e}"));
+            self.t.say(format!("== scenario {scenario}: {end} =="));
+            self.t.results.lock().unwrap().scenario_ends.insert(scenario.name(), end);
+            self.snapshot(&format!("{scenario}-end")).await;
+        }
+        Ok(())
+    }
+
+    async fn look(&self, task: &str) -> Res<Seen> {
+        let engine = self.scoped(&[("work_items", task)])?;
+        let items = engine.list_work_items().await.map_err(why)?;
+        let item = items.into_iter().find(|w| w.id == task).ok_or_else(|| format!("task {task} is gone"))?;
+        let run = match item.workflow_run_id.as_deref() {
+            Some(id) => Some(engine.get_workflow_run(id).map_err(why)?),
+            None => None,
+        };
+        Ok(Seen { item, run })
+    }
+
+    async fn heartbeat(&self, scenario: Scenario, since: Instant, seen: &Seen) {
+        let now = match self.scoped(&[]) {
+            Ok(engine) => engine.project_overview().await.ok().and_then(|view| {
+                let card = view.deliveries.into_iter().find(|d| d.task.id == seen.item.id)?;
+                Some(now_text(&serde_json::to_value(&card.now).ok()?, &self.t.words))
+            }),
+            Err(_) => None,
+        };
+        let run = seen.run.as_ref().map_or("not started".to_string(), |r| word(&r.run.status));
+        let step = seen.run.as_ref().and_then(|r| {
+            let open = r.visits.iter().rev().find(|v| v.ended_at.is_none())?;
+            Some(format!("{} (visit {})", step_name(r, &open.step_id), open.n))
+        });
+        self.t.say(format!(
+            "[{scenario}] {} min: task {}, run {run}, step {}, Overview: \"{}\"",
+            since.elapsed().as_secs() / 60,
+            seen.item.state,
+            step.unwrap_or_else(|| "-".into()),
+            now.unwrap_or_default()
+        ));
+    }
+
+    /// Waits for the task to finish or pause, with a heartbeat each minute. A pause in `expect` comes back to the
+    /// scenario; any other is logged and stops the scenario, unless --allow-pm-recovery lets the PM answer it.
+    async fn drive(&self, scenario: Scenario, task: &str, deadline: Instant, expect: &[&str]) -> Ended {
+        let (since, mut beat, mut errors) = (Instant::now(), Instant::now(), 0);
+        loop {
+            let seen = match self.look(task).await {
+                Ok(seen) => seen,
+                Err(e) if errors < 5 => {
+                    errors += 1;
+                    self.t.say(format!("[{scenario}] could not read the task ({e}); trying again"));
+                    tokio::time::sleep(POLL).await;
+                    continue;
+                }
+                Err(e) => return Ended::GaveUp(format!("could not read the task: {e}")),
+            };
+            errors = 0;
+            if seen.item.state == "finished" {
+                return Ended::Finished;
+            }
+            if let Some(glance) = seen.item.waiting.clone().filter(|g| g.pause.is_some()) {
+                let raw = serde_json::to_value(&glance).unwrap_or_default();
+                let kind = text(&raw["pause"]["kind"]);
+                self.snapshot(&format!("{scenario}-pause-{kind}")).await;
+                let reapproval =
+                    glance.approval.as_ref().is_some_and(|a| !a.changed.is_empty() || !a.removed.is_empty());
+                if expect.contains(&kind.as_str()) && !reapproval {
+                    return Ended::Paused(glance);
+                }
+                if !self.unexpected_pause(scenario, &glance, &raw).await {
+                    return Ended::GaveUp(format!("paused: {}", pause_text(&raw, &self.t.words)));
+                }
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
+            if Instant::now() >= deadline {
+                self.safety_stop(scenario, &seen.item, "the scenario's time ran out").await;
+                return Ended::GaveUp(format!("timed out after {} minutes", since.elapsed().as_secs() / 60));
+            }
+            if beat.elapsed() >= HEARTBEAT {
+                self.heartbeat(scenario, since, &seen).await;
+                beat = Instant::now();
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Logs a pause the scenario did not plan for. Returns whether the PM answered it (--allow-pm-recovery) and
+    /// the run goes on.
+    async fn unexpected_pause(&self, scenario: Scenario, glance: &RunGlance, raw: &Value) -> bool {
+        let words = pause_text(raw, &self.t.words);
+        let step = glance.step.clone().unwrap_or_default();
+        self.t.say(format!("[{scenario}] unexpected pause at \"{step}\": {words} {}", raw["pause"]));
+        self.t.results.lock().unwrap().pauses.push(json!({
+            "at": now_stamp(), "scenario": scenario.name(), "step": step, "reason": raw["pause"]["kind"],
+            "text": words, "raw": raw,
+        }));
+        self.t.save();
+        if !self.t.args.allow_pm_recovery {
+            self.t.say(format!(
+                "[{scenario}] stopping this scenario; --allow-pm-recovery lets the harness answer such a pause"
+            ));
+            return false;
+        }
+        let used = *self.recoveries.lock().unwrap().entry(scenario).or_default();
+        if used >= MAX_RECOVERIES {
+            self.t.say(format!("[{scenario}] {used} recoveries used; stopping this scenario"));
+            return false;
+        }
+        let run = glance.run_id.as_str();
+        let Ok(engine) = self.scoped(&[("workflow_runs", run)]) else { return false };
+        let detail = json!({"run": run, "pause": raw["pause"]});
+        let (action, result) = match text(&raw["pause"]["kind"]).as_str() {
+            "review_rounds" => ("another_round", engine.another_round(run)),
+            "verdict" | "not_independent" | "bot_missing" | "no_result" | "visit_cap" => {
+                ("retry_step", engine.retry_step(run, None))
+            }
+            _ => return false,
+        };
+        *self.recoveries.lock().unwrap().entry(scenario).or_default() += 1;
+        self.pm(scenario, action, Plan::Recovery, detail, result.map_err(why)).is_ok()
+    }
+
+    /// Stops what a task still runs, so a scenario that ran out of time spends nothing more.
+    async fn safety_stop(&self, scenario: Scenario, item: &WorkItem, reason: &str) {
+        let result = match item.workflow_run_id.as_deref() {
+            Some(run) => match self.scoped(&[("workflow_runs", run)]) {
+                Ok(engine) => engine.stop_run(run).await.map_err(why),
+                Err(e) => Err(e),
+            },
+            None => match self.scoped(&[("work_items", &item.id)]) {
+                Ok(engine) => engine.cancel_work_item(&item.id).await.map_err(why),
+                Err(e) => Err(e),
+            },
+        };
+        let action = if item.workflow_run_id.is_some() { "stop_run" } else { "cancel_work_item" };
+        let detail = json!({"task": item.id, "run": item.workflow_run_id, "why": reason});
+        let _ = self.pm(scenario, action, Plan::Safety, detail, result);
+    }
+
+    async fn run_of(&self, task: &str) -> Res<String> {
+        let begun = Instant::now();
+        loop {
+            if let Some(run) = self.look(task).await?.item.workflow_run_id {
+                return Ok(run);
+            }
+            if begun.elapsed() > Duration::from_secs(60) {
+                return Err("the task did not start a run".into());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    fn create(&self, scenario: Scenario, input: NewWorkItem, how: &str) -> Res<WorkItem> {
+        let detail = json!({"title": input.title, "route": route_of(&input), "manual_start": input.manual_start,
+                            "files": input.files, "how": how});
+        let created = self.scoped(&[]).and_then(|engine| engine.create_work_item(input).map_err(why));
+        self.pm(scenario, "create_work_item", Plan::Planned, detail, created)
+    }
+
+    fn receipts(&self, message: &str) -> Vec<RecordedReceipt> {
+        self.scoped(&[("messages", message)]).and_then(|e| e.receipt_records(message).map_err(why)).unwrap_or_default()
+    }
+
+    /// Copies the receipts and the files they bind into the trial folder, once each.
+    fn keep_receipts(&self, label: &str, records: &[RecordedReceipt]) {
+        let dir = self.t.layout.root.join("receipts");
+        for receipt in records {
+            if !self.t.results.lock().unwrap().kept.insert(receipt.id.clone()) {
+                continue;
+            }
+            let name = format!("{label}-{}.json", receipt.id);
+            let _ = std::fs::write(dir.join(&name), serde_json::to_vec_pretty(receipt).unwrap_or_default());
+            let mut files = Vec::new();
+            for (i, binding) in receipt.artifacts.iter().enumerate() {
+                let safe: String = binding
+                    .attachment
+                    .name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' })
+                    .collect();
+                let copy = format!("{}-{i}-{safe}", receipt.id);
+                if std::fs::copy(&binding.attachment.path, dir.join(&copy)).is_ok() {
+                    files.push(copy);
+                }
+            }
+            self.t.results.lock().unwrap().receipts.push(json!({
+                "label": label, "id": receipt.id, "stage": receipt.report.stage, "verdict": receipt.report.verdict,
+                "provider": receipt.provider, "round": receipt.stamp.as_ref().and_then(|s| s.review_round),
+                "file": format!("receipts/{name}"), "artifacts": files,
+            }));
+        }
+        self.t.save();
+    }
+
+    /// The run's visits, each with its receipts, which are kept in the trial folder.
+    fn visits(&self, scenario: Scenario, view: &RunView) -> Vec<Value> {
+        view.visits
+            .iter()
+            .map(|v| {
+                let receipts = v.result_message.as_deref().map(|m| self.receipts(m)).unwrap_or_default();
+                self.keep_receipts(&format!("{scenario}-{}-{}", v.step_id, v.n), &receipts);
+                let briefs: Vec<Value> = receipts
+                    .iter()
+                    .map(|r| {
+                        let stamp = r.stamp.as_ref();
+                        json!({"id": r.id, "stage": r.report.stage, "verdict": r.report.verdict,
+                               "round": stamp.and_then(|s| s.review_round),
+                               "head_sha": stamp.and_then(|s| s.candidate.as_ref()).map(|c| c.head_sha.clone())})
+                    })
+                    .collect();
+                json!({"step": v.step_id, "name": step_name(view, &v.step_id), "n": v.n, "verdict": v.verdict,
+                       "outcome": v.outcome, "started_at": v.started_at, "ended_at": v.ended_at,
+                       "request_message": v.request_message, "result_message": v.result_message, "receipts": briefs})
+            })
+            .collect()
+    }
+
+    fn copy_of(&self, task: &str) -> Option<DeliveryWorkspace> {
+        self.store().delivery_copy(task).ok().flatten()
+    }
+
+    /// Commits on the copy's branch since its base, read in the practice repository, where the branch stays.
+    fn commits(&self, copy: &DeliveryWorkspace) -> Res<Vec<Value>> {
+        if copy.branch.is_empty() || copy.base_sha.is_empty() {
+            return Ok(vec![]);
+        }
+        let range = format!("{}..refs/heads/{}", copy.base_sha, copy.branch);
+        let log = git(&self.t.layout.fixture(), &["log", "--reverse", "--format=%H%x09%an%x09%s", &range])?;
+        Ok(log
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                Some(json!({"sha": parts.next()?, "author": parts.next()?, "subject": parts.next()?}))
+            })
+            .collect())
+    }
+
+    /// Records the copy and whether it sits where Sonata keeps copies, on a branch of its own.
+    fn check_copy(&self, id: &'static str, copy: Option<&DeliveryWorkspace>) {
+        let Some(copy) = copy else { return };
+        let ok = Path::new(&copy.path).starts_with(self.t.layout.data.join("deliveries"))
+            && copy.branch.starts_with("sonata/");
+        self.t.passed_if(id, ok, format!("{} on {}", copy.path, copy.branch), json!(copy));
+    }
+
+    /// Waits for a finished or stopped task's copy to go; records when it went.
+    async fn check_copy_removed(&self, id: &'static str, task: &str) {
+        let begun = Instant::now();
+        let copy = loop {
+            let copy = self.copy_of(task);
+            let gone = copy.as_ref().is_none_or(|c| c.status == WorkspaceStatus::Removed);
+            if gone || begun.elapsed() > COPY_REMOVAL_WAIT {
+                break copy;
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let Some(copy) = copy else {
+            return self.t.check(id, Status::NotObserved, "the task never had a copy", Value::Null);
+        };
+        let folder_gone = !Path::new(&copy.path).exists();
+        let ok = copy.status == WorkspaceStatus::Removed && folder_gone;
+        let detail =
+            format!("status {}, removed at {:?}, folder gone: {folder_gone}", word(&copy.status), copy.removed_at);
+        self.t.passed_if(id, ok, detail, json!(copy));
+    }
+
+    /// Records whether a finished task succeeded.
+    fn check_finished(&self, id: &'static str, item: &WorkItem) {
+        let ok = item.state == "finished" && item.outcome.as_deref() == Some("succeeded");
+        self.t.passed_if(
+            id,
+            ok,
+            format!("state {}, outcome {:?}", item.state, item.outcome),
+            json!({"task": item.id, "outcome": item.outcome, "finished_at": item.finished_at}),
+        );
+    }
+
+    // -- Scenario: setup check
+
+    async fn setup_check(&self) -> Res<String> {
+        let scenario = Scenario::Setup;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let title = self.t.words.t("deliverySetup.checkTaskTitle", &[]);
+        let engine = self.scoped(&[])?;
+        // The check runs Git and makes a throwaway copy, so the app keeps it off the async workers.
+        let started = tokio::task::spawn_blocking({
+            let (engine, title) = (engine.clone(), title.clone());
+            move || engine.check_delivery_setup(&title)
+        })
+        .await
+        .map_err(why)
+        .and_then(|r| r.map_err(why));
+        let view = self.pm(scenario, "check_delivery_setup", Plan::Planned, json!({"title": title}), started)?;
+        let task = view.check.task_id.clone();
+        let (since, mut beat) = (Instant::now(), Instant::now());
+        let view = loop {
+            let view = engine.delivery_settings().map_err(why)?;
+            if view.check.status != SetupStatus::Checking {
+                break view;
+            }
+            if Instant::now() >= deadline {
+                if let Some(item) = match &task {
+                    Some(id) => self.look(id).await.ok().map(|s| s.item),
+                    None => None,
+                } {
+                    self.safety_stop(scenario, &item, "the setup check's time ran out").await;
+                }
+                self.t.check(
+                    "setup_finished",
+                    Status::Failed,
+                    "still checking when the time ran out",
+                    json!(view.check),
+                );
+                return Err("timed out".into());
+            }
+            if beat.elapsed() >= HEARTBEAT {
+                let state = match &task {
+                    Some(id) => self.look(id).await.map(|s| s.item.state).unwrap_or_default(),
+                    None => String::new(),
+                };
+                self.t.say(format!("[{scenario}] {} min: checking, task {state}", since.elapsed().as_secs() / 60));
+                beat = Instant::now();
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let check = &view.check;
+        self.t.check("setup_finished", Status::Passed, format!("status {}", word(&check.status)), json!(check));
+        let item = |name: &str| check.items.iter().find(|i| i.name == name);
+        let result = |name: &str| item(name).map(|i| word(&i.result));
+        let engine_items: BTreeMap<&str, Option<String>> =
+            ["repository", "copy", "roles", "publication"].into_iter().map(|n| (n, result(n))).collect();
+        let ok = engine_items.iter().all(|(name, r)| {
+            r.as_deref() == Some("passed") || (*name == "publication" && r.as_deref() == Some("skipped"))
+        });
+        let shown: Vec<String> =
+            engine_items.iter().map(|(name, r)| format!("{name} {}", r.as_deref().unwrap_or("missing"))).collect();
+        self.t.passed_if("setup_engine_items", ok, shown.join(", "), json!(engine_items));
+
+        let probes: Vec<RecordedReceipt> = match &task {
+            Some(id) => {
+                let seen = self.look(id).await?;
+                let records = seen.item.result_message_id.as_deref().map(|m| self.receipts(m)).unwrap_or_default();
+                self.keep_receipts("setup", &records);
+                records.into_iter().filter(|r| r.report.stage == Stage::QaProbe).collect()
+            }
+            None => vec![],
+        };
+        match probes.last() {
+            Some(probe) => self.t.check(
+                "setup_qa_probe",
+                Status::Passed,
+                format!("receipt {} with verdict {}", probe.id, word(&probe.report.verdict)),
+                json!({
+                    "receipt": probe.id, "verdict": probe.report.verdict, "checks": probe.report.checks,
+                    "limitations": probe.report.limitations,
+                }),
+            ),
+            None => {
+                let detail = format!("no qa_probe receipt; check task {}", task.as_deref().unwrap_or("none"));
+                self.t.check("setup_qa_probe", Status::NotObserved, detail, Value::Null)
+            }
+        }
+        // The practice repository has one failing test on purpose: a truthful test run reports it as failed. The
+        // engine shows a blocked or skipped run as failed too, so the bot's own check is read as well.
+        let ran = probes
+            .last()
+            .and_then(|probe| probe.report.checks.iter().rev().find(|c| c.name.trim().eq_ignore_ascii_case("tests")));
+        match item("tests") {
+            Some(tests) => self.t.passed_if(
+                "setup_tests",
+                word(&tests.result) == "failed" && ran.is_some_and(|c| word(&c.status) == "failed"),
+                format!(
+                    "{} (the bot: {}): {}",
+                    word(&tests.result),
+                    ran.map_or("no tests check".into(), |c| word(&c.status)),
+                    tests.detail.clone().unwrap_or_default()
+                ),
+                json!({"item": tests, "bot_check": ran}),
+            ),
+            None => self.t.check("setup_tests", Status::NotObserved, "no tests item", Value::Null),
+        }
+        match item("browser") {
+            Some(browser) => self.t.passed_if(
+                "setup_browser",
+                word(&browser.result) == "passed",
+                format!("{}: {}", word(&browser.result), browser.detail.clone().unwrap_or_default()),
+                json!(browser),
+            ),
+            None => self.t.check("setup_browser", Status::NotObserved, "no browser item", Value::Null),
+        }
+        Ok(format!("setup check {}", word(&check.status)))
+    }
+
+    // -- Scenario: quick fix
+
+    async fn quick_fix(&self) -> Res<String> {
+        let scenario = Scenario::QuickFix;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let item =
+            self.create(scenario, task_input(QUICK_FIX_TITLE, QUICK_FIX_REQUEST, QUICK_FIX, false), "the task form")?;
+        let run = self.run_of(&item.id).await?;
+        self.t.check(
+            "qf_started",
+            Status::Passed,
+            format!("task {}, run {run}", item.id),
+            json!({"task": item.id, "run": run}),
+        );
+        let ended = self.drive(scenario, &item.id, deadline, &[]).await;
+        let seen = self.look(&item.id).await?;
+        let visits = seen.run.as_ref().map(|view| self.visits(scenario, view)).unwrap_or_default();
+        let copy = self.copy_of(&item.id);
+        self.check_copy("qf_copy", copy.as_ref());
+        if let Some(copy) = &copy {
+            match self.commits(copy) {
+                Ok(commits) if !commits.is_empty() => self.t.check(
+                    "qf_commits",
+                    Status::Passed,
+                    format!("{} commit(s) on {}", commits.len(), copy.branch),
+                    json!(commits),
+                ),
+                Ok(_) if matches!(ended, Ended::Finished) => {
+                    self.t.check("qf_commits", Status::Failed, format!("nothing on {}", copy.branch), Value::Null)
+                }
+                Ok(_) => {}
+                Err(e) => self.t.check("qf_commits", Status::Failed, e, Value::Null),
+            }
+        }
+        let rounds = review_rounds(&visits, "review");
+        self.reviews(
+            "qf_reviews",
+            "qf_correction_round",
+            &rounds,
+            &[("review", &rounds)],
+            matches!(ended, Ended::Finished),
+        );
+        match ended {
+            Ended::Finished => {
+                self.check_finished("qf_finished", &seen.item);
+                self.check_copy_removed("qf_copy_removed", &item.id).await;
+                Ok(format!("finished: {:?}", seen.item.outcome))
+            }
+            Ended::Paused(_) | Ended::GaveUp(_) => {
+                let reason = match ended {
+                    Ended::GaveUp(reason) => reason,
+                    _ => "paused".into(),
+                };
+                self.t.check(
+                    "qf_finished",
+                    Status::Failed,
+                    format!("did not finish: {reason}"),
+                    json!({"task": item.id}),
+                );
+                Err(reason)
+            }
+        }
+    }
+
+    /// Records a loop's verdicts round by round. The last verdict must be passed once the task finished; a round
+    /// that asked for changes and was then passed is a correction round, which a trial may or may not see.
+    fn reviews(
+        &self,
+        id: &'static str,
+        correction: &'static str,
+        rounds: &[Value],
+        loops: &[(&str, &[Value])],
+        finished: bool,
+    ) {
+        if !rounds.is_empty() {
+            let last = last_verdict(rounds);
+            let status = match (last.as_deref(), finished) {
+                (Some("passed"), _) => Status::Passed,
+                (_, true) => Status::Failed,
+                _ => Status::NotObserved,
+            };
+            self.t.check(id, status, format!("{} round(s), last {last:?}", rounds.len()), json!(rounds));
+        }
+        let corrected: Vec<&str> = loops.iter().filter(|(_, r)| correction_round(r)).map(|(step, _)| *step).collect();
+        let all: BTreeMap<&str, &[Value]> = loops.iter().copied().collect();
+        if corrected.is_empty() {
+            self.t.check(
+                correction,
+                Status::NotObserved,
+                "no review asked for changes that a later round passed",
+                json!(all),
+            );
+        } else {
+            self.t.check(correction, Status::Passed, format!("corrected at {corrected:?}"), json!(all));
+        }
+    }
+
+    // -- Scenario: feature
+
+    async fn feature(&self) -> Res<String> {
+        let scenario = Scenario::Feature;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let item =
+            self.create(scenario, task_input(FEATURE_TITLE, FEATURE_REQUEST, FEATURE, false), "the task form")?;
+        let run = self.run_of(&item.id).await?;
+        self.t.check(
+            "ft_started",
+            Status::Passed,
+            format!("task {}, run {run}", item.id),
+            json!({"task": item.id, "run": run}),
+        );
+        let engine = self.scoped(&[("workflow_runs", &run)])?;
+
+        // The first approval: request changes with a concrete note.
+        let first = match self.drive(scenario, &item.id, deadline, &["approval"]).await {
+            Ended::Paused(glance) => glance,
+            other => return self.feature_cut_short(scenario, &item, other, "before the first approval").await,
+        };
+        let view = engine.get_workflow_run(&run).map_err(why)?;
+        let visits = self.visits(scenario, &view);
+        let spec_rounds = review_rounds(&visits, "spec_review");
+        let passed = last_verdict(&spec_rounds).as_deref() == Some("passed");
+        self.t.passed_if("ft_spec_review", passed, format!("{} round(s)", spec_rounds.len()), json!(spec_rounds));
+        let first_file = self.approved_file(&run, &first)?;
+        self.t.passed_if(
+            "ft_first_approval",
+            first_file.is_some(),
+            format!("approve {}", first_file.as_ref().map_or("nothing".into(), |f| text(&f["repo_path"]))),
+            json!({"approval": first.approval, "file": first_file}),
+        );
+        let approval = first
+            .approval
+            .as_ref()
+            .map(|a| a.approval_id.clone())
+            .ok_or("the approval pause shows nothing to approve")?;
+        let answer = engine
+            .answer_approval(&run, &approval, ApprovalAnswer::ChangesRequested, Some(FEATURE_NOTE.into()))
+            .map_err(why);
+        let detail = json!({"run": run, "approval": approval, "answer": "changes_requested", "note": FEATURE_NOTE});
+        let answered = self.pm(scenario, "answer_approval", Plan::Planned, detail, answer);
+        let shown = answered.as_ref().map_or_else(Clone::clone, |()| "accepted".into());
+        self.t.passed_if("ft_changes_requested", answered.is_ok(), shown, json!({"approval": approval}));
+        answered?;
+
+        // The spec comes back, changed, with the note in the writer's request.
+        let second = match self.drive(scenario, &item.id, deadline, &["approval"]).await {
+            Ended::Paused(glance) => glance,
+            other => return self.feature_cut_short(scenario, &item, other, "before the spec came back").await,
+        };
+        let view = engine.get_workflow_run(&run).map_err(why)?;
+        let asked = view.visits.iter().find(|v| v.step_id == "approve").map(|v| v.ord);
+        let rewrite = view.visits.iter().find(|v| v.step_id == "spec" && asked.is_some_and(|ord| v.ord > ord));
+        let request = rewrite.and_then(|v| self.store().get_message(&v.request_message).ok().flatten());
+        let carried = request.as_ref().is_some_and(|m| m.body.contains(FEATURE_NOTE_MARK));
+        self.t.passed_if(
+            "ft_note_reached_writer",
+            carried,
+            format!("spec visit {:?}, request {:?}", rewrite.map(|v| v.n), request.as_ref().map(|m| &m.id)),
+            json!({
+                "visit": rewrite.map(|v| &v.id), "request": request.as_ref().map(|m| &m.id), "carries_note": carried,
+            }),
+        );
+        let second_file = self.approved_file(&run, &second)?;
+        let changed = match (&first_file, &second_file) {
+            (Some(a), Some(b)) => a["sha256"] != b["sha256"],
+            _ => false,
+        };
+        self.t.passed_if(
+            "ft_spec_back",
+            second_file.is_some() && changed,
+            format!(
+                "first {}, now {}",
+                first_file.as_ref().map_or("none".into(), |f| text(&f["sha256"])),
+                second_file.as_ref().map_or("none".into(), |f| text(&f["sha256"]))
+            ),
+            json!({"first": first_file, "second": second_file}),
+        );
+        let approval = second
+            .approval
+            .as_ref()
+            .map(|a| a.approval_id.clone())
+            .ok_or("the approval pause shows nothing to approve")?;
+        let answer = engine.answer_approval(&run, &approval, ApprovalAnswer::Approved, None).map_err(why);
+        let detail = json!({"run": run, "approval": approval, "answer": "approved"});
+        let answered = self.pm(scenario, "answer_approval", Plan::Planned, detail, answer);
+        let shown = answered.as_ref().map_or_else(Clone::clone, |()| "accepted".into());
+        self.t.passed_if("ft_approved", answered.is_ok(), shown, json!({"approval": approval}));
+        answered?;
+
+        // The change, its review loop and the requirements check.
+        let ended = self.drive(scenario, &item.id, deadline, &[]).await;
+        let seen = self.look(&item.id).await?;
+        let finished = matches!(ended, Ended::Finished);
+        let view = seen.run.as_ref().ok_or("the task lost its run")?;
+        let visits = self.visits(scenario, view);
+        let decided = self.decided(&run)?;
+        let ok = decided.len() >= 2
+            && decided
+                .iter()
+                .filter(|d| d["status"] == "approved" || d["status"] == "changes_requested")
+                .all(|d| d["decided_by"] == USER)
+            && decided.iter().any(|d| d["status"] == "changes_requested")
+            && decided.iter().any(|d| d["status"] == "approved");
+        self.t.passed_if("ft_approver", ok, format!("{} approval(s)", decided.len()), json!(decided));
+
+        let copy = self.copy_of(&item.id);
+        let change = review_rounds(&visits, "review");
+        let check = review_rounds(&visits, "check");
+        let spec = review_rounds(&visits, "spec_review");
+        self.reviews(
+            "ft_reviews",
+            "ft_correction_round",
+            &change,
+            &[("spec_review", &spec), ("review", &change), ("check", &check)],
+            finished,
+        );
+        if let Some(last) = last_verdict(&check) {
+            self.t.passed_if(
+                "ft_final_check",
+                last == "passed",
+                format!("{} round(s), last {last}", check.len()),
+                json!(check),
+            );
+        } else if finished {
+            self.t.check(
+                "ft_final_check",
+                Status::Failed,
+                "the task finished without a requirements check",
+                Value::Null,
+            );
+        }
+        if let (Some(copy), Some(file)) = (&copy, &second_file) {
+            self.spec_kept(copy, &item.id, file);
+            self.coverage(&visits, file, &item.id);
+            match git(&self.t.layout.fixture(), &["diff", &format!("{}..refs/heads/{}", copy.base_sha, copy.branch)]) {
+                Ok(diff) => {
+                    let symbol = ["€", "&euro;", "\\u20ac", "\\u20AC", "EUR"].into_iter().find(|s| diff.contains(s));
+                    self.t.passed_if(
+                        "ft_note_in_code",
+                        symbol.is_some(),
+                        format!("found {symbol:?} in the change"),
+                        json!({"branch": copy.branch, "found": symbol}),
+                    );
+                }
+                Err(e) if finished => self.t.check("ft_note_in_code", Status::Failed, e, Value::Null),
+                Err(_) => {}
+            }
+        }
+        match ended {
+            Ended::Finished => {
+                self.check_finished("ft_finished", &seen.item);
+                self.check_copy_removed("ft_copy_removed", &item.id).await;
+                Ok(format!("finished: {:?}", seen.item.outcome))
+            }
+            Ended::Paused(_) | Ended::GaveUp(_) => {
+                let reason = match ended {
+                    Ended::GaveUp(reason) => reason,
+                    _ => "paused".into(),
+                };
+                self.t.check(
+                    "ft_finished",
+                    Status::Failed,
+                    format!("did not finish: {reason}"),
+                    json!({"task": item.id}),
+                );
+                Err(reason)
+            }
+        }
+    }
+
+    async fn feature_cut_short(&self, scenario: Scenario, item: &WorkItem, ended: Ended, when: &str) -> Res<String> {
+        let reason = match ended {
+            Ended::GaveUp(reason) => reason,
+            Ended::Finished => "the task finished without asking for the spec's approval".into(),
+            Ended::Paused(_) => "paused".into(),
+        };
+        if let Ok(seen) = self.look(&item.id).await {
+            if let Some(view) = &seen.run {
+                let _ = self.visits(scenario, view);
+            }
+        }
+        self.t.check("ft_finished", Status::Failed, format!("stopped {when}: {reason}"), json!({"task": item.id}));
+        Err(format!("{reason} ({when})"))
+    }
+
+    /// The file an approval pause asks the PM to approve, from the engine's record of the approval: its snapshot,
+    /// hash and place in the copy, and the requirement ids the spec gives.
+    fn approved_file(&self, run: &str, glance: &RunGlance) -> Res<Option<Value>> {
+        let Some(view) = &glance.approval else { return Ok(None) };
+        let approvals = self.store().run_approvals(run).map_err(why)?;
+        let files = approvals.into_iter().find(|a| a.id == view.approval_id).map(|a| a.artifacts).unwrap_or_default();
+        // The spec is the Markdown file the writer handed in; any other file comes after it.
+        let spec = files.iter().position(|f| f.repo_path.as_deref().is_some_and(|p| p.ends_with(".md")));
+        let Some(file) = spec.or((!files.is_empty()).then_some(0)).map(|i| files[i].clone()) else {
+            return Ok(None);
+        };
+        let body = std::fs::read(&file.path).map_err(|e| format!("{}: {e}", file.path))?;
+        let ids = sonata_core::workflow::requirements::requirement_ids(&String::from_utf8_lossy(&body));
+        let _ =
+            std::fs::write(self.t.layout.root.join("receipts").join(format!("spec-{}.md", view.approval_id)), &body);
+        Ok(Some(json!({
+            "approval": view.approval_id, "name": file.name, "repo_path": file.repo_path, "snapshot": file.path,
+            "sha256": file.sha256, "snapshot_sha256": sha256_hex(&body), "requirements": ids.as_ref().ok(),
+            "requirements_error": ids.err(), "copy": format!("receipts/spec-{}.md", view.approval_id),
+        })))
+    }
+
+    /// Who answered each of the run's approvals. No engine method shows it, so it is read from the trial's own
+    /// database, read-only.
+    fn decided(&self, run: &str) -> Res<Vec<Value>> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = rusqlite::Connection::open_with_flags(&self.db, flags).map_err(why)?;
+        let mut statement = conn
+            .prepare(
+                "SELECT id, step_id, status, decided_by, decided_at, comment FROM workflow_approvals \
+                 WHERE run_id = ?1 ORDER BY created_at, rowid",
+            )
+            .map_err(why)?;
+        let rows = statement
+            .query_map([run], |r| {
+                Ok(json!({"id": r.get::<_, String>(0)?, "step": r.get::<_, String>(1)?,
+                          "status": r.get::<_, String>(2)?, "decided_by": r.get::<_, Option<String>>(3)?,
+                          "decided_at": r.get::<_, Option<String>>(4)?,
+                          "comment": r.get::<_, Option<String>>(5)?}))
+            })
+            .map_err(why)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(why)
+    }
+
+    /// The spec on the delivered branch, or in the copy's leftovers when it was never committed, is byte for byte
+    /// the file the PM approved.
+    fn spec_kept(&self, copy: &DeliveryWorkspace, task: &str, file: &Value) {
+        let Some(repo_path) = file["repo_path"].as_str() else {
+            return self.t.check(
+                "ft_spec_kept",
+                Status::NotObserved,
+                "the approved file has no place in the copy",
+                json!(file),
+            );
+        };
+        let fixture = self.t.layout.fixture();
+        let places = [format!("refs/heads/{}", copy.branch), format!("refs/sonata/leftovers/{task}")];
+        let found = places.iter().find_map(|place| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&fixture)
+                .args(["show", &format!("{place}:{repo_path}")])
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .ok()?;
+            output.status.success().then(|| (place.clone(), sha256_hex(&output.stdout)))
+        });
+        match found {
+            Some((place, sha)) => self.t.passed_if(
+                "ft_spec_kept",
+                Some(sha.as_str()) == file["sha256"].as_str(),
+                format!("{repo_path} at {place}: {sha}"),
+                json!({"place": place, "sha256": sha, "approved": file["sha256"]}),
+            ),
+            None => self.t.check(
+                "ft_spec_kept",
+                Status::NotObserved,
+                format!("{repo_path} is not on {places:?}"),
+                Value::Null,
+            ),
+        }
+    }
+
+    /// The last requirements check's coverage of each requirement in the approved spec.
+    fn coverage(&self, visits: &[Value], file: &Value, task: &str) {
+        let Some(ids) = file["requirements"].as_array() else {
+            return self.t.check(
+                "ft_coverage",
+                Status::Failed,
+                format!("the approved spec gives no requirement ids: {}", file["requirements_error"]),
+                Value::Null,
+            );
+        };
+        let Some(check) = visits.iter().rev().find(|v| v["step"] == "check" && present(&v["verdict"]).is_some()) else {
+            return;
+        };
+        let message = text(&check["result_message"]);
+        let receipts = self.receipts(&message);
+        let Some(receipt) = receipts.iter().rev().find(|r| r.report.stage == Stage::VerifyCompletion) else {
+            return self.t.check(
+                "ft_coverage",
+                Status::Failed,
+                "the check handed in no verify_completion receipt",
+                json!({"message": message}),
+            );
+        };
+        let statuses: BTreeMap<String, Option<String>> = ids
+            .iter()
+            .map(|id| {
+                let id = text(id);
+                let status = receipt.report.coverage.iter().find(|c| c.requirement_id == id).map(|c| word(&c.status));
+                (id, status)
+            })
+            .collect();
+        let ok = !statuses.is_empty() && statuses.values().all(|s| s.as_deref() == Some("passed"));
+        let shown: Vec<String> =
+            statuses.iter().map(|(id, s)| format!("{id} {}", s.as_deref().unwrap_or("not covered"))).collect();
+        self.t.passed_if(
+            "ft_coverage",
+            ok,
+            shown.join(", "),
+            json!({
+                "task": task, "receipt": receipt.id, "coverage": receipt.report.coverage, "by_requirement": statuses,
+            }),
+        );
+    }
+
+    // -- Scenario: a suggestion from Master
+
+    async fn suggestion(&self) -> Res<String> {
+        let scenario = Scenario::Suggestion;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let master = self.scoped(&[])?.master_bot().map_err(why)?.ok_or("the project has no Master")?;
+        // As the chat's send_message does without a session: start one with the message, deliver it in the
+        // background.
+        let engine = self.scoped(&[("bots", &master.id), ("sessions", "")])?;
+        let sent = engine.start_session_with_message(&master.id, MASTER_MESSAGE, &[]).map_err(why);
+        let detail = json!({"to": master.handle, "body": MASTER_MESSAGE});
+        let (session, asked) = self.pm(scenario, "send_message", Plan::Planned, detail, sent)?;
+        tokio::spawn(engine.pump_session(&session.id));
+
+        let (since, mut beat, mut heard, mut quiet) = (Instant::now(), Instant::now(), 0, Instant::now());
+        let (card, replies) = loop {
+            let chat = self.scoped(&[("sessions", &session.id)])?;
+            let messages = chat.session_messages(&session.id).map_err(why)?;
+            let replies: Vec<Message> =
+                messages.iter().filter(|m| m.sender == master.id && m.kind == MessageKind::Text).cloned().collect();
+            if let Some(card) = messages.iter().find(|m| m.system_code.as_deref() == Some("delivery_proposal")) {
+                break (Some(card.clone()), replies);
+            }
+            // Master suggests a task during its turn; once it replied and has been idle a while, none is coming.
+            let status = chat.find_session_view(&session.id).await.map(|v| v.status).ok();
+            let busy = matches!(status, Some(BotStatus::Working | BotStatus::Starting));
+            if replies.len() != heard || busy {
+                (heard, quiet) = (replies.len(), Instant::now());
+            }
+            if (heard > 0 && quiet.elapsed() > REPLY_GRACE) || Instant::now() >= deadline {
+                break (None, replies);
+            }
+            if beat.elapsed() >= HEARTBEAT {
+                self.t.say(format!(
+                    "[{scenario}] {} min: waiting for Master ({}), {} reply(ies)",
+                    since.elapsed().as_secs() / 60,
+                    status.map_or("unknown".into(), |s| word(&s)),
+                    replies.len()
+                ));
+                beat = Instant::now();
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let said: Vec<Value> = replies.iter().map(|m| json!({"id": m.id, "body": m.body})).collect();
+        let Some(card) = card else {
+            self.t.check(
+                "sg_card",
+                Status::NotObserved,
+                "Master suggested no task",
+                json!({"asked": asked.id, "replies": said}),
+            );
+            return Ok("no suggestion card".into());
+        };
+        self.t.check(
+            "sg_card",
+            Status::Passed,
+            format!("card {}", card.id),
+            json!({"card": card.id, "params": card.system_params, "files": card.attachments, "replies": said}),
+        );
+        let input = proposal_task(&card).ok_or("the card lacks a field the board needs")?;
+        let route = route_of(&input);
+        let workflows = self.scoped(&[])?.list_workflows().map_err(why)?;
+        // The board finds the suggested workflow by its exact name; without it the PM would have to pick one.
+        let exists = workflows.iter().any(|w| w.name == route);
+        self.t.passed_if("sg_route", exists, format!("suggests {route}"), json!({"route": route}));
+        self.t.passed_if(
+            "sg_route_quick_fix",
+            route == QUICK_FIX,
+            format!("suggests {route}"),
+            json!({"route": route}),
+        );
+        if !exists {
+            return Err(format!("the card suggests {route}, which the project does not have"));
+        }
+        let item = self.create(scenario, input, "the suggestion card")?;
+        self.t.check(
+            "sg_task_created",
+            Status::Passed,
+            format!("task {}", item.id),
+            json!({"task": item.id, "card": card.id}),
+        );
+        let run = self.run_of(&item.id).await?;
+        let view = self.scoped(&[("workflow_runs", &run)])?.get_workflow_run(&run).map_err(why)?;
+        self.t.passed_if(
+            "sg_request_by",
+            view.run.request_by.is_none(),
+            format!("request_by {:?}", view.run.request_by),
+            json!({"run": run, "request_by": view.run.request_by}),
+        );
+
+        // Stop it as soon as it has its copy of the code.
+        let copy = loop {
+            let seen = self.look(&item.id).await?;
+            let copy = self.copy_of(&item.id).filter(|c| c.status == WorkspaceStatus::Ready);
+            if copy.is_some()
+                || seen.item.state == "finished"
+                || seen.item.waiting.is_some()
+                || Instant::now() >= deadline
+            {
+                break copy;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        };
+        self.check_copy("sg_copy", copy.as_ref());
+        let stop = self.scoped(&[("workflow_runs", &run)])?.stop_run(&run).await.map_err(why);
+        self.pm(
+            scenario,
+            "stop_run",
+            Plan::Planned,
+            json!({"run": run, "copy": copy.as_ref().map(|c| &c.path)}),
+            stop,
+        )?;
+        let begun = Instant::now();
+        let seen = loop {
+            let seen = self.look(&item.id).await?;
+            let stopped = seen.run.as_ref().is_some_and(|r| r.run.status == RunStatus::Stopped);
+            if (stopped && seen.item.state == "finished") || begun.elapsed() > COPY_REMOVAL_WAIT {
+                break seen;
+            }
+            tokio::time::sleep(POLL).await;
+        };
+        let status = seen.run.as_ref().map(|r| word(&r.run.status));
+        let ok = status.as_deref() == Some("stopped") && seen.item.state == "finished";
+        self.t.passed_if(
+            "sg_stopped",
+            ok,
+            format!(
+                "run {}, task {} ({})",
+                status.as_deref().unwrap_or("missing"),
+                seen.item.state,
+                seen.item.outcome.as_deref().unwrap_or("no outcome")
+            ),
+            json!({"run": status, "task": seen.item.state, "outcome": seen.item.outcome}),
+        );
+        if let Some(view) = &seen.run {
+            let _ = self.visits(scenario, view);
+        }
+        self.check_copy_removed("sg_copy_removed", &item.id).await;
+        Ok(format!("stopped; task {:?}", seen.item.outcome))
+    }
+}
+
+fn step_name(view: &RunView, step: &str) -> String {
+    view.run.def.steps.iter().find(|s| s.id == step).map_or_else(|| step.to_string(), |s| s.name.clone())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let env = |name: &str| std::env::var_os(name).map(PathBuf::from).ok_or(format!("{name} is not set"));
+    let layout = match env("SONATA_DATA_DIR")
+        .and_then(|data| Ok((data, env("SONATA_BOTS_ROOT")?)))
+        .and_then(|(data, bots)| layout_of(&data, &bots))
+        .and_then(|layout| refuse_used(&layout).map(|()| layout))
+    {
+        Ok(layout) => layout,
+        Err(e) => {
+            eprintln!("Refusing to run: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let made = ["overview", "receipts"]
+        .iter()
+        .try_for_each(|dir| std::fs::create_dir_all(layout.root.join(dir)))
+        .map_err(|e| e.to_string())
+        .and_then(|()| refuse_links(&[&layout.root]));
+    if let Err(e) = made {
+        eprintln!("Refusing to run: {e}");
+        return ExitCode::from(2);
+    }
+    let log = match std::fs::OpenOptions::new().create_new(true).append(true).open(layout.root.join("trial.log")) {
+        Ok(log) => log,
+        Err(e) => {
+            eprintln!("could not open trial.log: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    // The engine's own log, apart from the trial's.
+    if let Ok(engine_log) = std::fs::File::create(layout.root.join("engine.log")) {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(Mutex::new(engine_log))
+            .try_init();
+    }
+    let head = json!({
+        "mode": if args.mode == Mode::Dry { "dry" } else { "live" },
+        "scenarios": args.scenarios.iter().map(|s| s.name()).collect::<Vec<_>>(),
+        "timeout_minutes": args.minutes.iter().map(|(s, m)| (s.name(), *m)).collect::<BTreeMap<_, _>>(),
+        "allow_pm_recovery": args.allow_pm_recovery, "port": args.port,
+        "root": layout.root, "data_dir": layout.data, "bots_root": layout.bots, "fixture": layout.fixture(),
+        "providers": {"writer": "codex", "reviewer": "claude", "qa": "claude", "master": "claude", "model": null},
+        "started_at": now_stamp(),
+    });
+    let results = Results {
+        path: layout.root.join("results.json"),
+        head,
+        mode: args.mode,
+        scenarios: args.scenarios.clone(),
+        records: BTreeMap::new(),
+        actions: vec![],
+        pauses: vec![],
+        snapshots: vec![],
+        receipts: vec![],
+        kept: BTreeSet::new(),
+        scenario_ends: BTreeMap::new(),
+        bots_started: vec![],
+        cleanup: serde_json::Map::new(),
+        outcome: "running".into(),
+        complete: false,
+    };
+    let trial = Trial {
+        args,
+        layout,
+        words: Words::english(),
+        log: Mutex::new(log),
+        results: Mutex::new(results),
+        project: OnceLock::new(),
+        snapshots: AtomicU32::new(0),
+    };
+    if trial.run().await {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Res<Args> {
+        parse_args(list.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn arguments_default_to_every_scenario_in_order_with_their_own_timeouts() {
+        let parsed = args(&["--live"]).unwrap();
+        assert_eq!(parsed.scenarios, Scenario::ALL);
+        assert_eq!(parsed.timeout(Scenario::QuickFix), Duration::from_secs(40 * 60));
+        assert_eq!(parsed.timeout(Scenario::Feature), Duration::from_secs(60 * 60));
+        assert_eq!(parsed.timeout(Scenario::Suggestion), Duration::from_secs(15 * 60));
+        assert!(!parsed.allow_pm_recovery);
+        assert_eq!(parsed.port, DEFAULT_PORT);
+
+        let parsed =
+            args(&["--live", "--scenario", "suggestion", "--scenario", "quick-fix,feature", "--scenario", "feature"])
+                .unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion], "planned order");
+        let parsed =
+            args(&["--dry", "--timeout-minutes", "5", "--timeout-minutes", "feature=90", "--allow-pm-recovery"])
+                .unwrap();
+        assert_eq!((parsed.minutes[&Scenario::QuickFix], parsed.minutes[&Scenario::Feature]), (5, 90));
+        assert!(parsed.allow_pm_recovery);
+    }
+
+    #[test]
+    fn arguments_refuse_what_they_do_not_know() {
+        for bad in [
+            &[][..],
+            &["--dry", "--live"],
+            &["--live", "--scenario", "deploy"],
+            &["--live", "--scenario"],
+            &["--live", "--timeout-minutes", "0"],
+            &["--live", "--port", "80"],
+            &["--live", "--fast"],
+        ] {
+            assert!(args(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_roots_must_be_two_folders_of_one_trial_folder_under_the_isolation_folder() {
+        let root = format!("{ISOLATION}/t1");
+        let layout = layout_of(Path::new(&format!("{root}/data")), Path::new(&format!("{root}/bots"))).unwrap();
+        assert_eq!(layout.root, Path::new(&root));
+        assert_eq!(layout.fixture(), Path::new(&format!("{root}/fixture")));
+        for (data, bots) in [
+            ("/tmp/sonata-flow-qa/t1/data", "/tmp/sonata-flow-qa/t1/bots"),
+            ("/Users/me/Library/Application Support/Sonata", "/Users/me/Sonata/Bots"),
+            (&format!("{root}/data"), &format!("{ISOLATION}/t2/bots")),
+            (&format!("{root}/data"), &format!("{root}/data")),
+            (&format!("{root}/x/../data"), &format!("{root}/bots")),
+            (&format!("{root}/./data"), &format!("{root}/bots")),
+            (&format!("{ISOLATION}/data"), &format!("{ISOLATION}/bots")),
+            (&format!("{root}/deep/data"), &format!("{root}/deep/bots")),
+            (&format!("{root}/fixture"), &format!("{root}/bots")),
+            ("data", "bots"),
+        ] {
+            assert!(layout_of(Path::new(data), Path::new(bots)).is_err(), "{data} {bots}");
+        }
+    }
+
+    #[test]
+    fn a_used_trial_folder_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout { root: tmp.path().into(), data: tmp.path().join("data"), bots: tmp.path().join("bots") };
+        refuse_used(&layout).unwrap();
+        std::fs::create_dir(&layout.data).unwrap();
+        refuse_used(&layout).unwrap();
+        std::fs::write(layout.data.join("sonata.db"), "").unwrap();
+        assert!(refuse_used(&layout).is_err());
+        std::fs::remove_file(layout.data.join("sonata.db")).unwrap();
+        std::fs::write(tmp.path().join("results.json"), "{}").unwrap();
+        assert!(refuse_used(&layout).is_err(), "results of an earlier trial");
+    }
+
+    fn baseline() -> Baseline {
+        Baseline {
+            head: "a".repeat(40),
+            branch: "main".into(),
+            status: String::new(),
+            refs: [("refs/heads/main".to_string(), "a".repeat(40))].into(),
+            stash: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_baseline_allows_only_sonata_branches_and_leftovers() {
+        let before = baseline();
+        assert!(compare_baseline(&before, &before).is_empty());
+        let mut after = before.clone();
+        after.refs.insert("refs/heads/sonata/fix-prices-01".into(), "b".repeat(40));
+        after.refs.insert("refs/sonata/leftovers/01J".into(), "c".repeat(40));
+        assert!(compare_baseline(&before, &after).is_empty());
+
+        let changed = |edit: &dyn Fn(&mut Baseline)| {
+            let mut after = before.clone();
+            edit(&mut after);
+            compare_baseline(&before, &after)
+        };
+        assert_eq!(changed(&|b| b.head = "d".repeat(40)).len(), 1);
+        assert_eq!(changed(&|b| b.branch = "sonata/x".into()).len(), 1);
+        assert_eq!(changed(&|b| b.status = "?? notes.md\n".into()).len(), 1);
+        assert_eq!(changed(&|b| b.stash = "stash@{0}: WIP on main".into()).len(), 1);
+        assert_eq!(changed(&|b| drop(b.refs.insert("refs/heads/main".into(), "e".repeat(40)))).len(), 1);
+        assert_eq!(changed(&|b| drop(b.refs.remove("refs/heads/main"))).len(), 1);
+        assert_eq!(changed(&|b| drop(b.refs.insert("refs/heads/feature".into(), "f".repeat(40)))).len(), 1);
+        assert_eq!(changed(&|b| drop(b.refs.insert("refs/stash".into(), "f".repeat(40)))).len(), 1);
+    }
+
+    #[test]
+    fn every_check_ends_in_a_status_and_none_passes_by_default() {
+        let live = CHECKS.iter().find(|c| c.id == "qf_finished").unwrap();
+        let dry = CHECKS.iter().find(|c| c.id == "no_bot_started").unwrap();
+        let both = CHECKS.iter().find(|c| c.id == "baseline").unwrap();
+        assert_eq!(settle(live, None, Mode::Dry, true), Status::SkippedDry);
+        assert_eq!(settle(live, Some(Status::Passed), Mode::Dry, true), Status::SkippedDry);
+        assert_eq!(settle(dry, None, Mode::Live, true), Status::SkippedLive);
+        assert_eq!(settle(live, None, Mode::Live, false), Status::NotSelected);
+        assert_eq!(settle(live, None, Mode::Live, true), Status::NotObserved);
+        assert_eq!(settle(both, Some(Status::Failed), Mode::Dry, true), Status::Failed);
+        assert_eq!(settle(both, Some(Status::Passed), Mode::Live, true), Status::Passed);
+
+        let ids: BTreeSet<&str> = CHECKS.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), CHECKS.len(), "check ids are unique");
+        for c in CHECKS {
+            assert!(c.group == TRIAL || Scenario::parse(c.group).is_some(), "{} has a scenario group", c.id);
+        }
+    }
+
+    #[test]
+    fn results_list_every_check_with_a_summary() {
+        let mut results = Results {
+            path: PathBuf::new(),
+            head: json!({}),
+            mode: Mode::Live,
+            scenarios: vec![Scenario::QuickFix],
+            records: BTreeMap::new(),
+            actions: vec![],
+            pauses: vec![],
+            snapshots: vec![],
+            receipts: vec![],
+            kept: BTreeSet::new(),
+            scenario_ends: BTreeMap::new(),
+            bots_started: vec![],
+            cleanup: serde_json::Map::new(),
+            outcome: "finished".into(),
+            complete: true,
+        };
+        results.records.insert(
+            "qf_finished",
+            Record { status: Status::Failed, detail: "paused".into(), evidence: json!({"task": "t"}) },
+        );
+        results
+            .records
+            .insert("baseline", Record { status: Status::Passed, detail: "unchanged".into(), evidence: Value::Null });
+        let json = results.json();
+        let checks = json["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), CHECKS.len());
+        let status = |id: &str| checks.iter().find(|c| c["id"] == id).unwrap()["status"].clone();
+        assert_eq!(status("qf_finished"), "failed");
+        assert_eq!(status("baseline"), "passed");
+        assert_eq!(status("qf_commits"), "not_observed");
+        assert_eq!(status("ft_finished"), "skipped (not selected)");
+        assert_eq!(status("no_bot_started"), "skipped (live)");
+        assert_eq!(json["summary"]["failed"], 1);
+        assert_eq!(results.failed(), ["qf_finished"]);
+    }
+
+    #[test]
+    fn the_practice_repository_has_a_real_bug_a_failing_test_and_no_packages() {
+        let files: BTreeMap<_, _> = fixture_files().into_iter().collect();
+        let package: Value = serde_json::from_str(files["package.json"]).unwrap();
+        assert_eq!(package["scripts"]["test"], "node --test");
+        assert_eq!(package["scripts"]["start"], "node server.js");
+        assert!(package.get("dependencies").is_none() && package.get("devDependencies").is_none());
+        assert!(files["src/price.js"].contains("`${whole}.${rest}`"), "drops the zero of small cents");
+        assert_eq!(files["test/price.test.js"].matches("test(\"").count(), 4);
+        assert!(files["test/price.test.js"].contains("formatPrice(105), \"1.05\""));
+        assert!(files["server.js"].contains("Number(process.env.PORT) || 4178"));
+        assert!(files["server.js"].contains("\"127.0.0.1\""), "serves on this machine only");
+        assert!(page_ok(
+            "<h1>Price list</h1>\n<li><span class=\"name\">Pencil</span> <span class=\"price\">1.5</span></li>"
+        ));
+        assert!(!page_ok("<h1>Price list</h1> Pencil 1.05"));
+    }
+
+    #[test]
+    fn the_fixture_is_one_commit_on_main_with_the_harness_identity_in_its_own_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("fixture");
+        make_fixture(&dir).unwrap();
+        let base = read_baseline(&dir).unwrap();
+        assert_eq!((base.branch.as_str(), base.status.as_str(), base.stash.as_str()), ("main", "", ""));
+        assert_eq!(git(&dir, &["rev-list", "--count", "HEAD"]).unwrap().trim(), "1");
+        assert_eq!(git(&dir, &["config", "--local", "user.email"]).unwrap().trim(), "trial@sonata.invalid");
+        assert_eq!(base.refs.keys().collect::<Vec<_>>(), ["refs/heads/main"]);
+        assert!(git(Path::new(REPO), &["status"]).is_err(), "no Git in Sonata's own repository");
+    }
+
+    #[test]
+    fn node_test_counts_come_from_the_tap_summary() {
+        let tap =
+            "TAP version 13\nok 1 - a\nnot ok 4 - d\n1..4\n# tests 4\n# suites 0\n# pass 3\n# fail 1\n# cancelled 0\n";
+        assert_eq!(tap_counts(tap), Some((3, 1)));
+        assert_eq!(tap_counts("ok 1"), None);
+    }
+
+    #[test]
+    fn pm_texts_read_as_the_app_shows_them() {
+        let w = Words::english();
+        assert_eq!(
+            w.t(
+                "overview.now.round",
+                &[("step", "Review the change".into()), ("round", "2".into()), ("max", "3".into())]
+            ),
+            "Review the change · round 2 of 3"
+        );
+        assert_eq!(w.t("no.such.key", &[]), "no.such.key");
+        let working = json!({"kind": "working", "step": "Make the change", "round": {"step": "Review the change", "round": 1, "max": 3}});
+        assert_eq!(now_text(&working, &w), "Make the change · round 1 of 3");
+        assert_eq!(
+            now_text(&json!({"kind": "working", "step": "Write the spec", "round": null}), &w),
+            "Write the spec"
+        );
+        assert_eq!(now_text(&json!({"kind": "not_started"}), &w), "Waiting for you to start it");
+        assert_eq!(now_text(&json!({"kind": "stopped", "outcome": "cancelled"}), &w), "Cancelled");
+        assert_eq!(now_text(&json!({"kind": "stopped", "outcome": "odd"}), &w), "Stopped: a step failed");
+
+        let rounds = json!({"run_id": "r", "step": "Review the change", "pause": {"kind": "review_rounds", "step_id": "review", "rounds": 3},
+                            "round": {"step": "Review the change", "round": 3, "max": 3}, "approval": null, "independence": null, "role": null});
+        assert_eq!(pause_text(&rounds, &w), "Changes requested, round 3 of 3. The reviewer still asks for changes.");
+        let verdict = json!({"step": "Review the change", "pause": {"kind": "verdict", "step_id": "review", "verdict": "blocked"}});
+        assert_eq!(pause_text(&verdict, &w), "Review the change reported Blocked");
+        let approval = json!({"step": "Approve the spec", "pause": {"kind": "approval", "step_id": "approve"}, "approval": {"step": "Approve the spec"}});
+        assert_eq!(pause_text(&approval, &w), "Needs your approval: Approve the spec");
+        let same = json!({"step": "Review the change", "pause": {"kind": "not_independent", "step_id": "review", "other_step_id": "change"},
+                          "independence": {"step": "Review the change", "other": "Make the change", "bot": "dev-reviewer", "other_bot": "dev-writer",
+                                           "now": {"kind": "same_company", "vendor": "OpenAI"}}});
+        assert!(pause_text(&same, &w).starts_with("Review the change and Make the change both use OpenAI."));
+        let missing =
+            json!({"step": "Make the change", "pause": {"kind": "bot_missing", "step_id": "change"}, "role": "writer"});
+        assert!(pause_text(&missing, &w).contains("“Writes the code”"));
+        assert_eq!(pause_text(&json!({"pause": null}), &w), "");
+
+        let item = json!({"title": "t", "state": "working", "outcome": null, "waiting": null});
+        assert_eq!(task_status(&item, &w), "In progress");
+        assert_eq!(task_status(&json!({"state": "finished", "outcome": "cancelled"}), &w), "Cancelled");
+        assert_eq!(task_status(&json!({"state": "working", "waiting": rounds}), &w), pause_text(&rounds, &w));
+    }
+
+    #[test]
+    fn review_rounds_follow_the_stamped_round_and_spot_a_correction() {
+        let visit = |n: u32, verdict: &str, round: Option<u32>| json!({"step": "review", "n": n, "verdict": verdict, "receipts": [{"id": format!("r{n}"), "round": round}]});
+        let visits = vec![
+            json!({"step": "change", "n": 1, "verdict": null, "receipts": []}),
+            visit(1, "changes_needed", Some(1)),
+            json!({"step": "change", "n": 2, "verdict": null, "receipts": []}),
+            visit(2, "passed", None),
+        ];
+        let rounds = review_rounds(&visits, "review");
+        assert_eq!(rounds.iter().map(|r| r["round"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(last_verdict(&rounds).as_deref(), Some("passed"));
+        assert!(correction_round(&rounds));
+        assert!(!correction_round(&review_rounds(&visits[3..], "review")), "passed the first time");
+        assert!(!correction_round(&review_rounds(&visits[..2], "review")), "asked for changes, never passed");
+    }
+
+    #[test]
+    fn a_suggestion_card_becomes_the_task_the_board_would_create() {
+        let card: Message = serde_json::from_value(json!({
+            "id": "m1", "thread_id": "t", "sender": "master", "recipient": "user", "sender_session": "s",
+            "recipient_session": null, "kind": "system", "body": "", "status": "delivered", "chain_id": "c", "hop": 0,
+            "in_reply_to": null, "created_at": "now", "delivered_at": null, "task_id": null, "task_name": null,
+            "task_since": null, "workflow_mark": null, "system_code": "delivery_proposal",
+            "system_params": {"title": "Say prices include VAT", "workflow": QUICK_FIX, "why": "One line", "request": "Add the line.", "proposed_by": "master"},
+            "attachments": [{"name": "note.md", "path": "/snap/note.md"}],
+        }))
+        .unwrap();
+        let task = proposal_task(&card).unwrap();
+        assert_eq!((task.title.as_str(), task.instructions.as_str()), ("Say prices include VAT", "Add the line."));
+        assert_eq!(route_of(&task), QUICK_FIX);
+        assert_eq!(task.files, ["/snap/note.md"]);
+        assert!(task.parent_id.is_none() && !task.manual_start && task.depends_on.is_empty());
+        let mut other = card.clone();
+        other.system_code = Some("workflow_approved".into());
+        assert!(proposal_task(&other).is_none());
+    }
+
+    #[test]
+    fn overview_texts_name_each_delivery_in_the_pms_words() {
+        let view = json!({
+            "deliveries": [{"task": {"id": "t", "title": "Fix prices", "state": "working", "waiting": null}, "route": QUICK_FIX,
+                            "steps": [{"name": "Make the change", "state": "done"}, {"name": "Review the change", "state": "current"}],
+                            "now": {"kind": "changes_requested", "step": "Make the change", "round": 1, "max": 3},
+                            "parts": null, "copy": {"kind": "ready"}, "result": null}],
+            "earlier": [], "needs_you": [], "waiting": [],
+        });
+        let texts = overview_texts(&view, &Words::english());
+        assert_eq!(texts["deliveries"][0]["now"], "Changes requested (round 1 of 3)");
+        assert_eq!(texts["deliveries"][0]["steps"][1], "Review the change (current)");
+        assert_eq!(texts["deliveries"][0]["copy"], "ready");
+    }
+}
