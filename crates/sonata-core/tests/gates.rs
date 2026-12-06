@@ -22,7 +22,7 @@ fn bot_step(id: &str, name: &str, bot: &Bot, arrows: Vec<Arrow>) -> Step {
 }
 
 fn verdict_step(id: &str, name: &str, bot: &Bot, arrows: Vec<Arrow>, evidence: Evidence) -> Step {
-    Step { verdict: Some(VerdictRule { evidence }), ..bot_step(id, name, bot, arrows) }
+    Step { verdict: Some(VerdictRule { evidence, covers_approved: false }), ..bot_step(id, name, bot, arrows) }
 }
 
 fn save(h: &Harness, name: &str, steps: Vec<Step>) -> Workflow {
@@ -2728,4 +2728,279 @@ async fn check_again_on_ai_companies_takes_the_bot_a_role_step_has_now_and_keeps
     assert_eq!(step_bots(&h, &run_id), [t.writer.id.clone(), google.id.clone()]);
     assert_eq!(h.engine.sessions_of(&google.id).unwrap().len(), 1);
     assert!(h.engine.sessions_of(&reviewer.id).unwrap().is_empty());
+}
+
+/// A spec whose acceptance criteria are R1 and R2.
+const NOTES: &str = "# Notes\n\n## Acceptance Criteria\n\n- **R1:** Notes save.\n- **R2:** Notes sync.\n";
+
+/// Write → Approve (approved → Check, changes_requested → Write) → Check (a verdict with a receipt that must cover
+/// every requirement the user approved: passed → Done, changes_needed → Write) → Done.
+fn covered(h: &Harness, t: &Team) -> Workflow {
+    let check = verdict_step(
+        "check",
+        "Check",
+        &t.reviewer,
+        vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
+        Evidence::Receipt,
+    );
+    let check = Step { verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }), ..check };
+    save(
+        h,
+        "Covered",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("approve", None)]),
+            approval_step(
+                "approve",
+                "Approve",
+                vec![to("check", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))],
+            ),
+            check,
+        ],
+    )
+}
+
+/// Starts the covered workflow; Write hands in notes.md saying `text`, the user approves it, and Check opens.
+async fn at_check(h: &Harness, t: &Team, text: &str) -> (Session, Session, WorkflowRun) {
+    let wf = covered(h, t);
+    let root = h.engine.start_workflow(&wf.id, "Write the notes spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in_files(h, &root, "The spec.", &[draft(h, "write", "notes.md", text)]).await.ok);
+    let (run, _) = run_of(h, &root);
+    let id = approvals(h, &run.id)[0].id.clone();
+    answer(h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    (root, only_session(h, &t.reviewer), run)
+}
+
+/// Check's result: a receipt with `verdict` that cites `spec` as spec "notes" and covers `passed` of it as passed.
+fn checked(h: &Harness, verdict: &str, spec: &str, passed: &[&str]) -> BridgeCommand {
+    let log = evidence(h, "checks");
+    let mut report = receipt(verdict, &log);
+    report.specs = vec![SpecReference { id: "notes".into(), file: spec.into() }];
+    report.coverage = passed
+        .iter()
+        .map(|id| {
+            serde_json::from_value(json!({"spec_id": "notes", "requirement_id": id, "status": "passed",
+                "evidence": [log]}))
+            .unwrap()
+        })
+        .collect();
+    BridgeCommand::Result {
+        receipt: Some(report),
+        body: format!("Checked: {verdict}."),
+        files: vec![spec.into(), log],
+        outcome: None,
+        verdict: None,
+        decision: None,
+    }
+}
+
+/// Sends `command` from `session` within its turn, as a bot that fixes a refusal before it ends its turn.
+async fn submit(h: &Harness, session: &Session, command: BridgeCommand) -> BridgeResponse {
+    h.engine.handle_bridge(request(&pane(h, session), command)).await
+}
+
+#[tokio::test]
+async fn a_passed_check_moves_on_only_once_it_covers_every_requirement_the_user_approved() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, check, run) = at_check(&h, &t, NOTES).await;
+    let spec = draft(&h, "check", "notes.md", NOTES);
+
+    let partly = submit(&h, &check, checked(&h, "passed", &spec, &["R1"])).await;
+    let missing = "A passed verdict here must cover every requirement the user approved. Missing:";
+    assert_eq!(refused(partly), (ErrorCode::BadRequest, format!("{missing} notes:R2.")));
+    unmoved(&h, &check, 3, "Checked: passed.");
+
+    let newer = draft(&h, "check-newer", "notes.md", &format!("{NOTES}\nA note on sync.\n"));
+    let elsewhere = submit(&h, &check, checked(&h, "passed", &newer, &["R1", "R2"])).await;
+    assert_eq!(
+        refused(elsewhere),
+        (ErrorCode::BadRequest, format!("{missing} notes:R1, notes:R2.")),
+        "a spec cited at another version than the user approved"
+    );
+    unmoved(&h, &check, 3, "Checked: passed.");
+
+    let all = hand_in_command(&h, &check, checked(&h, "passed", &spec, &["R1", "R2"])).await;
+    assert!(all.ok, "{all:?}");
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+    let result = h.engine.session_messages(&check.id).unwrap().into_iter().find(|m| m.body == "Checked: passed.");
+    let receipt = result.expect("the check's result").receipts.remove(0);
+    assert_eq!(h.engine.verified(&run.id, &receipt).unwrap(), Some(Verified { passed: 2, total: 2 }));
+}
+
+#[tokio::test]
+async fn unreadable_requirement_bullets_refuse_a_passed_check_with_the_parsers_message() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let broken = "# Notes\n\n## Acceptance Criteria\n\n- **R1:** Notes save.\n- R2: Notes sync.\n";
+    let (root, check, _) = at_check(&h, &t, broken).await;
+    let spec = draft(&h, "check", "notes.md", broken);
+    let passed = submit(&h, &check, checked(&h, "passed", &spec, &["R1"])).await;
+    assert_eq!(
+        refused(passed),
+        (
+            ErrorCode::BadRequest,
+            "The approved file notes.md has requirement bullets Sonata can't read: Write each requirement as \
+             `- **R1:** ...`; found `- R2: Notes sync.`. Hand in blocked and say so."
+                .into()
+        )
+    );
+    unmoved(&h, &check, 3, "Checked: passed.");
+    assert!(hand_in(&h, &check, "The spec's bullets are malformed.", Some(Verdict::Blocked)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    assert_eq!(run.pause, Some(PauseReason::Verdict { step_id: "check".into(), verdict: Verdict::Blocked }));
+}
+
+#[tokio::test]
+async fn an_approved_file_without_acceptance_criteria_has_nothing_to_cover() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let scope = "# Scope\n\nThe API only.\n";
+    let (root, check, _) = at_check(&h, &t, scope).await;
+    let spec = draft(&h, "check", "notes.md", scope);
+    let passed = hand_in_command(&h, &check, checked(&h, "passed", &spec, &[])).await;
+    assert!(passed.ok, "{passed:?}");
+    assert_eq!(run_of(&h, &root).0.status, RunStatus::Finished);
+}
+
+#[tokio::test]
+async fn changes_needed_is_not_checked_for_coverage() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, check, _) = at_check(&h, &t, NOTES).await;
+    let spec = draft(&h, "check", "notes.md", NOTES);
+    let asked = hand_in_command(&h, &check, checked(&h, "changes_needed", &spec, &[])).await;
+    assert!(asked.ok, "{asked:?}");
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, visits.last().map(|v| v.step_id.as_str())), (RunStatus::Running, Some("write")));
+}
+
+#[tokio::test]
+async fn a_step_that_must_cover_the_approved_requirements_without_a_receipt_is_refused_at_save() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let check = Step {
+        verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: true }),
+        ..bot_step("check", "Check", &t.reviewer, vec![to(DONE, None)])
+    };
+    let new = NewWorkflow {
+        name: "Covered".into(),
+        when_to_use: String::new(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("write".into()),
+            steps: vec![bot_step("write", "Write", &t.writer, vec![to("check", None)]), check],
+            start_pos: None,
+            done_pos: None,
+        },
+    };
+    assert_eq!(
+        refusal(h.engine.create_workflow(new).unwrap_err()),
+        Refusal::WorkflowCoverageNeedsReceipt { step: "Check".into() }
+    );
+}
+
+/// A review step of `maker` for up to `rounds` rounds: passed → `then`, changes_needed → `maker`.
+fn reviews(id: &str, name: &str, bot: &Bot, maker: &str, rounds: u32, then: &str) -> Step {
+    let arrows = vec![to(then, Some("passed")), to(maker, Some("changes_needed"))];
+    Step {
+        review: Some(ReviewLoop { maker: maker.into(), max_rounds: rounds }),
+        ..verdict_step(id, name, bot, arrows, Evidence::None)
+    }
+}
+
+/// The shape of Dev: Feature: Spec → Spec review (3 rounds) → Approve → Change → Review (3 rounds) → Check (2 rounds)
+/// → Done, where Review and Check both send the work back to Change.
+fn feature(h: &Harness, t: &Team) -> Workflow {
+    save(
+        h,
+        "Feature",
+        vec![
+            bot_step("spec", "Spec", &t.writer, vec![to("spec_review", None)]),
+            reviews("spec_review", "Spec review", &t.reviewer, "spec", 3, "approve"),
+            approval_step(
+                "approve",
+                "Approve",
+                vec![to("change", Some(APPROVED)), to("spec", Some(CHANGES_REQUESTED))],
+            ),
+            bot_step("change", "Change", &t.writer, vec![to("review", None)]),
+            reviews("review", "Review", &t.reviewer, "change", 3, "check"),
+            reviews("check", "Check", &t.reviewer, "change", 2, DONE),
+        ],
+    )
+}
+
+#[tokio::test]
+async fn the_code_review_starts_its_rounds_afresh_each_time_the_final_check_sends_the_work_back() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = feature(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Add notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "The spec.", None).await.ok);
+    let reviewer = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &reviewer, "The spec is clear.", Some(Verdict::Passed)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+
+    // Check's round 1: Review asks for changes twice, then passes in its third and last round.
+    for check_round in 1..=2 {
+        for review_round in 1..=3 {
+            assert!(hand_in(&h, &root, &format!("Change {check_round}.{review_round}."), None).await.ok);
+            let prompt = prompt_of(&h, &reviewer);
+            assert!(prompt.contains(&format!("This is review round {review_round} of 3.")), "{prompt}");
+            assert_eq!(glance(&h, &reviewer).await.round, round("Review", review_round, 3));
+            let verdict = if review_round < 3 { Verdict::ChangesNeeded } else { Verdict::Passed };
+            assert!(hand_in(&h, &reviewer, "Reviewed.", Some(verdict)).await.ok);
+        }
+        let prompt = prompt_of(&h, &reviewer);
+        assert!(prompt.contains(&format!("This is review round {check_round} of 2.")), "Check: {prompt}");
+        let asked = hand_in(&h, &reviewer, "Notes don't sync.", Some(Verdict::ChangesNeeded)).await;
+        assert!(asked.ok, "{asked:?}");
+        if check_round == 1 {
+            assert_eq!(glance(&h, &root).await.round, round("Check", 2, 2), "Change works on Check's changes");
+        }
+    }
+
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!(
+        (run.status, run.pause),
+        (RunStatus::Paused, Some(PauseReason::ReviewRounds { step_id: "check".into(), rounds: 2 })),
+        "Check used its rounds: the run waits for the user"
+    );
+    let count = |step: &str| visits.iter().filter(|v| v.step_id == step).count();
+    assert_eq!((count("change"), count("review"), count("check")), (6, 6, 2), "no visit cap stopped the run");
+}
+
+#[tokio::test]
+async fn the_final_checks_send_back_gives_the_code_review_its_rounds_even_when_the_review_used_them() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = feature(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Add notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "The spec.", None).await.ok);
+    let reviewer = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &reviewer, "The spec is clear.", Some(Verdict::Passed)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    for verdict in [Verdict::ChangesNeeded, Verdict::Passed] {
+        assert!(hand_in(&h, &root, "A change.", None).await.ok);
+        assert!(hand_in(&h, &reviewer, "Reviewed.", Some(verdict)).await.ok);
+    }
+    assert!(hand_in(&h, &reviewer, "Notes don't sync.", Some(Verdict::ChangesNeeded)).await.ok, "Check");
+    // Check sent the work back after Review's round 2: Review has 3 fresh rounds, and uses them up.
+    for review_round in 1..=3 {
+        assert!(hand_in(&h, &root, "A change.", None).await.ok);
+        assert!(prompt_of(&h, &reviewer).contains(&format!("This is review round {review_round} of 3.")));
+        assert!(hand_in(&h, &reviewer, "Still wrong.", Some(Verdict::ChangesNeeded)).await.ok);
+    }
+    let (run, _) = run_of(&h, &root);
+    assert_eq!(run.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 }));
+    assert_eq!(glance(&h, &reviewer).await.round, round("Review", 3, 3));
 }

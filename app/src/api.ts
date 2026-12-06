@@ -357,9 +357,11 @@ export interface WorkflowArrow {
 
 export type StepKind = "bot" | "approval";
 
-/** A verdict step's rule: `receipt` moves the run on only with test evidence. */
+/** A verdict step's rule: `receipt` moves the run on only with test evidence. `covers_approved`, which needs a
+ * receipt, moves it on with passed only once the receipt covers every requirement the user approved in the run. */
 export interface VerdictRule {
   evidence: "none" | "receipt";
+  covers_approved?: boolean;
 }
 
 /** The step a review step checks, and the rounds before the run asks the user. */

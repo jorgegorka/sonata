@@ -128,8 +128,9 @@ Check that the result matches the request.
 ```
 
 `Verdict: required` makes a step report passed, changes_needed, blocked or failed; `Verdict: with evidence`
-also requires an evidence receipt. Its arrows use those words; a verdict without an arrow stops the run
-for the user. `Reviews: <step> (N rounds)` reviews that step: it needs a `passed` arrow and a
+also requires an evidence receipt, and `Verdict: with evidence for every approved requirement` a receipt whose
+passed verdict covers every requirement of the files the user approved in the run. Its arrows use those words; a
+verdict without an arrow stops the run for the user. `Reviews: <step> (N rounds)` reviews that step: it needs a `passed` arrow and a
 `changes_needed` arrow back to it, and after N rounds (3 if omitted, at most 5) the user decides.
 `Different company from: <step>` requires a bot from another AI company than that step's bot; write one
 line per step. `Approval: user` replaces the `Bot:` line of a step the user approves: it has exactly an

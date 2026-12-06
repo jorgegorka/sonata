@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use bridge_proto::receipt::Stage;
 use serde::{Deserialize, Serialize};
 
+pub use crate::workflow::requirements::requirement_ids;
 use crate::{receipts::RecordedReceipt, work_items::WorkItem};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,66 +87,4 @@ pub fn workflow_stage(name: &str) -> Option<Stage> {
         "Dev: Deliver batch" => Stage::DeliverBatch,
         _ => return None,
     })
-}
-
-/// Requirement IDs from a spec's `## Acceptance Criteria` section. Bullets that look like
-/// requirements but are not written as `- **R1:** ...` are refused rather than skipped, so
-/// coverage can never silently pass against a subset. A spec without the section has none.
-pub fn requirement_ids(text: &str) -> Result<Vec<String>, String> {
-    let mut lines = text.lines().skip_while(|line| line.trim_end() != "## Acceptance Criteria");
-    if lines.next().is_none() {
-        if text.lines().any(acceptance_heading) {
-            return Err("Use the exact heading `## Acceptance Criteria`.".into());
-        }
-        return Ok(vec![]);
-    }
-    let mut ids = Vec::new();
-    for line in lines.take_while(|line| !line.starts_with("## ")) {
-        match canonical_requirement(line) {
-            Some(id) if ids.contains(&id) => return Err(format!("Duplicate requirement ID {id}.")),
-            Some(id) => ids.push(id),
-            None if requirement_like(line) => {
-                return Err(format!("Write each requirement as `- **R1:** ...`; found `{}`.", line.trim()))
-            }
-            None => {}
-        }
-    }
-    Ok(ids)
-}
-
-fn acceptance_heading(line: &str) -> bool {
-    line.strip_prefix("##")
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-        .is_some_and(|rest| rest.trim().eq_ignore_ascii_case("acceptance criteria"))
-}
-
-/// `- **R1:**`: a dash bullet without indentation, a bold ID and the colon inside the bold.
-fn canonical_requirement(line: &str) -> Option<String> {
-    let rest = line.strip_prefix("- **")?;
-    let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
-    let (id, after) = rest.split_at(end);
-    let mut chars = id.chars();
-    (chars.next() == Some('R') && chars.next().is_some_and(|c| c.is_ascii_digit()) && after.starts_with(":**"))
-        .then(|| id.to_string())
-}
-
-/// Any list item (`-`, `*`, `+` or numbered) whose text starts with an optionally bold R-number.
-fn requirement_like(line: &str) -> bool {
-    let item = line.trim_start();
-    let rest = match item.strip_prefix(['-', '*', '+']) {
-        Some(rest) => rest,
-        None => {
-            let digits = item.find(|c: char| !c.is_ascii_digit()).unwrap_or(item.len());
-            match item[digits..].strip_prefix(['.', ')']) {
-                Some(rest) if digits > 0 => rest,
-                _ => return false,
-            }
-        }
-    };
-    if !rest.starts_with(char::is_whitespace) {
-        return false;
-    }
-    let rest = rest.trim_start();
-    let mut chars = rest.strip_prefix("**").unwrap_or(rest).trim_start().chars();
-    matches!(chars.next(), Some('R' | 'r')) && chars.next().is_some_and(|c| c.is_ascii_digit())
 }

@@ -151,6 +151,9 @@ pub enum Refusal {
     WorkflowSameVendor { step: String, other: String, vendor: String },
     #[error("step {step} names a bot and a Delivery role")]
     WorkflowStepRoleAndBot { step: String },
+    /// A step that must check every requirement the user approved hands in no receipt to show it.
+    #[error("step {step} can check approved requirements only with an evidence receipt")]
+    WorkflowCoverageNeedsReceipt { step: String },
     /// No Delivery setup can give them bots of different AI companies.
     #[error("{step} and {other} must use different AI companies, but both use the bot of the Delivery role {}", .role.as_str())]
     WorkflowSameRole { step: String, other: String, role: DeliveryRole },
@@ -350,6 +353,7 @@ impl Refusal {
             Refusal::WorkflowVendorUnknown { .. } => "workflowVendorUnknown",
             Refusal::WorkflowSameVendor { .. } => "workflowSameVendor",
             Refusal::WorkflowStepRoleAndBot { .. } => "workflowStepRoleAndBot",
+            Refusal::WorkflowCoverageNeedsReceipt { .. } => "workflowCoverageNeedsReceipt",
             Refusal::WorkflowSameRole { .. } => "workflowSameRole",
             Refusal::WorkflowNeedsDelivery { .. } => "workflowNeedsDelivery",
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
@@ -458,7 +462,8 @@ impl Refusal {
             | Refusal::WorkflowApprovalToDone { step }
             | Refusal::WorkflowReviewTarget { step }
             | Refusal::WorkflowIndependentTarget { step }
-            | Refusal::WorkflowStepRoleAndBot { step } => json!({ "step": step }),
+            | Refusal::WorkflowStepRoleAndBot { step }
+            | Refusal::WorkflowCoverageNeedsReceipt { step } => json!({ "step": step }),
             Refusal::WorkflowOutcomeTaken { step, outcome } | Refusal::WorkflowVerdictArrow { step, outcome } => {
                 json!({ "step": step, "outcome": outcome })
             }
@@ -595,6 +600,7 @@ impl Refusal {
             Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "reviewer".into() },
             Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() },
             Refusal::WorkflowStepRoleAndBot { step: "Write".into() },
+            Refusal::WorkflowCoverageNeedsReceipt { step: "Check".into() },
             Refusal::WorkflowSameRole { step: "Review".into(), other: "Write".into(), role: DeliveryRole::Writer },
             Refusal::WorkflowNeedsDelivery { workflow: "Dev: Feature".into() },
             Refusal::WorkflowNotFound("01JWORKFLOW".into()),

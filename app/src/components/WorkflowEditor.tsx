@@ -428,6 +428,22 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                   {t("workflowEditor.requiresEvidence")}
                 </label>
               )}
+              {step.verdict?.evidence === "receipt" && (
+                <label className="work-check wf-nested">
+                  <input
+                    type="checkbox"
+                    checked={step.verdict.covers_approved ?? false}
+                    onChange={(e) =>
+                      editStep(step.id, {
+                        verdict: e.target.checked
+                          ? { evidence: "receipt", covers_approved: true }
+                          : { evidence: "receipt" },
+                      })
+                    }
+                  />
+                  {t("workflowEditor.coversApproved")}
+                </label>
+              )}
               <label>
                 {t("workflowEditor.reviews")}
                 <select

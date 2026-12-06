@@ -2475,7 +2475,7 @@ async fn master_creates_shows_and_edits_a_workflow_with_gates() {
     let saved = h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Gated").unwrap();
     assert_eq!(saved.def.version, 2);
     let check = &saved.def.steps[1];
-    assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::Receipt }));
+    assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
     assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }));
     assert_eq!(check.independent_of, ["s1"]);
     assert_eq!(saved.def.steps[2].kind, StepKind::Approval);

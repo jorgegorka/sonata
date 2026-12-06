@@ -16,6 +16,7 @@ const DIFFERENT: &str = "Different company from:";
 const GATE_KEYS: [&str; 3] = [VERDICT, REVIEWS, DIFFERENT];
 const REQUIRED: &str = "required";
 const WITH_EVIDENCE: &str = "with evidence";
+const COVERING: &str = "with evidence for every approved requirement";
 const DEFAULT_ROUNDS: u32 = 3;
 
 pub fn format_text(name: &str, when: &str, def: &WorkflowDef, handle_of: impl Fn(&str) -> String) -> String {
@@ -75,7 +76,11 @@ const DONE_NAME: &str = "Done";
 fn gate_lines(def: &WorkflowDef, s: &Step) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(verdict) = &s.verdict {
-        let rule = if verdict.evidence == Evidence::Receipt { WITH_EVIDENCE } else { REQUIRED };
+        let rule = match verdict {
+            VerdictRule { covers_approved: true, .. } => COVERING,
+            VerdictRule { evidence: Evidence::Receipt, .. } => WITH_EVIDENCE,
+            VerdictRule { evidence: Evidence::None, .. } => REQUIRED,
+        };
         lines.push(format!("{VERDICT} {rule}"));
     }
     if let Some(review) = &s.review {
@@ -152,13 +157,19 @@ impl Header {
             if self.verdict.is_some() {
                 return twice(VERDICT);
             }
-            let rules = || format!("Step \"{step}\": write \"{VERDICT} {REQUIRED}\" or \"{VERDICT} {WITH_EVIDENCE}\".");
-            let evidence = match value.trim() {
-                REQUIRED => Evidence::None,
-                WITH_EVIDENCE => Evidence::Receipt,
+            let rules = || {
+                format!(
+                    "Step \"{step}\": write \"{VERDICT} {REQUIRED}\", \"{VERDICT} {WITH_EVIDENCE}\" or \"{VERDICT} \
+                     {COVERING}\"."
+                )
+            };
+            let (evidence, covers_approved) = match value.trim() {
+                REQUIRED => (Evidence::None, false),
+                WITH_EVIDENCE => (Evidence::Receipt, false),
+                COVERING => (Evidence::Receipt, true),
                 _ => return Err(rules()),
             };
-            self.verdict = Some(VerdictRule { evidence });
+            self.verdict = Some(VerdictRule { evidence, covers_approved });
         } else if let Some(value) = line.strip_prefix(REVIEWS) {
             if self.reviews.is_some() {
                 return twice(REVIEWS);
@@ -524,7 +535,7 @@ mod tests {
         w.when_to_use = "A feature that needs a spec.".into();
         let [plan, implement, review, test] = &mut w.def.steps[..] else { unreachable!() };
         plan.arrows = vec![arrow("review", None)];
-        review.verdict = Some(VerdictRule { evidence: Evidence::Receipt });
+        review.verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false });
         review.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2 });
         review.independent_of = vec!["plan".into()];
         review.arrows = vec![arrow("test", Some("passed")), arrow("plan", Some("changes_needed"))];
@@ -564,6 +575,21 @@ mod tests {
         let approval = &fresh.def.steps[3];
         assert_eq!((approval.kind, approval.bot_id.as_str()), (StepKind::Approval, ""));
         assert_eq!(write(&fresh), GATED);
+    }
+
+    #[test]
+    fn a_verdict_that_must_cover_the_approved_requirements_round_trips() {
+        let mut w = gated();
+        w.def.steps[2].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true });
+        let text = write(&w);
+        assert_eq!(
+            text,
+            GATED.replace(
+                "## Review\nBot: @review\nVerdict: with evidence\n",
+                "## Review\nBot: @review\nVerdict: with evidence for every approved requirement\n"
+            )
+        );
+        assert_eq!(parse_text(&text, bot_id_of, Some(&w.def)).unwrap(), w);
     }
 
     /// The gated workflow, where Implement takes the bot that writes the code from the project's Delivery setup.
@@ -610,7 +636,7 @@ mod tests {
                     Subtasks: automatic\npassed -> Done\nchanges_needed -> Write\n\nCheck.\n";
         let check = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(1);
         assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 }));
-        assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::None }));
+        assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::None, covers_approved: false }));
         assert_eq!(check.independent_of, ["s1"]);
         assert!(check.automatic_child_review);
         assert_eq!(check.instructions, "Check.");
@@ -674,7 +700,8 @@ mod tests {
         }
         assert_eq!(
             bot("Verdict: always"),
-            "Step \"Review\": write \"Verdict: required\" or \"Verdict: with evidence\"."
+            "Step \"Review\": write \"Verdict: required\", \"Verdict: with evidence\" or \"Verdict: with evidence for every \
+             approved requirement\"."
         );
         assert_eq!(bot("Verdict: required\nVerdict: required"), "Step \"Review\" has two \"Verdict:\" lines.");
         assert_eq!(bot("Reviews: Write\nReviews: Write"), "Step \"Review\" has two \"Reviews:\" lines.");

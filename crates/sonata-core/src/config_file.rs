@@ -467,7 +467,7 @@ mod tests {
         let review = FileStep {
             id: "s2".into(),
             name: "Review".into(),
-            verdict: Some(VerdictRule { evidence: Evidence::Receipt }),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
             review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }),
             independent_of: vec!["s1".into()],
             ..plain_step()
@@ -485,6 +485,19 @@ mod tests {
         );
         assert!(yaml.contains("      name: Approve\n      bot: null\n"), "{yaml}");
         assert!(yaml.ends_with("      instructions: Plan it.\n      kind: approval\n"), "{yaml}");
+        assert_eq!(from_yaml(&yaml).unwrap(), file);
+    }
+
+    #[test]
+    fn a_verdict_that_must_cover_the_approved_requirements_travels_as_a_gate() {
+        let check = FileStep {
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }),
+            ..plain_step()
+        };
+        assert!(check.has_gates(), "older Sonata versions can't read it");
+        let file = workflow(vec![check]);
+        let yaml = to_yaml(&file).unwrap();
+        assert!(yaml.contains("      verdict:\n        evidence: receipt\n        covers_approved: true\n"), "{yaml}");
         assert_eq!(from_yaml(&yaml).unwrap(), file);
     }
 

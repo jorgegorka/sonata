@@ -1,14 +1,14 @@
 //! Gates: approval steps, verdicts, review loops and independent AI companies.
 use std::collections::HashMap;
 
-use bridge_proto::receipt::Verdict;
+use bridge_proto::receipt::{CheckStatus, Verdict};
 use bridge_proto::DecisionRequest;
 
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
 use crate::model::{
     Approval, ApprovalStatus, Arrow, Attachment, Bot, DeliveryRoles, Evidence, IndependenceNow, PauseReason, Provider,
-    ReviewLoop, Step, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
+    ReviewLoop, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
 };
 use crate::receipts::RecordedReceipt;
 use crate::Refusal;
@@ -231,7 +231,8 @@ pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to
 /// The pipeline that moves a run on, check by check; each check passes or stops the run:
 /// 1. decision: the report asks the user a question; once they answer, the pipeline goes on from check 2
 ///    (`answered`);
-/// 2. verdict: the step reports a verdict that has no arrow;
+/// 2. verdict: the step reports a verdict that has no arrow; a passed verdict of a step that must check every
+///    requirement the user approved was checked for it (`coverage`) when the bot handed the result in;
 /// 3. arrow: the verdict's arrow, or the outcome's for a step without a verdict;
 /// 4. rounds: a review step asks for changes once its rounds are used up;
 /// 5. freshness: the result hands in a new version of a file the user approved, who approves it again before
@@ -356,11 +357,41 @@ pub fn pass<'a>(run: &WorkflowRun, visits: &'a [Visit]) -> &'a [Visit] {
     &visits[visits.iter().rposition(approval).map_or(0, |i| i + 1)..]
 }
 
-/// The round of a review step's open or next visit: one more than the results it handed in this pass. None
-/// for a step that reviews nothing.
+/// The round of a review step's open or next visit: one more than the results it handed in since its rounds
+/// started. None for a step that reviews nothing.
 fn round(run: &WorkflowRun, visits: &[Visit], review: &Step) -> Option<Round> {
-    let handed_in = pass(run, visits).iter().filter(|v| v.step_id == review.id && v.result_message.is_some());
-    Some(Round { round: handed_in.count() as u32 + 1, max: max_rounds(run, review)? })
+    let max = max_rounds(run, review)?;
+    let handed_in =
+        since_start(run, visits, review).iter().filter(|v| v.step_id == review.id && v.result_message.is_some());
+    Some(Round { round: handed_in.count() as u32 + 1, max })
+}
+
+/// The visits since a review step's rounds started: those of the pass after the last changes_needed that the review
+/// step of a later loop of the same maker handed in. When the work comes back to a maker from a later loop, every
+/// earlier loop of that maker starts its rounds afresh; a loop's own send-back, or an earlier loop's, does not.
+fn since_start<'a>(run: &WorkflowRun, visits: &'a [Visit], review: &Step) -> &'a [Visit] {
+    let pass = pass(run, visits);
+    let later = later_loops(&run.def, review);
+    let sent_back = |v: &Visit| {
+        v.result_message.is_some()
+            && v.verdict == Some(Verdict::ChangesNeeded)
+            && later.iter().any(|s| s.id == v.step_id)
+    };
+    &pass[pass.iter().rposition(sent_back).map_or(0, |i| i + 1)..]
+}
+
+/// The review steps of the loops that share `review`'s maker and come after it in the definition: the later loops.
+fn later_loops<'a>(def: &'a WorkflowDef, review: &Step) -> Vec<&'a Step> {
+    let maker = review.review.as_ref().map(|r| r.maker.as_str());
+    let at = def.steps.iter().position(|s| s.id == review.id).map_or(def.steps.len(), |i| i + 1);
+    let makes_for = |s: &&Step| maker.is_some() && s.review.as_ref().map(|r| r.maker.as_str()) == maker;
+    def.steps[at..].iter().filter(makes_for).collect()
+}
+
+/// How often the rounds of `step` can start in one pass: once, and again for every round of the later loops of its
+/// maker, those the user allowed included. 1 for a step that reviews nothing.
+pub(super) fn starts(run: &WorkflowRun, step: &Step) -> u32 {
+    later_loops(&run.def, step).into_iter().filter_map(|s| max_rounds(run, s)).product()
 }
 
 /// The rounds a review step has: its own and those the user allowed.
@@ -445,6 +476,84 @@ pub fn report(
     Ok(StepReport { outcome: None, verdict: Some(verdict), decision: None })
 }
 
+/// Check 2 reads the files the user approved for `verdict`: a passed verdict of a step that must check every
+/// requirement the user approved.
+pub fn must_cover(step: &Step, verdict: Option<Verdict>) -> bool {
+    step.verdict.as_ref().is_some_and(|rule| rule.covers_approved) && verdict == Some(Verdict::Passed)
+}
+
+/// Check 2's coverage rule, run when a step hands its result in, for a verdict `must_cover` checks: `receipt`, the
+/// step's own, covers every requirement of `approved`, the files of the standing approvals as the engine snapshotted
+/// them, with their text. Err: the English refusal that names what is missing; the bot can then hand in
+/// changes_needed or blocked.
+pub fn coverage(approved: &[(Attachment, String)], receipt: Option<&RecordedReceipt>) -> Result<(), String> {
+    let missing: Vec<String> =
+        requirements(approved, receipt)?.into_iter().filter(|(_, covered)| !covered).map(|(name, _)| name).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "A passed verdict here must cover every requirement the user approved. Missing: {}.",
+        missing.join(", ")
+    ))
+}
+
+/// How many requirements of `approved` `receipt` covers, counted as `coverage` counts them. None when an approved
+/// file's requirement bullets don't parse.
+pub fn verified(approved: &[(Attachment, String)], receipt: &RecordedReceipt) -> Option<Verified> {
+    let all = requirements(approved, Some(receipt)).ok()?;
+    let passed = all.iter().filter(|(_, covered)| *covered).count() as u32;
+    Some(Verified { passed, total: all.len() as u32 })
+}
+
+/// Each requirement of `approved`, each version once, named `<spec>:<id>`, and whether `receipt` covers it: with a
+/// passed entry under a spec reference the engine bound to that version. The spec is the receipt's first such
+/// reference, or the file's name without its extension when the receipt cites no such version. A file without an
+/// `## Acceptance Criteria` section has none. Err: the English refusal for a file whose requirement bullets don't
+/// parse.
+fn requirements(
+    approved: &[(Attachment, String)],
+    receipt: Option<&RecordedReceipt>,
+) -> Result<Vec<(String, bool)>, String> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut all = Vec::new();
+    for (file, text) in approved {
+        let Some(sha256) = file.sha256.as_deref().filter(|sha| !seen.contains(sha)) else { continue };
+        seen.push(sha256);
+        let ids = super::requirements::requirement_ids(text).map_err(|why| {
+            let why = why.trim_end_matches('.');
+            format!(
+                "The approved file {} has requirement bullets Sonata can't read: {why}. Hand in blocked and say so.",
+                file.name
+            )
+        })?;
+        let specs: Vec<&str> = receipt.map_or_else(Vec::new, |r| bound_specs(r, sha256));
+        let spec = specs.first().map_or_else(|| stem(&file.name), |id| id.to_string());
+        let passed = |id: &str| {
+            receipt.is_some_and(|r| {
+                r.report.coverage.iter().any(|c| {
+                    c.requirement_id == id && c.status == CheckStatus::Passed && specs.contains(&c.spec_id.as_str())
+                })
+            })
+        };
+        all.extend(ids.into_iter().map(|id| (format!("{spec}:{id}"), passed(&id))));
+    }
+    Ok(all)
+}
+
+/// The IDs of the spec references in `receipt` that the engine bound to the file version `sha256`.
+fn bound_specs<'a>(receipt: &'a RecordedReceipt, sha256: &str) -> Vec<&'a str> {
+    let bound = |reference: &str| {
+        receipt.artifacts.iter().any(|b| b.reference == reference && b.attachment.sha256.as_deref() == Some(sha256))
+    };
+    receipt.report.specs.iter().filter(|s| bound(&s.file)).map(|s| s.id.as_str()).collect()
+}
+
+/// A file's name without its extension.
+fn stem(name: &str) -> String {
+    std::path::Path::new(name).file_stem().map_or_else(|| name.to_string(), |s| s.to_string_lossy().into_owned())
+}
+
 /// The outcome a visit of `step` records for `report`: the verdict word when a labeled arrow takes the
 /// verdict, else the label of the arrow a step with several arrows takes. Err: the outcome names no arrow.
 pub fn visit_outcome(step: &Step, report: &StepReport) -> Result<Option<String>, String> {
@@ -502,6 +611,9 @@ pub(super) fn check_step(def: &WorkflowDef, s: &Step) -> Result<(), Refusal> {
     }
     if s.verdict.is_some() || s.review.is_some() {
         check_verdict_arrows(s)?;
+    }
+    if s.verdict.as_ref().is_some_and(|rule| rule.covers_approved && rule.evidence != Evidence::Receipt) {
+        return Err(Refusal::WorkflowCoverageNeedsReceipt { step: name_of(s) });
     }
     if let Some(review) = &s.review {
         check_review(def, s, review)?;
@@ -746,6 +858,10 @@ mod tests {
             },
             Step { independent_of: vec!["write".into()], ..Step::bot("review", "Review", "b") },
             Step { role: Some(crate::model::DeliveryRole::Reviewer), ..Step::bot("review", "Review", "") },
+            Step {
+                verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }),
+                ..Step::bot("check", "Check", "b")
+            },
         ];
         for gate in gates {
             assert_eq!(required_format(&def(vec![plain.clone(), gate.clone()])), 2, "{gate:?}");
@@ -896,7 +1012,10 @@ mod tests {
     }
 
     fn evidenced(arrows: Vec<Arrow>) -> Step {
-        Step { verdict: Some(VerdictRule { evidence: Evidence::Receipt }), ..with_arrows(arrows) }
+        Step {
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+            ..with_arrows(arrows)
+        }
     }
 
     fn passed_or_back() -> Vec<Arrow> {
@@ -1710,6 +1829,7 @@ mod tests {
         run.def.steps.push(Step {
             id: "check".into(),
             name: "Check".into(),
+            bot_id: "b-review".into(),
             review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }),
             ..check
         });
@@ -1751,5 +1871,184 @@ mod tests {
         neither.insert("b-review".into(), Member { handle: "b-review".into(), vendor: None });
         assert_eq!(now(&neither), IndependenceNow::Unknown { bot: "b-review".into() }, "the step's own bot first");
         assert_eq!(now(&Roster::new()), IndependenceNow::Unknown { bot: String::new() }, "a removed bot");
+    }
+
+    /// A receipt handed in with `spec` as spec reference `id` and `log` as its check's evidence, covering the
+    /// requirements `passed` of `id` as passed and `failed` as failed.
+    fn covering(id: &str, spec: &Attachment, log: &Attachment, passed: &[&str], failed: &[&str]) -> RecordedReceipt {
+        let mut receipt = citing(&[spec], &[log]);
+        receipt.report.specs[0].id = id.into();
+        let entry = |requirement: &&str, status: &str| {
+            serde_json::from_value(serde_json::json!({
+                "spec_id": id, "requirement_id": requirement, "status": status, "evidence": [log.name],
+                "reason": "It does not."
+            }))
+            .unwrap()
+        };
+        let passed = passed.iter().map(|r| entry(r, "passed"));
+        receipt.report.coverage = passed.chain(failed.iter().map(|r| entry(r, "failed"))).collect();
+        receipt
+    }
+
+    const NOTES: &str = "# Notes\n\n## Acceptance Criteria\n\n- **R1:** Notes save.\n- **R2:** Notes sync.\n\
+                         - **R3:** Notes export.\n";
+
+    fn approved_notes() -> Vec<(Attachment, String)> {
+        vec![(file("notes.md", "n1", "/approved/a1/notes.md"), NOTES.to_string())]
+    }
+
+    fn checker(covers_approved: bool) -> Step {
+        let rule = VerdictRule { evidence: Evidence::Receipt, covers_approved };
+        Step {
+            verdict: Some(rule),
+            ..with_arrows(vec![arrow(DONE, Some("passed")), arrow("write", Some("changes_needed"))])
+        }
+    }
+
+    #[test]
+    fn only_a_passed_verdict_of_a_step_that_covers_the_approved_requirements_is_checked() {
+        assert!(must_cover(&checker(true), Some(Verdict::Passed)));
+        for v in [Verdict::ChangesNeeded, Verdict::Blocked, Verdict::Failed] {
+            assert!(!must_cover(&checker(true), Some(v)), "{v:?}");
+        }
+        assert!(!must_cover(&checker(true), None));
+        assert!(!must_cover(&checker(false), Some(Verdict::Passed)));
+        assert!(!must_cover(&with_arrows(vec![]), Some(Verdict::Passed)));
+    }
+
+    #[test]
+    fn a_passed_verdict_covers_every_approved_requirement_under_the_spec_bound_to_its_approved_version() {
+        let (spec, log) = (file("notes.md", "n1", "/e/1/notes.md"), file("checks.log", "l1", "/e/1/checks.log"));
+        let all = covering("notes", &spec, &log, &["R1", "R2", "R3"], &[]);
+        assert_eq!(coverage(&approved_notes(), Some(&all)), Ok(()));
+        let missing = "A passed verdict here must cover every requirement the user approved. Missing:";
+        let some = covering("notes", &spec, &log, &["R1"], &["R3"]);
+        assert_eq!(coverage(&approved_notes(), Some(&some)), Err(format!("{missing} notes:R2, notes:R3.")));
+        let named = covering("delivery", &spec, &log, &["R2"], &[]);
+        assert_eq!(
+            coverage(&approved_notes(), Some(&named)),
+            Err(format!("{missing} delivery:R1, delivery:R3.")),
+            "named by the receipt's spec ID"
+        );
+        assert_eq!(coverage(&approved_notes(), None), Err(format!("{missing} notes:R1, notes:R2, notes:R3.")));
+        let twice = [approved_notes(), approved_notes()].concat();
+        assert_eq!(coverage(&twice, Some(&all)), Ok(()), "one version approved twice is counted once");
+    }
+
+    #[test]
+    fn a_spec_cited_at_another_version_covers_nothing() {
+        let (newer, log) = (file("notes.md", "n2", "/e/1/notes.md"), file("checks.log", "l1", "/e/1/checks.log"));
+        let other = covering("notes", &newer, &log, &["R1", "R2", "R3"], &[]);
+        assert_eq!(
+            coverage(&approved_notes(), Some(&other)),
+            Err("A passed verdict here must cover every requirement the user approved. Missing: notes:R1, notes:R2, \
+                 notes:R3."
+                .into())
+        );
+    }
+
+    #[test]
+    fn unreadable_requirement_bullets_refuse_with_the_parsers_message() {
+        let broken = "## Acceptance Criteria\n- **R1:** Notes save.\n- R2: Notes sync.\n";
+        let approved = [(file("notes.md", "n1", "/approved/a1/notes.md"), broken.to_string())];
+        let (spec, log) = (file("notes.md", "n1", "/e/1/notes.md"), file("checks.log", "l1", "/e/1/checks.log"));
+        let receipt = covering("notes", &spec, &log, &["R1"], &[]);
+        assert_eq!(
+            coverage(&approved, Some(&receipt)),
+            Err("The approved file notes.md has requirement bullets Sonata can't read: Write each requirement as \
+                 `- **R1:** ...`; found `- R2: Notes sync.`. Hand in blocked and say so."
+                .into())
+        );
+        assert_eq!(verified(&approved, &receipt), None);
+    }
+
+    #[test]
+    fn an_approved_file_without_criteria_has_nothing_to_cover() {
+        let approved = [(file("scope.md", "s1", "/approved/a1/scope.md"), "# Scope\n\nThe API only.\n".to_string())];
+        let log = file("checks.log", "l1", "/e/1/checks.log");
+        let receipt = citing(&[], &[&log]);
+        assert_eq!(coverage(&approved, Some(&receipt)), Ok(()));
+        assert_eq!(coverage(&[], None), Ok(()), "nothing approved");
+        assert_eq!(verified(&approved, &receipt), Some(Verified { passed: 0, total: 0 }));
+    }
+
+    #[test]
+    fn verified_counts_the_approved_requirements_a_receipt_covers_as_check_2_does() {
+        let (spec, log) = (file("notes.md", "n1", "/e/1/notes.md"), file("checks.log", "l1", "/e/1/checks.log"));
+        let all = covering("notes", &spec, &log, &["R1", "R2", "R3"], &[]);
+        assert_eq!(verified(&approved_notes(), &all), Some(Verified { passed: 3, total: 3 }));
+        let some = covering("notes", &spec, &log, &["R2", "R9"], &["R3"]);
+        assert_eq!(verified(&approved_notes(), &some), Some(Verified { passed: 1, total: 3 }));
+        let newer = file("notes.md", "n2", "/e/1/notes.md");
+        let other = covering("notes", &newer, &log, &["R1", "R2", "R3"], &[]);
+        assert_eq!(verified(&approved_notes(), &other), Some(Verified { passed: 0, total: 3 }));
+    }
+
+    const PASSED: Verdict = Verdict::Passed;
+
+    /// Review's three rounds, its last passed, then Check's changes_needed: the work is back at Write.
+    const FIRST_CHECK: [&str; 7] = ["write", "review", "write", "review", "write", "review", "check"];
+    const FIRST_VERDICTS: [Verdict; 4] = [CN, CN, PASSED, CN];
+
+    /// `FIRST_CHECK`, then `more`, Review and Check judging `verdicts` after the first four.
+    fn after_first_check(more: &[&str], verdicts: &[Verdict]) -> Vec<Visit> {
+        judged(&[&FIRST_CHECK[..], more].concat(), &[&FIRST_VERDICTS[..], verdicts].concat())
+    }
+
+    #[test]
+    fn a_later_loops_send_back_gives_the_earlier_loop_fresh_rounds() {
+        let run = two_loops();
+        let rewritten = opened(after_first_check(&["write", "review"], &[]));
+        assert_eq!(reported(&run, "review", changes(), &rewritten), visit("write", 5), "round 1 of 3 again");
+        let third = opened(after_first_check(&["write", "review", "write", "review", "write", "review"], &[CN, CN]));
+        assert_eq!(reported(&run, "review", changes(), &third), rounds_used(3), "Review's own rounds still count");
+        assert_eq!(reported(&run, "review", verdict(PASSED), &third), visit("check", 2));
+    }
+
+    #[test]
+    fn an_earlier_loops_send_back_does_not_restart_the_later_loop() {
+        let run = two_loops();
+        let second = opened(after_first_check(&["write", "review", "write", "review", "check"], &[CN, PASSED]));
+        assert_eq!(
+            reported(&run, "check", changes(), &second),
+            Next::Pause(PauseReason::ReviewRounds { step_id: "check".into(), rounds: 2 }),
+            "Check's second round is its last"
+        );
+        assert_eq!(round_of(&run, &second, "check"), Some(Round { round: 2, max: 2 }));
+    }
+
+    #[test]
+    fn a_review_step_shows_its_round_within_the_current_restart() {
+        let run = two_loops();
+        let shown_at = |more: &[&str], verdicts: &[Verdict]| shown(&run, &opened(after_first_check(more, verdicts)));
+        let at = |step: &str, round, max| Some((step.to_string(), round, max));
+        assert_eq!(shown_at(&["write"], &[]), at("check", 2, 2), "Write works on Check's changes");
+        assert_eq!(shown_at(&["write", "review"], &[]), at("review", 1, 3), "Review starts its rounds afresh");
+        assert_eq!(shown_at(&["write", "review", "write"], &[CN]), at("review", 2, 3));
+        let rewritten = after_first_check(&["write"], &[]);
+        assert_eq!(round_of(&run, &rewritten, "review"), Some(Round { round: 1, max: 3 }), "in Review's prompt");
+        assert_eq!(round_of(&run, &rewritten, "check"), Some(Round { round: 2, max: 2 }), "in Check's prompt");
+    }
+
+    #[test]
+    fn the_worst_path_of_two_loops_on_one_maker_meets_no_visit_cap() {
+        let run = two_loops();
+        let sixth = ["write", "review", "write", "review", "write"];
+        let rewritten = opened(after_first_check(&sixth, &[CN, CN]));
+        assert_eq!(
+            reported(&run, "write", StepReport::default(), &rewritten),
+            visit("review", 6),
+            "Review's 3 rounds in each of Check's 2"
+        );
+        let mut more = run.clone();
+        more.extra_visits.insert("check".into(), 1);
+        let seventh = [&sixth[..], &["review", "check", "write"]].concat();
+        let rewritten = opened(after_first_check(&seventh, &[CN, CN, PASSED, CN]));
+        assert_eq!(
+            reported(&more, "write", StepReport::default(), &rewritten),
+            visit("review", 7),
+            "the round the user gave Check gives Review its rounds again"
+        );
+        assert_eq!(reported(&run, "write", StepReport::default(), &rewritten), capped("review"));
     }
 }

@@ -543,9 +543,14 @@ mod tests {
             "independent_of": ["spec"]
         });
         let step: Step = serde_json::from_value(review.clone()).unwrap();
-        assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt }));
+        assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
         assert_eq!(step.review, Some(ReviewLoop { maker: "spec".into(), max_rounds: 3 }));
         assert_eq!(serde_json::to_value(&step).unwrap(), review);
+        let mut covering = review.clone();
+        covering["verdict"] = json!({"evidence": "receipt", "covers_approved": true});
+        let step: Step = serde_json::from_value(covering.clone()).unwrap();
+        assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true }));
+        assert_eq!(serde_json::to_value(&step).unwrap(), covering);
 
         let approval: Step = serde_json::from_value(json!({
             "id": "approve", "name": "Approve spec", "kind": "approval",
@@ -784,6 +789,9 @@ pub enum Evidence {
 pub struct VerdictRule {
     #[serde(default)]
     pub evidence: Evidence,
+    /// A passed verdict must cover, in its receipt, every requirement of every file the user approved in this run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub covers_approved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1158,6 +1166,13 @@ pub struct Decision {
     pub options: Vec<String>,
     pub status: DecisionStatus,
     pub answer: Option<String>,
+}
+
+/// How many requirements of the files the user approved in a run a receipt covers as passed, of how many they have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Verified {
+    pub passed: u32,
+    pub total: u32,
 }
 
 /// A review loop's round: `step` is the review step's name; `max` counts the rounds the user allowed.

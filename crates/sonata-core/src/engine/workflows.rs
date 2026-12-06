@@ -962,6 +962,30 @@ impl Engine {
         Ok(RunView { run, visits, overrides })
     }
 
+    /// How many requirements of the files the user approved in run `run_id` `receipt` covers, counted as check 2
+    /// counts them for a step that must check every one: what the Overview shows as verified. None when an approved
+    /// file's requirement bullets don't parse.
+    pub fn verified(&self, run_id: &str, receipt: &crate::receipts::RecordedReceipt) -> Result<Option<Verified>> {
+        let run = self.run_by_id(run_id)?;
+        Ok(gates::verified(&self.approved_files(&run)?, receipt))
+    }
+
+    /// The files of the approvals of `run` that stand, as the engine snapshotted them, with their text. A file that is
+    /// not text has no requirements and is left out.
+    pub(super) fn approved_files(&self, run: &WorkflowRun) -> Result<Vec<(Attachment, String)>> {
+        let approvals = self.store.run_approvals(&run.id)?;
+        let mut files = Vec::new();
+        for file in gates::standing(run, &approvals).into_iter().flat_map(|a| &a.artifacts) {
+            if file.sha256.is_none() {
+                continue;
+            }
+            if let Ok(text) = String::from_utf8(std::fs::read(&file.path)?) {
+                files.push((file.clone(), text));
+            }
+        }
+        Ok(files)
+    }
+
     pub(super) fn emit_run(&self, run: &WorkflowRun) {
         if let Some(opener) = &run.opener_session {
             if let Ok(Some((process, _))) = self.store.orchestration_of_session(opener) {

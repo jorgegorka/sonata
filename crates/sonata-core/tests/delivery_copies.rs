@@ -70,7 +70,7 @@ fn write_and_review(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkflow {
     let review = Step {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to(DONE, Some("failed")), to("write", Some("changes_needed"))],
-        verdict: Some(VerdictRule { evidence: Evidence::None }),
+        verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
     NewWorkflow {
@@ -1535,7 +1535,7 @@ fn reviewed_after_approval(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkf
     workflow.def.steps.push(Step {
         instructions: "Review it.".into(),
         arrows: vec![to(DONE, Some("passed")), to("ship", Some("changes_needed"))],
-        verdict: Some(VerdictRule { evidence: Evidence::None }),
+        verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: false }),
         review: Some(ReviewLoop { maker: "ship".into(), max_rounds: 1 }),
         ..Step::bot("review", "Review", &writer.id)
     });

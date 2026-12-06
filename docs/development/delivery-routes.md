@@ -111,9 +111,13 @@ run glance's handle (`engine/workflows.rs:959-962`) and the export of runs.
     pub covers_approved: bool,
 ```
 
-It requires `evidence: Receipt`; §4.1 refuses it otherwise. `requirement_ids`
-moves unchanged from `development.rs:94-114` to a new `workflow/requirements.rs`,
-because `development.rs` is retired (§3.13).
+It requires `evidence: Receipt`; §4.1 refuses it otherwise. A step with it has a
+verdict, so the definition is already format 2 and a config file version 3
+(`required_format`, `FileStep::has_gates`); config files carry it inside `verdict`.
+In plain text it is `Verdict: with evidence for every approved requirement`.
+`requirement_ids` moves unchanged from `development.rs:94-114` to a new
+`workflow/requirements.rs`, because `development.rs` is retired (§3.13);
+`development.rs` re-exports it until then.
 
 ### 2.3 Run views (`model.rs`)
 
@@ -356,12 +360,26 @@ Notes:
 - An approval visit starts a new pass, which gives every loop fresh rounds
   (`workflow/gates.rs:351-357`). So **Request changes** at Approve the spec doesn't
   use up the reviewer's rounds.
-- **Maker visits across loops.** In Feature, `change` is the maker of two loops.
-  Today a step that is not a review step may be visited 3 times per pass
-  (`workflow/mod.rs:19`, `:181-184`). A Check that asks for changes after two review
-  rounds would then stop on the visit cap. `visit_cap` changes so that a maker's
-  cap is the larger of `VISIT_CAP` and the sum of `max_rounds` of the loops it
-  makes for (5 here). The rule is generic.
+- **Loops that share a maker.** In Feature, `change` is the maker of two loops:
+  Review (3 rounds) and Check (2 rounds). Loops are ordered by where their review
+  step sits in the definition. When the work comes back to a maker from the review
+  step of a *later* loop (its changes needed arrow), every *earlier* loop of that
+  maker starts its rounds afresh. A loop's own send-back never restarts itself, and
+  an earlier loop's send-back never restarts a later one, so the rounds stay
+  bounded: Check has 2 rounds, and Review 3 rounds within each of them. After Check
+  sends the work back, the run shows Review's "round 1 of 3" again, in the run views
+  and in the step prompts (`gates::round`, `gates::loop_round`). Q9 records the
+  choice.
+- **Visit caps follow the rounds.** A review step may be visited per pass
+  `max(VISIT_CAP, its rounds × R) + the visits the user allowed it × R`, where R is
+  the product of the rounds of the later loops of its maker, those the user allowed
+  included (`workflow/mod.rs` `visit_cap`, `gates::starts`). Feature's worst path,
+  Review passing in its round 3 each time and Check asking for changes twice, visits
+  Change 6, Review 6 and Check 2 times: Review's cap is 3 × 2 = 6, Check's 3. The
+  maker's cap does not change: the work comes back to it along loop arrows, which
+  skip the cap, so a larger cap would only loosen other arrows into it. Quick fix,
+  Large feature and every workflow whose makers have one loop keep their caps. The
+  rule is generic.
 - Plan the parts runs the parts with `sbot orchestration start`, one task per part,
   each with executor `{"workflow": "Dev: Quick fix"}` and `depends_on` for order
   (§3.6). Its step instructions give the command, and the engine appends the
@@ -611,8 +629,14 @@ step whose `verdict.covers_approved` is set and whose verdict is `passed`:
 4. Require a `passed` coverage entry under that spec ID for every requirement ID.
 
 A missing item refuses the submission in English and names what is missing (§4.4).
-The bot can then hand in `changes_needed` or `blocked`, which go where their arrows
-say. `Verified { passed, total }` for the Overview comes from the same count.
+The check runs when the bot hands its result in (`engine/asking.rs`, after
+`gates::report`), so the refusal reaches it in its turn. A requirement is named
+`<spec>:<id>`: the receipt's spec ID for the approved version, or the approved file's
+name without its extension when the receipt doesn't cite that version. The bot can
+then hand in `changes_needed` or `blocked`, which go where their arrows say.
+`Verified { passed, total }` for the Overview comes from the same count:
+`Engine::verified(run_id, receipt)` reads the approved snapshots of the run's
+standing approvals (`gates::verified` for the count).
 
 ### 3.9 Receipt version 2 stamps
 
@@ -1266,18 +1290,26 @@ WorkflowPause workflows WorkflowsView WorkBoard`. Pack: no. Locales: yes
 --test workflows`, `npm --prefix app test -- WorkBoard locales`. Pack: no. Locales: yes
 (`board.waitingTurn`).
 
-**T8. Verification gates: coverage of approved requirements; maker visits.**
-*Goal:* §2.2, §3.1 (maker cap), §3.8. *Files:* `model.rs`, new
-`workflow/requirements.rs` (moved parser), `workflow/gates.rs` (check 2),
-`workflow/mod.rs` (`visit_cap`), `engine/workflows.rs`, `refusal.rs`, editor
-checkbox, locales. *Tests first* (`tests/gates.rs`):
+**T8. Verification gates: coverage of approved requirements; loops that share a maker.**
+*Goal:* §2.2, §3.1 (loops that share a maker, visit caps), §3.8. *Files:* `model.rs`,
+new `workflow/requirements.rs` (moved parser), `workflow/gates.rs` (check 2, rounds),
+`workflow/mod.rs` (`visit_cap`), `workflow/text.rs` (`Verdict: with evidence for
+every approved requirement`), `engine/asking.rs`, `engine/workflows.rs`,
+`refusal.rs`, Master's playbook, editor checkbox, locales. *Tests first*
+(`tests/gates.rs`, `workflow/gates.rs`, `workflow/mod.rs`, `workflow/requirements.rs`):
 - a passed check with every requirement covered moves on;
 - a missing ID, or a spec at another version, refuses with the IDs named;
 - unparsable bullets refuse with the parser's message;
 - no criteria means nothing to cover;
 - `changes_needed` is not checked;
-- a maker of two loops gets the summed cap;
-- `covers_approved` without a receipt is refused at save.
+- `Verified` counts as the check does;
+- `covers_approved` without a receipt is refused at save;
+- in the Feature shape, Check's changes needed gives Review 3 fresh rounds ("round
+  1 of 3"), Check's second changes needed stops the run on Check's rounds, and the
+  worst path meets no visit cap;
+- an earlier loop's send-back doesn't restart a later loop;
+- single-loop workflows keep their caps;
+- vitest: the editor checkbox and the save rule.
 
 *Accept:* `cargo test -p sonata-core --test gates --lib requirements`. Pack: no.
 Locales: yes.
@@ -1481,6 +1513,21 @@ Implementation proceeds with each recommendation as a provisional decision.
    workflow. The task form shows them under "Change the code".
 8. **Which route does "New delivery" select?** *Recommend Feature.* It is the safe
    middle: you agree the spec before code changes. Quick fix is a deliberate choice.
+9. **Should the code review start fresh rounds when the final check sends the work
+   back?** In Feature, Review (3 rounds) and Check (2 rounds) both send the work back
+   to Change. Options:
+   - **Restart (as implemented).** Check's changes needed gives Review 3 fresh
+     rounds; Check's own rounds keep counting, and Review's send-backs never restart
+     Check. Review runs at most 3 × 2 = 6 times per pass, and its visit cap allows
+     exactly that (§3.1).
+   - **Share one budget per pass.** Review's rounds count over the whole pass, as
+     before. Then a normal flow, where Review passes in its round 3 and Check asks
+     for changes, sends the work back through Review in "round 4 of 3": its visit cap
+     stops the run first, and even past it, Review's next changes needed would stop
+     the run for the PM at once.
+
+   *Recommend restart*, because otherwise a normal flow stops for the PM. It stays
+   bounded: the later loop's rounds limit how often the earlier one restarts.
 
 ## 11. Where the code differs from the roadmap
 

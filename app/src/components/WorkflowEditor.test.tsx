@@ -502,6 +502,25 @@ describe("the workflow editor", () => {
     expect(saved("update_workflow").def.steps[1].verdict).toEqual({ evidence: "receipt" });
   });
 
+  it("a step with test evidence can be asked to check every requirement you approved", async () => {
+    await mount(plain);
+    await click(node("review")!);
+    await click(field<HTMLInputElement>("Reports a verdict"));
+    expect(labelled("Must check every requirement you approved")).toBeUndefined();
+    const covers = () => field<HTMLInputElement>("Must check every requirement you approved");
+    await click(field<HTMLInputElement>("Requires test evidence"));
+    expect(covers().checked).toBe(false);
+    await click(covers());
+    expect(covers().checked).toBe(true);
+    await click(field<HTMLInputElement>("Requires test evidence"));
+    expect(labelled("Must check every requirement you approved"), "it needs the evidence").toBeUndefined();
+    await click(field<HTMLInputElement>("Requires test evidence"));
+    expect(covers().checked, "dropped with the evidence").toBe(false);
+    await click(covers());
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1].verdict).toEqual({ evidence: "receipt", covers_approved: true });
+  });
+
   it("warns inline when both steps use the same AI company, or one is unknown", async () => {
     await mount(plain);
     await click(node("review")!);

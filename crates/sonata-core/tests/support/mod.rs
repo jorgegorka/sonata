@@ -95,7 +95,7 @@ pub fn gated_workflow(writer: &Bot, checker: &Bot) -> NewWorkflow {
     let check = Step {
         instructions: "Check the spec.".into(),
         arrows: vec![to("approve", "passed"), to("write", "changes_needed")],
-        verdict: Some(VerdictRule { evidence: Evidence::Receipt }),
+        verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
         review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }),
         independent_of: vec!["write".into()],
         ..Step::bot("check", "Check", &checker.id)

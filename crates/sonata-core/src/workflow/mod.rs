@@ -9,6 +9,7 @@ use gates::{Next, Roster};
 
 pub mod gates;
 pub mod prompts;
+pub mod requirements;
 pub mod text;
 
 pub const NAME_MAX: usize = 40;
@@ -206,10 +207,14 @@ pub fn decide(run: &WorkflowRun, visits: &[Visit], to: Option<&str>, bot_exists:
 }
 
 /// How often a pass may visit `to`: the visit cap, or a review step's rounds when it has more, plus the
-/// visits the user allowed.
+/// visits the user allowed. A review step runs its rounds, and those the user allowed it, once each time they
+/// start: again for every round of the later loops of its maker. Its maker needs nothing more, as the work comes
+/// back to it along loop arrows, which skip the cap.
 fn visit_cap(run: &WorkflowRun, to: &str) -> u32 {
-    let rounds = step(&run.def, to).and_then(|s| s.review.as_ref()).map_or(0, |r| r.max_rounds);
-    VISIT_CAP.max(rounds) + run.extra_visits.get(to).copied().unwrap_or(0)
+    let extra = run.extra_visits.get(to).copied().unwrap_or(0);
+    let Some(s) = step(&run.def, to) else { return VISIT_CAP + extra };
+    let (rounds, starts) = (s.review.as_ref().map_or(0, |r| r.max_rounds), gates::starts(run, s));
+    VISIT_CAP.max(rounds * starts) + extra * starts
 }
 
 /// The next visit of `to`, numbered over the whole run, unless its bot is gone.
@@ -227,7 +232,8 @@ fn open(run: &WorkflowRun, visits: &[Visit], to: &str, bot_exists: impl Fn(&str)
 mod tests {
     use super::*;
     use crate::model::{
-        Arrow, DeliveryRole, DeliveryRoles, ReviewLoop, RunStatus, StepKind, VerdictRule, APPROVED, CHANGES_REQUESTED,
+        Arrow, DeliveryRole, DeliveryRoles, Evidence, ReviewLoop, RunStatus, StepKind, VerdictRule, APPROVED,
+        CHANGES_REQUESTED,
     };
     use gates::Member;
 
@@ -427,6 +433,8 @@ mod tests {
         w.def.steps[3].verdict = Some(VerdictRule::default());
         w.def.steps[3].arrows[1].outcome = Some(" Failed ".into());
         assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "verdict words are matched like outcomes");
+        w.def.steps[3].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true });
+        assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a receipt shows the approved requirements");
     }
 
     #[test]
@@ -642,6 +650,19 @@ mod tests {
             (
                 Box::new(|w| {
                     gated(w);
+                    review(w).verdict = Some(VerdictRule { evidence: Evidence::None, covers_approved: true });
+                }),
+                Refusal::WorkflowCoverageNeedsReceipt { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    w.def.steps[3].verdict = Some(VerdictRule { covers_approved: true, ..Default::default() })
+                }),
+                Refusal::WorkflowCoverageNeedsReceipt { step: "Test".into() },
+            ),
+            (
+                Box::new(|w| {
+                    gated(w);
                     review(w).bot_id = "b-cursor".into();
                 }),
                 Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "cursor".into() },
@@ -781,6 +802,61 @@ mod tests {
         assert_eq!(
             decide(&run, &so_far, Some("test"), |id| id != "b-testing"),
             Next::Pause(PauseReason::BotMissing { step_id: "test".into() })
+        );
+    }
+
+    /// Plan → Implement → Review (reviews Implement for `rounds[0]` rounds) → Test (reviews Implement for
+    /// `rounds[1]` rounds) → Done, with as many more review steps of Implement as `rounds` has.
+    fn loops(rounds: &[u32]) -> WorkflowRun {
+        let mut w = ticket();
+        let ids: Vec<String> =
+            (0..rounds.len()).map(|i| ["review", "test"].get(i).map_or(format!("r{i}"), |id| id.to_string())).collect();
+        w.def.steps.truncate(2);
+        for (i, (id, max_rounds)) in ids.iter().zip(rounds).enumerate() {
+            let next = ids.get(i + 1).map_or(DONE, String::as_str);
+            let mut s = st(
+                id,
+                &id.to_uppercase(),
+                "b-review",
+                vec![arrow(next, Some("passed")), arrow("implement", Some("changes_needed"))],
+            );
+            s.review = Some(ReviewLoop { maker: "implement".into(), max_rounds: *max_rounds });
+            w.def.steps.push(s);
+        }
+        w.def.steps[1].arrows = vec![arrow(&ids[0], None)];
+        run_of(w)
+    }
+
+    #[test]
+    fn a_single_loops_visit_caps_are_as_before() {
+        for rounds in 1..=REVIEW_ROUNDS_MAX {
+            for extra in 0..3 {
+                let mut run = loops(&[rounds]);
+                run.extra_visits.insert("review".into(), extra);
+                run.extra_visits.insert("implement".into(), extra);
+                assert_eq!(visit_cap(&run, "review"), VISIT_CAP.max(rounds) + extra, "{rounds} rounds, {extra} more");
+                assert_eq!(visit_cap(&run, "implement"), VISIT_CAP + extra, "{rounds} rounds, {extra} more");
+                assert_eq!(visit_cap(&run, "plan"), VISIT_CAP);
+            }
+        }
+    }
+
+    #[test]
+    fn an_earlier_loops_review_step_may_run_its_rounds_in_each_round_of_the_later_loops() {
+        let run = loops(&[3, 2]);
+        assert_eq!((visit_cap(&run, "review"), visit_cap(&run, "test")), (6, VISIT_CAP));
+        assert_eq!(visit_cap(&run, "implement"), VISIT_CAP, "the work comes back to the maker along loop arrows");
+        let mut more = run.clone();
+        more.extra_visits.insert("test".into(), 1);
+        assert_eq!(visit_cap(&more, "review"), 9, "another round of Test is 3 more rounds of Review");
+        let mut more = run.clone();
+        more.extra_visits.insert("review".into(), 1);
+        assert_eq!(visit_cap(&more, "review"), 8, "another round of Review, in each of Test's 2");
+        let three = loops(&[2, 3, 2]);
+        assert_eq!(
+            ["review", "test", "r2"].map(|id| visit_cap(&three, id)),
+            [12, 6, VISIT_CAP],
+            "each loop restarts every earlier one"
         );
     }
 }

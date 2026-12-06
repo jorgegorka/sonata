@@ -930,7 +930,7 @@ fn verdict_flow(h: &Harness, bot: &Bot) -> Workflow {
     let check = Step {
         instructions: "Check the part.".into(),
         arrows: vec![done("passed"), done("blocked"), done("failed")],
-        verdict: Some(VerdictRule { evidence: Evidence::None }),
+        verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: false }),
         ..Step::bot("check", "Check", &bot.id)
     };
     h.engine

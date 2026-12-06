@@ -134,7 +134,13 @@ impl Engine {
                 let checked = match crate::workflow::step(&run.def, &visit.step_id) {
                     Some(step) => {
                         let own = receipts.iter().rev().find(|r| r.session_id == from.session_id);
-                        gates::report(step, outcome, verdict, own.map(|r| r.report.verdict))
+                        match gates::report(step, outcome, verdict, own.map(|r| r.report.verdict)) {
+                            Ok(report) if gates::must_cover(step, report.verdict) => match self.approved_files(&run) {
+                                Ok(approved) => gates::coverage(&approved, own).map(|()| report),
+                                Err(e) => return internal(e),
+                            },
+                            checked => checked,
+                        }
                     }
                     None => Ok(StepReport { outcome, verdict, decision: None }),
                 };
