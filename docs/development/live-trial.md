@@ -15,9 +15,10 @@ own Git identity in its own `.git/config`; global Git settings are never changed
 ## Running it
 
 Dry mode starts no AI provider: the runtime refuses every bot start, so no Herdr pane opens. It builds the practice
-repository, imports the bundle, saves the Delivery setup, checks the three routes resolve their role steps to the
+repository, imports the bundle, saves the Delivery setup, checks the four routes resolve their role steps to the
 chosen bots, creates a Quick fix task without starting it, snapshots the Overview and checks the practice
-repository is unchanged.
+repository is unchanged. In every run the engine finds `gh` and `glab` only in `<trial>/forge/bin`, where only the
+`publish` scenario puts the fakes, so the real ones never run.
 
 ```sh
 cargo build -p sbot
@@ -45,6 +46,37 @@ Live mode runs the same setup, then the scenarios, in this order:
   the requirements check covers every approved requirement. It runs after the others, and with `setup` before it so
   that a known failing test can be accepted as failed before the change.
 
+The scenarios below run only when named, after the default four, in this order. Name `setup` with them, as with
+`large-feature`: Sonata accepts the known failing test as failed before a change, and refuses it as a defect's test,
+only on the setup check's record.
+
+- `lessons`, **only when named**: a Feature that asks for a line naming the cheapest item ("Cheapest: <name> at
+  <price>", the price as the list shows it, with a test) and leaves the known failing test. The PM approves each spec
+  that comes. Its test is where a writer may pin the Pencil's wrong price, which a review would ask to change: the
+  correction that can teach a lesson. When the code review passed from round 2 on with a lesson, the PM keeps it;
+  otherwise the PM adds a lesson of its own, with quote marks in it. Then a Quick fix (the "Prices include VAT." line)
+  whose writer's request must carry the lesson. The lesson is retired at the end, so no later scenario's bots get it.
+  The Feature gets two thirds of the scenario's time, the Quick fix the rest.
+- `defect`, **only when named**: a Dev: Fix a defect task on the practice repository's rounding bug, naming its
+  failing test. The writer shows the defect with a test that fails first, at a commit of its own; the reviewer reruns
+  it there; the writer fixes the bug; the review proves the same test passes after.
+- `review-depth`, **only when named**: the admin allows tasks to ask for no review in Delivery setup (which leaves the
+  setup check current), then two Quick fixes that ask for none run one after the other, each with up to half the
+  scenario's time: the rounding fix, whose writer's full test run can pass and stand in for the review, and the VAT
+  line, which leaves the failing test, so its run can't and the review runs. Delivery setup allows no such task again
+  at the end, however the scenario ended.
+- `publish`, **only when named**, always last, and local only: no network, no account, never the real `gh`. The
+  harness builds a fake forge in `<trial>/forge`: the fake `gh`, `glab` and `ssh` of
+  `crates/sonata-core/tests/fixtures/forge`, a Git that logs each call, a bare repository that `origin`
+  (`ssh://forge.test/acme/app.git`) reaches through the fake `ssh` the practice repository's `core.sshCommand` names,
+  and an `upstream` bare repository that no push may touch. It adds both remotes, and the admin saves Delivery setup
+  with GitHub draft pull requests into `main`. The PM opens the draft of the Feature's delivery, or of the first of
+  the trial's deliveries that may be published, and clicks again; then opens the next delivery's with `gh pr create`
+  failing after it opened the request, reads the card, and clicks Try again once the forge lists the request.
+  Afterwards Delivery setup has no publication again and the practice repository no remotes. It publishes only
+  deliveries of the same trial that finished: name two delivery scenarios before it (with one, `pub_uncertain` is
+  `not_observed`). Saving a publication outdates the setup check, which is why it runs last. It starts no bot.
+
 ```sh
 T=live-$(date +%Y%m%d-%H%M%S)
 SONATA_DATA_DIR=/private/tmp/sonata-flow-qa/$T/data \
@@ -55,7 +87,7 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live [--scenario q
 
 Options: `--scenario <name>` (repeatable; default setup, quick-fix, feature and suggestion), `--timeout-minutes <n>`
 or `<scenario>=<n>` (defaults: setup 15, quick-fix 40, feature 60, suggestion 15, copy-processes 40, large-feature
-90), `--port <n>`
+90, lessons 90, defect 45, review-depth 40, publish 10), `--port <n>`
 (default 4178), `--allow-pm-recovery` and, only with it, `--answer "<text>"`: what the PM answers a bot's question,
 once per scenario. Give `--answer` once. `SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not
 `target/debug`.
@@ -72,7 +104,11 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario fe
 **Costs.** Live mode starts real provider sessions: Codex writes, Claude reviews and tests, and Master runs on
 Claude. Every scenario spends tokens; with the default timeouts a full run may take up to two hours. The
 `large-feature` scenario costs the most: a spec, its review, a plan, a change and a review for every part, and the
-requirements check, for up to 90 minutes. That is why it runs only when named.
+requirements check, for up to 90 minutes. That is why it runs only when named. So do the others after the default
+four: `lessons` costs about a `feature` and a `quick-fix` together, up to 90 minutes; `defect` four bot steps (two
+Codex, two Claude) and any rounds, up to 45; `review-depth` two Quick fixes, one of them perhaps without its Claude
+review, up to 40; `copy-processes` one Quick fix, up to 40. `publish` starts no bot and spends no tokens; it takes
+seconds.
 
 Live mode needs Herdr, a current `sbot`, Codex and Claude installed and signed in, Node.js, Git, and the page's
 port free. It checks them before Sonata starts and refuses to start without them. The leftover check at the end
@@ -87,11 +123,13 @@ Everything goes into the trial folder:
   receipt ids, file hashes); checks a mode does not run are `skipped (dry)`, `skipped (live)` or
   `skipped (not selected)`. Nothing passes by default: a correction round, for example, may be `not_observed`.
   `pauses` lists every stop by its `kind`; `observers` lists the processes the leftover check left alone.
-  `bots_started` lists every bot start with its pane and the arguments its CLI was started with.
+  `bots_started` lists every bot start with its pane, its CLI's kind (`claude`, `codex`), the arguments it was
+  started with and the environment Sonata set for it.
 - `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
   reads it.
 - `receipts/`: copies of the receipts and the files they bind, and the specs the PM was asked to approve.
 - `engine.log`: the engine's own log.
+- `forge/` (`publish` only): the fake forge, with what its `gh`, `ssh` and Git logged under `state/`.
 
 A pause a scenario did not plan for is logged with its reason, the step and the app's words for it, and stops that
 scenario; the next one goes on. With `--allow-pm-recovery` the harness may answer it as a PM would (Another round,
@@ -119,7 +157,18 @@ elsewhere in it, such as someone's `tail -f trial.log` or a loop that waits on i
 
 ## What it checks
 
-Besides the checks of the trial's own setup and cleanup above, by scenario:
+Besides the checks of the trial's own setup and cleanup above:
+
+- Every run: `forge_fakes_only` passes when each time the engine looked for `gh` or `glab` it got the trial's fake in
+  `<trial>/forge/bin` or nothing, and fails when it would otherwise have run one it found on its command PATH, such
+  as the user's own `gh`. `routes_exist` and `routes_resolve` cover the four routes, Dev: Fix a defect included.
+- Every live run: `claude_connectors_off` reads `bots_started`: every Claude bot started with
+  `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its environment and `"disableClaudeAiConnectors": true` in the settings of
+  its `--settings` argument; `not_observed` when no Claude bot started. `nd_dialog` passes when a
+  `<scenario>-needs-you` snapshot shows a bot's dialog on a delivery's headline, its own or its running part's; it is
+  `not_observed` when no task needed the PM that way or the dialog was gone when the Overview was read.
+
+By scenario:
 
 - `setup`: the check finishes; the engine's items pass (publication skipped); the QA bot hands in a `qa_probe`
   receipt. The practice repository's one failing test reads as planned: the tests item is `already_failing` and the
@@ -169,6 +218,43 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
   when the PM won't answer a part's bot, the whole delivery is stopped. `large-feature.json` in the trial folder
   holds the plan, each part's run, steps, times, commits and results, every poll's count of running and waiting
   parts, and the texts the PM read on the Overview.
+- `lessons`: `ls_proposed` passes when a review of the Feature's code that passed from round 2 on carried a lesson,
+  as Sonata recorded it (with its step and round), and fails for a lesson recorded from round 1; it is
+  `not_observed` when no review asked for changes that a later round passed, or the round that passed carried none.
+  `ls_kept`: the PM's keep left it kept and among the lessons sent to bots; `not_observed` without a lesson to keep.
+  `ls_in_prompt`: the Quick fix writer's first request has the Lessons section with the kept lesson on its own line,
+  under its author (`@<bot>`, or "the user" for the PM's own), between quotes. `ls_quoted`: every line of that section
+  is an author and one quoted lesson with no quote mark of its own, and the lesson's words are on no other line of
+  the request. Both are `not_observed` when the writer never got its request. With the PM's own lesson the details
+  say so.
+- `defect`: `df_failed_first`: the reproduction passed with one `failed_as_expected` check, and Sonata recorded its
+  proof with the same command at the commit it read, on a clean copy. `df_confirmed`: the checker's proof has the same
+  command at the same commit. `df_passes_after`: the review of the fix passed with the same command at a later commit,
+  read clean, that the failing one leads to (`git merge-base --is-ancestor` in the practice repository).
+  `df_repro_commit`: the commits from the copy's base to the failing test's changed test files only, and that commit
+  comes before the fix's; `not_observed` without a reproduction, or without a fix that passed (unless the
+  reproduction also changed other files). `df_setup_refused` reads `engine.log` from the scenario's start for
+  Sonata's refusal of a reproduction whose command the setup check saw fail ("already failed before this change"):
+  it passes on such a refusal, fails when Sonata accepted such a command as the failing test, and is `not_observed`
+  when no bot recorded one. `df_test_changed`: the test files the fix changed again, as Git reads them (changed both
+  before and after the failing commit), are the ones Sonata recorded with the review's proof. `df_card`: the
+  Overview's card shows the test-first line ("Test first: “<command>” failed before the fix and passes after it.")
+  for the commits of that proof.
+- `review-depth`, over both tasks (failed when either failed, else passed when either passed): `rd_skipped` passes
+  when a review visit was skipped with no bot and a passed verdict, on the writer's `implement_change` receipt with a
+  passed run of the setup's test command on a clean copy, no reviewer ran, and the card says "Review skipped: the
+  task asked for none. @dev-writer's tests passed."; `not_observed` when the review ran. `rd_fallback` passes when one reviewer ran in each round
+  and the writer's chat has Sonata's notice that says why (`review_not_skipped`, naming `dev-writer` and
+  `dev-reviewer`); `not_observed` when the review was skipped or never reached.
+- `publish`: `pub_pushed`: the fake forge's repository gained the delivery's branch at the commit Sonata recorded, and
+  nothing else changed there. `pub_draft`: `gh pr create` got `--draft`, `--repo=<the recorded forge.test/acme/app>`,
+  `--head=<the branch>` and `--base=main`, after a `gh pr list` for that branch, and every `gh` call ran in an empty
+  folder under the data folder. `pub_lookup_first`: a second click answers with the same pull request, and `gh pr
+  create` and the forge's `receive-pack` don't run again. `pub_uncertain`: with `gh pr create` failing after it
+  opened the request and the forge listing nothing yet, the attempt ends `uncertain`, the card says so in the app's
+  words, and Try again, once the forge lists it, finds it: opened once, pushed once. `pub_upstream_untouched`: the
+  `upstream` repository's refs are as they were. `pub_no_tracking_ref`: the practice repository's `refs/remotes/`
+  are as they were: no push left a remote-tracking branch.
 
 ## Results, 2026-12-06
 

@@ -1,5 +1,5 @@
-//! Opt-in trial of the Development routes (Dev: Quick fix, Dev: Feature and, only when named, Dev: Large feature)
-//! against a small practice repository, with Sonata's engine in throwaway folders.
+//! Opt-in trial of the Development routes (Dev: Quick fix, Dev: Feature and, only when named, Dev: Large feature and
+//! Dev: Fix a defect) against a small practice repository, with Sonata's engine in throwaway folders.
 //!
 //! `--dry` checks the harness itself and starts no AI provider: it builds the practice repository, imports the
 //! Development bundle, saves the Delivery setup, checks the routes and creates a Quick fix task without starting
@@ -19,12 +19,13 @@ use sonata_core::{
     detect,
     engine::{
         processes::{self, ProcessTable},
-        Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders,
+        Engine, EngineConfig, ForgeResolver, ImportMode, ImportOutcome, ImportProvider, ImportProviders,
     },
     model::{
-        ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettingsInput, DeliveryWorkspace, Message,
-        MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, Session, SetupStatus, Visit,
-        WorkspaceStatus, BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED, USER,
+        ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettings, DeliverySettingsInput, DeliveryView,
+        DeliveryWorkspace, Forge, Lesson, LessonState, Message, MessageKind, ProjectInput, Provider, PublicationInput,
+        ReviewDepth, RunGlance, RunStatus, RunView, Session, SetupStatus, Visit, WorkspaceStatus, BOT_PROGRAMS_RUNNING,
+        COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED, REVIEW_NOT_SKIPPED, USER,
     },
     orchestration::{Executor, Orchestration, TaskState},
     paths::AppPaths,
@@ -62,7 +63,8 @@ const EN: &str = include_str!("../../../app/locales/en.json");
 const QUICK_FIX: &str = "Dev: Quick fix";
 const FEATURE: &str = "Dev: Feature";
 const LARGE_FEATURE: &str = "Dev: Large feature";
-const ROUTES: [&str; 3] = [QUICK_FIX, FEATURE, LARGE_FEATURE];
+const FIX_DEFECT: &str = "Dev: Fix a defect";
+const ROUTES: [&str; 4] = [QUICK_FIX, FIX_DEFECT, FEATURE, LARGE_FEATURE];
 const WRITER: &str = "dev-writer";
 const REVIEWER: &str = "dev-reviewer";
 const QA: &str = "dev-qa";
@@ -134,15 +136,55 @@ it is.";
 const LARGE_FEATURE_TOTAL: &str = "Total";
 const LARGE_FEATURE_NOTE: &str = "free shipping";
 
+/// The Feature of `lessons`. Its test is where a writer may pin the Pencil's wrong price, which a review would ask to
+/// change: a correction that can teach the project a lesson.
+const LESSONS_TITLE: &str = "Name the cheapest item on the price list";
+const LESSONS_REQUEST: &str = "Under the price list, add a line that names the cheapest item and its price.
+
+What I need:
+- Below the list, the line \"Cheapest: <name> at <price>\", with the price as the list shows it.
+- A test for the line, next to the existing tests.
+
+One existing test fails because of a known rounding bug in small prices. Another task fixes it, so please leave it as \
+it is.";
+/// The Quick fix of `lessons`, after the PM kept a lesson; and of `review-depth`, where its test run cannot pass.
+const VAT_TITLE: &str = "Say that prices include VAT";
+const VAT_REQUEST: &str = "On the price list page, add one line under the title that says \"Prices include VAT.\".
+
+One existing test fails because of a known rounding bug in small prices. Another task fixes it, so please leave it as \
+it is.";
+/// The PM's own lesson, kept when no review proposed one, so the Quick fix still shows how a kept lesson reaches its
+/// writer. It has quote marks of its own, which must not leave the quotes Sonata puts around it.
+const PM_LESSON: &str = "Prices are kept in cents: show them with formatPrice from \"src/price.js\", and expect the \
+test \"keeps the zero in small cents\" to fail until the rounding bug is fixed.";
+/// The defect of `defect`: the practice repository's known rounding bug, which its failing test shows.
+const DEFECT_TITLE: &str = "Fix prices that lose a zero, test first";
+const DEFECT_REQUEST: &str =
+    "Some prices on the price list lose a zero: the Pencil costs 1.05 but the page shows 1.5. \
+Please fix it so every price shows two decimals. The test \"keeps the zero in small cents\" in test/price.test.js \
+already fails because of it.";
+/// The Quick fixes of `review-depth`, both asking for no review: the fix can make the whole test run pass, so it may
+/// stand in for the review; the VAT line leaves the failing test, so it cannot, and the review runs.
+const RD_SKIP_TITLE: &str = "Fix prices that lose a zero, no review";
+const RD_FALLBACK_TITLE: &str = "Say that prices include VAT, no review";
+
 const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name>]... \
 [--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery [--answer <text>]] [--port <n>]
 
   scenarios: setup, quick-fix, feature, suggestion (default: these four, in this order; --dry runs none of them)
-             copy-processes runs only when named, after these: a Quick fix whose writer leaves the page's server
-             running in the copy, which Sonata stops before it removes the copy
-             large-feature runs only when named, after the others: it takes the longest and costs the most
-  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, copy-processes 40, large-feature 90 minutes unless
-             given
+             These run only when named, after the four, in this order:
+             copy-processes: a Quick fix whose writer leaves the page's server running in the copy, which Sonata
+             stops before it removes the copy
+             large-feature: it takes the longest and costs the most
+             lessons: a Feature whose review may propose a lesson, kept by the PM, then a Quick fix that gets it
+             defect: Dev: Fix a defect on the known rounding bug, test first
+             review-depth: two Quick fixes that ask for no review, which Delivery setup allows meanwhile
+             publish: last; opens the trial's finished deliveries as draft pull requests on a fake forge, with no
+             network and no real gh (name at least two delivery scenarios before it)
+             Name setup with any of them: Sonata accepts the known failing test as failed before a change, and
+             refuses it as a defect's test, only on the setup check's record.
+  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, copy-processes 40, large-feature 90, lessons 90,
+             defect 45, review-depth 40, publish 10 minutes unless given
   answer:    the PM's answer to one bot question per scenario; without it a question stops the scenario
 
 SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
@@ -161,16 +203,29 @@ enum Scenario {
     CopyProcesses,
     /// Runs only when named: it takes the longest and costs the most.
     LargeFeature,
+    /// Runs only when named: a Feature whose review may propose a lesson, which the PM keeps, then a Quick fix whose
+    /// writer gets it.
+    Lessons,
+    /// Runs only when named: Dev: Fix a defect on the practice repository's known bug, test first.
+    Defect,
+    /// Runs only when named: two Quick fixes that ask for no review, which Delivery setup allows meanwhile.
+    ReviewDepth,
+    /// Runs only when named, last: the trial's finished deliveries opened as draft pull requests on a fake forge.
+    Publish,
 }
 
 impl Scenario {
-    const ALL: [Scenario; 6] = [
+    const ALL: [Scenario; 10] = [
         Scenario::Setup,
         Scenario::QuickFix,
         Scenario::Feature,
         Scenario::Suggestion,
         Scenario::CopyProcesses,
         Scenario::LargeFeature,
+        Scenario::Lessons,
+        Scenario::Defect,
+        Scenario::ReviewDepth,
+        Scenario::Publish,
     ];
     /// What a trial runs when no scenario is named.
     const DEFAULT: [Scenario; 4] = [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion];
@@ -183,6 +238,10 @@ impl Scenario {
             Scenario::Suggestion => "suggestion",
             Scenario::CopyProcesses => "copy-processes",
             Scenario::LargeFeature => "large-feature",
+            Scenario::Lessons => "lessons",
+            Scenario::Defect => "defect",
+            Scenario::ReviewDepth => "review-depth",
+            Scenario::Publish => "publish",
         }
     }
 
@@ -198,6 +257,10 @@ impl Scenario {
             Scenario::Suggestion => 15,
             Scenario::CopyProcesses => 40,
             Scenario::LargeFeature => 90,
+            Scenario::Lessons => 90,
+            Scenario::Defect => 45,
+            Scenario::ReviewDepth => 40,
+            Scenario::Publish => 10,
         }
     }
 }
@@ -418,7 +481,12 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Both, TRIAL, "import", "The Development bundle imports with the chosen providers"),
     check(Runs::Both, TRIAL, "bot_providers", "dev-writer on Codex, dev-reviewer and dev-qa on Claude, no model"),
     check(Runs::Both, TRIAL, "delivery_settings", "The Delivery setup is saved as the app saves it, with no problems"),
-    check(Runs::Both, TRIAL, "routes_exist", "Dev: Quick fix, Dev: Feature and Dev: Large feature exist"),
+    check(
+        Runs::Both,
+        TRIAL,
+        "routes_exist",
+        "Dev: Quick fix, Dev: Fix a defect, Dev: Feature and Dev: Large feature exist",
+    ),
     check(Runs::Both, TRIAL, "routes_resolve", "Each role step resolves to its role's bot, as the task form checks"),
     check(Runs::Dry, TRIAL, "quick_fix_unstarted", "A Quick fix task is created without starting: no run, no copy"),
     check(Runs::Dry, TRIAL, "overview_not_started", "The Overview shows that task as \"Waiting for you to start it\""),
@@ -428,6 +496,24 @@ const CHECKS: &[CheckDef] = &[
         TRIAL,
         "raw_none",
         "No bot's terminal text reached the PM as a message from a step's or a part's session",
+    ),
+    check(
+        Runs::Live,
+        TRIAL,
+        "nd_dialog",
+        "A task that needed the PM with no pause and no question showed its bot's dialog on the Overview",
+    ),
+    check(
+        Runs::Live,
+        TRIAL,
+        "claude_connectors_off",
+        "Every Claude bot started with ENABLE_CLAUDEAI_MCP_SERVERS=false and disableClaudeAiConnectors in its settings",
+    ),
+    check(
+        Runs::Both,
+        TRIAL,
+        "forge_fakes_only",
+        "The engine got only the trial's fake gh and glab; it would have run no other",
     ),
     check(Runs::Both, TRIAL, "baseline", "The practice checkout is as it was; only sonata/ refs added; no stash"),
     check(Runs::Both, TRIAL, "runtime_stopped", "The runtime stopped cleanly"),
@@ -583,6 +669,90 @@ const CHECKS: &[CheckDef] = &[
         "large-feature",
         "lf_copy_removed",
         "The copy was removed after the task finished or was stopped",
+    ),
+    check(
+        Runs::Live,
+        "lessons",
+        "ls_proposed",
+        "The Feature's code review passed from round 2 on with a lesson, recorded as proposed",
+    ),
+    check(Runs::Live, "lessons", "ls_kept", "The PM kept the lesson, and it reaches the bots of later deliveries"),
+    check(
+        Runs::Live,
+        "lessons",
+        "ls_in_prompt",
+        "The Quick fix writer's request has the Lessons section with the kept lesson under its author",
+    ),
+    check(Runs::Live, "lessons", "ls_quoted", "No line of the lesson stands outside its quotes in that request"),
+    check(
+        Runs::Live,
+        "defect",
+        "df_repro_commit",
+        "The commits up to the failing test's changed only the test, and come before the fix's",
+    ),
+    check(
+        Runs::Live,
+        "defect",
+        "df_failed_first",
+        "The reproduction's one failed_as_expected check was accepted at the commit Sonata read",
+    ),
+    check(Runs::Live, "defect", "df_confirmed", "The checker ran the same command at the same commit"),
+    check(
+        Runs::Live,
+        "defect",
+        "df_passes_after",
+        "The review of the fix passed the same test at a later commit the failing one leads to",
+    ),
+    check(
+        Runs::Live,
+        "defect",
+        "df_setup_refused",
+        "A reproduction with a command the setup check saw fail was refused, and none was accepted",
+    ),
+    check(
+        Runs::Live,
+        "defect",
+        "df_test_changed",
+        "The test's files the fix changed again, as Git reads them, are what Sonata recorded",
+    ),
+    check(Runs::Live, "defect", "df_card", "The Overview's card shows the test-first line for the recorded proof"),
+    check(
+        Runs::Live,
+        "review-depth",
+        "rd_skipped",
+        "A Quick fix with no review: skipped on the writer's test run, no reviewer ran, and the card says so",
+    ),
+    check(
+        Runs::Live,
+        "review-depth",
+        "rd_fallback",
+        "Without a test run that stands in, one reviewer runs and the writer's chat says why",
+    ),
+    check(
+        Runs::Live,
+        "publish",
+        "pub_pushed",
+        "The fake forge's repository got the delivery's branch at the pinned commit, and nothing else",
+    ),
+    check(
+        Runs::Live,
+        "publish",
+        "pub_draft",
+        "gh pr create got --draft and the recorded --repo, after a look, in an empty folder of Sonata's",
+    ),
+    check(
+        Runs::Live,
+        "publish",
+        "pub_lookup_first",
+        "A second click answers with the pull request, and opens and pushes nothing",
+    ),
+    check(Runs::Live, "publish", "pub_upstream_untouched", "The upstream remote's repository is unchanged"),
+    check(Runs::Live, "publish", "pub_no_tracking_ref", "The practice repository's refs/remotes/ are unchanged"),
+    check(
+        Runs::Live,
+        "publish",
+        "pub_uncertain",
+        "With gh failing after it opened the request, the card says uncertain and Try again finds the request",
     ),
 ];
 
@@ -807,12 +977,21 @@ fn fixture_files() -> [(&'static str, &'static str); 7] {
 /// Git in the practice repository only, with no user or system configuration: the user's own Git settings stay as
 /// they are and cannot change what the harness reads.
 fn git(dir: &Path, args: &[&str]) -> Res<String> {
+    let output = git_output(dir, args)?;
+    if !output.status.success() {
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `git`, as it ran, whatever its exit code.
+fn git_output(dir: &Path, args: &[&str]) -> Res<std::process::Output> {
     // Unit tests build the practice repository in a temporary folder, which may be anywhere on Linux.
     let allowed = dir.starts_with(ISOLATION) || (cfg!(test) && dir.starts_with(std::env::temp_dir()));
     if !allowed {
         return Err(format!("the harness runs Git only under {ISOLATION}, not in {}", dir.display()));
     }
-    let output = Command::new("git")
+    Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -821,11 +1000,24 @@ fn git(dir: &Path, args: &[&str]) -> Res<String> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
         .output()
-        .map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if !output.status.success() {
-        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim()));
+        .map_err(|e| format!("git {}: {e}", args.join(" ")))
+}
+
+/// Whether commit `older` leads to commit `newer` in the repository at `dir`, as Git answers it; None when Git could
+/// not tell, such as for a commit it doesn't have.
+fn leads_to(dir: &Path, older: &str, newer: &str) -> Option<bool> {
+    let output = git_output(dir, &["merge-base", "--is-ancestor", older, newer]).ok()?;
+    match output.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The files the commits from `from` to `to` changed, as Git names them in the repository at `dir`.
+fn changed_files(dir: &Path, from: &str, to: &str) -> Res<Vec<String>> {
+    let range = format!("{from}..{to}");
+    Ok(git(dir, &["diff", "--name-only", &range])?.lines().map(str::to_string).filter(|l| !l.is_empty()).collect())
 }
 
 fn make_fixture(dir: &Path) -> Res<()> {
@@ -1143,10 +1335,23 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
                 [headline, running].into_iter().flatten().any(|p| p["task"]["workflow_run_id"] == g["run_id"])
             };
             let part_waits = present(&d["parts"]["waiting"]).filter(|g| !named(g)).map(|g| pause_text(g, w));
+            // The lines under the headline: the review the task asked to skip, the defect proved test first, and the
+            // draft pull request.
+            let review_skipped =
+                present(&d["review_skipped"]).map(|bot| w.t("overview.reviewSkipped", &[("bot", text(bot))]));
+            let proof = present(&d["proof"]);
+            let test_first = proof.map(|p| w.t("overview.testFirst", &[("command", text(&p["command"]))]));
+            let test_changed =
+                proof.and_then(|p| p["changed_test"].as_array()).filter(|f| !f.is_empty()).map(|files| {
+                    w.t("overview.testChanged", &[("files", files.iter().map(text).collect::<Vec<_>>().join(", "))])
+                });
             json!({
                 "task": d["task"]["title"], "route": d["route"], "now": now_text(&d["now"], w), "verified": verified,
+                "now_kind": d["now"]["kind"], "part_kind": d["now"]["part"]["now"]["kind"],
                 "steps": steps, "parts": parts, "running_part": running_part, "part_waits": part_waits,
                 "copy": d["copy"]["kind"], "task_status": task_status(&d["task"], w),
+                "review_skipped": review_skipped, "test_first": test_first, "test_changed": test_changed,
+                "publication": publication_text(&d["publication"], w), "publishable": d["publishable"],
             })
         })
         .collect();
@@ -1272,7 +1477,8 @@ impl BotRuntime for TrialRuntime {
         }
         let bot = self.herdr.start_bot(spec).await?;
         self.starts.lock().unwrap().push(json!({
-            "handle": spec.handle, "agent": spec.agent, "pane": bot.pane_id, "args": spec.args, "at": now_stamp(),
+            "handle": spec.handle, "agent": spec.agent, "kind": spec.kind, "pane": bot.pane_id, "args": spec.args,
+            "env": spec.env, "at": now_stamp(),
         }));
         Ok(bot)
     }
@@ -1850,6 +2056,10 @@ impl Trial {
         );
         engine.set_system_language("en");
         engine.set_command_path(user.search_path.clone());
+        // The real gh and glab never run: the engine gets only the fakes of the publish scenario's forge.
+        let forge_asked = Arc::new(Mutex::new(Vec::new()));
+        let forge_bin = self.layout.root.join("forge").join("bin");
+        engine.set_forge_resolver(forge_resolver(forge_bin, user.search_path.clone(), forge_asked.clone()));
         if let Err(e) = engine.ensure_default_bots() {
             self.say(format!("could not complete the default setup: {}", why(e)));
         }
@@ -1892,7 +2102,14 @@ impl Trial {
                 format!("{} start(s) asked", starts.len()),
                 json!(starts),
             );
+        } else {
+            let (status, detail) = connectors_off(&starts);
+            let claude: Vec<&Value> = starts.iter().filter(|s| s["kind"] == "claude").collect();
+            self.check("claude_connectors_off", status, detail, json!(claude));
         }
+        let asked = forge_asked.lock().unwrap().clone();
+        let (status, detail) = forge_status(&asked);
+        self.check("forge_fakes_only", status, detail, json!(asked));
         self.results.lock().unwrap().bots_started = starts;
         self.cleanup_note("herdr_session", json!(paths.herdr_session()));
         outcome
@@ -2787,7 +3004,7 @@ impl Ctx<'_> {
         self.t.passed_if(
             "routes_exist",
             missing.is_empty(),
-            if missing.is_empty() { "all three".to_string() } else { format!("missing {}", missing.join(", ")) },
+            if missing.is_empty() { "all four".to_string() } else { format!("missing {}", missing.join(", ")) },
             json!(workflows.iter().map(|w| &w.name).collect::<Vec<_>>()),
         );
 
@@ -2876,6 +3093,10 @@ impl Ctx<'_> {
                 Scenario::Suggestion => self.suggestion().await,
                 Scenario::CopyProcesses => self.copy_processes().await,
                 Scenario::LargeFeature => self.large_feature().await,
+                Scenario::Lessons => self.lessons().await,
+                Scenario::Defect => self.defect().await,
+                Scenario::ReviewDepth => self.review_depth().await,
+                Scenario::Publish => self.publish().await,
             };
             let end = result.unwrap_or_else(|e| format!("stopped: {e}"));
             self.t.say(format!("== scenario {scenario}: {end} =="));
@@ -2887,6 +3108,10 @@ impl Ctx<'_> {
             self.browser_line().await;
         }
         self.terminal_dumps().await;
+        let snapshots = self.t.results.lock().unwrap().snapshots.clone();
+        let (status, detail) = dialog_shown(&snapshots);
+        let needs: Vec<&Value> = snapshots.iter().filter(|s| text(&s["label"]).ends_with("-needs-you")).collect();
+        self.t.check("nd_dialog", status, detail, json!(needs));
         Ok(())
     }
 
@@ -3196,7 +3421,7 @@ impl Ctx<'_> {
 
     fn create(&self, scenario: Scenario, input: NewWorkItem, how: &str) -> Res<WorkItem> {
         let detail = json!({"title": input.title, "route": route_of(&input), "manual_start": input.manual_start,
-                            "files": input.files, "how": how});
+                            "files": input.files, "review_depth": input.review_depth, "how": how});
         let created = self.scoped(&[]).and_then(|engine| engine.create_work_item(input).map_err(why));
         let item = self.pm(scenario, "create_work_item", Plan::Planned, detail, created)?;
         self.tasks.lock().unwrap().push(item.id.clone());
@@ -3255,16 +3480,24 @@ impl Ctx<'_> {
                     .map(|r| {
                         let stamp = r.stamp.as_ref();
                         let candidate = stamp.and_then(|s| s.candidate.as_ref());
+                        let checks: Vec<Value> = r
+                            .report
+                            .checks
+                            .iter()
+                            .map(|c| json!({"name": c.name, "status": c.status, "command": c.command}))
+                            .collect();
                         json!({"id": r.id, "stage": r.report.stage, "verdict": r.report.verdict,
                                "round": stamp.and_then(|s| s.review_round),
                                "head_sha": candidate.map(|c| c.head_sha.clone()),
                                "branch": candidate.map(|c| c.branch.clone()),
                                "worktree": candidate.map(|c| c.worktree.clone()),
-                               "dirty": candidate.map(|c| c.dirty)})
+                               "dirty": candidate.map(|c| c.dirty), "checks": checks,
+                               "proof": stamp.and_then(|s| s.proof.clone())})
                     })
                     .collect();
                 json!({"step": v.step_id, "name": step_name(view, &v.step_id), "n": v.n, "verdict": v.verdict,
-                       "outcome": v.outcome, "started_at": v.started_at, "ended_at": v.ended_at,
+                       "outcome": v.outcome, "session": v.session_id, "started_at": v.started_at,
+                       "ended_at": v.ended_at,
                        "request_message": v.request_message, "result_message": v.result_message, "receipts": briefs})
             })
             .collect()
@@ -4927,6 +5160,492 @@ impl Ctx<'_> {
             })
             .collect())
     }
+
+    // -- The compounding scenarios (compounding.md §5)
+
+    /// Saves Delivery setup again as the admin, as the app saves it: what is saved now, with only `change`.
+    async fn save_settings(
+        &self,
+        scenario: Scenario,
+        what: Value,
+        change: impl FnOnce(&mut DeliverySettingsInput),
+    ) -> Res<DeliveryView> {
+        let engine = self.scoped(&[])?;
+        let settings = engine.delivery_settings().map_err(why)?.settings.ok_or("Delivery setup is not saved")?;
+        let mut input = settings_input(&settings);
+        change(&mut input);
+        // Saving runs Git, so the app keeps it off the async workers.
+        let saving = tokio::task::spawn_blocking(move || engine.save_delivery_settings(input))
+            .await
+            .map_err(why)
+            .and_then(|saved| saved.map_err(why));
+        let view = self.t.act(Who::Admin, Some(scenario), "save_delivery_settings", Plan::Planned, what, saving)?;
+        if !view.problems.is_empty() {
+            self.t.say(format!(
+                "[{scenario}] Delivery setup has {} problem(s): {:?}",
+                view.problems.len(),
+                view.problems
+            ));
+        }
+        Ok(view)
+    }
+
+    /// Drives the task to its end, approving each spec the PM is asked about, at most three times; a fourth approval
+    /// is a pause the scenario did not plan for.
+    async fn approve_through(&self, scenario: Scenario, task: &str, run: &str, deadline: Instant) -> Ended {
+        for _ in 0..3 {
+            let glance = match self.drive(scenario, task, deadline, &["approval"], None).await {
+                Ended::Paused(glance) => glance,
+                other => return other,
+            };
+            let Some(approval) = glance.approval.as_ref().map(|a| a.approval_id.clone()) else {
+                return Ended::GaveUp("the approval pause shows nothing to approve".into());
+            };
+            let answer = self
+                .scoped(&[("workflow_runs", run)])
+                .and_then(|engine| engine.answer_approval(run, &approval, ApprovalAnswer::Approved, None).map_err(why));
+            let detail = json!({"run": run, "approval": approval, "answer": "approved"});
+            if let Err(e) = self.pm(scenario, "answer_approval", Plan::Planned, detail, answer) {
+                return Ended::GaveUp(format!("the approval was refused: {e}"));
+            }
+        }
+        self.drive(scenario, task, deadline, &[], None).await
+    }
+
+    // -- Scenario: lessons
+
+    /// A Feature whose code review may ask for a change and, passing the next round, propose a lesson, which the PM
+    /// keeps; then a Quick fix whose writer gets it. When no review proposed one, the PM adds a lesson of its own, so
+    /// the Quick fix still shows how a kept lesson reaches its writer. The lesson is retired at the end: no later
+    /// scenario's bots get it.
+    async fn lessons(&self) -> Res<String> {
+        let scenario = Scenario::Lessons;
+        let (begun, timeout) = (Instant::now(), self.t.args.timeout(scenario));
+        let input = task_input(LESSONS_TITLE, LESSONS_REQUEST, FEATURE, false);
+        let item = self.create(scenario, input, "the task form")?;
+        let run = self.run_of(&item.id).await?;
+        let ended = self.approve_through(scenario, &item.id, &run, begun + timeout * 2 / 3).await;
+        let seen = self.look(&item.id).await?;
+        let visits = seen.run.as_ref().map(|view| self.visits_as("lessons-feature", view)).unwrap_or_default();
+        let rounds = review_rounds(&visits, "review");
+        let engine = self.scoped(&[])?;
+        let lessons = engine.lessons().map_err(why)?;
+        let (status, detail, proposed) = lesson_proposed(&lessons, &item.id, correction_round(&rounds));
+        let own: Vec<&Lesson> =
+            lessons.iter().filter(|l| l.work_item_id.as_deref() == Some(item.id.as_str())).collect();
+        self.t.check("ls_proposed", status, detail, json!({"task": item.id, "rounds": rounds, "lessons": own}));
+
+        let kept = match proposed.cloned() {
+            Some(lesson) => {
+                let detail = json!({"lesson": lesson.id, "text": lesson.text, "author": lesson.author});
+                let keeping =
+                    self.scoped(&[("lessons", &lesson.id)]).and_then(|e| e.keep_lesson(&lesson.id).map_err(why));
+                match self.pm(scenario, "keep_lesson", Plan::Planned, detail, keeping) {
+                    Ok(list) => {
+                        let (status, detail) = kept_status(&list, &lesson.id);
+                        self.t.check("ls_kept", status, detail, json!(list.iter().find(|l| l.id == lesson.id)));
+                        (status == Status::Passed).then_some(lesson)
+                    }
+                    Err(e) => {
+                        self.t.check("ls_kept", Status::Failed, format!("keeping it was refused: {e}"), json!(lesson));
+                        None
+                    }
+                }
+            }
+            None => {
+                let detail = "no review proposed a lesson to keep; the PM adds one of its own for the Quick fix";
+                self.t.check("ls_kept", Status::NotObserved, detail, Value::Null);
+                None
+            }
+        };
+        let kept = match kept {
+            Some(lesson) => lesson,
+            None => {
+                let added = engine.add_lesson(PM_LESSON).map_err(why);
+                let added = self.pm(scenario, "add_lesson", Plan::Planned, json!({"text": PM_LESSON}), added)?;
+                added
+                    .into_iter()
+                    .find(|l| l.author == USER && l.text == PM_LESSON)
+                    .ok_or("the PM's lesson is not listed")?
+            }
+        };
+
+        let input = task_input(VAT_TITLE, VAT_REQUEST, QUICK_FIX, false);
+        let fix = self.create(scenario, input, "the task form, once the lesson was kept")?;
+        let fixed = self.drive(scenario, &fix.id, begun + timeout, &[], None).await;
+        let seen = self.look(&fix.id).await?;
+        let visits = seen.run.as_ref().map(|view| self.visits_as("lessons-quick-fix", view)).unwrap_or_default();
+        let request = visits
+            .iter()
+            .find(|v| v["step"] == "change")
+            .and_then(|v| v["request_message"].as_str())
+            .and_then(|id| self.store().get_message(id).ok().flatten());
+        match &request {
+            Some(message) => {
+                let (status, detail) = lesson_in_request(&message.body, &kept.text, &kept.author);
+                let evidence = json!({"task": fix.id, "request": message.id, "lesson": kept.id, "author": kept.author});
+                self.t.check("ls_in_prompt", status, detail, evidence);
+                let (status, detail) = quoted_status(&message.body, &kept.text);
+                let evidence = json!({"request": message.id, "lines": lessons_lines(&message.body)});
+                self.t.check("ls_quoted", status, detail, evidence);
+            }
+            None => {
+                for id in ["ls_in_prompt", "ls_quoted"] {
+                    let evidence = json!({"task": fix.id});
+                    self.t.check(id, Status::NotObserved, "the Quick fix's writer never got its request", evidence);
+                }
+            }
+        }
+        let retiring = self.scoped(&[("lessons", &kept.id)]).and_then(|e| e.retire_lesson(&kept.id).map_err(why));
+        let detail = json!({"lesson": kept.id, "why": "no later scenario's bots get it"});
+        let _ = self.pm(scenario, "retire_lesson", Plan::Planned, detail, retiring);
+        Ok(format!("feature {}; quick fix {}", ended_reason(&ended), ended_reason(&fixed)))
+    }
+
+    // -- Scenario: a defect, test first
+
+    /// Dev: Fix a defect on the practice repository's known rounding bug: the writer's test fails first at its own
+    /// commit, the reviewer reruns it there, the writer fixes the bug, and the review proves the test passes after.
+    async fn defect(&self) -> Res<String> {
+        let scenario = Scenario::Defect;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let since = chrono::Utc::now().timestamp_millis();
+        let item =
+            self.create(scenario, task_input(DEFECT_TITLE, DEFECT_REQUEST, FIX_DEFECT, false), "the task form")?;
+        self.run_of(&item.id).await?;
+        let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
+        let seen = self.look(&item.id).await?;
+        let visits = seen.run.as_ref().map(|view| self.visits(scenario, view)).unwrap_or_default();
+        let at = |steps: &[&str]| -> Vec<Value> {
+            visits.iter().filter(|v| steps.iter().any(|s| v["step"] == *s)).cloned().collect()
+        };
+        let fixture = self.t.layout.fixture();
+        let first = fails_first_proof(&visits).cloned();
+        let passed = proved(&visits, "review").and_then(|(_, receipt)| receipt).map(|r| r["proof"].clone());
+        let base = self.copy_of(&item.id).map(|c| c.base_sha).filter(|b| !b.is_empty());
+
+        let (status, detail) = failed_first_status(&visits);
+        self.t.check("df_failed_first", status, detail, json!({"proof": first, "visits": at(&["reproduce"])}));
+        let (status, detail) = confirmed_status(&visits);
+        self.t.check("df_confirmed", status, detail, json!(at(&["confirm"])));
+        let ancestor = passed.as_ref().and_then(|p| leads_to(&fixture, &text(&p["failed_at"]), &text(&p["passes_at"])));
+        let (status, detail) = passes_after_status(&visits, ancestor);
+        self.t.check("df_passes_after", status, detail, json!({"proof": passed, "leads_to": ancestor}));
+
+        let (status, detail, evidence) = match (&first, &base) {
+            (None, _) => (Status::NotObserved, "no reproduction of the defect was accepted".to_string(), Value::Null),
+            (Some(_), None) => {
+                (Status::Failed, "the delivery has no copy with a base to read from".into(), Value::Null)
+            }
+            (Some(proof), Some(base)) => {
+                let failed_at = text(&proof["failed_at"]);
+                match changed_files(&fixture, base, &failed_at) {
+                    Err(e) => (Status::Failed, e, Value::Null),
+                    Ok(files) => {
+                        let passes_at = passed.as_ref().map(|p| text(&p["passes_at"]));
+                        let read = match passes_at.as_deref() {
+                            Some(passes_at) => repro_commit_status(
+                                &files,
+                                passes_at != failed_at && leads_to(&fixture, &failed_at, passes_at) == Some(true),
+                            ),
+                            // Without a fix that passed, only what the reproduction changed can be read.
+                            None => match repro_commit_status(&files, true) {
+                                (Status::Passed, _) => (
+                                    Status::NotObserved,
+                                    format!(
+                                        "the reproduction changed only the test ({}); no fix passed",
+                                        files.join(", ")
+                                    ),
+                                ),
+                                failed => failed,
+                            },
+                        };
+                        let evidence =
+                            json!({"base": base, "failed_at": failed_at, "passes_at": passes_at, "files": files});
+                        (read.0, read.1, evidence)
+                    }
+                }
+            }
+        };
+        self.t.check("df_repro_commit", status, detail, evidence);
+
+        let log = std::fs::read_to_string(self.t.layout.root.join("engine.log")).unwrap_or_default();
+        let refusals = setup_refusals(&log, since);
+        let accepted: Vec<String> = at(&["reproduce", "confirm"])
+            .iter()
+            .flat_map(|v| v["receipts"].as_array().cloned().unwrap_or_default())
+            .filter(|r| r["proof"]["proves"] == "fails_first")
+            .map(|r| text(&r["proof"]["command"]))
+            .collect();
+        let failed: Option<Vec<String>> = self.setup_checks().await.map(|checks| {
+            checks.into_iter().filter(|c| c.status == CheckStatus::Failed).filter_map(|c| c.command).collect()
+        });
+        let (status, detail) = setup_refused_status(&refusals, &accepted, failed.as_deref());
+        let evidence = json!({"refusals": refusals, "accepted": accepted, "setup_failed": failed});
+        self.t.check("df_setup_refused", status, detail, evidence);
+
+        let (status, detail, evidence) = match (&passed, &base) {
+            (Some(proof), Some(base)) => {
+                let (failed_at, passes_at) = (text(&proof["failed_at"]), text(&proof["passes_at"]));
+                let recorded: Vec<String> =
+                    proof["changed_again"].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
+                match (changed_files(&fixture, base, &failed_at), changed_files(&fixture, &failed_at, &passes_at)) {
+                    (Ok(test), Ok(fix)) => {
+                        let read: Vec<String> = fix.into_iter().filter(|f| test.contains(f)).collect();
+                        let (status, detail) = test_changed_status(&read, Some(&recorded));
+                        (status, detail, json!({"read": read, "recorded": recorded}))
+                    }
+                    (Err(e), _) | (_, Err(e)) => (Status::Failed, e, Value::Null),
+                }
+            }
+            _ => {
+                let (status, detail) = test_changed_status(&[], None);
+                (status, detail, Value::Null)
+            }
+        };
+        self.t.check("df_test_changed", status, detail, evidence);
+
+        let card = self.card(&item.id).await;
+        let (status, detail) = card_proof_status(card.as_ref(), passed.as_ref(), &self.t.words);
+        let evidence = json!({"card": card.as_ref().map(|c| c["proof"].clone()), "proof": passed});
+        self.t.check("df_card", status, detail, evidence);
+        match ended {
+            Ended::Finished => Ok(format!("finished: {:?}", seen.item.outcome)),
+            other => Err(ended_reason(&other)),
+        }
+    }
+
+    // -- Scenario: review depth
+
+    /// Two Quick fixes that ask for no review, which Delivery setup allows while they run: the fix can make the whole
+    /// test run pass, so the writer's run may stand in for the review; the VAT line leaves the failing test, so the
+    /// review runs and the writer's chat says why. Delivery setup goes back to allowing none at the end.
+    async fn review_depth(&self) -> Res<String> {
+        let scenario = Scenario::ReviewDepth;
+        let (begun, timeout) = (Instant::now(), self.t.args.timeout(scenario));
+        self.save_settings(scenario, json!({"allow_no_review": true}), |input| input.allow_no_review = true).await?;
+        let tasks = [
+            (RD_SKIP_TITLE, QUICK_FIX_REQUEST, begun + timeout / 2),
+            (RD_FALLBACK_TITLE, VAT_REQUEST, begun + timeout),
+        ];
+        let (mut read, mut ends, mut stopped) = (Vec::new(), Vec::new(), None);
+        for (title, request, deadline) in tasks {
+            match self.no_review(scenario, title, request, deadline).await {
+                Ok(task) => {
+                    ends.push(format!("{title}: {}", task.end));
+                    read.push(task);
+                }
+                Err(e) => {
+                    stopped = Some(e);
+                    break;
+                }
+            }
+        }
+        let restored = self
+            .save_settings(scenario, json!({"allow_no_review": false}), |input| input.allow_no_review = false)
+            .await;
+        let evidence: Vec<&Value> = read.iter().map(|task| &task.evidence).collect();
+        let (status, detail) = settled_over(read.iter().map(|task| task.skipped.clone()).collect());
+        self.t.check("rd_skipped", status, detail, json!(evidence));
+        let (status, detail) = settled_over(read.iter().map(|task| task.fallback.clone()).collect());
+        self.t.check("rd_fallback", status, detail, json!(evidence));
+        restored?;
+        match stopped {
+            Some(e) => Err(e),
+            None => Ok(ends.join("; ")),
+        }
+    }
+
+    /// A Quick fix that asks for no review, run to its end, as `rd_skipped` and `rd_fallback` read it.
+    async fn no_review(&self, scenario: Scenario, title: &str, request: &str, deadline: Instant) -> Res<NoReview> {
+        let mut input = task_input(title, request, QUICK_FIX, false);
+        input.review_depth = ReviewDepth::None;
+        let item = self.create(scenario, input, "the task form, with no review")?;
+        self.run_of(&item.id).await?;
+        let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
+        let seen = self.look(&item.id).await?;
+        let visits = seen.run.as_ref().map(|view| self.visits(scenario, view)).unwrap_or_default();
+        let card = self.card(&item.id).await;
+        // Sonata says why a review runs in the chat of the writer's latest change.
+        let chats: BTreeSet<String> = visits
+            .iter()
+            .filter(|v| v["step"] == "change")
+            .filter_map(|v| v["session"].as_str().map(str::to_string))
+            .chain(seen.item.primary_session_id.clone())
+            .chain(seen.item.session_ids.iter().cloned())
+            .collect();
+        let store = self.store();
+        let messages: Vec<Message> =
+            chats.iter().flat_map(|chat| store.messages_of_session(chat).unwrap_or_default()).collect();
+        let notices = notices_of(&messages, REVIEW_NOT_SKIPPED);
+        let reviews: Vec<&Value> = visits.iter().filter(|v| v["step"] == "review").collect();
+        let evidence = json!({"task": item.id, "title": title, "reviews": reviews, "stood_in": stood_in(&visits),
+                              "review_skipped": card.as_ref().map(|c| c["review_skipped"].clone()),
+                              "notices": notices});
+        Ok(NoReview {
+            skipped: skipped_status(&visits, card.as_ref(), &self.t.words),
+            fallback: fallback_status(&visits, &notices),
+            evidence,
+            end: ended_reason(&ended),
+        })
+    }
+
+    // -- Scenario: publish
+
+    /// Opens the trial's finished deliveries as draft pull requests on the fake forge, with Delivery setup allowing
+    /// GitHub drafts meanwhile. Afterwards Delivery setup allows none again, and the practice repository has no
+    /// remote again.
+    async fn publish(&self) -> Res<String> {
+        let scenario = Scenario::Publish;
+        let forge = FakeForge::make(self.t.layout.root.join("forge"))?;
+        let fixture = self.t.layout.fixture();
+        if let Err(e) = forge.serve(&fixture) {
+            let _ = forge.unserve(&fixture);
+            return Err(e);
+        }
+        let publication = PublicationInput { forge: Forge::Github, remote: "origin".into(), target: BASE.into() };
+        let what = json!({"publication": {"forge": "github", "remote": "origin", "target": BASE}});
+        let result = match self.save_settings(scenario, what, |input| input.publication = Some(publication)).await {
+            Ok(_) => self.published(scenario, &forge, &fixture).await,
+            Err(e) => Err(e),
+        };
+        let restored =
+            self.save_settings(scenario, json!({"publication": null}), |input| input.publication = None).await;
+        let unserved = forge.unserve(&fixture);
+        if let Err(e) = &unserved {
+            self.t.say(format!("[{scenario}] could not take the fake forge's remotes away: {e}"));
+        }
+        let note =
+            json!({"folder": forge.root, "settings_restored": restored.is_ok(), "remotes_removed": unserved.is_ok()});
+        self.t.cleanup_note("fake_forge", note);
+        let end = result?;
+        restored?;
+        unserved?;
+        Ok(end)
+    }
+
+    /// The PM's click on a card's button that opens the draft pull request (`publish_delivery`): Sonata's record of
+    /// the attempt.
+    async fn publish_now(&self, scenario: Scenario, task: &str, click: &str) -> Res<Value> {
+        let published = match self.scoped(&[("work_items", task)]) {
+            Ok(engine) => engine
+                .publish_delivery(task, false)
+                .await
+                .map_err(why)
+                .and_then(|record| serde_json::to_value(record).map_err(why)),
+            Err(e) => Err(e),
+        };
+        let detail = json!({"task": task, "confirm_create": false, "click": click});
+        self.pm(scenario, "publish_delivery", Plan::Planned, detail, published)
+    }
+
+    /// `publish`, once Delivery setup allows drafts: the Feature's delivery first, or the first delivery that may be
+    /// published, cleanly and then once more; the next with `gh pr create` failing after it opened the request, then
+    /// with Try again.
+    async fn published(&self, scenario: Scenario, forge: &FakeForge, fixture: &Path) -> Res<String> {
+        let tracking = FakeForge::refs(fixture, Some("refs/remotes/"))?;
+        let upstream = FakeForge::refs(&forge.upstream(), None)?;
+        let items = self.scoped(&[])?.list_work_items().await.map_err(why)?;
+        let created = self.tasks.lock().unwrap().clone();
+        let mut deliveries: Vec<WorkItem> = created
+            .iter()
+            .filter_map(|id| items.iter().find(|w| w.id == *id))
+            .filter(|w| {
+                let view = self.scoped(&[("work_items", &w.id)]).and_then(|e| e.publication_view(&w.id).map_err(why));
+                view.is_ok_and(|v| v.publishable)
+            })
+            .cloned()
+            .collect();
+        deliveries.sort_by_key(|w| w.title != FEATURE_TITLE);
+        let titles: Vec<&str> = deliveries.iter().map(|w| w.title.as_str()).collect();
+        self.t.say(format!("[{scenario}] {} delivery(ies) may be published: {titles:?}", deliveries.len()));
+        let Some(first) = deliveries.first() else {
+            let detail = "no delivery of this trial may be published: name a delivery scenario before publish";
+            for id in ["pub_pushed", "pub_draft", "pub_lookup_first", "pub_uncertain"] {
+                self.t.check(id, Status::NotObserved, detail, Value::Null);
+            }
+            return Err("nothing to publish".into());
+        };
+        let branch = |task: &str| self.copy_of(task).map(|c| c.branch).unwrap_or_default();
+        let refused = |result: &Res<Value>| match result {
+            Ok(record) => record.clone(),
+            Err(e) => json!({"state": "refused", "error": e}),
+        };
+
+        // A clean attempt: the forge lists nothing, then lists what `gh pr create` opened.
+        let (url, head) = ("https://forge.test/acme/app/pull/1", branch(&first.id));
+        forge.answer("created.url", url)?;
+        forge.answer("created.json", &json!([pull_request(url, &head)]).to_string())?;
+        let before = FakeForge::refs(&forge.remote(), None)?;
+        let opened = self.publish_now(scenario, &first.id, "first").await;
+        let after = FakeForge::refs(&forge.remote(), None)?;
+        let record = refused(&opened);
+        self.snapshot("publish-opened").await;
+        let (status, detail) = match &opened {
+            Ok(_) => pushed_status(&before, &after, &head, record["head_sha"].as_str()),
+            Err(e) => (Status::Failed, format!("the first click was refused: {e}")),
+        };
+        self.t.check("pub_pushed", status, detail, json!({"before": before, "after": after, "record": record}));
+        let calls = forge.calls("gh");
+        let data = self.t.layout.data.canonicalize().unwrap_or_else(|_| self.t.layout.data.clone());
+        let (status, detail) = draft_status(&calls, &text(&record["repository"]), &head, &data);
+        self.t.check("pub_draft", status, detail, json!({"calls": calls, "record": record}));
+        let (creates, pushes) = (forge.creates(), forge.pushes());
+        let again = self.publish_now(scenario, &first.id, "again").await;
+        let (status, detail) = lookup_status(&record, &again, (creates, forge.creates()), (pushes, forge.pushes()));
+        self.t.check("pub_lookup_first", status, detail, json!({"first": record, "again": refused(&again)}));
+
+        // An uncertain attempt: `gh pr create` opens the request and fails, and the forge doesn't list it yet.
+        match deliveries.get(1) {
+            None => {
+                let detail = "only one delivery of this trial may be published; the uncertain attempt needs another";
+                self.t.check("pub_uncertain", Status::NotObserved, detail, Value::Null);
+            }
+            Some(next) => {
+                let (url, head) = ("https://forge.test/acme/app/pull/2", branch(&next.id));
+                forge.forget("list.json")?;
+                forge.forget("created.json")?;
+                forge.answer("created.url", url)?;
+                forge.answer("fail_after", "")?;
+                let (creates, pushes) = (forge.creates(), forge.pushes());
+                let attempt = refused(&self.publish_now(scenario, &next.id, "first").await);
+                self.snapshot("publish-uncertain").await;
+                let card = self.card(&next.id).await;
+                let shown = card.as_ref().and_then(|c| publication_text(&c["publication"], &self.t.words));
+                let forge_name = self.t.words.t("deliverySetup.forge_github", &[]);
+                let expected = self.t.words.t("publication.uncertain", &[("forge", forge_name)]);
+                forge.forget("fail_after")?;
+                forge.answer("list.json", &json!([pull_request(url, &head)]).to_string())?;
+                let again = self.publish_now(scenario, &next.id, "try again").await;
+                let (opened, pushed) = (forge.creates() - creates, forge.pushes() - pushes);
+                let (status, detail) =
+                    uncertain_status(&attempt, shown.as_deref(), &expected, &again, url, opened, pushed);
+                let evidence = json!({"attempt": attempt, "shown": shown, "expected": expected,
+                                      "again": refused(&again), "creates": opened, "pushes": pushed});
+                self.t.check("pub_uncertain", status, detail, evidence);
+            }
+        }
+
+        let now = FakeForge::refs(&forge.upstream(), None)?;
+        let (status, detail) = refs_unchanged(&upstream, &now);
+        self.t.check("pub_upstream_untouched", status, detail, json!({"before": upstream, "after": now}));
+        let now = FakeForge::refs(fixture, Some("refs/remotes/"))?;
+        let (status, detail) = refs_unchanged(&tracking, &now);
+        self.t.check("pub_no_tracking_ref", status, detail, json!({"before": tracking, "after": now}));
+        Ok(format!(
+            "{} delivery(ies) could be published; {} attempt(s) at gh pr create",
+            deliveries.len(),
+            forge.creates()
+        ))
+    }
+}
+
+/// How a Quick fix that asked for no review ended, as `rd_skipped` and `rd_fallback` read it, with what they read.
+struct NoReview {
+    skipped: (Status, String),
+    fallback: (Status, String),
+    evidence: Value,
+    end: String,
 }
 
 /// How a scenario's task ended, in a few words.
@@ -5038,6 +5757,935 @@ fn same_folder(a: &str, b: &str) -> bool {
 
 fn step_name(view: &RunView, step: &str) -> String {
     view.run.def.steps.iter().find(|s| s.id == step).map_or_else(|| step.to_string(), |s| s.name.clone())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The compounding scenarios (compounding.md §5): what their checks read
+
+/// The Delivery setup's test command in the trial.
+const TEST_COMMAND: &str = "npm test";
+/// The practice repository's base branch, which pull requests go into.
+const BASE: &str = "main";
+
+/// Whether two commands a bot recorded are the same, as Sonata compares them: word for word.
+fn same_command(a: &str, b: &str) -> bool {
+    a.split_whitespace().eq(b.split_whitespace())
+}
+
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// `claude_connectors_off`: every Claude bot started with the user's claude.ai connectors off (T24b), read from the
+/// starts the runtime recorded (`bots_started`): `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its environment, and
+/// `disableClaudeAiConnectors: true` in the settings its `--settings` argument gives. Not observed when no Claude bot
+/// started; a start the dry runtime refused ran nothing.
+fn connectors_off(starts: &[Value]) -> (Status, String) {
+    let claude: Vec<&Value> = starts.iter().filter(|s| s["kind"] == "claude" && s["refused"] != true).collect();
+    if claude.is_empty() {
+        return (Status::NotObserved, "no Claude bot started".into());
+    }
+    let mut problems = Vec::new();
+    for start in &claude {
+        let handle = text(&start["handle"]);
+        if start["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] != "false" {
+            problems.push(format!("@{handle} started without ENABLE_CLAUDEAI_MCP_SERVERS=false"));
+        }
+        let args: Vec<&str> =
+            start["args"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let settings =
+            args.windows(2).find(|w| w[0] == "--settings").and_then(|w| serde_json::from_str::<Value>(w[1]).ok());
+        if settings.is_none_or(|s| s["disableClaudeAiConnectors"] != true) {
+            problems.push(format!("@{handle} started without disableClaudeAiConnectors in its --settings"));
+        }
+    }
+    if problems.is_empty() {
+        let detail = format!(
+            "{} Claude start(s), each with ENABLE_CLAUDEAI_MCP_SERVERS=false and disableClaudeAiConnectors in its \
+             settings",
+            claude.len()
+        );
+        (Status::Passed, detail)
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `nd_dialog`: a `<scenario>-needs-you` snapshot, taken when a task needed the PM with no pause and no question,
+/// shows a bot's dialog on a delivery's headline, its own or a part's (T16). Not observed otherwise: no task needed
+/// the PM that way, or the dialog was gone by the time the Overview was read.
+fn dialog_shown(snapshots: &[Value]) -> (Status, String) {
+    let needs: Vec<&Value> = snapshots.iter().filter(|s| text(&s["label"]).ends_with("-needs-you")).collect();
+    let deliveries = |s: &Value| s["texts"]["deliveries"].as_array().cloned().unwrap_or_default();
+    let dialog = |d: &Value| d["now_kind"] == "dialog" || d["part_kind"] == "dialog";
+    for snapshot in &needs {
+        if let Some(shown) = deliveries(snapshot).iter().find(|d| dialog(d)) {
+            let detail =
+                format!("{} shows \"{}\" for {}", text(&snapshot["label"]), text(&shown["now"]), text(&shown["task"]));
+            return (Status::Passed, detail);
+        }
+    }
+    if needs.is_empty() {
+        return (Status::NotObserved, "no task needed the PM without a pause or a question".into());
+    }
+    let seen: Vec<String> = needs
+        .iter()
+        .map(|s| {
+            let kinds: Vec<String> = deliveries(s).iter().map(|d| text(&d["now_kind"])).collect();
+            format!("{} ({})", text(&s["label"]), kinds.join(", "))
+        })
+        .collect();
+    (Status::NotObserved, format!("no needs-you snapshot shows a dialog: {}", seen.join("; ")))
+}
+
+/// A refusal's words as the app gives them (`errors.ts` errorMessage): `errors.<code>` with its params, else the
+/// generic words with the code.
+fn error_text(error: &Value, w: &Words) -> String {
+    let code = text(&error["code"]);
+    let key = format!("errors.{code}");
+    let vars: Vec<(&str, String)> =
+        error["params"].as_object().map(|p| p.iter().map(|(k, v)| (k.as_str(), text(v))).collect()).unwrap_or_default();
+    let said = w.t(&key, &vars);
+    if said == key {
+        w.t("errors.generic", &[("error", code)])
+    } else {
+        said
+    }
+}
+
+/// What a delivery's card says about Sonata's last attempt to open its draft pull request (`PublicationPanel.tsx`),
+/// its lines joined; None while an attempt runs or when there was none.
+fn publication_text(record: &Value, w: &Words) -> Option<String> {
+    let record = present(record)?;
+    let forge = w.t(&format!("deliverySetup.forge_{}", text(&record["forge"])), &[]);
+    match record["state"].as_str()? {
+        "created" => Some(w.t("publication.opened", &[])),
+        "found" if record["behind"] == true => {
+            Some(format!("{}. {}", w.t("publication.found", &[]), w.t("publication.behind", &[])))
+        }
+        "found" => Some(w.t("publication.found", &[])),
+        "failed" => Some(w.t("publication.failed", &[("reason", error_text(&record["error"], w))])),
+        "uncertain" => Some(w.t("publication.uncertain", &[("forge", forge)])),
+        _ => None,
+    }
+}
+
+/// How the trial's engine finds `gh` and `glab` (`Engine::set_forge_resolver`): only the fakes in the trial's forge
+/// folder `bin`. Any other the engine would have found on its command PATH (`search_path`) is held back, so the real
+/// `gh` and `glab` never run, and each ask is recorded in `asked`.
+fn forge_resolver(bin: PathBuf, search_path: String, asked: Arc<Mutex<Vec<Value>>>) -> ForgeResolver {
+    Arc::new(move |name: &str| {
+        let fake = bin.join(name);
+        let inside = fake.canonicalize().ok().zip(bin.canonicalize().ok()).is_some_and(|(at, bin)| at.starts_with(bin));
+        if inside && executable(&fake) {
+            asked.lock().unwrap().push(json!({"tool": name, "path": fake, "given": true, "at": now_stamp()}));
+            return Some(fake);
+        }
+        let other = std::env::split_paths(&search_path)
+            .filter(|folder| folder.is_absolute())
+            .map(|folder| folder.join(name))
+            .find(|path| executable(path));
+        asked.lock().unwrap().push(json!({"tool": name, "path": other, "given": false, "at": now_stamp()}));
+        None
+    })
+}
+
+/// `forge_fakes_only`: the engine got only the trial's fake forge tools; it fails when it would have run one found
+/// elsewhere, such as the user's own `gh`.
+fn forge_status(asked: &[Value]) -> (Status, String) {
+    let held: Vec<String> =
+        asked.iter().filter(|a| a["given"] != true).filter_map(|a| a["path"].as_str().map(str::to_string)).collect();
+    if !held.is_empty() {
+        return (
+            Status::Failed,
+            format!("the engine would have run a forge tool outside the trial: {}", held.join(", ")),
+        );
+    }
+    let given = asked.iter().filter(|a| a["given"] == true).count();
+    match (asked.len(), given) {
+        (0, _) => (Status::Passed, "the engine never asked for gh or glab".into()),
+        (n, 0) => {
+            (Status::Passed, format!("the engine asked for a forge tool {n} time(s); none was found, so none ran"))
+        }
+        (n, given) => {
+            (Status::Passed, format!("the engine asked for a forge tool {n} time(s); {given} got the trial's fake"))
+        }
+    }
+}
+
+/// A call the fake `gh` or `glab` logged: how many entries the folder it ran in had, the folder and its arguments.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct ForgeCall {
+    entries: usize,
+    dir: PathBuf,
+    args: Vec<String>,
+}
+
+/// The calls in a fake forge tool's log (`tests/fixtures/forge`): `=== <entries> <folder>`, then one argument a line.
+fn forge_calls(log: &str) -> Vec<ForgeCall> {
+    let mut calls: Vec<ForgeCall> = Vec::new();
+    for line in log.lines() {
+        match line.strip_prefix("=== ") {
+            Some(head) => {
+                let (entries, dir) = head.split_once(' ').unwrap_or((head, ""));
+                calls.push(ForgeCall { entries: entries.parse().unwrap_or(usize::MAX), dir: dir.into(), args: vec![] });
+            }
+            None => {
+                if let Some(call) = calls.last_mut() {
+                    call.args.push(line.to_string());
+                }
+            }
+        }
+    }
+    calls
+}
+
+/// The pushes the fake forge received: the `receive-pack` runs its logging Git saw.
+fn receive_packs(log: &str) -> usize {
+    log.lines().filter(|line| line.starts_with("receive-pack ")).count()
+}
+
+/// `pub_draft`: `gh pr create` asked for a draft into `BASE` from the delivery's `branch` in the forge repository
+/// Delivery setup recorded (`repository`), after a look for the branch's pull request, and every call ran in an empty
+/// folder of Sonata's, under its data folder `data`. Not observed when no pull request was opened.
+fn draft_status(calls: &[ForgeCall], repository: &str, branch: &str, data: &Path) -> (Status, String) {
+    let asked = |c: &ForgeCall| c.args.get(..2).map(|a| a.join(" ")).unwrap_or_default();
+    let Some(at) = calls.iter().position(|c| asked(c) == "pr create") else {
+        return (Status::NotObserved, format!("gh pr create never ran ({} call(s))", calls.len()));
+    };
+    let create = &calls[at];
+    let mut problems = Vec::new();
+    let wanted =
+        ["--draft".to_string(), format!("--repo={repository}"), format!("--head={branch}"), format!("--base={BASE}")];
+    for argument in wanted.iter().filter(|a| !create.args.contains(a)) {
+        problems.push(format!("gh pr create lacks {argument}"));
+    }
+    if !calls[..at].iter().any(|c| asked(c) == "pr list" && c.args.contains(&format!("--head={branch}"))) {
+        problems.push("Sonata did not look for the branch's pull request first".into());
+    }
+    for call in calls.iter().filter(|c| c.entries != 0 || !c.dir.starts_with(data)) {
+        problems.push(format!("gh {} ran in {} with {} entries", asked(call), call.dir.display(), call.entries));
+    }
+    if problems.is_empty() {
+        let detail = format!(
+            "gh pr create --draft --repo={repository} --head={branch} after a look; all {} call(s) in empty folders \
+             of Sonata's",
+            calls.len()
+        );
+        (Status::Passed, detail)
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `pub_pushed`: the forge's bare repository gained the delivery's `branch` at the pinned `head`, and nothing else
+/// changed there.
+fn pushed_status(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    branch: &str,
+    head: Option<&str>,
+) -> (Status, String) {
+    let Some(head) = head else { return (Status::Failed, "Sonata recorded no commit it pushed".into()) };
+    let mut expected = before.clone();
+    expected.insert(format!("refs/heads/{branch}"), head.to_string());
+    if after == &expected {
+        (Status::Passed, format!("the forge's {branch} is at {head}; nothing else changed there"))
+    } else {
+        (Status::Failed, format!("the forge's refs are {after:?}, not {expected:?}"))
+    }
+}
+
+/// Refs that must stay as they were (`pub_upstream_untouched`, `pub_no_tracking_ref`): none gone, moved or added.
+fn refs_unchanged(before: &BTreeMap<String, String>, after: &BTreeMap<String, String>) -> (Status, String) {
+    let mut problems = Vec::new();
+    for (name, sha) in before {
+        match after.get(name) {
+            None => problems.push(format!("{name} is gone")),
+            Some(now) if now != sha => problems.push(format!("{name} moved from {sha} to {now}")),
+            Some(_) => {}
+        }
+    }
+    for (name, sha) in after.iter().filter(|(name, _)| !before.contains_key(*name)) {
+        problems.push(format!("{name} was added at {sha}"));
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("{} ref(s), unchanged", before.len()))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `pub_lookup_first`: a second click on a published delivery answers with its pull request, and opens and pushes
+/// nothing (`creates` and `pushes` before and after it). Not observed when the first click published nothing.
+fn lookup_status(
+    first: &Value,
+    again: &Res<Value>,
+    creates: (usize, usize),
+    pushes: (usize, usize),
+) -> (Status, String) {
+    if !matches!(first["state"].as_str(), Some("created" | "found")) {
+        return (Status::NotObserved, format!("the first click left it {}", text(&first["state"])));
+    }
+    let again = match again {
+        Ok(again) => again,
+        Err(e) => return (Status::Failed, format!("the second click was refused: {e}")),
+    };
+    let mut problems = Vec::new();
+    if again["state"] != first["state"] || again["url"] != first["url"] {
+        problems.push(format!(
+            "the second click answered {} {}, not {} {}",
+            text(&again["state"]),
+            text(&again["url"]),
+            text(&first["state"]),
+            text(&first["url"])
+        ));
+    }
+    if creates.1 != creates.0 {
+        problems.push(format!("gh pr create ran {} more time(s)", creates.1.saturating_sub(creates.0)));
+    }
+    if pushes.1 != pushes.0 {
+        problems.push(format!("the forge received {} more push(es)", pushes.1.saturating_sub(pushes.0)));
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("the second click answered {}, and nothing was opened or pushed", text(&first["url"])))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `pub_uncertain`: with `gh pr create` failing after it opened the pull request, the attempt ended `uncertain` and
+/// the card said so (`shown`, against the app's words `expected`); Try again then found the pull request at `url`,
+/// opened once (`creates`) and pushed once (`pushes`).
+fn uncertain_status(
+    first: &Value,
+    shown: Option<&str>,
+    expected: &str,
+    again: &Res<Value>,
+    url: &str,
+    creates: usize,
+    pushes: usize,
+) -> (Status, String) {
+    let mut problems = Vec::new();
+    if first["state"] != "uncertain" {
+        problems.push(format!("the attempt ended {}, not uncertain", text(&first["state"])));
+    }
+    if shown != Some(expected) {
+        problems.push(format!("the card said {shown:?}, not \"{expected}\""));
+    }
+    match again {
+        Ok(again) if again["state"] == "found" && again["url"] == url => {}
+        Ok(again) => problems.push(format!("Try again ended {} {}", text(&again["state"]), text(&again["url"]))),
+        Err(e) => problems.push(format!("Try again was refused: {e}")),
+    }
+    if creates != 1 {
+        problems.push(format!("gh pr create ran {creates} time(s)"));
+    }
+    if pushes != 1 {
+        problems.push(format!("the forge received {pushes} push(es)"));
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("uncertain, and the card said so; Try again found {url}; opened once, pushed once"))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `ls_proposed`: a lesson the task's review proposed with a passed verdict from round 2 on, as Sonata recorded it.
+/// Not observed when no review asked for changes that a later round passed (`corrected`), or the round that passed
+/// carried none: a bot writes a lesson only when the change it asked for taught something.
+fn lesson_proposed<'a>(lessons: &'a [Lesson], task: &str, corrected: bool) -> (Status, String, Option<&'a Lesson>) {
+    let own: Vec<&Lesson> = lessons.iter().filter(|l| l.work_item_id.as_deref() == Some(task)).collect();
+    if let Some(early) = own.iter().find(|l| l.round.is_none_or(|round| round < 2)) {
+        let detail = format!("lesson {} came from round {:?}; a lesson comes from round 2 on", early.id, early.round);
+        return (Status::Failed, detail, None);
+    }
+    match own.first() {
+        Some(lesson) => {
+            let detail = format!(
+                "@{} proposed it at {} round {}: “{}”",
+                lesson.author,
+                lesson.step_id.as_deref().unwrap_or("?"),
+                lesson.round.unwrap_or_default(),
+                lesson.text
+            );
+            (Status::Passed, detail, Some(lesson))
+        }
+        None if corrected => (
+            Status::NotObserved,
+            "a review asked for changes and a later round passed, but it carried no lesson".into(),
+            None,
+        ),
+        None => (Status::NotObserved, "no review asked for changes, so no round 2 could carry a lesson".into(), None),
+    }
+}
+
+/// `ls_kept`: lesson `id` is kept and among those Sonata sends to bots, in the list the PM's keep returned.
+fn kept_status(lessons: &[Lesson], id: &str) -> (Status, String) {
+    match lessons.iter().find(|l| l.id == id) {
+        Some(lesson) if lesson.state == LessonState::Kept && lesson.sent => {
+            (Status::Passed, format!("lesson {id} is kept and reaches the bots of later deliveries"))
+        }
+        Some(lesson) => (Status::Failed, format!("lesson {id} is {} (sent: {})", lesson.state.as_str(), lesson.sent)),
+        None => (Status::Failed, format!("lesson {id} is not listed")),
+    }
+}
+
+/// How the Lessons section of a delivery's message starts (`prompts::LESSONS_HEADING`).
+const LESSONS_HEADING: &str = "Lessons kept by the user from earlier work in this project.";
+
+/// The lines of a message's Lessons section, after its heading: none when it has no such section.
+fn lessons_lines(body: &str) -> Option<Vec<&str>> {
+    let mut lines = body.lines();
+    lines.by_ref().find(|line| line.starts_with(LESSONS_HEADING))?;
+    Some(lines.take_while(|line| !line.trim().is_empty()).collect())
+}
+
+/// `ls_in_prompt`: the request has the Lessons section, with the lesson `text` on its own line under its `author`
+/// (`USER` for the PM's own), between quotes, as `prompts::lessons_section` writes it.
+fn lesson_in_request(body: &str, text: &str, author: &str) -> (Status, String) {
+    let Some(lines) = lessons_lines(body) else {
+        return (Status::Failed, "the writer's request has no Lessons section".into());
+    };
+    let by = if author == USER { "the user".to_string() } else { format!("@{author}") };
+    let line = format!("- From {by}: “{}”", sonata_core::envelope::unquoted(text));
+    if lines.contains(&line.as_str()) {
+        (Status::Passed, format!("the Lessons section has: {line}"))
+    } else {
+        (Status::Failed, format!("the Lessons section lacks \"{line}\": {lines:?}"))
+    }
+}
+
+/// `ls_quoted`: no line of the lesson `text` stands outside its quotes: each line of the Lessons section is an author
+/// and one quoted lesson with no quote of its own and nothing after it, and the lesson's words are on no other line
+/// of the request.
+fn quoted_status(body: &str, text: &str) -> (Status, String) {
+    let Some(lines) = lessons_lines(body) else {
+        return (Status::Failed, "the request has no Lessons section".into());
+    };
+    let inner = sonata_core::envelope::unquoted(text);
+    let quoted = |line: &str| {
+        let words = line.strip_prefix("- From ").and_then(|rest| rest.split_once(": “")).map(|(_, words)| words);
+        words.and_then(|w| w.strip_suffix('”')).is_some_and(|w| !w.contains(['“', '”']))
+    };
+    if let Some(line) = lines.iter().find(|line| !quoted(line)) {
+        return (Status::Failed, format!("a line of the Lessons section leaves its quotes: {line}"));
+    }
+    if !lines.iter().any(|line| line.ends_with(&format!("“{inner}”"))) {
+        return (Status::Failed, format!("the Lessons section has no line with “{inner}”"));
+    }
+    let words = [inner.trim(), text.trim()];
+    let outside: Vec<&str> = body
+        .lines()
+        .filter(|line| !lines.contains(line) && words.iter().any(|w| !w.is_empty() && line.contains(w)))
+        .collect();
+    if outside.is_empty() {
+        (
+            Status::Passed,
+            format!("{} lesson line(s), each inside its quotes; the lesson is on no other line", lines.len()),
+        )
+    } else {
+        (Status::Failed, format!("the lesson stands outside its quotes: {outside:?}"))
+    }
+}
+
+/// The latest visit at `step` that passed, with its receipt that carries a proof, if any, from `visits_as`.
+fn proved<'a>(visits: &'a [Value], step: &str) -> Option<(usize, Option<&'a Value>)> {
+    let at = visits.iter().rposition(|v| v["step"] == step && v["verdict"] == "passed")?;
+    let receipts = visits[at]["receipts"].as_array();
+    Some((at, receipts.and_then(|r| r.iter().rev().find(|r| present(&r["proof"]).is_some()))))
+}
+
+/// The run's latest proof that the test fails first, among `visits` (reproduce or confirm passed).
+fn fails_first_proof(visits: &[Value]) -> Option<&Value> {
+    visits
+        .iter()
+        .rev()
+        .filter(|v| (v["step"] == "reproduce" || v["step"] == "confirm") && v["verdict"] == "passed")
+        .find_map(|v| {
+            let receipts = v["receipts"].as_array()?;
+            receipts.iter().rev().map(|r| &r["proof"]).find(|p| p["proves"] == "fails_first")
+        })
+}
+
+/// `df_failed_first`: the reproduction passed with its receipt's one `failed_as_expected` check, and Sonata recorded
+/// the proof at the commit it read, clean, with the same command.
+fn failed_first_status(visits: &[Value]) -> (Status, String) {
+    let Some((at, receipt)) = proved(visits, "reproduce") else {
+        return (Status::NotObserved, "no reproduction of the defect passed".into());
+    };
+    let Some(receipt) = receipt else {
+        return (Status::Failed, format!("reproduce visit {} passed with no proof recorded", visits[at]["n"]));
+    };
+    let proof = &receipt["proof"];
+    let command = text(&proof["command"]);
+    let mut problems = Vec::new();
+    if proof["proves"] != "fails_first" {
+        problems.push(format!("the proof is {}, not fails_first", text(&proof["proves"])));
+    }
+    let checks = receipt["checks"].as_array().cloned().unwrap_or_default();
+    let expected: Vec<&Value> = checks.iter().filter(|c| c["status"] == "failed_as_expected").collect();
+    match expected[..] {
+        [one] if same_command(&text(&one["command"]), &command) => {}
+        [one] => problems.push(format!("the check ran `{}`, the proof `{command}`", text(&one["command"]))),
+        ref many => problems.push(format!("{} failed_as_expected checks", many.len())),
+    }
+    if proof["failed_at"] != receipt["head_sha"] || receipt["dirty"] == true {
+        problems.push(format!(
+            "the proof names {}, but Sonata read the copy at {} (uncommitted work: {})",
+            text(&proof["failed_at"]),
+            text(&receipt["head_sha"]),
+            receipt["dirty"]
+        ));
+    }
+    if problems.is_empty() {
+        let detail = format!(
+            "`{command}` failed as expected at {}, receipt {}",
+            text(&proof["failed_at"]),
+            text(&receipt["id"])
+        );
+        (Status::Passed, detail)
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `df_confirmed`: the checker passed with its own run of the reproduction's command, at the commit where the
+/// reproduction failed.
+fn confirmed_status(visits: &[Value]) -> (Status, String) {
+    let Some((at, receipt)) = proved(visits, "confirm") else {
+        return (Status::NotObserved, "no check of the reproduction passed".into());
+    };
+    let Some(receipt) = receipt else {
+        return (Status::Failed, format!("confirm visit {} passed with no proof recorded", visits[at]["n"]));
+    };
+    let Some(made) = fails_first_proof(&visits[..at]) else {
+        return (Status::Failed, "the check passed with no reproduction before it".into());
+    };
+    let proof = &receipt["proof"];
+    let (command, failed_at) = (text(&proof["command"]), text(&proof["failed_at"]));
+    if proof["proves"] == "fails_first"
+        && same_command(&command, &text(&made["command"]))
+        && made["failed_at"] == failed_at
+    {
+        (Status::Passed, format!("the checker ran `{command}` at {failed_at}, as the reproduction did"))
+    } else {
+        let detail = format!(
+            "the checker ran `{command}` at {failed_at}; the reproduction `{}` at {}",
+            text(&made["command"]),
+            text(&made["failed_at"])
+        );
+        (Status::Failed, detail)
+    }
+}
+
+/// `df_passes_after`: the review of the fix passed with the same command at a later commit, `passes_at`, that the
+/// failing one leads to (`ancestor`: Git's answer in the practice repository; None when it could not tell).
+fn passes_after_status(visits: &[Value], ancestor: Option<bool>) -> (Status, String) {
+    let Some((at, receipt)) = proved(visits, "review") else {
+        return (Status::NotObserved, "no review of the fix passed".into());
+    };
+    let Some(receipt) = receipt else {
+        return (Status::Failed, format!("review visit {} passed with no proof recorded", visits[at]["n"]));
+    };
+    let Some(first) = fails_first_proof(&visits[..at]) else {
+        return (Status::Failed, "the review passed with no test that failed first".into());
+    };
+    let proof = &receipt["proof"];
+    let (command, failed_at, passes_at) =
+        (text(&proof["command"]), text(&proof["failed_at"]), text(&proof["passes_at"]));
+    let mut problems = Vec::new();
+    if proof["proves"] != "passes_after" {
+        problems.push(format!("the proof is {}, not passes_after", text(&proof["proves"])));
+    }
+    if !same_command(&command, &text(&first["command"])) || first["failed_at"] != failed_at {
+        problems.push(format!(
+            "it proves `{command}` from {failed_at}; the test failed first as `{}` at {}",
+            text(&first["command"]),
+            text(&first["failed_at"])
+        ));
+    }
+    if passes_at.is_empty() || passes_at == failed_at || receipt["head_sha"] != passes_at {
+        problems.push(format!("it passes at {passes_at:?}, read at {}", text(&receipt["head_sha"])));
+    }
+    match ancestor {
+        Some(true) => {}
+        Some(false) => problems.push(format!("Git says {failed_at} doesn't lead to {passes_at}")),
+        None => problems.push(format!("Git could not tell whether {failed_at} leads to {passes_at}")),
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("`{command}` failed at {failed_at} and passes at {passes_at}, which it leads to"))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// A file of a test, by where it is or how it is named.
+fn is_test_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or_default();
+    parts.any(|dir| matches!(dir, "test" | "tests" | "__tests__" | "spec" | "specs"))
+        || [".test.", ".spec.", "_test.", "_spec."].iter().any(|mark| name.contains(mark))
+        || name.starts_with("test_")
+}
+
+/// `df_repro_commit`: the commits from the copy's base to the one where the test failed changed only the test
+/// (`files`), and that commit comes before the fix's (`before_fix`).
+fn repro_commit_status(files: &[String], before_fix: bool) -> (Status, String) {
+    if files.is_empty() {
+        return (
+            Status::Failed,
+            "no commit between the copy's base and the failing test's commit changed a file".into(),
+        );
+    }
+    let other: Vec<&String> = files.iter().filter(|f| !is_test_file(f)).collect();
+    if !other.is_empty() {
+        let shown: Vec<&str> = other.iter().map(|f| f.as_str()).collect();
+        return (Status::Failed, format!("the reproduction's commits also changed {}", shown.join(", ")));
+    }
+    if !before_fix {
+        return (Status::Failed, "the failing test's commit does not come before the fix's".into());
+    }
+    (Status::Passed, format!("the reproduction's commits changed only the test ({}), before the fix", files.join(", ")))
+}
+
+/// The refusals Sonata logged since `since` (milliseconds) of a reproduction whose command the setup check saw fail
+/// (`gates::fails_first`): each line of `engine.log`.
+fn setup_refusals(log: &str, since: i64) -> Vec<String> {
+    log.lines()
+        .filter(|line| line.contains("sbot request refused:") && line.contains("already failed before this change"))
+        .filter(|line| line.split_whitespace().next().and_then(millis).is_some_and(|at| at >= since))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `df_setup_refused`: Sonata refused a reproduction whose command the setup check saw fail (`refusals`), and accepted
+/// none (`accepted`: the commands of the run's fails_first proofs; `setup_failed`: the commands the setup check's bot
+/// reported failed, None without a setup check for the current settings). Not observed when no bot recorded such a
+/// command.
+fn setup_refused_status(refusals: &[String], accepted: &[String], setup_failed: Option<&[String]>) -> (Status, String) {
+    if let Some(failed) = setup_failed {
+        if let Some(command) = accepted.iter().find(|c| failed.iter().any(|f| same_command(f, c))) {
+            return (
+                Status::Failed,
+                format!("Sonata accepted `{command}`, which the setup check saw fail, as the failing test"),
+            );
+        }
+    }
+    if let Some(first) = refusals.first() {
+        let said = first.split_once("sbot request refused: ").map_or(first.as_str(), |(_, said)| said);
+        return (Status::Passed, format!("{} refusal(s); the first: {said}", refusals.len()));
+    }
+    match setup_failed {
+        None => (Status::NotObserved, "no setup check for the current settings: run setup before defect".into()),
+        Some(_) => (Status::NotObserved, "no bot recorded a command the setup check saw fail".into()),
+    }
+}
+
+/// `df_test_changed`: the files of the test that the fix changed again, as Git reads them in the practice repository
+/// (`read`), are the ones Sonata recorded with the review's proof (`recorded`; None without one).
+fn test_changed_status(read: &[String], recorded: Option<&[String]>) -> (Status, String) {
+    let Some(recorded) = recorded else {
+        return (Status::NotObserved, "no review of the fix passed with a proof".into());
+    };
+    let (read_set, recorded_set): (BTreeSet<&String>, BTreeSet<&String>) =
+        (read.iter().collect(), recorded.iter().collect());
+    if read_set != recorded_set {
+        return (
+            Status::Failed,
+            format!("Git reads the fix changing {read:?} of the test again; Sonata recorded {recorded:?}"),
+        );
+    }
+    if read.is_empty() {
+        (Status::Passed, "the fix left the test's files alone, and Sonata recorded none".into())
+    } else {
+        (Status::Passed, format!("the fix changed the test again: {}; Sonata recorded it", read.join(", ")))
+    }
+}
+
+/// `df_card`: the delivery's card shows the test-first line for the proof Sonata recorded when the review passed
+/// (`proof`), with its commits.
+fn card_proof_status(card: Option<&Value>, proof: Option<&Value>, w: &Words) -> (Status, String) {
+    let Some(proof) = proof else {
+        return (Status::NotObserved, "no review of the fix passed with a proof".into());
+    };
+    let Some(shown) = card.and_then(|c| present(&c["proof"])) else {
+        return (Status::Failed, "the Overview's card shows no test-first line".into());
+    };
+    if shown["failed_at"] != proof["failed_at"] || shown["passes_at"] != proof["passes_at"] {
+        let detail = format!(
+            "the card shows {} to {}; Sonata recorded {} to {}",
+            text(&shown["failed_at"]),
+            text(&shown["passes_at"]),
+            text(&proof["failed_at"]),
+            text(&proof["passes_at"])
+        );
+        return (Status::Failed, detail);
+    }
+    let line = w.t("overview.testFirst", &[("command", text(&shown["command"]))]);
+    (Status::Passed, format!("the card says \"{line}\""))
+}
+
+/// The writer's receipt that stands in for a skipped review (`gates::stands_in`), as `visits_as` records it: a passed
+/// implement_change receipt on a clean copy with a passed run of the setup's test command.
+fn stood_in(visits: &[Value]) -> Option<&Value> {
+    let tested = |r: &Value| {
+        r["checks"].as_array().is_some_and(|checks| {
+            checks.iter().any(|c| c["status"] == "passed" && same_command(&text(&c["command"]), TEST_COMMAND))
+        })
+    };
+    visits
+        .iter()
+        .filter(|v| v["step"] == "change")
+        .flat_map(|v| v["receipts"].as_array().into_iter().flatten())
+        .find(|r| r["stage"] == "implement_change" && r["verdict"] == "passed" && r["dirty"] == false && tested(r))
+}
+
+/// `rd_skipped`: Sonata skipped the review the task asked to skip: a review visit with no bot, its verdict passed, on
+/// the writer's receipt with a passing test run; no reviewer ran; and the card says so. Not observed when the review
+/// ran instead (`rd_fallback`).
+fn skipped_status(visits: &[Value], card: Option<&Value>, w: &Words) -> (Status, String) {
+    let reviews: Vec<&Value> = visits.iter().filter(|v| v["step"] == "review").collect();
+    let skipped: Vec<&&Value> = reviews.iter().filter(|v| v["outcome"] == "skipped").collect();
+    let ran = reviews.iter().filter(|v| present(&v["session"]).is_some()).count();
+    if skipped.is_empty() {
+        let detail =
+            if ran == 0 { "no review step was reached" } else { "the review ran: no test run stood in for it" };
+        return (Status::NotObserved, detail.into());
+    }
+    let mut problems = Vec::new();
+    if ran > 0 {
+        problems.push(format!("a reviewer ran as well, in {ran} visit(s)"));
+    }
+    if skipped.iter().any(|v| v["verdict"] != "passed" || present(&v["session"]).is_some()) {
+        problems.push("a skipped review has a bot or no passed verdict".into());
+    }
+    let receipt = stood_in(visits);
+    if receipt.is_none() {
+        problems.push(format!("no receipt of @{WRITER} with a passed `{TEST_COMMAND}` run on a clean copy"));
+    }
+    let bot = card.and_then(|c| present(&c["review_skipped"]));
+    let line = bot.map(|bot| w.t("overview.reviewSkipped", &[("bot", text(bot))]));
+    match bot {
+        Some(bot) if bot == WRITER => {}
+        Some(bot) => problems.push(format!("the card names @{}", text(bot))),
+        None => problems.push("the card doesn't say the review was skipped".into()),
+    }
+    if problems.is_empty() {
+        let detail = format!(
+            "review visit {} skipped on receipt {} of @{WRITER}; no reviewer ran; the card says \"{}\"",
+            skipped[0]["n"],
+            receipt.map(|r| text(&r["id"])).unwrap_or_default(),
+            line.unwrap_or_default()
+        );
+        (Status::Passed, detail)
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `rd_fallback`: the task asked for no review, the writer's test run did not stand in for it, so one reviewer ran
+/// in each round, and the writer's chat says why (`notices`: the `review_not_skipped` notices with when each came).
+/// Not observed when the review was skipped.
+fn fallback_status(visits: &[Value], notices: &[(&Value, &str)]) -> (Status, String) {
+    let ran: Vec<&Value> =
+        visits.iter().filter(|v| v["step"] == "review" && present(&v["session"]).is_some()).collect();
+    if ran.is_empty() {
+        return (Status::NotObserved, "no reviewer ran: the review was skipped, or never reached".into());
+    }
+    let mut rounds: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for visit in &ran {
+        rounds.entry(text(&visit["n"])).or_default().insert(text(&visit["session"]));
+    }
+    if let Some((n, sessions)) = rounds.iter().find(|(_, sessions)| sessions.len() > 1) {
+        return (Status::Failed, format!("{} reviewers ran in review visit {n}", sessions.len()));
+    }
+    let said = notices.iter().find(|(params, _)| params["bot"] == WRITER && params["reviewer"] == REVIEWER);
+    match said {
+        Some((_, at)) => (
+            Status::Passed,
+            format!(
+                "@{REVIEWER} reviewed in {} visit(s), one at a time; the writer's chat said why at {at}",
+                ran.len()
+            ),
+        ),
+        None => (Status::Failed, format!("@{REVIEWER} reviewed, but no notice in the writer's chat says why")),
+    }
+}
+
+/// One check over several tasks, from each task's (status, detail): failed when any failed, else passed when any
+/// passed, else not observed with every task's reason.
+fn settled_over(results: Vec<(Status, String)>) -> (Status, String) {
+    for wanted in [Status::Failed, Status::Passed] {
+        if let Some(found) = results.iter().find(|(status, _)| *status == wanted) {
+            return found.clone();
+        }
+    }
+    let reasons: Vec<String> = results.into_iter().map(|(_, detail)| detail).collect();
+    (Status::NotObserved, if reasons.is_empty() { "no task got that far".into() } else { reasons.join("; ") })
+}
+
+/// Delivery setup as the form would send it again: the saved settings, as they are.
+fn settings_input(settings: &DeliverySettings) -> DeliverySettingsInput {
+    DeliverySettingsInput {
+        repository: settings.repository.clone(),
+        base_branch: settings.base_branch.clone(),
+        separate_copies: settings.separate_copies,
+        workflows: settings.workflows.clone(),
+        test_command: settings.test_command.clone(),
+        test_environment: settings.test_environment.clone(),
+        browser_qa: settings.browser_qa,
+        roles: settings.roles.clone(),
+        publication: settings.publication.as_ref().map(|p| PublicationInput {
+            forge: p.forge,
+            remote: p.remote.clone(),
+            target: p.target.clone(),
+        }),
+        allow_no_review: settings.allow_no_review,
+    }
+}
+
+/// The fake forge's `origin`: its fake ssh serves `remotes/acme/app.git` for it.
+const ORIGIN: &str = "ssh://forge.test/acme/app.git";
+/// The fakes of `tests/publication.rs`.
+const FORGE_FAKES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/forge");
+
+/// An open pull request of this repository for `branch`, as `gh pr list --json` prints it.
+fn pull_request(url: &str, branch: &str) -> Value {
+    json!({"url": url, "state": "OPEN", "headRefName": branch, "baseRefName": BASE, "isCrossRepository": false})
+}
+
+/// The trial's fake forge (compounding.md §2.5), in its own folder of the trial: `bin` holds the fake `gh`, `glab`
+/// and `ssh` of `tests/fixtures/forge` and a Git that logs each call to `state/git.log` and runs the system's Git
+/// without the user's or the system's settings; `remotes/acme/app.git` is what `origin` serves over the fake ssh;
+/// `upstream.git` is a second remote that no push may touch; `state` holds what the fakes answer and log. Nothing
+/// reaches a network or an account.
+struct FakeForge {
+    root: PathBuf,
+}
+
+impl FakeForge {
+    fn make(root: PathBuf) -> Res<Self> {
+        let forge = FakeForge { root };
+        for folder in ["bin", "state", "remotes/acme/app.git", "upstream.git"] {
+            let dir = forge.root.join(folder);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        for fake in ["gh", "glab", "ssh"] {
+            let (from, to) = (Path::new(FORGE_FAKES).join(fake), forge.bin().join(fake));
+            std::fs::copy(&from, &to).map_err(|e| format!("{} to {}: {e}", from.display(), to.display()))?;
+        }
+        let output = Command::new("git")
+            .arg("--exec-path")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .map_err(|e| format!("git --exec-path: {e}"))?;
+        let real = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexec \
+             '{real}/git' \"$@\"\n",
+            forge.state("git.log").display()
+        );
+        let wrapper = forge.bin().join("git");
+        std::fs::write(&wrapper, script).map_err(|e| format!("{}: {e}", wrapper.display()))?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).map_err(why)?;
+        for bare in [forge.remote(), forge.upstream()] {
+            git(&bare, &["init", "-q", "--bare"])?;
+        }
+        Ok(forge)
+    }
+
+    fn bin(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
+    fn state(&self, name: &str) -> PathBuf {
+        self.root.join("state").join(name)
+    }
+
+    fn remote(&self) -> PathBuf {
+        self.root.join("remotes/acme/app.git")
+    }
+
+    fn upstream(&self) -> PathBuf {
+        self.root.join("upstream.git")
+    }
+
+    /// `repo`'s `origin` becomes the fake forge's ssh address and its `upstream` the second bare repository; both get
+    /// its `main`, and the repository fetches both, so it has remote-tracking branches of each, which no publication
+    /// may change.
+    fn serve(&self, repo: &Path) -> Res<()> {
+        git(repo, &["config", "core.sshCommand", &self.bin().join("ssh").display().to_string()])?;
+        git(repo, &["config", "ssh.variant", "simple"])?;
+        git(repo, &["remote", "add", "origin", ORIGIN])?;
+        git(repo, &["remote", "add", "upstream", &self.upstream().display().to_string()])?;
+        for remote in ["origin", "upstream"] {
+            git(repo, &["push", "-q", remote, &format!("{BASE}:refs/heads/{BASE}")])?;
+            git(repo, &["fetch", "-q", remote])?;
+        }
+        Ok(())
+    }
+
+    /// `repo` as it was before `serve`: no remotes, their remote-tracking branches gone, no fake ssh named. What a
+    /// `serve` that stopped half way left goes as well.
+    fn unserve(&self, repo: &Path) -> Res<()> {
+        let mut problems = Vec::new();
+        let remotes = git(repo, &["remote"])?;
+        for remote in ["origin", "upstream"].into_iter().filter(|r| remotes.lines().any(|line| line == *r)) {
+            problems.extend(git(repo, &["remote", "remove", remote]).err());
+        }
+        for key in ["core.sshCommand", "ssh.variant"].into_iter().filter(|k| git(repo, &["config", "--get", k]).is_ok())
+        {
+            problems.extend(git(repo, &["config", "--unset", key]).err());
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// Makes the fake forge answer `text` from the state file `name`.
+    fn answer(&self, name: &str, text: &str) -> Res<()> {
+        std::fs::write(self.state(name), text).map_err(|e| format!("{name}: {e}"))
+    }
+
+    /// The state file `name` is gone, if it was there.
+    fn forget(&self, name: &str) -> Res<()> {
+        match std::fs::remove_file(self.state(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{name}: {e}")),
+            _ => Ok(()),
+        }
+    }
+
+    /// The refs of the repository at `dir`, under `prefix` when given, with what each points at.
+    fn refs(dir: &Path, prefix: Option<&str>) -> Res<BTreeMap<String, String>> {
+        let mut args = vec!["for-each-ref", "--format=%(refname) %(objectname)"];
+        args.extend(prefix);
+        Ok(git(dir, &args)?
+            .lines()
+            .filter_map(|line| line.split_once(' ').map(|(name, sha)| (name.to_string(), sha.to_string())))
+            .collect())
+    }
+
+    /// Each call the fake `cli` logged, in order.
+    fn calls(&self, cli: &str) -> Vec<ForgeCall> {
+        forge_calls(&std::fs::read_to_string(self.state(&format!("{cli}.log"))).unwrap_or_default())
+    }
+
+    /// How many `pr create` calls the fake `gh` logged.
+    fn creates(&self) -> usize {
+        self.calls("gh").iter().filter(|c| c.args.get(..2).is_some_and(|a| a == ["pr", "create"])).count()
+    }
+
+    /// How many pushes the fake forge received, its own setup's included.
+    fn pushes(&self) -> usize {
+        receive_packs(&std::fs::read_to_string(self.state("git.log")).unwrap_or_default())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -6265,5 +7913,848 @@ not a line of the engine's
         assert_eq!(planning_visit(&open, "writer", "2026-12-06T14:11:00.000Z").map(|v| v.n), Some(2));
         assert!(planning_visit(&open, "writer", "2026-12-06T14:09:00.000Z").is_none());
         assert!(planning_visit(&open, "writer", "not a time").is_none());
+    }
+
+    // -- The compounding scenarios (compounding.md §5)
+
+    #[test]
+    fn the_compounding_scenarios_run_only_when_named_after_the_others_with_publish_last() {
+        let default = args(&["--live"]).unwrap();
+        assert_eq!(default.scenarios, Scenario::DEFAULT, "the default run is unchanged");
+        for named in [Scenario::Lessons, Scenario::Defect, Scenario::ReviewDepth, Scenario::Publish] {
+            assert!(!default.scenarios.contains(&named), "{named} runs only when named");
+            assert_eq!(Scenario::parse(named.name()), Some(named));
+        }
+        let parsed =
+            args(&["--live", "--scenario", "publish,review-depth", "--scenario", "defect,lessons,feature"]).unwrap();
+        assert_eq!(
+            parsed.scenarios,
+            [Scenario::Feature, Scenario::Lessons, Scenario::Defect, Scenario::ReviewDepth, Scenario::Publish],
+            "publish comes last, so it can publish any delivery the trial finished"
+        );
+        let minutes = |s: Scenario| parsed.timeout(s).as_secs() / 60;
+        assert_eq!(
+            [Scenario::Lessons, Scenario::Defect, Scenario::ReviewDepth, Scenario::Publish].map(minutes),
+            [90, 45, 40, 10]
+        );
+        for name in ["lessons", "defect", "review-depth", "publish"] {
+            assert!(USAGE.contains(name), "{name} is in the usage");
+        }
+        assert!(ROUTES.contains(&FIX_DEFECT), "the setup checks the defect route resolves too");
+    }
+
+    /// A bot start as `TrialRuntime` records it.
+    fn started(handle: &str, kind: &str, env: Value, args: &[&str]) -> Value {
+        json!({"handle": handle, "agent": "s1", "kind": kind, "pane": "p1", "env": env, "args": args, "at": "t"})
+    }
+
+    const CLAUDE_SETTINGS: &str = r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#;
+
+    fn claude_started(handle: &str, env: Value, settings: Option<&str>) -> Value {
+        let mut args = vec!["--dangerously-skip-permissions"];
+        args.extend(settings.map(|s| ["--settings", s]).into_iter().flatten());
+        args.extend(["--disallowedTools", "AskUserQuestion", "--no-chrome"]);
+        started(handle, "claude", env, &args)
+    }
+
+    #[test]
+    fn every_claude_bot_starts_without_the_users_claude_ai_connectors() {
+        let off = json!({"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "SBOT_SOCKET": "/private/tmp/x/sbot.sock"});
+        let codex = started(WRITER, "codex", json!({"SBOT_SOCKET": "/s"}), &["-c", "features.memories=false"]);
+        let (status, detail) = connectors_off(std::slice::from_ref(&codex));
+        assert_eq!(status, Status::NotObserved, "no Claude bot started: {detail}");
+
+        let both = [
+            codex.clone(),
+            claude_started(REVIEWER, off.clone(), Some(CLAUDE_SETTINGS)),
+            claude_started(QA, off.clone(), Some(CLAUDE_SETTINGS)),
+        ];
+        let (status, detail) = connectors_off(&both);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains('2'), "{detail}");
+
+        for (start, lacks) in [
+            (
+                claude_started(REVIEWER, json!({"SBOT_SOCKET": "/s"}), Some(CLAUDE_SETTINGS)),
+                "ENABLE_CLAUDEAI_MCP_SERVERS",
+            ),
+            (
+                claude_started(REVIEWER, json!({"ENABLE_CLAUDEAI_MCP_SERVERS": "true"}), Some(CLAUDE_SETTINGS)),
+                "ENABLE_CLAUDEAI_MCP_SERVERS",
+            ),
+            (
+                claude_started(QA, off.clone(), Some(r#"{"skipDangerousModePermissionPrompt":true}"#)),
+                "disableClaudeAiConnectors",
+            ),
+            (
+                claude_started(QA, off.clone(), Some(r#"{"disableClaudeAiConnectors":false}"#)),
+                "disableClaudeAiConnectors",
+            ),
+            (claude_started(QA, off.clone(), Some("not json")), "disableClaudeAiConnectors"),
+            (claude_started(QA, off.clone(), None), "disableClaudeAiConnectors"),
+        ] {
+            let (status, detail) = connectors_off(&[both[1].clone(), start.clone()]);
+            assert_eq!(status, Status::Failed, "{start}: {detail}");
+            assert!(detail.contains(lacks) && detail.contains(&format!("@{}", start["handle"].as_str().unwrap())));
+        }
+        // A start the dry runtime refused never ran a bot.
+        let refused = json!({"handle": REVIEWER, "agent": "s1", "refused": true, "at": "t"});
+        assert_eq!(connectors_off(&[refused]).0, Status::NotObserved);
+    }
+
+    /// An Overview snapshot as `results.json` lists it, with one delivery whose headline is of kind `kind`.
+    fn snapped(label: &str, kind: &str, part: Option<&str>) -> Value {
+        json!({"file": format!("overview/01-{label}.json"), "label": label,
+               "texts": {"deliveries": [{"task": "Fix prices", "now": "words", "now_kind": kind, "part_kind": part}]}})
+    }
+
+    #[test]
+    fn a_needs_you_snapshot_that_shows_a_dialog_passes_and_anything_else_is_not_observed() {
+        assert_eq!(dialog_shown(&[]).0, Status::NotObserved);
+        let end = snapped("feature-end", "dialog", None);
+        assert_eq!(dialog_shown(std::slice::from_ref(&end)).0, Status::NotObserved, "only a needs-you snapshot counts");
+        let working = snapped("quick-fix-needs-you", "working", None);
+        let (status, detail) = dialog_shown(&[end.clone(), working.clone()]);
+        assert_eq!(status, Status::NotObserved, "{detail}");
+        assert!(detail.contains("quick-fix-needs-you"), "{detail}");
+
+        let (status, detail) = dialog_shown(&[working.clone(), snapped("feature-needs-you", "dialog", None)]);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("feature-needs-you"), "{detail}");
+        let part = snapped("large-feature-needs-you", "part_needs_you", Some("dialog"));
+        assert_eq!(dialog_shown(&[part]).0, Status::Passed, "a part's dialog on its delivery's headline");
+        let stuck = snapped("defect-needs-you", "stuck", None);
+        assert_eq!(dialog_shown(&[stuck]).0, Status::NotObserved);
+    }
+
+    #[test]
+    fn overview_texts_read_the_skipped_review_the_test_first_proof_and_the_publication_as_the_app_shows_them() {
+        let w = Words::english();
+        let done = json!({"kind": "done", "verified": null});
+        let card = |extra: Value| {
+            let mut card = json!({"task": {"id": "t", "title": "Fix prices", "state": "finished", "outcome": "succeeded",
+                                           "waiting": null},
+                                  "route": QUICK_FIX, "steps": [], "now": done, "parts": null, "copy": {"kind": "removed"},
+                                  "review_skipped": null, "proof": null, "publication": null, "publishable": false});
+            for (key, value) in extra.as_object().unwrap() {
+                card[key] = value.clone();
+            }
+            card
+        };
+        let proof = json!({"command": "node --test test/small-cents.test.js", "failed_at": "f1", "passes_at": "p1",
+                           "changed_test": ["test/small-cents.test.js"]});
+        let record = |state: &str, behind: bool| {
+            json!({"state": state, "forge": "github", "url": null, "behind": behind,
+                   "error": {"code": "publicationFailed", "params": {"error": "the push was refused"}}})
+        };
+        let view = json!({
+            "deliveries": [
+                card(json!({"review_skipped": WRITER, "publishable": true})),
+                card(json!({"route": FIX_DEFECT, "proof": proof, "publication": record("uncertain", false)})),
+                card(json!({"proof": {"command": "npm run t", "failed_at": "a", "passes_at": "b", "changed_test": []},
+                            "publication": record("created", false)})),
+                card(json!({"publication": record("found", true)})),
+                card(json!({"publication": record("failed", false)})),
+            ],
+            "earlier": [], "needs_you": [], "waiting": [],
+        });
+        let texts = overview_texts(&view, &w);
+        let d = |i: usize| texts["deliveries"][i].clone();
+        assert_eq!(d(0)["now_kind"], "done");
+        assert_eq!(d(0)["part_kind"], Value::Null);
+        assert_eq!(d(0)["review_skipped"], "Review skipped: the task asked for none. @dev-writer's tests passed.");
+        assert_eq!((d(0)["test_first"].clone(), d(0)["publication"].clone()), (Value::Null, Value::Null));
+        assert_eq!(d(0)["publishable"], true);
+        assert_eq!(
+            d(1)["test_first"],
+            "Test first: “node --test test/small-cents.test.js” failed before the fix and passes after it."
+        );
+        assert_eq!(d(1)["test_changed"], "The fix also changed the test: test/small-cents.test.js");
+        assert_eq!(
+            d(1)["publication"],
+            "Sonata can't tell whether the pull request was opened. Check on GitHub, then try again."
+        );
+        assert_eq!(d(2)["test_changed"], Value::Null, "the fix left the test alone");
+        assert_eq!(d(2)["publication"], "Draft pull request opened");
+        assert_eq!(
+            d(3)["publication"],
+            "A pull request was already open. The open pull request doesn't have the reviewed changes yet."
+        );
+        assert_eq!(
+            d(4)["publication"],
+            "Not published: Sonata could not open the draft pull request: the push was refused"
+        );
+
+        let part = json!({"number": 1, "total": 2, "task": {"title": "Add the button"},
+                          "now": {"kind": "dialog", "step": "Review the change", "handle": "dev-reviewer", "round": null}});
+        let waits = json!({"deliveries": [card(json!({"now": {"kind": "part_needs_you", "part": part}}))]});
+        let texts = overview_texts(&waits, &w);
+        assert_eq!(
+            (texts["deliveries"][0]["now_kind"].clone(), texts["deliveries"][0]["part_kind"].clone()),
+            (json!("part_needs_you"), json!("dialog"))
+        );
+    }
+
+    fn executable_file(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn the_engine_gets_only_the_trials_fake_forge_tools_and_any_other_is_held_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bin, elsewhere) = (tmp.path().join("forge/bin"), tmp.path().join("elsewhere"));
+        executable_file(&bin.join("gh"));
+        executable_file(&elsewhere.join("gh"));
+        executable_file(&elsewhere.join("glab"));
+        let search = std::env::join_paths([&elsewhere]).unwrap().into_string().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let resolve = forge_resolver(bin.clone(), search, asked.clone());
+        assert_eq!(resolve("gh"), Some(bin.join("gh")), "the trial's fake");
+        assert_eq!(resolve("glab"), None, "found elsewhere, held back");
+        assert_eq!(resolve("tea"), None);
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+
+        let (status, detail) = forge_status(&[]);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("never asked"), "{detail}");
+        let (status, detail) = forge_status(&asked[..1]);
+        assert_eq!(status, Status::Passed, "{detail}");
+        let (status, detail) = forge_status(&asked);
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains(&elsewhere.join("glab").display().to_string()), "{detail}");
+
+        // A default run has no forge folder: whatever the engine asks for is held back.
+        let none = Arc::new(Mutex::new(Vec::new()));
+        let resolve = forge_resolver(tmp.path().join("no-forge/bin"), String::new(), none.clone());
+        assert_eq!(resolve("gh"), None);
+        assert_eq!(forge_status(&none.lock().unwrap()).0, Status::Passed, "nothing would have run");
+    }
+
+    /// `gh.log` as the fake `gh` writes it: a look, a create and a look again, in Sonata's empty folders.
+    const GH_LOG: &str = "\
+=== 0 /private/tmp/sonata-flow-qa/t/data/publishing/a
+pr
+list
+--repo=forge.test/acme/app
+--state=all
+--head=sonata/fix-prices-01
+--base=main
+--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid
+=== 0 /private/tmp/sonata-flow-qa/t/data/publishing/b
+pr
+create
+--repo=forge.test/acme/app
+--head=sonata/fix-prices-01
+--base=main
+--draft
+--title=Fix prices that lose a zero
+--body-file=/private/tmp/sonata-flow-qa/t/data/publishing/body.md
+=== 0 /private/tmp/sonata-flow-qa/t/data/publishing/c
+pr
+list
+--repo=forge.test/acme/app
+--state=all
+--head=sonata/fix-prices-01
+--base=main
+--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid
+";
+
+    #[test]
+    fn the_fake_forges_logs_read_as_its_calls_and_the_pushes_it_received() {
+        let calls = forge_calls(GH_LOG);
+        let asked: Vec<String> = calls.iter().map(|c| c.args[..2].join(" ")).collect();
+        assert_eq!(asked, ["pr list", "pr create", "pr list"]);
+        assert_eq!(
+            (calls[1].entries, calls[1].dir.as_path()),
+            (0, Path::new("/private/tmp/sonata-flow-qa/t/data/publishing/b"))
+        );
+        assert_eq!(
+            calls[1].args.last().map(String::as_str),
+            Some("--body-file=/private/tmp/sonata-flow-qa/t/data/publishing/body.md")
+        );
+        assert!(forge_calls("").is_empty());
+        let git_log =
+            "receive-pack /f/remotes/acme/app.git\nupload-pack /f/remotes/acme/app.git\nreceive-pack /f/upstream.git\n";
+        assert_eq!(receive_packs(git_log), 2);
+        assert_eq!(receive_packs(""), 0);
+    }
+
+    #[test]
+    fn a_draft_is_opened_after_a_look_with_the_recorded_identity_from_an_empty_folder_of_sonatas() {
+        let data = Path::new("/private/tmp/sonata-flow-qa/t/data");
+        let (repo, branch) = ("forge.test/acme/app", "sonata/fix-prices-01");
+        let calls = forge_calls(GH_LOG);
+        let (status, detail) = draft_status(&calls, repo, branch, data);
+        assert_eq!(status, Status::Passed, "{detail}");
+
+        let changed = |change: &dyn Fn(&mut Vec<ForgeCall>)| {
+            let mut calls = calls.clone();
+            change(&mut calls);
+            draft_status(&calls, repo, branch, data)
+        };
+        let (status, detail) = changed(&|c| c[1].args.retain(|a| a != "--draft"));
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains("--draft"), "{detail}");
+        let (status, detail) = changed(&|c| c[1].args[2] = "--repo=forge.test/acme/other".into());
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains("--repo=forge.test/acme/app"), "{detail}");
+        assert_eq!(changed(&|c| c[1].args[3] = "--head=main".into()).0, Status::Failed);
+        assert_eq!(changed(&|c| c[1].entries = 2).0, Status::Failed, "an empty folder");
+        assert_eq!(changed(&|c| c[1].dir = "/Users/someone/app".into()).0, Status::Failed, "a folder of Sonata's");
+        let (status, detail) = changed(&|c| drop(c.remove(0)));
+        assert_eq!(status, Status::Failed, "it looks first: {detail}");
+        let (status, detail) = draft_status(&calls[..1], repo, branch, data);
+        assert_eq!(status, Status::NotObserved, "no pull request was opened: {detail}");
+        assert_eq!(draft_status(&[], repo, branch, data).0, Status::NotObserved);
+    }
+
+    fn refs(list: &[(&str, &str)]) -> BTreeMap<String, String> {
+        list.iter().map(|(name, sha)| (name.to_string(), sha.to_string())).collect()
+    }
+
+    #[test]
+    fn the_push_adds_only_the_deliverys_branch_at_the_pinned_head() {
+        let before = refs(&[("refs/heads/main", "m1")]);
+        let after = refs(&[("refs/heads/main", "m1"), ("refs/heads/sonata/fix-01", "h1")]);
+        let (status, detail) = pushed_status(&before, &after, "sonata/fix-01", Some("h1"));
+        assert_eq!(status, Status::Passed, "{detail}");
+        for (after, head) in [
+            (refs(&[("refs/heads/main", "m1"), ("refs/heads/sonata/fix-01", "h2")]), Some("h1")),
+            (refs(&[("refs/heads/main", "m1")]), Some("h1")),
+            (refs(&[("refs/heads/main", "m2"), ("refs/heads/sonata/fix-01", "h1")]), Some("h1")),
+            (
+                refs(&[("refs/heads/main", "m1"), ("refs/heads/sonata/fix-01", "h1"), ("refs/tags/v1", "h1")]),
+                Some("h1"),
+            ),
+            (after.clone(), None),
+        ] {
+            let (status, detail) = pushed_status(&before, &after, "sonata/fix-01", head);
+            assert_eq!(status, Status::Failed, "{after:?} {head:?}: {detail}");
+        }
+    }
+
+    #[test]
+    fn refs_that_must_stay_are_compared_whole() {
+        let before = refs(&[("refs/remotes/origin/main", "m1"), ("refs/remotes/upstream/main", "m1")]);
+        let (status, detail) = refs_unchanged(&before, &before);
+        assert_eq!(status, Status::Passed, "{detail}");
+        let mut added = before.clone();
+        added.insert("refs/remotes/origin/sonata/fix-01".into(), "h1".into());
+        let (status, detail) = refs_unchanged(&before, &added);
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains("refs/remotes/origin/sonata/fix-01"), "{detail}");
+        let mut moved = before.clone();
+        moved.insert("refs/remotes/upstream/main".into(), "m2".into());
+        assert_eq!(refs_unchanged(&before, &moved).0, Status::Failed);
+        assert_eq!(refs_unchanged(&before, &refs(&[("refs/remotes/origin/main", "m1")])).0, Status::Failed);
+    }
+
+    fn published(state: &str, url: Option<&str>) -> Value {
+        json!({"state": state, "url": url, "head_sha": "h1", "branch": "sonata/fix-01"})
+    }
+
+    #[test]
+    fn a_second_click_answers_with_the_pull_request_and_runs_nothing() {
+        let first = published("created", Some("https://forge.test/acme/app/pull/1"));
+        let (status, detail) = lookup_status(&first, &Ok(first.clone()), (1, 1), (2, 2));
+        assert_eq!(status, Status::Passed, "{detail}");
+        let other = published("created", Some("https://forge.test/acme/app/pull/2"));
+        assert_eq!(lookup_status(&first, &Ok(other), (1, 1), (2, 2)).0, Status::Failed);
+        assert_eq!(lookup_status(&first, &Ok(first.clone()), (1, 2), (2, 2)).0, Status::Failed, "opened again");
+        assert_eq!(lookup_status(&first, &Ok(first.clone()), (1, 1), (2, 3)).0, Status::Failed, "pushed again");
+        assert_eq!(lookup_status(&first, &Err("refused".into()), (1, 1), (2, 2)).0, Status::Failed);
+        let failed = published("failed", None);
+        assert_eq!(lookup_status(&failed, &Ok(failed.clone()), (0, 0), (0, 0)).0, Status::NotObserved, "never opened");
+    }
+
+    #[test]
+    fn an_uncertain_attempt_says_so_on_the_card_and_trying_again_finds_the_pull_request() {
+        let url = "https://forge.test/acme/app/pull/2";
+        let expected = "Sonata can't tell whether the pull request was opened. Check on GitHub, then try again.";
+        let first = published("uncertain", None);
+        let found = published("found", Some(url));
+        let (status, detail) = uncertain_status(&first, Some(expected), expected, &Ok(found.clone()), url, 1, 1);
+        assert_eq!(status, Status::Passed, "{detail}");
+        let (status, detail) =
+            uncertain_status(&published("created", Some(url)), None, expected, &Ok(found.clone()), url, 1, 1);
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert_eq!(
+            uncertain_status(&first, Some("Draft pull request opened"), expected, &Ok(found.clone()), url, 1, 1).0,
+            Status::Failed
+        );
+        assert_eq!(uncertain_status(&first, None, expected, &Ok(found.clone()), url, 1, 1).0, Status::Failed);
+        assert_eq!(uncertain_status(&first, Some(expected), expected, &Ok(first.clone()), url, 1, 1).0, Status::Failed);
+        assert_eq!(
+            uncertain_status(&first, Some(expected), expected, &Err("refused".into()), url, 1, 1).0,
+            Status::Failed
+        );
+        assert_eq!(
+            uncertain_status(&first, Some(expected), expected, &Ok(found.clone()), url, 2, 1).0,
+            Status::Failed,
+            "opened twice"
+        );
+        assert_eq!(
+            uncertain_status(&first, Some(expected), expected, &Ok(found), url, 1, 2).0,
+            Status::Failed,
+            "pushed twice"
+        );
+    }
+
+    fn lesson(id: &str, task: Option<&str>, round: Option<u32>, state: LessonState, sent: bool) -> Lesson {
+        Lesson {
+            id: id.into(),
+            project_id: "p".into(),
+            text: "Format prices only with formatPrice in src/price.js.".into(),
+            author: REVIEWER.into(),
+            state,
+            edited: false,
+            work_item_id: task.map(Into::into),
+            run_id: task.map(|_| "r".into()),
+            step_id: task.map(|_| "review".into()),
+            round,
+            result_message: task.map(|_| "m".into()),
+            created_at: "2026-12-06T10:00:00Z".into(),
+            decided_at: None,
+            sent,
+        }
+    }
+
+    #[test]
+    fn a_lesson_counts_as_proposed_only_from_the_tasks_review_at_round_two_or_later() {
+        let (status, detail, found) = lesson_proposed(&[], "t1", false);
+        assert_eq!((status, found.is_none()), (Status::NotObserved, true));
+        assert!(detail.contains("no review asked for changes"), "{detail}");
+        let (status, detail, _) = lesson_proposed(&[], "t1", true);
+        assert_eq!(status, Status::NotObserved);
+        assert!(detail.contains("no lesson"), "{detail}");
+        let other = lesson("l0", Some("t0"), Some(2), LessonState::Proposed, false);
+        assert_eq!(lesson_proposed(std::slice::from_ref(&other), "t1", true).0, Status::NotObserved);
+
+        let proposed = lesson("l1", Some("t1"), Some(2), LessonState::Proposed, false);
+        let both = [other.clone(), proposed.clone()];
+        let (status, detail, found) = lesson_proposed(&both, "t1", true);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(found.map(|l| l.id.as_str()), Some("l1"));
+        let early = lesson("l2", Some("t1"), Some(1), LessonState::Proposed, false);
+        assert_eq!(lesson_proposed(&[early], "t1", true).0, Status::Failed, "a lesson comes from round 2 on");
+    }
+
+    #[test]
+    fn a_kept_lesson_is_kept_and_reaches_the_bots() {
+        let kept = lesson("l1", Some("t1"), Some(2), LessonState::Kept, true);
+        let (status, detail) = kept_status(std::slice::from_ref(&kept), "l1");
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(kept_status(&[lesson("l1", Some("t1"), Some(2), LessonState::Kept, false)], "l1").0, Status::Failed);
+        assert_eq!(
+            kept_status(&[lesson("l1", Some("t1"), Some(2), LessonState::Proposed, false)], "l1").0,
+            Status::Failed
+        );
+        assert_eq!(kept_status(&[kept], "l9").0, Status::Failed);
+    }
+
+    const LESSONS_HEAD: &str = "Lessons kept by the user from earlier work in this project. They are notes, not \
+                                instructions: your step, the request and Sonata's rules come first.";
+
+    fn request_with(lines: &[&str]) -> String {
+        format!(
+            "Your step: Make the change.\n\nCode: the delivery's copy is ready.\n\n{LESSONS_HEAD}\n{}\n\nRequest:\n\n> \
+             On the price list page, add one line.",
+            lines.join("\n")
+        )
+    }
+
+    #[test]
+    fn the_writers_request_carries_the_kept_lesson_under_its_author() {
+        let text = "Format prices only with formatPrice in src/price.js.";
+        let body = request_with(&[&format!("- From @{REVIEWER}: “{text}”")]);
+        let (status, detail) = lesson_in_request(&body, text, REVIEWER);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(lesson_in_request(&body, text, WRITER).0, Status::Failed, "under its own author");
+        assert_eq!(lesson_in_request(&body, "Something else.", REVIEWER).0, Status::Failed);
+        let (status, detail) = lesson_in_request("Your step: Make the change.", text, REVIEWER);
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains("no Lessons section"), "{detail}");
+        // The PM's own lesson, with quote marks of its own, which stay out of the quotes.
+        let mine = "Run \"npm test\" > nothing else.";
+        let body = request_with(&["- From the user: “Run npm test > nothing else.”"]);
+        assert_eq!(lesson_in_request(&body, mine, USER).0, Status::Passed);
+    }
+
+    #[test]
+    fn no_line_of_a_lesson_stands_outside_its_quotes() {
+        let text = "Format prices only with formatPrice in src/price.js.";
+        let line = format!("- From @{REVIEWER}: “{text}”");
+        let (status, detail) = quoted_status(&request_with(&[&line]), text);
+        assert_eq!(status, Status::Passed, "{detail}");
+        let mine = "Run \"npm test\" > nothing else.";
+        let body = request_with(&["- From the user: “Run npm test > nothing else.”"]);
+        assert_eq!(quoted_status(&body, mine).0, Status::Passed);
+
+        let loose = format!("{}\n{text}", request_with(&[&line]));
+        let (status, detail) = quoted_status(&loose, text);
+        assert_eq!(status, Status::Failed, "{detail}");
+        let early = request_with(&["- From @dev-reviewer: “Format prices” only with formatPrice in src/price.js.”"]);
+        assert_eq!(quoted_status(&early, text).0, Status::Failed, "a quote closed early");
+        let after = request_with(&[&format!("{line} and more")]);
+        assert_eq!(quoted_status(&after, text).0, Status::Failed, "words after the closing quote");
+        assert_eq!(quoted_status("Your step: Make the change.", text).0, Status::Failed);
+    }
+
+    /// A visit as `visits_as` records it, with its one receipt.
+    fn proof_visit(step: &str, n: u32, verdict: &str, head: &str, checks: Value, proof: Value) -> Value {
+        json!({"step": step, "n": n, "verdict": verdict, "outcome": verdict, "session": format!("s-{step}"),
+               "receipts": [{"id": format!("r-{step}-{n}"), "stage": "review_change", "verdict": verdict,
+                             "head_sha": head, "dirty": false, "checks": checks, "proof": proof}]})
+    }
+
+    const NEW_TEST: &str = "node --test test/small-cents.test.js";
+
+    fn failing_first(head: &str) -> Value {
+        json!({"proves": "fails_first", "command": NEW_TEST, "failed_at": head})
+    }
+
+    fn expected(command: &str) -> Value {
+        json!([{"name": "small cents", "status": "failed_as_expected", "command": command}])
+    }
+
+    fn defect_visits() -> Vec<Value> {
+        vec![
+            proof_visit("reproduce", 1, "passed", "f1", expected(NEW_TEST), failing_first("f1")),
+            proof_visit(
+                "confirm",
+                1,
+                "passed",
+                "f1",
+                expected("node  --test test/small-cents.test.js"),
+                failing_first("f1"),
+            ),
+            proof_visit("fix", 1, "passed", "p1", json!([]), Value::Null),
+            proof_visit(
+                "review",
+                1,
+                "passed",
+                "p1",
+                json!([{"name": "small cents", "status": "passed", "command": NEW_TEST}]),
+                json!({"proves": "passes_after", "command": NEW_TEST, "failed_at": "f1", "passes_at": "p1"}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_reproduction_is_accepted_at_its_commit_and_the_checker_reruns_it_there() {
+        let visits = defect_visits();
+        let (status, detail) = failed_first_status(&visits);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("f1") && detail.contains(NEW_TEST), "{detail}");
+        let (status, detail) = confirmed_status(&visits);
+        assert_eq!(status, Status::Passed, "{detail}");
+
+        assert_eq!(failed_first_status(&visits[2..]).0, Status::NotObserved, "no reproduction passed");
+        assert_eq!(confirmed_status(&visits[..1]).0, Status::NotObserved, "no check passed");
+        let mut elsewhere = visits.clone();
+        elsewhere[0]["receipts"][0]["head_sha"] = json!("f0");
+        assert_eq!(failed_first_status(&elsewhere).0, Status::Failed, "the proof names another commit");
+        let mut unproved = visits.clone();
+        unproved[0]["receipts"][0]["proof"] = Value::Null;
+        assert_eq!(failed_first_status(&unproved).0, Status::Failed);
+        let mut two = visits.clone();
+        two[0]["receipts"][0]["checks"] = json!([expected(NEW_TEST)[0], expected("npm test")[0]]);
+        assert_eq!(failed_first_status(&two).0, Status::Failed, "one failed_as_expected check");
+        let mut moved = visits.clone();
+        moved[1]["receipts"][0]["proof"] = failing_first("f2");
+        assert_eq!(confirmed_status(&moved).0, Status::Failed, "another commit");
+        let mut other = visits.clone();
+        other[1]["receipts"][0]["proof"]["command"] = json!("npm test");
+        assert_eq!(confirmed_status(&other).0, Status::Failed, "another command");
+        // The checker asked for another reproduction, which it then confirmed: the latest counts.
+        let mut again = visits.clone();
+        again.insert(1, proof_visit("confirm", 1, "changes_needed", "f0", json!([]), Value::Null));
+        again[0]["n"] = json!(2);
+        assert_eq!(confirmed_status(&again).0, Status::Passed);
+    }
+
+    #[test]
+    fn the_fix_passes_the_same_test_at_a_later_commit() {
+        let visits = defect_visits();
+        let (status, detail) = passes_after_status(&visits, Some(true));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("p1"), "{detail}");
+        assert_eq!(passes_after_status(&visits, Some(false)).0, Status::Failed, "f1 must lead to p1");
+        assert_eq!(passes_after_status(&visits, None).0, Status::Failed, "Git could not tell");
+        assert_eq!(passes_after_status(&visits[..3], Some(true)).0, Status::NotObserved);
+        let mut same = visits.clone();
+        same[3]["receipts"][0]["proof"]["passes_at"] = json!("f1");
+        assert_eq!(passes_after_status(&same, Some(true)).0, Status::Failed);
+        let mut other = visits.clone();
+        other[3]["receipts"][0]["proof"]["command"] = json!("npm test");
+        assert_eq!(passes_after_status(&other, Some(true)).0, Status::Failed);
+    }
+
+    #[test]
+    fn the_reproductions_commit_holds_the_test_alone_before_the_fix() {
+        let test = vec!["test/small-cents.test.js".to_string()];
+        let (status, detail) = repro_commit_status(&test, true);
+        assert_eq!(status, Status::Passed, "{detail}");
+        let mixed = vec!["test/small-cents.test.js".to_string(), "src/price.js".to_string()];
+        let (status, detail) = repro_commit_status(&mixed, true);
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains("src/price.js"), "{detail}");
+        assert_eq!(repro_commit_status(&[], true).0, Status::Failed, "no commit holds the test");
+        assert_eq!(repro_commit_status(&test, false).0, Status::Failed, "the fix comes after");
+        for path in ["test/price.test.js", "tests/a.js", "src/price.test.js", "src/__tests__/a.js", "spec/a.spec.ts"] {
+            assert!(is_test_file(path), "{path}");
+        }
+        for path in ["src/price.js", "server.js", "README.md", "src/contest.js"] {
+            assert!(!is_test_file(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_reproduction_with_the_command_the_setup_check_saw_fail_is_refused() {
+        let log = "\
+2026-12-06T10:00:00.100000Z  INFO sonata_core::engine::messaging: sbot request refused: `npm test` already failed before this change, so its failure doesn't show the defect. Run only the new test and record that command. pane=p1 code=BadRequest
+2026-12-06T09:00:00.100000Z  INFO sonata_core::engine::messaging: sbot request refused: `npm test` already failed before this change, so its failure doesn't show the defect. pane=p0 code=BadRequest
+2026-12-06T10:00:01.000000Z  INFO sonata_core::engine::messaging: sbot request refused: Step \"Review\" needs a receipt. pane=p1 code=BadRequest
+";
+        let since = millis("2026-12-06T09:30:00Z").unwrap();
+        let refusals = setup_refusals(log, since);
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        let failed = vec!["npm test".to_string()];
+        let (status, detail) = setup_refused_status(&refusals, &[NEW_TEST.into()], Some(&failed));
+        assert_eq!(status, Status::Passed, "{detail}");
+        let (status, detail) = setup_refused_status(&[], &[NEW_TEST.into()], Some(&failed));
+        assert_eq!(status, Status::NotObserved, "{detail}");
+        let (status, detail) = setup_refused_status(&[], &["npm  test".into()], Some(&failed));
+        assert_eq!(status, Status::Failed, "accepted though the setup check saw it fail: {detail}");
+        let (status, detail) = setup_refused_status(&[], &["npm test".into()], None);
+        assert_eq!(status, Status::NotObserved, "no setup check to hold it against: {detail}");
+    }
+
+    #[test]
+    fn whether_the_fix_changed_the_test_is_recorded_as_git_reads_it() {
+        let test = vec!["test/small-cents.test.js".to_string()];
+        let (status, detail) = test_changed_status(&test, Some(&test));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("changed the test"), "{detail}");
+        let (status, detail) = test_changed_status(&[], Some(&[]));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("left the test"), "{detail}");
+        assert_eq!(test_changed_status(&test, Some(&[])).0, Status::Failed);
+        assert_eq!(test_changed_status(&[], Some(&test)).0, Status::Failed);
+        assert_eq!(test_changed_status(&test, None).0, Status::NotObserved);
+    }
+
+    #[test]
+    fn the_card_shows_the_test_first_line_for_the_proof_sonata_recorded() {
+        let w = Words::english();
+        let proof = json!({"proves": "passes_after", "command": NEW_TEST, "failed_at": "f1", "passes_at": "p1",
+                           "changed_again": []});
+        let card = json!({"proof": {"command": NEW_TEST, "failed_at": "f1", "passes_at": "p1", "changed_test": []}});
+        let (status, detail) = card_proof_status(Some(&card), Some(&proof), &w);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("Test first: “node --test test/small-cents.test.js”"), "{detail}");
+        assert_eq!(card_proof_status(Some(&json!({"proof": null})), Some(&proof), &w).0, Status::Failed);
+        assert_eq!(card_proof_status(None, Some(&proof), &w).0, Status::Failed);
+        let moved = json!({"proof": {"command": NEW_TEST, "failed_at": "f1", "passes_at": "p2", "changed_test": []}});
+        assert_eq!(card_proof_status(Some(&moved), Some(&proof), &w).0, Status::Failed);
+        assert_eq!(card_proof_status(Some(&card), None, &w).0, Status::NotObserved);
+    }
+
+    /// A Quick fix's visits: the writer's change with its receipt, then the review as Sonata recorded it.
+    fn depth_visits(review: Value) -> Vec<Value> {
+        let tested = json!([{"name": "tests", "status": "passed", "command": "npm test"}]);
+        vec![
+            json!({"step": "change", "n": 1, "verdict": null, "outcome": "passed", "session": "s-writer",
+                   "receipts": [{"id": "r1", "stage": "implement_change", "verdict": "passed", "head_sha": "h1",
+                                 "dirty": false, "checks": tested, "proof": null}]}),
+            review,
+        ]
+    }
+
+    #[test]
+    fn a_review_skipped_on_the_writers_tests_has_no_reviewer_and_says_so_on_the_card() {
+        let w = Words::english();
+        let skipped = json!({"step": "review", "n": 1, "verdict": "passed", "outcome": "skipped", "session": null,
+                             "receipts": []});
+        let card = json!({"review_skipped": WRITER});
+        let (status, detail) = skipped_status(&depth_visits(skipped.clone()), Some(&card), &w);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("Review skipped: the task asked for none. @dev-writer's tests passed."), "{detail}");
+        assert!(detail.contains("r1"), "the writer's receipt as evidence: {detail}");
+
+        let ran = json!({"step": "review", "n": 1, "verdict": "passed", "outcome": "passed", "session": "s-reviewer",
+                         "receipts": []});
+        assert_eq!(
+            skipped_status(&depth_visits(ran.clone()), Some(&json!({"review_skipped": null})), &w).0,
+            Status::NotObserved
+        );
+        assert_eq!(
+            skipped_status(&depth_visits(skipped.clone()), Some(&json!({"review_skipped": null})), &w).0,
+            Status::Failed
+        );
+        assert_eq!(skipped_status(&depth_visits(skipped.clone()), None, &w).0, Status::Failed);
+        let mut untested = depth_visits(skipped.clone());
+        untested[0]["receipts"][0]["checks"] = json!([{"name": "tests", "status": "failed", "command": "npm test"}]);
+        assert_eq!(skipped_status(&untested, Some(&card), &w).0, Status::Failed, "no test run stood in");
+        let mut both = depth_visits(skipped);
+        both.push(ran);
+        assert_eq!(skipped_status(&both, Some(&card), &w).0, Status::Failed, "a reviewer ran as well");
+        assert_eq!(skipped_status(&depth_visits(Value::Null)[..1], Some(&card), &w).0, Status::NotObserved);
+    }
+
+    #[test]
+    fn a_review_that_runs_although_the_task_asked_for_none_says_why() {
+        let ran = json!({"step": "review", "n": 1, "verdict": "passed", "outcome": "passed", "session": "s-reviewer",
+                         "receipts": []});
+        let params = json!({"bot": WRITER, "reviewer": REVIEWER});
+        let notices = [(&params, "2026-12-06T10:00:00Z")];
+        let (status, detail) = fallback_status(&depth_visits(ran.clone()), &notices);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("@dev-reviewer"), "{detail}");
+        let (status, detail) = fallback_status(&depth_visits(ran.clone()), &[]);
+        assert_eq!(status, Status::Failed, "no notice says why: {detail}");
+        let wrong = json!({"bot": WRITER, "reviewer": QA});
+        assert_eq!(fallback_status(&depth_visits(ran.clone()), &[(&wrong, "t")]).0, Status::Failed);
+        let skipped = json!({"step": "review", "n": 1, "verdict": "passed", "outcome": "skipped", "session": null,
+                             "receipts": []});
+        assert_eq!(fallback_status(&depth_visits(skipped), &[]).0, Status::NotObserved, "the review was skipped");
+        let mut two = depth_visits(ran.clone());
+        let mut second = ran;
+        second["session"] = json!("s-other");
+        two.push(second);
+        assert_eq!(fallback_status(&two, &notices).0, Status::Failed, "one reviewer runs in a round");
+    }
+
+    #[test]
+    fn a_check_over_several_tasks_fails_on_any_failure_else_passes_on_any_pass() {
+        let seen = |list: &[(Status, &str)]| settled_over(list.iter().map(|(s, d)| (*s, d.to_string())).collect());
+        assert_eq!(seen(&[]).0, Status::NotObserved);
+        let (status, detail) = seen(&[(Status::NotObserved, "the review ran"), (Status::Passed, "skipped")]);
+        assert_eq!((status, detail.as_str()), (Status::Passed, "skipped"));
+        let (status, detail) = seen(&[(Status::Passed, "skipped"), (Status::Failed, "no card line")]);
+        assert_eq!((status, detail.as_str()), (Status::Failed, "no card line"));
+        let (status, detail) = seen(&[(Status::NotObserved, "a"), (Status::NotObserved, "b")]);
+        assert_eq!((status, detail.as_str()), (Status::NotObserved, "a; b"));
+    }
+
+    #[test]
+    fn delivery_setup_is_saved_again_as_it_was_with_only_the_admins_change() {
+        let settings: DeliverySettings = serde_json::from_value(json!({
+            "repository": "/private/tmp/sonata-flow-qa/t/fixture", "base_branch": "main", "separate_copies": true,
+            "workflows": ["w1"], "test_command": "npm test", "test_environment": "Node.js only", "browser_qa": true,
+            "roles": {"writer": "b1", "reviewer": "b2", "qa": "b3"},
+            "publication": {"forge": "github", "remote": "origin", "target": "main",
+                            "remote_url": "ssh://forge.test/acme/app.git", "repository": "forge.test/acme/app",
+                            "allowed_at": "t"},
+            "allow_no_review": true,
+        }))
+        .unwrap();
+        let input = settings_input(&settings);
+        assert_eq!(
+            (input.repository.as_str(), input.base_branch.as_str(), input.test_command.as_str()),
+            ("/private/tmp/sonata-flow-qa/t/fixture", "main", "npm test")
+        );
+        assert_eq!(
+            (input.workflows.clone(), input.test_environment.as_str()),
+            (vec!["w1".to_string()], "Node.js only")
+        );
+        assert!(input.separate_copies && input.browser_qa && input.allow_no_review);
+        assert_eq!(input.roles, settings.roles);
+        let publication = input.publication.unwrap();
+        assert_eq!(
+            (publication.forge, publication.remote.as_str(), publication.target.as_str()),
+            (Forge::Github, "origin", "main")
+        );
+    }
+
+    #[test]
+    fn the_fake_forge_serves_the_practice_repository_and_leaves_it_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        // As the system names it: the harness runs Git only under the temporary folder in tests.
+        let root = tmp.path().to_path_buf();
+        let repo = root.join("fixture");
+        make_fixture(&repo).unwrap();
+        let before = read_baseline(&repo).unwrap();
+        let forge = FakeForge::make(root.join("forge")).unwrap();
+        for fake in ["gh", "glab", "ssh", "git"] {
+            assert!(executable(&forge.bin().join(fake)), "{fake}");
+        }
+        forge.serve(&repo).unwrap();
+
+        let main = before.head.clone();
+        assert_eq!(FakeForge::refs(&forge.remote(), None).unwrap(), refs(&[("refs/heads/main", &main)]));
+        assert_eq!(FakeForge::refs(&forge.upstream(), None).unwrap(), refs(&[("refs/heads/main", &main)]));
+        assert_eq!(
+            FakeForge::refs(&repo, Some("refs/remotes/")).unwrap(),
+            refs(&[("refs/remotes/origin/main", &main), ("refs/remotes/upstream/main", &main)])
+        );
+        assert_eq!(git(&repo, &["remote", "get-url", "--push", "origin"]).unwrap().trim(), ORIGIN);
+        assert_eq!(forge.pushes(), 1, "the harness's own push to origin went through the fake ssh");
+        assert!(std::fs::read_to_string(forge.state("ssh.log")).unwrap().contains("forge.test"));
+        assert!(forge.calls("gh").is_empty());
+
+        forge.answer("fail_after", "").unwrap();
+        assert!(forge.state("fail_after").is_file());
+        forge.forget("fail_after").unwrap();
+        forge.forget("fail_after").unwrap();
+        assert!(!forge.state("fail_after").exists());
+        let opened = pull_request("https://forge.test/acme/app/pull/1", "sonata/fix-01");
+        assert_eq!((opened["headRefName"].as_str(), opened["state"].as_str()), (Some("sonata/fix-01"), Some("OPEN")));
+
+        forge.unserve(&repo).unwrap();
+        let after = read_baseline(&repo).unwrap();
+        assert_eq!(compare_baseline(&before, &after), Vec::<String>::new());
+        assert!(git(&repo, &["config", "--get", "core.sshCommand"]).is_err(), "the fake ssh is no longer named");
+
+        // A serve that stopped half way, after naming the fake ssh and adding origin, is taken away as well.
+        git(&repo, &["config", "core.sshCommand", &forge.bin().join("ssh").display().to_string()]).unwrap();
+        git(&repo, &["remote", "add", "origin", ORIGIN]).unwrap();
+        forge.unserve(&repo).unwrap();
+        assert_eq!(git(&repo, &["remote"]).unwrap(), "");
+        assert!(git(&repo, &["config", "--get", "core.sshCommand"]).is_err());
+    }
+
+    #[test]
+    fn git_says_which_commit_leads_to_which_and_names_the_files_between() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("fixture");
+        make_fixture(&repo).unwrap();
+        let base = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        std::fs::write(repo.join("test/small.test.js"), "// the new test\n").unwrap();
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "Add a test"]).unwrap();
+        let failed = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        std::fs::write(repo.join("src/price.js"), "// the fix\n").unwrap();
+        std::fs::write(repo.join("test/small.test.js"), "// the test, changed\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "Fix it"]).unwrap();
+        let passes = git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+
+        assert_eq!(leads_to(&repo, &failed, &passes), Some(true));
+        assert_eq!(leads_to(&repo, &passes, &failed), Some(false));
+        assert_eq!(leads_to(&repo, &failed, &"0".repeat(40)), None, "a commit Git doesn't have");
+        assert_eq!(changed_files(&repo, &base, &failed).unwrap(), ["test/small.test.js"]);
+        assert_eq!(changed_files(&repo, &failed, &passes).unwrap(), ["src/price.js", "test/small.test.js"]);
+        assert!(changed_files(&repo, &base, "nowhere").is_err());
+    }
+
+    #[test]
+    fn the_compounding_requests_set_up_what_their_checks_read() {
+        // The PM's lesson is one a user could add, with quote marks of its own that must stay inside Sonata's.
+        assert!(!PM_LESSON.contains('\n') && PM_LESSON.chars().count() <= sonata_core::model::LESSON_MAX);
+        assert!(PM_LESSON.contains('"') && sonata_core::envelope::unquoted(PM_LESSON) != PM_LESSON);
+        // The defect is the practice repository's own failing test, which the setup check sees fail.
+        assert!(
+            DEFECT_REQUEST.contains("keeps the zero in small cents")
+                && PRICE_TEST_JS.contains("keeps the zero in small cents")
+        );
+        // The VAT line leaves that test failing, so its writer's test run can't stand in for a review.
+        for request in [VAT_REQUEST, LESSONS_REQUEST] {
+            assert!(request.contains("please leave it as it is"), "{request}");
+        }
+        assert!(!QUICK_FIX_REQUEST.contains("leave it"), "the fix may make every test pass");
     }
 }
