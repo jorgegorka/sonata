@@ -242,7 +242,8 @@ shown as the bot's words.
 pub struct ProjectOverview {
     pub deliveries: Vec<DeliveryGlance>,   // unfinished first, then finished, newest first
     pub earlier: Vec<EarlierDelivery>,     // read-only, from 1.0.15–1.0.17 (§7)
-    pub needs_you: Vec<WorkItem>,          // tasks waiting for the PM, as the board shows them
+    pub needs_you: Vec<WorkItem>,          // tasks waiting for the PM, as the board shows them, but a
+                                           // delivery waiting only through its running part is listed by that part
     pub waiting: Vec<WorkItem>,            // tasks not started yet
 }
 
@@ -251,7 +252,7 @@ pub struct DeliveryGlance {
     pub route: String,                     // the workflow's name in the run's snapshot
     pub steps: Vec<StepMark>,              // the route's steps in definition order
     pub now: DeliveryNow,
-    pub parts: Option<Parts>,              // a step that runs parts: done, total, and a part waiting for you
+    pub parts: Option<Parts>,              // a step that runs parts: done, total, the running part, a part waiting for you
     pub copy: CopyState,                   // preparing | ready | failed { error } | removing | removed | none
     pub result: Option<ResultRef>,         // the run's last result: the chat and message View result reads
 }
@@ -270,10 +271,18 @@ pub enum DeliveryNow {
     Paused { glance: RunGlance },          // every other pause; the UI reuses WorkflowPause
     Done { verified: Option<Verified> },
     Stopped { outcome: String },           // failed | blocked | cancelled
+    PartNeedsYou { part: Box<PartNow> },   // at a step that runs parts, its running part waits for the PM
 }
 
 pub struct Verified { pub passed: u32, pub total: u32 }
-pub struct Parts { pub done: u32, pub total: u32, pub waiting: Option<RunGlance> }
+pub struct Parts { pub done: u32, pub total: u32, pub running: Option<PartNow>, pub waiting: Option<RunGlance> }
+pub struct PartNow {
+    pub number: u32,                       // its place among the delivery's parts, from 1, in plan order
+    pub total: u32,
+    pub task: WorkItem,                    // the part's board task, where the PM answers its bot
+    pub now: DeliveryNow,                  // its run, read as a delivery's own: Working, ChangesRequested,
+                                           // Question, Approval or Paused
+}
 pub struct EarlierDelivery { pub title: String, pub root_task_id: String, pub tasks: Vec<WorkItem> }
 ```
 
@@ -628,8 +637,9 @@ creates.
   Check the requirements is what catches work left undone. `finish_step_graph` (`store/orchestration.rs:281-301`) closes the
   parts with the step's result, as today.
 - **A part that needs the PM.** A part's run that pauses (rounds used up, a
-  question) is a board task, so the board and the Overview show "Needs you" on it
-  and its root (`engine/work_items.rs:156-209`).
+  question) is a board task, so the board shows "Needs you" on it and its root
+  (`engine/work_items.rs:156-209`). The Overview lists the part alone under Needs
+  you, and the delivery's card waits for the PM on that part (§3.12).
 - **Fix parts.** When Check the requirements asks for changes, the run goes back to
   Plan the parts (its loop maker). The same writer chat plans the fix parts in a new
   orchestration.
@@ -863,10 +873,28 @@ database:
   - `Verified` from the last `covers_approved` step's receipt (§3.8);
   - `failed_before`: the steps whose latest result passed with checks that already
     failed before the change (§3.17);
-  - `parts` from the orchestration of the step with `automatic_child_review`;
+  - `parts` from the orchestration of the step with `automatic_child_review`. Its
+    `running` part is the first in plan order whose run is running or paused: its
+    number and title, and its run read with the same `now_of` as the delivery's own,
+    so a part's bot's question is `Question` with its handle, as above. The card
+    names it under the parts line: "Part 2 of 2, Add the free shipping note:
+    Review the change · round 1 of 3". Parts that wait for their turn stay in
+    the waiting list ("Waits for its turn");
+  - `PartNeedsYou` when the delivery is at a step that runs parts, its own `now` is
+    `Working` or `ChangesRequested`, and its running part's `now` is `Question`,
+    `Approval` or `Paused`. The card's headline then names the part and what it waits
+    for, quotes a part's bot's question as the bot's words, shows the part's pause
+    once, and **Answer on the task board** opens the part's task. A part's bot that
+    waits on a dialog in its terminal (`bot_blocked`) makes no question or pause, so
+    the card reads as for a delivery's own step: the step, and the part's line;
   - `copy` from the `delivery_workspaces` row. A delivery that has ended and whose
     copy is still `ready` reads `removing`: Sonata removes it once no bot of the
     task is starting and no failed removal waits to be tried again (§3.14).
+- **Needs you.** The board's `needs_you` tasks, except a delivery that waits for the
+  PM only through its running part (the board marks a part's root as needing the PM
+  too, `engine/work_items.rs`): the part's row says why, so the delivery is not
+  listed a second time. A delivery's or part's pause that its card answers is named
+  in the list, never answered there.
 - **Earlier deliveries.** Rows of `project_deliveries` and old Dev-stage root tasks
   (§7).
 - **What it no longer does.** No Git, no state files, no spec hashing: the async
@@ -1196,7 +1224,13 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   "@{{handle}} asks", the caption of the quoted question; `overview.answer` =
   "Answer on the task board"; `overview.copyRemoving` = "Removing the copy of the
   code"; `overview.parts` = "Parts:
-  {{done}} of {{total}} done"; `overview.copyFailed` = "Sonata couldn't prepare
+  {{done}} of {{total}} done"; `overview.part` = "Part {{number}} of {{total}},
+  {{title}}: {{now}}", the running part's line, where `now` reads as a
+  delivery's own state does; `overview.now.partQuestion` = "Waiting for your
+  answer · Part {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the
+  step and round the part's bot asks at; `overview.now.partWaits` = "Waiting for
+  you · Part {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the
+  part's approval or pause as a delivery's own would read; `overview.copyFailed` = "Sonata couldn't prepare
   the code for this task. Ask whoever set up this project to check Delivery
   setup.", with Sonata's error folded under `overview.copyFailedDetails` =
   "Details" (a failed copy is not tried again: §3.14's retries are for removing

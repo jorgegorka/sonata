@@ -1230,6 +1230,8 @@
       "changes_requested": "Modifications demandées au tour {{asked}} sur {{max}} ; le bot les apporte",
       "question": "Attend votre réponse · {{step}}",
       "questionRound": "Attend votre réponse · {{step}} · tour {{round}} sur {{max}}",
+      "partQuestion": "Attend votre réponse · Partie {{number}} sur {{total}}, {{title}} : {{now}}",
+      "partWaits": "Vous attend · Partie {{number}} sur {{total}}, {{title}} : {{now}}",
       "approval": "Prête pour votre approbation",
       "approvalChanged": "Modifié depuis votre approbation. Approuvez-le à nouveau.",
       "done": "Terminée",
@@ -1239,6 +1241,7 @@
       "stopped_cancelled": "Annulée"
     },
     "parts": "Parties : {{done}} sur {{total}} terminées",
+    "part": "Partie {{number}} sur {{total}}, {{title}} : {{now}}",
     "failedBefore_one": "{{step}} : réussi. {{count}} vérification échouait déjà avant ce changement : {{checks}}",
     "failedBefore_other": "{{step}} : réussi. {{count}} vérifications échouaient déjà avant ce changement : {{checks}}",
     "copyFailed": "Sonata n’a pas pu préparer le code de cette tâche. Demandez à la personne qui a configuré ce projet de vérifier la configuration de la livraison.",

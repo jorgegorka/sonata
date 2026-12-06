@@ -1230,6 +1230,8 @@
       "changes_requested": "Cambios solicitados en la ronda {{asked}} de {{max}}; el bot los está haciendo",
       "question": "Espera tu respuesta · {{step}}",
       "questionRound": "Espera tu respuesta · {{step}} · ronda {{round}} de {{max}}",
+      "partQuestion": "Espera tu respuesta · Parte {{number}} de {{total}}, {{title}}: {{now}}",
+      "partWaits": "Te espera · Parte {{number}} de {{total}}, {{title}}: {{now}}",
       "approval": "Lista para tu aprobación",
       "approvalChanged": "Cambió desde que lo aprobaste. Apruébalo de nuevo.",
       "done": "Hecha",
@@ -1239,6 +1241,7 @@
       "stopped_cancelled": "Cancelada"
     },
     "parts": "Partes: {{done}} de {{total}} hechas",
+    "part": "Parte {{number}} de {{total}}, {{title}}: {{now}}",
     "failedBefore_one": "{{step}}: correcto. {{count}} comprobación ya fallaba antes de este cambio: {{checks}}",
     "failedBefore_other": "{{step}}: correcto. {{count}} comprobaciones ya fallaban antes de este cambio: {{checks}}",
     "copyFailed": "Sonata no pudo preparar el código para esta tarea. Pide a quien configuró este proyecto que revise la configuración de entrega.",

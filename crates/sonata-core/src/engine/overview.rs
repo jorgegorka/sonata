@@ -51,9 +51,14 @@ impl Engine {
         deliveries.sort_by_key(|(at, d)| (finished(&d.now), Reverse(*at)));
         let delivered: HashSet<&str> = deliveries.iter().map(|(_, d)| d.task.id.as_str()).collect();
         let earlier = self.earlier(&items, &delivered, &old)?;
+        // A delivery that waits for the user only through its part is listed by that part, whose row says why.
+        let through_part: HashSet<&str> =
+            deliveries.iter().filter(|(_, d)| waits_through_part(d)).map(|(_, d)| d.task.id.as_str()).collect();
+        let needs_you =
+            items.iter().filter(|w| w.state == "needs_you" && !through_part.contains(w.id.as_str())).cloned().collect();
+        let waiting = items.iter().filter(|w| w.state == "pending").cloned().collect();
         let deliveries = deliveries.into_iter().map(|(_, d)| d).collect();
-        let listed = |state: &str| items.iter().filter(|w| w.state == state).cloned().collect();
-        Ok(ProjectOverview { deliveries, earlier, needs_you: listed("needs_you"), waiting: listed("pending") })
+        Ok(ProjectOverview { deliveries, earlier, needs_you, waiting })
     }
 
     /// The workflow the root task runs; None for a task a bot works on alone, such as a chat or the setup check.
@@ -88,14 +93,15 @@ impl Engine {
             Some(run) => self.store.run_visits(&run.id)?,
             None => Vec::new(),
         };
-        let now = self.now_of(root, route.run.as_ref(), &visits)?;
+        let parts = self.parts_of(root, &route.def, &visits, items)?;
+        let now = with_parts(self.now_of(root, route.run.as_ref(), &visits)?, route.run.as_ref(), &visits, &parts);
         let ended = finished(&now);
         let result = if ended { last_result(&visits) } else { None };
         let failed_before = self.failed_before_of(&route.def, &visits)?;
         Ok(DeliveryGlance {
             task: root.clone(),
             steps: marks(&route.def, route.run.as_ref(), &visits, ended),
-            parts: self.parts_of(root, &route.def, &visits, items)?,
+            parts,
             copy: copy_state(copy, ended),
             route: route.name,
             now,
@@ -244,11 +250,28 @@ impl Engine {
         if parts.is_empty() {
             return Ok(None);
         }
+        let total = parts.len() as u32;
         Ok(Some(Parts {
             done: parts.iter().filter(|w| w.outcome.as_deref() == Some("succeeded")).count() as u32,
-            total: parts.len() as u32,
+            total,
+            running: self.running_part(&parts, total)?,
             waiting: parts.iter().find_map(|w| w.waiting.clone()),
         }))
+    }
+
+    /// The first of `parts`, in plan order, whose workflow run is on, and where it stands: read from its own run as a
+    /// delivery's own `now` is (`now_of`), its bot's question included.
+    fn running_part(&self, parts: &[&WorkItem], total: u32) -> Result<Option<PartNow>> {
+        for (at, part) in parts.iter().enumerate() {
+            let Some(id) = part.workflow_run_id.as_deref() else { continue };
+            let Some(run) = self.store.get_run(id)? else { continue };
+            if !matches!(run.status, RunStatus::Running | RunStatus::Paused) {
+                continue;
+            }
+            let now = self.now_of(part, Some(&run), &self.store.run_visits(&run.id)?)?;
+            return Ok(Some(PartNow { number: at as u32 + 1, total, task: (*part).clone(), now }));
+        }
+        Ok(None)
     }
 
     /// The earlier Development pack's deliveries that aren't deliveries now: the work a coordinator registered, and
@@ -286,6 +309,32 @@ fn name(step: &Step) -> String {
 
 fn finished(now: &DeliveryNow) -> bool {
     matches!(now, DeliveryNow::Done { .. } | DeliveryNow::Stopped { .. })
+}
+
+/// Where the delivery stands with its parts. A step that runs parts works for as long as they run, so while the
+/// delivery's own bots wait for nothing from the user, the part that runs and waits for the user makes the delivery
+/// wait for the user on that part: its bot's question, its approval or its pause.
+fn with_parts(own: DeliveryNow, run: Option<&WorkflowRun>, visits: &[Visit], parts: &Option<Parts>) -> DeliveryNow {
+    let at_parts = run.and_then(|run| run_step(run, visits)).is_some_and(|step| step.automatic_child_review);
+    let working = matches!(own, DeliveryNow::Working { .. } | DeliveryNow::ChangesRequested { .. });
+    let part = parts.as_ref().and_then(|p| p.running.as_ref()).filter(|part| {
+        matches!(part.now, DeliveryNow::Question { .. } | DeliveryNow::Approval { .. } | DeliveryNow::Paused { .. })
+    });
+    match part {
+        Some(part) if at_parts && working => DeliveryNow::PartNeedsYou { part: Box::new(part.clone()) },
+        _ => own,
+    }
+}
+
+/// Whether the delivery waits for the user only through the part that runs: the board then says the part needs the
+/// user, and the delivery's task with it, while the delivery's own bots and run wait for nothing from the user.
+fn waits_through_part(delivery: &DeliveryGlance) -> bool {
+    let own = matches!(
+        delivery.now,
+        DeliveryNow::Working { .. } | DeliveryNow::ChangesRequested { .. } | DeliveryNow::PartNeedsYou { .. }
+    );
+    let running = delivery.parts.as_ref().and_then(|p| p.running.as_ref());
+    own && running.is_some_and(|part| part.task.state == "needs_you")
 }
 
 /// The route's steps in definition order: the step the run is at (or stopped at) is current, the steps before it

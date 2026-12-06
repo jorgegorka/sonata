@@ -907,16 +907,28 @@ fn present(value: &Value) -> Option<&Value> {
 
 const STOPPED: [&str; 3] = ["failed", "blocked", "cancelled"];
 
+/// A step at work: its name, and its round in a review loop (`stepText`).
+fn step_text(now: &Value, w: &Words) -> String {
+    match present(&now["round"]) {
+        Some(round) => w.t(
+            "overview.now.round",
+            &[("step", text(&now["step"])), ("round", text(&round["round"])), ("max", text(&round["max"]))],
+        ),
+        None => w.t("overview.now.working", &[("step", text(&now["step"]))]),
+    }
+}
+
+/// A part's line (`partText`): its number and title, then `now`.
+fn part_text(key: &str, part: &Value, now: String, w: &Words) -> String {
+    let words =
+        [("number", text(&part["number"])), ("total", text(&part["total"])), ("title", text(&part["task"]["title"]))];
+    w.t(key, &[words.as_slice(), &[("now", now)]].concat())
+}
+
 fn now_text(now: &Value, w: &Words) -> String {
     match now["kind"].as_str().unwrap_or_default() {
         "not_started" => w.t("overview.now.not_started", &[]),
-        "working" => match present(&now["round"]) {
-            Some(round) => w.t(
-                "overview.now.round",
-                &[("step", text(&now["step"])), ("round", text(&round["round"])), ("max", text(&round["max"]))],
-            ),
-            None => w.t("overview.now.working", &[("step", text(&now["step"]))]),
-        },
+        "working" => step_text(now, w),
         // As the app shows it: the round under way is the one after the review that asked for the changes.
         "changes_requested" => {
             let asked = now["round"].as_u64().map_or_else(String::new, |round| round.saturating_sub(1).to_string());
@@ -936,6 +948,14 @@ fn now_text(now: &Value, w: &Words) -> String {
         "stopped" => {
             let outcome = now["outcome"].as_str().filter(|o| STOPPED.contains(o)).unwrap_or("failed");
             w.t(&format!("overview.now.stopped_{outcome}"), &[])
+        }
+        // The part that waits for the PM, then where its bot asks or what its run waits for.
+        "part_needs_you" => {
+            let part = &now["part"];
+            match part["now"]["kind"].as_str() {
+                Some("question") => part_text("overview.now.partQuestion", part, step_text(&part["now"], w), w),
+                _ => part_text("overview.now.partWaits", part, now_text(&part["now"], w), w),
+            }
         }
         other => format!("({other})"),
     }
@@ -1023,6 +1043,13 @@ fn pause_text(g: &Value, w: &Words) -> String {
     }
 }
 
+/// Whether a card, as the PM read it, shows the parts line and names a part of `titles` that runs: on the running
+/// part's line, or on the headline when that part waits for the PM.
+fn shows_a_running_part(card: &Value, titles: &[String]) -> bool {
+    let named = |key: &str| titles.iter().any(|title| !title.is_empty() && text(&card[key]).contains(title.as_str()));
+    present(&card["parts"]).is_some() && (named("running_part") || named("now"))
+}
+
 /// What the Overview says, as the PM reads it.
 fn overview_texts(view: &Value, w: &Words) -> Value {
     let list = |key: &str| view[key].as_array().cloned().unwrap_or_default();
@@ -1040,12 +1067,19 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
                 .map(|v| w.t("overview.now.verified", &[("passed", text(&v["passed"])), ("total", text(&v["total"]))]));
             let parts = present(&d["parts"])
                 .map(|p| w.t("overview.parts", &[("done", text(&p["done"])), ("total", text(&p["total"]))]));
-            // A part whose run waits for the PM shows its pause under the parts line.
-            let part_waits = present(&d["parts"]["waiting"]).map(|g| pause_text(g, w));
+            // The part that runs, on a line of its own unless the headline names it as the part that waits for the PM.
+            let headline = present(&d["now"]["part"]);
+            let running = present(&d["parts"]["running"]).filter(|_| headline.is_none());
+            let running_part = running.map(|p| part_text("overview.part", p, now_text(&p["now"], w), w));
+            // A part whose run waits for the PM shows its pause under the parts line, unless the card names that part.
+            let named = |g: &Value| {
+                [headline, running].into_iter().flatten().any(|p| p["task"]["workflow_run_id"] == g["run_id"])
+            };
+            let part_waits = present(&d["parts"]["waiting"]).filter(|g| !named(g)).map(|g| pause_text(g, w));
             json!({
                 "task": d["task"]["title"], "route": d["route"], "now": now_text(&d["now"], w), "verified": verified,
-                "steps": steps, "parts": parts, "part_waits": part_waits, "copy": d["copy"]["kind"],
-                "task_status": task_status(&d["task"], w),
+                "steps": steps, "parts": parts, "running_part": running_part, "part_waits": part_waits,
+                "copy": d["copy"]["kind"], "task_status": task_status(&d["task"], w),
             })
         })
         .collect();
@@ -4509,7 +4543,8 @@ impl Ctx<'_> {
         views.extend(part_views.iter());
         self.failed_before("lf_failed_before", &views, task).await;
 
-        // The Overview: at the approval, while a part ran, and at the end; and every text the PM read there.
+        // The Overview: at the approval, while a part ran (naming it), and at the end; and every text the PM read there.
+        let titles: Vec<String> = parts.iter().map(|p| p.title.clone()).collect();
         let ours = |s: &Value| {
             s["texts"]["deliveries"]
                 .as_array()
@@ -4521,14 +4556,17 @@ impl Ctx<'_> {
         };
         let approval = !labelled("pause-approval").is_empty();
         let while_parts =
-            labelled("parts-running").into_iter().filter_map(ours).any(|d| present(&d["parts"]).is_some());
+            labelled("parts-running").into_iter().filter_map(ours).any(|d| shows_a_running_part(&d, &titles));
         let over = !labelled("over").is_empty();
-        let missing: Vec<&str> =
-            [("the approval", approval), ("a part running, with the parts line", while_parts), ("the end", over)]
-                .into_iter()
-                .filter(|(_, ok)| !ok)
-                .map(|(what, _)| what)
-                .collect();
+        let missing: Vec<&str> = [
+            ("the approval", approval),
+            ("a part running, with the parts line and the running part named", while_parts),
+            ("the end", over),
+        ]
+        .into_iter()
+        .filter(|(_, ok)| !ok)
+        .map(|(what, _)| what)
+        .collect();
         let status = if missing.is_empty() {
             Status::Passed
         } else if (file.is_some() && !approval) || (!runs.is_empty() && !while_parts) || !over {
@@ -4552,7 +4590,7 @@ impl Ctx<'_> {
         for s in &snapshots {
             let mut lines: Vec<String> = Vec::new();
             if let Some(d) = ours(s) {
-                for key in ["now", "verified", "parts", "part_waits", "task_status"] {
+                for key in ["now", "verified", "parts", "running_part", "part_waits", "task_status"] {
                     if let Some(line) = d[key].as_str() {
                         lines.push(format!("{key}: {line}"));
                     }
@@ -5300,6 +5338,34 @@ mod tests {
     }
 
     #[test]
+    fn a_part_that_waits_for_the_pm_reads_on_its_deliverys_headline_as_the_app_shows_it() {
+        let w = Words::english();
+        let part =
+            |now: Value| json!({"number": 2, "total": 2, "task": {"title": "Add the free shipping note"}, "now": now});
+        let asked = part(
+            json!({"kind": "question", "step": "Review the change", "handle": "dev-reviewer", "question": "Which?",
+                                "round": {"step": "Review the change", "round": 1, "max": 3}}),
+        );
+        assert_eq!(
+            now_text(&json!({"kind": "part_needs_you", "part": asked}), &w),
+            "Waiting for your answer · Part 2 of 2, Add the free shipping note: Review the change · round 1 of 3"
+        );
+        let plain = part(
+            json!({"kind": "question", "step": "Make the change", "round": null, "handle": "dev-writer", "question": "Which?"}),
+        );
+        assert_eq!(
+            now_text(&json!({"kind": "part_needs_you", "part": plain}), &w),
+            "Waiting for your answer · Part 2 of 2, Add the free shipping note: Make the change"
+        );
+        let blocked = json!({"step": "Review the change", "pause": {"kind": "verdict", "step_id": "review", "verdict": "blocked"}});
+        let paused = part(json!({"kind": "paused", "glance": blocked}));
+        assert_eq!(
+            now_text(&json!({"kind": "part_needs_you", "part": paused}), &w),
+            "Waiting for you · Part 2 of 2, Add the free shipping note: Review the change reported Blocked"
+        );
+    }
+
+    #[test]
     fn overview_texts_show_a_large_features_parts_and_the_part_that_waits_for_its_turn() {
         let rounds = json!({"run_id": "r", "step": "Review the change", "pause": {"kind": "review_rounds", "step_id": "review", "rounds": 3},
                             "round": {"step": "Review the change", "round": 3, "max": 3}});
@@ -5316,10 +5382,85 @@ mod tests {
         let texts = overview_texts(&view, &w);
         assert_eq!(texts["deliveries"][0]["now"], "Plan the parts");
         assert_eq!(texts["deliveries"][0]["parts"], "Parts: 1 of 3 done");
+        assert_eq!(texts["deliveries"][0]["running_part"], Value::Null, "no part runs");
         assert_eq!(texts["deliveries"][0]["part_waits"], pause_text(&rounds, &w).as_str());
         assert_eq!(texts["waiting"][0]["status"], w.t("board.waitingTurn", &[]).as_str());
         assert!(text(&texts["waiting"][0]["status"]).starts_with("Waits for its turn"));
         assert_eq!(texts["waiting"][1]["status"], "Pending");
+    }
+
+    #[test]
+    fn overview_texts_name_the_part_that_runs_where_it_stands_and_say_its_pause_once() {
+        let w = Words::english();
+        let card = |now: Value, running: Value, waiting: Value| {
+            let parts = json!({"done": 1, "total": 2, "running": running, "waiting": waiting});
+            let view = json!({
+                "deliveries": [{"task": {"id": "t", "title": "Show the total", "state": "working", "waiting": null}, "route": LARGE_FEATURE,
+                                "steps": [{"name": "Plan the parts", "state": "current"}], "now": now, "parts": parts,
+                                "copy": {"kind": "ready"}, "result": null}],
+                "earlier": [], "needs_you": [], "waiting": [],
+            });
+            overview_texts(&view, &w)["deliveries"][0].clone()
+        };
+        let planning = json!({"kind": "working", "step": "Plan the parts", "round": null});
+        let part = |now: Value| {
+            json!({"number": 2, "total": 2, "now": now,
+                                       "task": {"title": "Add the free shipping note", "workflow_run_id": "r-note"}})
+        };
+        let reviewing = part(
+            json!({"kind": "working", "step": "Review the change", "round": {"step": "Review the change", "round": 1, "max": 3}}),
+        );
+        let shown = card(planning.clone(), reviewing, Value::Null);
+        assert_eq!(shown["now"], "Plan the parts");
+        assert_eq!(shown["running_part"], "Part 2 of 2, Add the free shipping note: Review the change · round 1 of 3");
+
+        // The headline names the part that waits for the PM: no line of its own, and its pause said there alone.
+        let rounds = json!({"run_id": "r-note", "step": "Review the change", "pause": {"kind": "review_rounds", "step_id": "review", "rounds": 3},
+                            "round": {"step": "Review the change", "round": 3, "max": 3}});
+        let waits = part(json!({"kind": "paused", "glance": rounds}));
+        let shown = card(json!({"kind": "part_needs_you", "part": waits}), waits.clone(), rounds.clone());
+        assert_eq!(
+            shown["now"],
+            format!("Waiting for you · Part 2 of 2, Add the free shipping note: {}", pause_text(&rounds, &w))
+        );
+        assert_eq!((&shown["running_part"], &shown["part_waits"]), (&Value::Null, &Value::Null));
+        // Away from the step that runs parts, the part's line says its pause.
+        let shown =
+            card(json!({"kind": "working", "step": "Check the requirements", "round": null}), waits, rounds.clone());
+        assert_eq!(
+            shown["running_part"],
+            format!("Part 2 of 2, Add the free shipping note: {}", pause_text(&rounds, &w))
+        );
+        assert_eq!(shown["part_waits"], Value::Null);
+        // Another part's pause, under the parts line.
+        let other = json!({"run_id": "r-total", "step": "Review the change", "pause": {"kind": "verdict", "step_id": "review", "verdict": "blocked"}});
+        let shown =
+            card(planning, part(json!({"kind": "working", "step": "Make the change", "round": null})), other.clone());
+        assert_eq!(shown["part_waits"], pause_text(&other, &w).as_str());
+    }
+
+    #[test]
+    fn a_snapshot_shows_a_running_part_when_it_has_the_parts_line_and_names_the_part() {
+        let titles = vec!["Add the total".to_string(), "Add the free shipping note".to_string()];
+        let card =
+            |now: &str, parts: Value, running: Value| json!({"now": now, "parts": parts, "running_part": running});
+        let line = "Part 1 of 2, Add the total: Make the change";
+        assert!(shows_a_running_part(&card("Plan the parts", json!("Parts: 0 of 2 done"), json!(line)), &titles));
+        let asks = "Waiting for your answer · Part 2 of 2, Add the free shipping note: Review the change";
+        assert!(
+            shows_a_running_part(&card(asks, json!("Parts: 1 of 2 done"), Value::Null), &titles),
+            "on the headline"
+        );
+        assert!(
+            !shows_a_running_part(&card("Plan the parts", json!("Parts: 1 of 2 done"), Value::Null), &titles),
+            "as before"
+        );
+        assert!(!shows_a_running_part(&card("Plan the parts", Value::Null, json!(line)), &titles), "no parts line");
+        assert!(!shows_a_running_part(
+            &card("Plan the parts", json!("Parts: 0 of 2 done"), json!("Part 1 of 2, : x")),
+            &titles
+        ));
+        assert!(!shows_a_running_part(&card("Plan the parts", json!("Parts: 0 of 2 done"), json!(line)), &[]));
     }
 
     fn item(id: &str, parent: Option<&str>, part: Option<(&str, &str, &str)>) -> WorkItem {

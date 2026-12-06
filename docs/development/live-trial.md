@@ -154,7 +154,8 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
   check and its coverage, `failed_before` in any of the delivery's or its parts' receipts (each receipt once, though
   the plan's result carries its parts' again), the approved spec on the
   branch, both changes in the code outside `.sonata/`, and the Overview at the approval, while a part ran (with the
-  parts line), and at the end (`lf_overview`). Any scenario snapshots the Overview as `<scenario>-needs-you` when
+  parts line, and the running part named by its title on its own line, `running_part`, or on the headline when it
+  waits for the PM), and at the end (`lf_overview`). Any scenario snapshots the Overview as `<scenario>-needs-you` when
   its task needs the PM with no pause and no question, as when a bot waits on a dialog in its terminal; the harness
   answers no dialog. A part's pause or its bot's question is handled as the delivery's own;
   when the PM won't answer a part's bot, the whole delivery is stopped. `large-feature.json` in the trial folder

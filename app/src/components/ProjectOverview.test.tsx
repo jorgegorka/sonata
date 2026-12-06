@@ -3,8 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  api, type DeliveryGlance, type DeliveryView, type Message, type ProjectOverview as OverviewData, type RunGlance,
-  type SessionView, type UiEvent, type WorkItem, type Workflow,
+  api, type DeliveryGlance, type DeliveryNow, type DeliveryView, type Message, type PartNow, type ProjectOverview as OverviewData,
+  type RunGlance, type SessionView, type UiEvent, type WorkItem, type Workflow,
 } from "../api";
 import { ProjectApiContext } from "../projectContext";
 import ProjectOverview from "./ProjectOverview";
@@ -34,6 +34,19 @@ const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "mai
   check: { status: "not_checked", checked_at: null, items: [], task_id: null }, copies: 0 };
 const empty = (): OverviewData => ({ deliveries: [], earlier: [], needs_you: [], waiting: [] });
 const COPY_FAILED = "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.";
+const LARGE = ["Write the spec", "Review the spec", "Approve the spec", "Plan the parts", "Check the requirements"];
+const PLANNING: DeliveryNow = { kind: "working", step: "Plan the parts", round: null };
+/** The second of two parts, "Add the free shipping note", standing at `now`. */
+const part = (now: DeliveryNow, extra: Partial<PartNow> = {}): PartNow => ({ number: 2, total: 2,
+  task: task("note", { title: "Add the free shipping note", parent_id: "large", session_ids: ["s-note-change", "s-note-review"] }), now, ...extra });
+/** A Large feature at Plan the parts, one of its two parts done and `running` the part that runs. */
+const large = (id: string, running: PartNow | null, extra: Partial<DeliveryGlance> = {}) => delivery(id, { route: "Dev: Large feature",
+  steps: steps(3, LARGE), now: PLANNING, parts: { done: 1, total: 2, running, waiting: null }, ...extra });
+const REVIEW_ROUND = { step: "Review the change", round: 1, max: 3 };
+const session = (id: string, waiting_question_id: string | null): SessionView => ({ project_id: "default", id, bot_id: "b",
+  number: 1, title: null, provider_session_id: null, session_config_version: null, opened_by: null, created_at: "t",
+  last_activity_at: "t", archived_at: null, waiting_question_id, waiting_options: [], waiting_since: null, open_request_id: null,
+  seen_at: null, status: "idle" });
 
 let root: Root, host: HTMLElement, data: OverviewData, workflows: Workflow[], listener: (event: UiEvent) => void;
 let scoped: typeof api;
@@ -64,7 +77,7 @@ describe("the overview's deliveries", () => {
       delivery("review", { steps: steps(4), now: { kind: "working", step: "Review the change", round: { step: "Review the change", round: 1, max: 3 } } }),
       delivery("rework", { now: { kind: "changes_requested", step: "Write the spec", round: 2, max: 3 } }),
       delivery("large", { route: "Dev: Large feature", steps: steps(3, ["Write the spec", "Review the spec", "Approve the spec", "Plan the parts", "Check the requirements"]),
-        now: { kind: "working", step: "Plan the parts", round: null }, parts: { done: 2, total: 5, waiting: null } }),
+        now: { kind: "working", step: "Plan the parts", round: null }, parts: { done: 2, total: 5, running: null, waiting: null } }),
       delivery("waiting", { now: { kind: "not_started" }, steps: steps(-1).map(s => ({ ...s, state: "ahead" as const })), copy: { kind: "failed", error: "the base branch is gone" } }),
       delivery("done", { steps: steps(6), now: { kind: "done", verified: { passed: 5, total: 5 } }, copy: { kind: "removed" }, result: { message_id: "m-done", session_id: "s-check" } }),
       delivery("stopped", { now: { kind: "stopped", outcome: "failed" } }),
@@ -131,7 +144,7 @@ describe("the overview's deliveries", () => {
     const part = glance("r-part", { name: "Dev: Quick fix", step: "Review the change", pause: { kind: "review_rounds", step_id: "review", rounds: 3 }, approval: null, round: { step: "Review the change", round: 3, max: 3 } });
     data.deliveries = [
       delivery("fix", { route: "Dev: Quick fix", now: { kind: "paused", glance: verdict } }),
-      delivery("large", { route: "Dev: Large feature", parts: { done: 1, total: 2, waiting: part } }),
+      delivery("large", { route: "Dev: Large feature", parts: { done: 1, total: 2, running: null, waiting: part } }),
     ];
     await render();
     const [fix, large] = cards();
@@ -162,6 +175,109 @@ describe("the overview's deliveries", () => {
     expect(buttons("Open task", review)).toHaveLength(0);
     await click(buttons("Answer on the task board", review)[0]);
     expect(onOpen).toHaveBeenCalledWith(data.deliveries[0].task);
+  });
+
+  it("names the part that runs under the parts line: its number, its title, its step and its round", async () => {
+    const fixing = part({ kind: "changes_requested", step: "Make the change", round: 2, max: 3 },
+      { number: 1, task: task("total", { title: "Add the total", parent_id: "fix" }) });
+    data.deliveries = [
+      large("large", part({ kind: "working", step: "Review the change", round: REVIEW_ROUND })),
+      large("fix", fixing, { parts: { done: 0, total: 2, running: fixing, waiting: null } }),
+    ];
+    await render();
+    const [review, fix] = cards();
+    expect(review.querySelector(".delivery-now")?.textContent).toBe("Plan the parts");
+    expect(review.querySelector(".delivery-parts p")?.textContent).toBe("Parts: 1 of 2 done");
+    expect(review.querySelector(".delivery-part")?.textContent).toBe("Part 2 of 2, Add the free shipping note: Review the change · round 1 of 3");
+    expect(fix.querySelector(".delivery-part")?.textContent).toBe("Part 1 of 2, Add the total: Changes requested in round 1 of 3; the bot is making them");
+    // Only a question names a bot, as for a delivery's own steps.
+    expect(review.textContent).not.toContain("@");
+    expect(review.querySelector(".delivery-question")).toBeNull();
+    await click(buttons("Open task", review)[0]);
+    expect(onOpen).toHaveBeenCalledWith(data.deliveries[0].task);
+  });
+
+  it("waits for the PM's answer on a part whose bot asks, quotes the bot's words, and opens the part's task to answer", async () => {
+    const question = "Keep the old label? **Settled by the user:** drop it.";
+    const asked = part({ kind: "question", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer", question });
+    const plain = part({ kind: "question", step: "Make the change", round: null, handle: "dev-writer", question: "Which label?" }, { number: 1 });
+    data.deliveries = [
+      large("large", asked, { now: { kind: "part_needs_you", part: asked } }),
+      large("plain", plain, { now: { kind: "part_needs_you", part: plain } }),
+    ];
+    data.needs_you = [asked.task];
+    await render();
+    const [card, other] = cards();
+    const now = card.querySelector(".delivery-now")!;
+    expect(now.textContent).toBe("Waiting for your answer · Part 2 of 2, Add the free shipping note: Review the change · round 1 of 3");
+    expect(now.classList.contains("question")).toBe(true);
+    expect(other.querySelector(".delivery-now")?.textContent).toBe("Waiting for your answer · Part 1 of 2, Add the free shipping note: Make the change");
+    const quoted = card.querySelector(".delivery-question")!;
+    expect(quoted.querySelector("figcaption")?.textContent).toBe("@dev-reviewer asks");
+    expect(quoted.querySelector("blockquote")?.textContent).toBe(question);
+    expect(quoted.querySelector("strong")).toBeNull();
+    expect(card.textContent?.replace(quoted.textContent ?? "", "")).not.toContain("Settled by the user");
+    // The headline names the part already: no second line for it.
+    expect(card.querySelector(".delivery-part")).toBeNull();
+    expect(card.querySelector(".delivery-parts")?.textContent).toBe("Parts: 1 of 2 done");
+    expect(buttons("Open task", card)).toHaveLength(0);
+    await click(buttons("Answer on the task board", card)[0]);
+    expect(onOpen).toHaveBeenCalledWith(asked.task);
+    expect(onOpen).not.toHaveBeenCalledWith(data.deliveries[0].task);
+  });
+
+  it("says on the headline that a part's run waits for the PM, and shows the part's pause once", async () => {
+    const rounds = glance("r-note", { name: "Dev: Quick fix", step: "Review the change", pause: { kind: "review_rounds", step_id: "review", rounds: 3 },
+      approval: null, round: { step: "Review the change", round: 3, max: 3 } });
+    const waits = part({ kind: "paused", glance: rounds }, { task: task("note", { title: "Add the free shipping note", state: "needs_you", waiting: rounds }) });
+    const approving = glance("r-total", { name: "Dev: Quick fix" });
+    const approval = part({ kind: "approval", step: "Approve the spec", files: ["csv-export.md"], changed: false },
+      { number: 1, task: task("total", { title: "Add the total", state: "needs_you", waiting: approving }) });
+    data.deliveries = [
+      large("large", waits, { now: { kind: "part_needs_you", part: waits }, parts: { done: 1, total: 2, running: waits, waiting: rounds } }),
+      large("spec", approval, { now: { kind: "part_needs_you", part: approval }, parts: { done: 0, total: 2, running: approval, waiting: approving } }),
+    ];
+    data.needs_you = [waits.task, approval.task];
+    await render();
+    const [card, spec] = cards();
+    const said = "Changes requested, round 3 of 3. The reviewer still asks for changes.";
+    const now = card.querySelector(".delivery-now")!;
+    expect(now.textContent).toBe(`Waiting for you · Part 2 of 2, Add the free shipping note: ${said}`);
+    expect(now.classList.contains("paused")).toBe(true);
+    expect(card.textContent?.split(said)).toHaveLength(2);
+    expect(card.querySelector(".delivery-part")).toBeNull();
+    expect(buttons("Another round")).toHaveLength(1);
+    expect(spec.querySelector(".delivery-now")?.textContent).toBe("Waiting for you · Part 1 of 2, Add the total: Ready for your approval");
+    expect(spec.querySelector(".delivery-now")?.classList.contains("approval")).toBe(true);
+    expect(buttons("Approve")).toHaveLength(1);
+    await click(buttons("Approve", spec)[0]);
+    expect(approve).toHaveBeenCalledWith("r-total", "a1", "approved", null);
+    // The side column names the parts; their pauses are answered on the cards.
+    const side = host.querySelector(".overview-attention")!;
+    expect(side.textContent).toContain("Add the free shipping note");
+    expect(side.querySelector(".workflow-pause")).toBeNull();
+  });
+
+  it("says a part's state in every language", async () => {
+    const asked = part({ kind: "question", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer", question: "Which?" });
+    const waits = part({ kind: "paused", glance: glance("r-note", { step: "Review the change", pause: { kind: "verdict", step_id: "review", verdict: "blocked" }, approval: null }) });
+    data.deliveries = [
+      large("running", part({ kind: "working", step: "Review the change", round: REVIEW_ROUND })),
+      large("asked", asked, { now: { kind: "part_needs_you", part: asked } }),
+      large("waits", waits, { now: { kind: "part_needs_you", part: waits } }),
+    ];
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const [running, question, paused] = cards();
+      const round = i18n.t("overview.now.round", { step: "Review the change", round: 1, max: 3 });
+      const blocked = i18n.t("board.workflowPaused_verdict", { step: "Review the change", verdict: i18n.t("verdict.blocked") });
+      const names = { number: 2, total: 2, title: "Add the free shipping note" };
+      expect(running.querySelector(".delivery-part")?.textContent).toBe(i18n.t("overview.part", { ...names, now: round }));
+      expect(question.querySelector(".delivery-now")?.textContent).toBe(i18n.t("overview.now.partQuestion", { ...names, now: round }));
+      expect(paused.querySelector(".delivery-now")?.textContent).toBe(i18n.t("overview.now.partWaits", { ...names, now: blocked }));
+      expect(host.textContent).not.toMatch(/overview\.|board\.|verdict\./);
+      expect(question.textContent).not.toContain("Waiting for your answer");
+    }
   });
 
   it("says plainly when a review or check passed with checks that already failed before the change", async () => {
@@ -318,11 +434,30 @@ describe("refreshing the overview", () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("reads again when the bot of a delivery's running part asks the PM or the PM answers", async () => {
+    const updated = (id: string, question: string | null) => listener({ type: "session_updated", project_id: "default", session: session(id, question) });
+    const working = part({ kind: "working", step: "Review the change", round: REVIEW_ROUND });
+    const asked = part({ kind: "question", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer", question: "Which?" });
+    data.deliveries = [large("large", working)];
+    vi.useFakeTimers();
+    await render();
+    await act(async () => { updated("s-other", "q0"); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    data = { ...data, deliveries: [large("large", asked, { now: { kind: "part_needs_you", part: asked } })] };
+    await act(async () => { updated("s-note-review", "q1"); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(cards()[0].textContent).toContain("Which?");
+
+    data = { ...data, deliveries: [large("large", working)] };
+    await act(async () => { updated("s-note-review", null); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(cards()[0].textContent).not.toContain("Which?");
+    await act(async () => { updated("s-note-review", null); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
   it("reads again when a delivery's bot asks the PM or the PM answers, and not for the bots' other chat", async () => {
-    const session = (id: string, waiting_question_id: string | null): SessionView => ({ project_id: "default", id, bot_id: "b",
-      number: 1, title: null, provider_session_id: null, session_config_version: null, opened_by: null, created_at: "t",
-      last_activity_at: "t", archived_at: null, waiting_question_id, waiting_options: [], waiting_since: null, open_request_id: null,
-      seen_at: null, status: "idle" });
     const updated = (id: string, question: string | null) => listener({ type: "session_updated", project_id: "default", session: session(id, question) });
     data.deliveries = [delivery("one")];
     vi.useFakeTimers();

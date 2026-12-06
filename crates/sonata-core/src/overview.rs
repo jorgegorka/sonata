@@ -11,7 +11,8 @@ pub struct ProjectOverview {
     pub deliveries: Vec<DeliveryGlance>,
     /// Made with the Development pack of Sonata 1.0.15 to 1.0.17, to read only; newest first.
     pub earlier: Vec<EarlierDelivery>,
-    /// The tasks that wait for the user, as the board shows them.
+    /// The tasks that wait for the user, as the board shows them; but a delivery that waits for the user only through
+    /// the part that runs is listed by that part alone.
     pub needs_you: Vec<WorkItem>,
     /// The tasks not started yet.
     pub waiting: Vec<WorkItem>,
@@ -84,14 +85,33 @@ pub enum DeliveryNow {
     Done { verified: Option<Verified> },
     /// `failed`, `blocked` or `cancelled`.
     Stopped { outcome: String },
+    /// The delivery is at a step that runs parts, and the part that runs waits for the user: its bot asked a question
+    /// (`part.now` is `Question`), or its run waits (`Approval` or `Paused`). The user answers on the part's task.
+    PartNeedsYou { part: Box<PartNow> },
 }
 
-/// The parts of a delivery: how many succeeded, how many there are, and a part whose run waits for the user.
+/// The parts of a delivery: how many succeeded, how many there are, the part that runs, and a part whose run waits
+/// for the user.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Parts {
     pub done: u32,
     pub total: u32,
+    /// The part whose run is on: started and not ended. A delivery's parts run one at a time.
+    pub running: Option<PartNow>,
     pub waiting: Option<RunGlance>,
+}
+
+/// A part of a delivery and where it stands.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PartNow {
+    /// Its place among the delivery's parts, from 1, in the order its plan gave them; of `total`.
+    pub number: u32,
+    pub total: u32,
+    /// The part's board task, where the user answers its bot.
+    pub task: WorkItem,
+    /// Where the part's run stands, read as a delivery's own `now` is: `Working`, `ChangesRequested`, `Question`,
+    /// `Approval` or `Paused`.
+    pub now: DeliveryNow,
 }
 
 /// The delivery's copy of the code.

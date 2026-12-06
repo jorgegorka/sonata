@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DeliveryGlance, DeliveryNow, Message, RecordedReceipt, WorkItem, Workflow } from "../api";
+import type { DeliveryGlance, DeliveryNow, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
 import { hasRoutes } from "../delivery";
 import { errorMessage } from "../errors";
 import { opensPrograms } from "../files";
@@ -49,11 +49,15 @@ function useSetUp(onError: (e: unknown) => void): boolean | null {
   return saved?.api === api ? saved.saved : null;
 }
 
+/** A step at work: its name, and its round in a review loop. */
+function stepText(step: string, round: RoundView | null, t: Translate): string {
+  return round ? t("overview.now.round", { step, round: round.round, max: round.max }) : t("overview.now.working", { step });
+}
+
 function nowText(now: DeliveryNow, t: Translate): string {
   switch (now.kind) {
     case "not_started": return t("overview.now.not_started");
-    case "working": return now.round ? t("overview.now.round", { step: now.step, round: now.round.round, max: now.round.max })
-      : t("overview.now.working", { step: now.step });
+    case "working": return stepText(now.step, now.round, t);
     // `round` is the one under way, toward which the bot makes the changes; the review that asked was the round before.
     case "changes_requested": return t("overview.now.changes_requested", { asked: now.round - 1, max: now.max });
     case "question": return now.round ? t("overview.now.questionRound", { step: now.step, round: now.round.round, max: now.round.max })
@@ -62,7 +66,30 @@ function nowText(now: DeliveryNow, t: Translate): string {
     case "paused": return pauseText(now.glance, t);
     case "done": return t("overview.now.done");
     case "stopped": return t(`overview.now.stopped_${STOPPED.includes(now.outcome) ? now.outcome : "failed"}`);
+    // The part that waits for the PM, then where it stands: where its bot asks, or what its run waits for.
+    case "part_needs_you": {
+      const own = now.part.now;
+      return own.kind === "question" ? t("overview.now.partQuestion", partWords(now.part, stepText(own.step, own.round, t)))
+        : t("overview.now.partWaits", partWords(now.part, nowText(own, t)));
+    }
   }
+}
+
+function partWords(part: PartNow, now: string) {
+  return { number: part.number, total: part.total, title: part.task.title, now };
+}
+
+/** The part that runs: its number and title, then where it stands, as a delivery's own state reads. */
+function partText(part: PartNow, t: Translate): string {
+  return t("overview.part", partWords(part, nowText(part.now, t)));
+}
+
+/** What a delivery's card answers: its own state, or that of its part that waits for the PM; the task the PM answers
+ * it on; and the run pause the card shows. */
+function answered(delivery: DeliveryGlance): { shown: DeliveryNow; on: WorkItem; pause: RunGlance | null } {
+  const part = delivery.now.kind === "part_needs_you" ? delivery.now.part : null;
+  const shown = part?.now ?? delivery.now, on = part?.task ?? delivery.task;
+  return { shown, on, pause: (shown.kind === "approval" ? on.waiting : shown.kind === "paused" ? shown.glance : null) ?? null };
 }
 
 /** What a task in a list is doing, in the board's words. */
@@ -93,10 +120,7 @@ export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew
     ).catch((e: unknown) => { setOpened(o => same(o) ? null : o); onError(e); });
   };
   // A run that waits for the user is answered on its delivery's card; the side column only names its task.
-  const onCards = new Set(data?.deliveries.flatMap(d => [
-    d.now.kind === "approval" ? d.task.waiting?.run_id : d.now.kind === "paused" ? d.now.glance.run_id : undefined,
-    d.parts?.waiting?.run_id,
-  ]) ?? []);
+  const onCards = new Set(data?.deliveries.flatMap(d => [answered(d).pause?.run_id, d.parts?.waiting?.run_id]) ?? []);
   const taskRow = (item: WorkItem, resolve = false) => <li key={item.id} className="overview-task">
     <div><button className="link-button" onClick={() => onOpenTask(item)}>{item.title}</button><span className="muted">{taskStatus(item, t)}</span>
       {resolve && item.waiting?.pause && !onCards.has(item.waiting.run_id) && <WorkflowPause key={item.waiting.run_id} glance={item.waiting} onError={onError} headline={false} />}
@@ -158,7 +182,9 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
 }) {
   const { t } = useTranslation();
   const { task, now, parts, copy } = delivery;
-  const asks = now.kind === "approval" ? task.waiting : now.kind === "paused" ? now.glance : null;
+  // A part that waits for the PM stands for its delivery: the card shows the part's state and answers it on its task.
+  const { shown, on, pause: asks } = answered(delivery);
+  const running = now.kind === "part_needs_you" ? null : parts?.running;
   return <li className="delivery-card">
     <div className="delivery-heading"><h3>{task.title}</h3><span className="muted">{delivery.route}</span></div>
     <ol className="delivery-steps">{delivery.steps.map((step, i) =>
@@ -166,7 +192,7 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
         <span aria-hidden="true">{MARKS[step.state]}</span>{step.name}
       </li>)}
     </ol>
-    <p className={`delivery-now ${now.kind}`}>{nowText(now, t)}
+    <p className={`delivery-now ${shown.kind}`}>{nowText(now, t)}
       {now.kind === "done" && now.verified && <span> · {t("overview.now.verified", { passed: now.verified.passed, total: now.verified.total })}</span>}
     </p>
     {/* A pass that Sonata accepted while checks fail as they did before the change: said plainly, never hidden. */}
@@ -174,14 +200,17 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
       {t("overview.failedBefore", { step: passed.step, count: passed.checks.length, checks: passed.checks.join(", ") })}
     </p>)}
     {asks?.pause ? <WorkflowPause key={asks.run_id} glance={asks} onError={onError} headline={false} />
-      : now.kind === "approval" && now.files.length > 0 && <p className="muted">{now.files.join(", ")}</p>}
+      : shown.kind === "approval" && shown.files.length > 0 && <p className="muted">{shown.files.join(", ")}</p>}
     {/* The question is the bot's words: quoted and named as its own, never as Sonata's. */}
-    {now.kind === "question" && <figure className="delivery-question">
-      <figcaption>{t("overview.asks", { handle: now.handle })}</figcaption>
-      <blockquote>{now.question}</blockquote>
+    {shown.kind === "question" && <figure className="delivery-question">
+      <figcaption>{t("overview.asks", { handle: shown.handle })}</figcaption>
+      <blockquote>{shown.question}</blockquote>
     </figure>}
     {parts && <div className="delivery-parts"><p>{t("overview.parts", { done: parts.done, total: parts.total })}</p>
-      {parts.waiting?.pause && <WorkflowPause key={parts.waiting.run_id} glance={parts.waiting} onError={onError} />}
+      {/* The part that runs, unless the headline already names it. */}
+      {running && <p className="delivery-part">{partText(running, t)}</p>}
+      {parts.waiting?.pause && parts.waiting.run_id !== asks?.run_id && <WorkflowPause key={parts.waiting.run_id} glance={parts.waiting}
+        onError={onError} headline={running?.task.workflow_run_id !== parts.waiting.run_id} />}
     </div>}
     {copy.kind === "failed" && <>
       <p className="error">{t("overview.copyFailed")}</p>
@@ -191,7 +220,7 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
     <div className="actions start">
       {/* The task's board card and chat already answer a bot's question, so the Overview takes the PM there. */}
-      {now.kind === "question" ? <Button variant="primary" onClick={() => onOpenTask(task)}>{t("overview.answer")}</Button>
+      {shown.kind === "question" ? <Button variant="primary" onClick={() => onOpenTask(on)}>{t("overview.answer")}</Button>
         : <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>}
       {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}
     </div>

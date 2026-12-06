@@ -8,13 +8,19 @@ const CHANGES = ["work_items_changed", "workflow_run_changed", "orchestration_ch
 /** A step that moves sends several of these at once; one read after the first is enough. */
 const SETTLE_MS = 300;
 
-/** A bot's question opens and closes in its chat, which sends no task or run event. So an update of a delivery's chat
- * is read too, but only while the chat has a question open or the delivery's card shows one that may be answered now:
- * the rest of the chat changes nothing here. */
+/** A bot's question opens and closes in its chat, which sends no task or run event. So an update of a chat of a delivery,
+ * or of the part it runs, is read too, but only while the chat has a question open or the card shows one that may be
+ * answered now: the rest of the chat changes nothing here. */
 function asksOrAnswers(event: UiEvent, shown: ProjectOverview | null): boolean {
   if (event.type !== "session_updated") return false;
   const { id, waiting_question_id: asked } = event.session;
-  return !!shown?.deliveries.some(d => d.task.session_ids.includes(id) && (asked !== null || d.now.kind === "question"));
+  return !!shown?.deliveries.some(d => {
+    const part = d.parts?.running;
+    const chats = [...d.task.session_ids, ...part?.task.session_ids ?? []];
+    const question = d.now.kind === "question" || part?.now.kind === "question"
+      || (d.now.kind === "part_needs_you" && d.now.part.now.kind === "question");
+    return chats.includes(id) && (asked !== null || question);
+  });
 }
 
 /** The project's Overview, read again when its tasks, runs or parts change, or a delivery's bot asks or is answered. */

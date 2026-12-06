@@ -240,7 +240,9 @@ export interface Verified { passed: number; total: number }
 /** A step on a delivery's card: done, the one it is at, still ahead, or where a delivery that ended stopped. */
 export interface StepMark { name: string; state: "done" | "current" | "ahead" | "stopped" }
 /** Where a delivery stands. `question` is a bot's question that waits for the user's answer, in the bot's words on one
- * line; `paused` covers every pause but an approval; `stopped` is failed, blocked or cancelled. */
+ * line; `paused` covers every pause but an approval; `stopped` is failed, blocked or cancelled. `part_needs_you`: the
+ * delivery is at a step that runs parts, and the part that runs waits for the user (its `now` is `question`, `approval`
+ * or `paused`), who answers on the part's task. */
 export type DeliveryNow =
   | { kind: "not_started" }
   | { kind: "working"; step: string; round: RoundView | null }
@@ -249,9 +251,14 @@ export type DeliveryNow =
   | { kind: "approval"; step: string; files: string[]; changed: boolean }
   | { kind: "paused"; glance: RunGlance }
   | { kind: "done"; verified: Verified | null }
-  | { kind: "stopped"; outcome: string };
-/** The parts a delivery's step started: how many succeeded, of how many, and a part whose run waits for the user. */
-export interface Parts { done: number; total: number; waiting: RunGlance | null }
+  | { kind: "stopped"; outcome: string }
+  | { kind: "part_needs_you"; part: PartNow };
+/** A part of a delivery: its place among the delivery's parts in plan order, of how many, its board task, and where its
+ * run stands, read as a delivery's own `now` is. */
+export interface PartNow { number: number; total: number; task: WorkItem; now: DeliveryNow }
+/** The parts a delivery's step started: how many succeeded, of how many, the part whose run is on, and a part whose run
+ * waits for the user. */
+export interface Parts { done: number; total: number; running: PartNow | null; waiting: RunGlance | null }
 /** `removing`: the delivery ended and its copy is still there, until Sonata removes it. */
 export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removing" } | { kind: "removed" }
   | { kind: "none" };
@@ -265,6 +272,8 @@ export interface DeliveryGlance {
 }
 /** A delivery made with an earlier Development pack, to read only: its tasks, the root first. */
 export interface EarlierDelivery { title: string; root_task_id: string; tasks: WorkItem[] }
+/** `needs_you`: the tasks that wait for the user, as the board shows them, but a delivery that waits only through the part
+ * that runs is listed by that part alone. */
 export interface ProjectOverview { deliveries: DeliveryGlance[]; earlier: EarlierDelivery[]; needs_you: WorkItem[]; waiting: WorkItem[] }
 
 /** A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result. */

@@ -13,6 +13,7 @@ use sonata_core::envelope::LINE_BREAKS;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
 use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview};
+use sonata_core::runtime::{AgentState, RuntimeEvent};
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
 use support::*;
@@ -432,20 +433,20 @@ async fn a_cancelled_delivery_marks_where_it_stopped_and_says_while_its_copy_is_
     assert_eq!(cancelled.copy, CopyState::Removing, "Sonata could not remove the copy yet, so it is still there");
 }
 
-#[tokio::test]
-async fn a_large_feature_counts_its_parts_and_shows_the_part_that_waits_for_the_pm() {
-    let p = project().await;
-    let task = task(&p, "Dev: Large feature", "Export notes as CSV", false).await;
-    let run = run_of(&p, &task).await;
-    let copy = copy_of(&p, &task);
-    let spec_writer = at(&p, &run, "spec").await;
+/// A Large feature whose spec the user approved and whose writer started its two parts in Plan the parts, then handed
+/// in: "button" ("Add the button"), then "rows" ("Write the rows") after it. Gives the task and its copy.
+async fn large_feature_with_parts(p: &Project) -> (WorkItem, PathBuf) {
+    let task = task(p, "Dev: Large feature", "Export notes as CSV", false).await;
+    let run = run_of(p, &task).await;
+    let copy = copy_of(p, &task);
+    let spec_writer = at(p, &run, "spec").await;
     let spec = commit(&copy, SPEC_PLACE, SPEC);
-    hand_in(&p, &spec_writer, result("The spec.", &[&spec], None, None)).await;
-    review_spec(&p, &run, &copy, "passed").await;
-    approve(&p, &task).await;
-    assert_eq!(card(&p, &task).await.parts, None, "no parts before the plan starts them");
+    hand_in(p, &spec_writer, result("The spec.", &[&spec], None, None)).await;
+    review_spec(p, &run, &copy, "passed").await;
+    approve(p, &task).await;
+    assert_eq!(card(p, &task).await.parts, None, "no parts before the plan starts them");
 
-    let plan = at(&p, &run, "plan").await;
+    let plan = at(p, &run, "plan").await;
     let part = |key: &str, title: &str, after: &[&str]| {
         json!({"key": key, "title": title, "instructions": format!("{title}, from the attached spec."),
                "acceptance_criteria": ["csv-export:R1"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"},
@@ -454,34 +455,150 @@ async fn a_large_feature_counts_its_parts_and_shows_the_part_that_waits_for_the_
     let plan_json = json!({"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.",
         "tasks": [part("button", "Add the button", &[]), part("rows", "Write the rows", &["button"])]});
     let started =
-        submit(&p, &plan, BridgeCommand::OrchestrationStart { key: "parts".into(), body: plan_json.to_string() }).await;
+        submit(p, &plan, BridgeCommand::OrchestrationStart { key: "parts".into(), body: plan_json.to_string() }).await;
     assert!(started.ok, "{started:?}");
-    let held = submit(&p, &plan, result("Two parts.", &[], None, Some(Verdict::Passed))).await;
+    let held = submit(p, &plan, result("Two parts.", &[], None, Some(Verdict::Passed))).await;
     finish_turn(&p.h, &pane(&p.h, &plan)).await;
     assert!(held.ok, "{held:?}");
-    assert_eq!(card(&p, &task).await.parts, Some(Parts { done: 0, total: 2, waiting: None }));
+    (task, copy)
+}
 
-    let part_run = |key: &'static str| {
-        let p = &p;
-        async move {
-            let items = p.h.engine.list_work_items().await.unwrap();
-            let part = items.into_iter().find(|w| w.execution.as_ref().is_some_and(|e| e.spec.key == key));
-            part.and_then(|w| w.workflow_run_id).expect("the part runs")
-        }
+/// The board task of the part `key`, as the board lists it.
+async fn part_task(p: &Project, key: &str) -> WorkItem {
+    let items = p.h.engine.list_work_items().await.unwrap();
+    items.into_iter().find(|w| w.execution.as_ref().is_some_and(|e| e.spec.key == key)).expect("the part")
+}
+
+async fn part_run(p: &Project, key: &str) -> String {
+    part_task(p, key).await.workflow_run_id.expect("the part runs")
+}
+
+/// The part a card names as the one that runs: its number, of how many, its title, and where it stands.
+fn running(card: &DeliveryGlance) -> Option<(u32, u32, &str, &DeliveryNow)> {
+    let part = card.parts.as_ref()?.running.as_ref()?;
+    Some((part.number, part.total, part.task.title.as_str(), &part.now))
+}
+
+/// The tasks the Overview lists as waiting for the user.
+async fn needs_you(p: &Project) -> Vec<String> {
+    overview(p).await.needs_you.into_iter().map(|w| w.id).collect()
+}
+
+fn working(step: &str, looped: Option<RoundView>) -> DeliveryNow {
+    DeliveryNow::Working { step: step.into(), round: looped }
+}
+
+#[tokio::test]
+async fn a_large_feature_names_the_part_that_runs_with_its_step_and_round() {
+    let p = project().await;
+    let (task, copy) = large_feature_with_parts(&p).await;
+    let started = card(&p, &task).await;
+    assert_eq!(started.now, working("Plan the parts", None), "the delivery's own step");
+    assert_eq!(started.parts.as_ref().map(|parts| (parts.done, parts.total)), Some((0, 2)));
+    let making = working("Make the change", None);
+    assert_eq!(running(&started), Some((1, 2, "Add the button", &making)));
+    assert_eq!(started.parts.as_ref().unwrap().running.as_ref().unwrap().task.id, part_task(&p, "button").await.id);
+
+    let button = part_run(&p, "button").await;
+    make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
+    let reviewing = working("Review the change", round("Review the change", 1, 3));
+    assert_eq!(running(&card(&p, &task).await), Some((1, 2, "Add the button", &reviewing)));
+    review_change(&p, &button, &copy, "changes_needed").await;
+    let fixing = DeliveryNow::ChangesRequested { step: "Make the change".into(), round: 2, max: 3 };
+    assert_eq!(running(&card(&p, &task).await), Some((1, 2, "Add the button", &fixing)));
+    make_change(&p, &button, &copy, "src/button.js", "// button, labelled\n").await;
+    review_change(&p, &button, &copy, "passed").await;
+
+    let second = card(&p, &task).await;
+    assert_eq!(second.now, working("Plan the parts", None));
+    assert_eq!(second.parts.as_ref().map(|parts| parts.done), Some(1));
+    assert_eq!(running(&second), Some((2, 2, "Write the rows", &making)));
+    let rows = part_run(&p, "rows").await;
+    make_change(&p, &rows, &copy, "src/rows.js", "// rows\n").await;
+    review_change(&p, &rows, &copy, "passed").await;
+
+    let checking = card(&p, &task).await;
+    assert_eq!(checking.now, working("Check the requirements", round("Check the requirements", 1, 2)));
+    assert_eq!(checking.parts.as_ref().map(|parts| parts.done), Some(2));
+    assert_eq!(running(&checking), None, "no part runs once both are done");
+}
+
+#[tokio::test]
+async fn a_part_whose_bot_asks_the_pm_makes_its_delivery_wait_for_the_answer_on_the_parts_task() {
+    let p = project().await;
+    let (task, copy) = large_feature_with_parts(&p).await;
+    let button = part_run(&p, "button").await;
+    make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
+    let review = at(&p, &button, "review").await;
+    ask_pm(&p, &review, "  Keep the old label,\nor drop it?  ").await;
+
+    let waiting = card(&p, &task).await;
+    let DeliveryNow::PartNeedsYou { part } = &waiting.now else { panic!("{:?}", waiting.now) };
+    let asked = DeliveryNow::Question {
+        step: "Review the change".into(),
+        round: round("Review the change", 1, 3),
+        handle: "dev-reviewer".into(),
+        question: "Keep the old label, or drop it?".into(),
     };
-    let button = part_run("button").await;
+    let asking = part_task(&p, "button").await;
+    assert_eq!((part.number, part.total, part.task.id.as_str(), &part.now), (1, 2, asking.id.as_str(), &asked));
+    assert_eq!(running(&waiting), Some((1, 2, "Add the button", &asked)));
+    assert_eq!(marks(&waiting), [Done, Done, Done, Current, Ahead]);
+    assert_eq!(needs_you(&p).await, [asking.id.clone()], "the part that asks, and not its delivery as well");
+
+    answer_pm(&p, &review, "Drop it.").await;
+    let answered = card(&p, &task).await;
+    assert_eq!(answered.now, working("Plan the parts", None));
+    let reviewing = working("Review the change", round("Review the change", 1, 3));
+    assert_eq!(running(&answered), Some((1, 2, "Add the button", &reviewing)));
+    assert!(needs_you(&p).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_large_feature_counts_its_parts_and_waits_for_the_pm_on_a_part_whose_run_waits() {
+    let p = project().await;
+    let (task, copy) = large_feature_with_parts(&p).await;
+    let button = part_run(&p, "button").await;
     make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
     review_change(&p, &button, &copy, "passed").await;
-    let rows = part_run("rows").await;
+    let rows = part_run(&p, "rows").await;
     make_change(&p, &rows, &copy, "src/rows.js", "// rows\n").await;
     review_change(&p, &rows, &copy, "blocked").await;
 
     let parts = card(&p, &task).await;
-    assert_eq!(parts.now, DeliveryNow::Working { step: "Plan the parts".into(), round: None });
-    assert_eq!(marks(&parts), [Done, Done, Done, Current, Ahead]);
-    let Some(Parts { done: 1, total: 2, waiting: Some(glance) }) = &parts.parts else { panic!("{:?}", parts.parts) };
+    let DeliveryNow::PartNeedsYou { part } = &parts.now else { panic!("{:?}", parts.now) };
+    let DeliveryNow::Paused { glance } = &part.now else { panic!("{:?}", part.now) };
+    assert_eq!((part.number, part.total, part.task.title.as_str()), (2, 2, "Write the rows"));
     assert_eq!(glance.run_id, rows, "the part that waits for the user");
     assert!(matches!(glance.pause, Some(PauseReason::Verdict { .. })));
+    assert_eq!(marks(&parts), [Done, Done, Done, Current, Ahead]);
+    let Some(Parts { done: 1, total: 2, waiting: Some(waits), .. }) = &parts.parts else { panic!("{:?}", parts.parts) };
+    assert_eq!(waits, glance, "the same pause");
+    assert_eq!(
+        needs_you(&p).await,
+        [part_task(&p, "rows").await.id],
+        "the part that waits, and not its delivery as well"
+    );
+}
+
+#[tokio::test]
+async fn a_part_whose_bot_waits_on_a_dialog_reads_as_a_deliverys_own_step_would() {
+    let p = project().await;
+    let (task, copy) = large_feature_with_parts(&p).await;
+    let button = part_run(&p, "button").await;
+    make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
+    let review = at(&p, &button, "review").await;
+    let blocked = RuntimeEvent::State { pane_id: pane(&p.h, &review), state: AgentState::Blocked };
+    p.h.engine.on_runtime_event(blocked).await;
+    settle().await;
+
+    let card = card(&p, &task).await;
+    assert_eq!(card.now, working("Plan the parts", None), "no pause and no question: the step still works");
+    let reviewing = working("Review the change", round("Review the change", 1, 3));
+    assert_eq!(running(&card), Some((1, 2, "Add the button", &reviewing)));
+    let blocked = part_task(&p, "button").await;
+    assert_eq!(blocked.state, "needs_you", "as the board says");
+    assert_eq!(needs_you(&p).await, [blocked.id], "the part, and not its delivery as well");
 }
 
 #[tokio::test]

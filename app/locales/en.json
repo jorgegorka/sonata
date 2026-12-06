@@ -1230,6 +1230,8 @@
       "changes_requested": "Changes requested in round {{asked}} of {{max}}; the bot is making them",
       "question": "Waiting for your answer · {{step}}",
       "questionRound": "Waiting for your answer · {{step}} · round {{round}} of {{max}}",
+      "partQuestion": "Waiting for your answer · Part {{number}} of {{total}}, {{title}}: {{now}}",
+      "partWaits": "Waiting for you · Part {{number}} of {{total}}, {{title}}: {{now}}",
       "approval": "Ready for your approval",
       "approvalChanged": "Changed since you approved it. Approve it again.",
       "done": "Done",
@@ -1239,6 +1241,7 @@
       "stopped_cancelled": "Cancelled"
     },
     "parts": "Parts: {{done}} of {{total}} done",
+    "part": "Part {{number}} of {{total}}, {{title}}: {{now}}",
     "failedBefore_one": "{{step}} passed. {{count}} check already failed before this change: {{checks}}",
     "failedBefore_other": "{{step}} passed. {{count}} checks already failed before this change: {{checks}}",
     "copyFailed": "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.",
