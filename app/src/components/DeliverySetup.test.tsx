@@ -144,6 +144,8 @@ describe("the Delivery setup screen", () => {
     expect(control("Test command").value).toBe("npm test");
     expect(control<HTMLTextAreaElement>("Test environment").value).toBe("Start the database first.");
     expect(control("Tasks may need browser testing").checked).toBe(false);
+    expect(control("Tasks may skip the review of small changes").checked).toBe(false);
+    expect(host.textContent).toContain("The writer's own test run then stands in for the review.");
     expect([select("Writes the code").value, select("Reviews the code").value, select("Tests the result").value]).toEqual(["coder", "critic", ""]);
     expect(control("Allow Sonata to open draft pull requests").checked).toBe(false);
     expect(host.textContent).not.toContain("Saved");
@@ -151,6 +153,7 @@ describe("the Delivery setup screen", () => {
     await type(control("Test command"), "npm run test:ci");
     await click(control("Fix a bug"));
     await click(control("Tasks may need browser testing"));
+    await click(control("Tasks may skip the review of small changes"));
     await click(control("Give each task its own copy of the code"));
     await choose(select("Tests the result"), "critic");
     await click(button("Save"));
@@ -158,7 +161,7 @@ describe("the Delivery setup screen", () => {
     expect(saves()).toEqual([{ projectId: "shop", input: {
       repository: "/code/shop", base_branch: "main", separate_copies: false, workflows: ["build", "fix"],
       test_command: "npm run test:ci", test_environment: "Start the database first.", browser_qa: true,
-      roles: { writer: "coder", reviewer: "critic", qa: "critic" }, publication: null,
+      allow_no_review: true, roles: { writer: "coder", reviewer: "critic", qa: "critic" }, publication: null,
     } }]);
     expect(host.textContent).toContain("Saved");
     expect(host.textContent).toContain("Tasks already running keep their current copy.");
@@ -557,7 +560,7 @@ describe("Manage projects", () => {
   const checkTask: WorkItem = { id: "check-task", project_id: "shop", parent_id: null, title: "Check delivery setup", instructions: "Check",
     state: "working", outcome: null, primary_session_id: null, session_ids: [], workflow_run_id: null, orchestration_id: null,
     execution: null, manual_start: true, created_at: "2026-12-05T09:00:00Z", finished_at: null, archived_at: null,
-    result_message_id: null, depends_on: [] };
+    result_message_id: null, depends_on: [], review_depth: "one" };
   beforeEach(() => {
     globalThis.localStorage?.clear();
     Object.assign(bridge.answers, {

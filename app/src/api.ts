@@ -228,11 +228,18 @@ export interface WorkItem {
   waiting?: RunGlance;
   /** A part of a delivery, ready to start, that waits while another part of the delivery runs. */
   waiting_turn?: boolean;
+  /** The review the task asked for when it was created; it can't change once it starts. */
+  review_depth: ReviewDepth;
 }
+/** How much review a task asks for: `none` skips a scaled loop's review when the writer's own test run stands in for it,
+ * where Delivery setup allows it; `one` is one reviewer, the default. */
+export type ReviewDepth = "none" | "one";
 export interface NewWorkItem {
   parent_id: string | null; title?: string; instructions: string;
   executor: { kind: "bot"; handle: string } | { kind: "workflow"; name: string };
   manual_start: boolean; depends_on: string[]; files?: string[];
+  /** Absent for one reviewer. */
+  review_depth?: ReviewDepth;
 }
 
 /** How many approved requirements a delivery's last check covered, of how many there are. */
@@ -280,6 +287,8 @@ export interface DeliveryGlance {
   publication: DeliveryPublication | null;
   /** The lessons its reviews, and its parts' reviews, suggested that wait for the user to keep or discard. */
   lessons: Lesson[];
+  /** The handle of the bot whose own test run stood in for the review the task asked to skip; null when none was. */
+  review_skipped: string | null;
 }
 /** What became of a lesson: a bot proposed it, and the user kept, discarded or retired it. Only kept lessons reach bots. */
 export type LessonState = "proposed" | "kept" | "discarded" | "retired";
@@ -330,6 +339,8 @@ export interface DeliverySettings {
   repository: string; base_branch: string; separate_copies: boolean; workflows: string[];
   test_command: string; test_environment: string; browser_qa: boolean; roles: DeliveryRoles;
   publication?: Publication;
+  /** Tasks may ask for no review of a small change, where the writer's own test run stands in for it. Absent when off. */
+  allow_no_review?: boolean;
 }
 export interface PublicationInput { forge: Forge; remote: string; target: string }
 export interface DeliverySettingsInput extends Omit<DeliverySettings, "publication"> {
@@ -451,11 +462,13 @@ export interface VerdictRule {
 }
 
 /** The step a review step checks, and the rounds before the run asks the user. `lessons`: from round 2 on, the review
- * step may suggest a lesson with a passed verdict, for the user to keep; absent when it may not. */
+ * step may suggest a lesson with a passed verdict, for the user to keep; absent when it may not. `scaled`: a task may ask
+ * to skip this review; absent when it may not. */
 export interface ReviewLoop {
   maker: string;
   max_rounds: number;
   lessons?: boolean;
+  scaled?: boolean;
 }
 
 /** The gate fields are absent on a step without gates; an approval step has `bot_id` "". A step with a `role` takes

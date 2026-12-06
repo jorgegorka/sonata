@@ -1,5 +1,5 @@
 //! User-facing units of work. Recurring schedules remain `model::Task`.
-use crate::model::RunGlance;
+use crate::model::{ReviewDepth, RunGlance};
 use crate::orchestration::{Executor, Task as Execution};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,6 +37,10 @@ pub struct WorkItem {
     /// one copy of the code, so they run one at a time. Filled for the UI by `Engine::list_work_items`, never stored.
     #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_turn: bool,
+    /// How many bots review the change at its workflow's scaled review loops; set when the task is created, fixed
+    /// once it starts. A part a bot planned has one reviewer.
+    #[serde(default)]
+    pub review_depth: ReviewDepth,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -53,4 +57,8 @@ pub struct NewWorkItem {
     pub depends_on: Vec<String>,
     #[serde(default)]
     pub files: Vec<String>,
+    /// One reviewer unless the user asks for none, which only a workflow with a scaled review loop takes, and only
+    /// when the project's Delivery setup allows it.
+    #[serde(default)]
+    pub review_depth: ReviewDepth,
 }

@@ -8,10 +8,12 @@ use super::messaging::{file_error_code, internal, not_a_bot, refuse, Caller};
 use super::tasks::bad_request;
 use super::*;
 use crate::ids::now;
-use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
+use crate::store::{
+    CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, RunThen, SkippedVisit, VisitClose, VisitOpen,
+};
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{
-    code_section, finished_body, latest_results, reminder_body, visit_body, Author, LeftRunning, Seen,
+    code_section, finished_body, latest_results, no_review_line, reminder_body, visit_body, Author, LeftRunning, Seen,
 };
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, run_step, with_role_bots};
@@ -34,6 +36,7 @@ fn copies_of(then: &RunThen) -> Option<&NewMessage> {
     match then {
         RunThen::Visit(open) => Some(&open.message),
         RunThen::Finish { to_opener: Some((_, message, ..)), .. } => Some(message),
+        RunThen::Skip { then, .. } => copies_of(then),
         _ => None,
     }
 }
@@ -42,6 +45,27 @@ fn copies_of(then: &RunThen) -> Option<&NewMessage> {
 pub(super) fn forget_copies(then: &RunThen) {
     if let Some(message) = copies_of(then) {
         remove_copies(message);
+    }
+}
+
+/// The maker's latest result in a loop's round, as a review its task asked to skip reads it: the visit that handed it
+/// in, with the result's id, words and files.
+#[derive(Clone)]
+pub(super) struct Made {
+    visit: Visit,
+    result_id: String,
+    step: String,
+    handle: String,
+    outcome: Option<String>,
+    body: String,
+    files: Vec<Attachment>,
+    receipts: Vec<crate::receipts::RecordedReceipt>,
+}
+
+impl Made {
+    fn seen(&self) -> Seen<'_> {
+        let outcome = self.outcome.as_deref();
+        Seen { step: &self.step, handle: &self.handle, visit: self.visit.n, outcome, body: &self.body }
     }
 }
 
@@ -289,7 +313,7 @@ impl Engine {
         let mut earlier: Vec<Earlier> = Vec::new();
         let mut seen_ord = seen_before;
         for visit in visits.iter().filter(|v| v.ord > seen_before && v.ended_at.is_some()) {
-            if own_session.is_some() && visit.session_id.as_deref() == own_session {
+            if (own_session.is_some() && visit.session_id.as_deref() == own_session) || gates::skipped(visit) {
                 continue;
             }
             let Some(result) = visit.result_message.as_deref().map(|id| self.store.get_message(id)) else {
@@ -348,7 +372,15 @@ impl Engine {
             }
             None => None,
         };
-        let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &step.instructions, finish);
+        // The maker of a loop whose review its task asked to skip learns what skips it.
+        let review = run.def.steps.iter().find(|s| {
+            s.review.as_ref().is_some_and(|r| r.maker == step.id) && self.skippable(run, ledger, &s.id).is_some()
+        });
+        let instructions = match review {
+            Some(review) => format!("{}\n{}", step.instructions.trim(), no_review_line(&self.step_handle(review))),
+            None => step.instructions.clone(),
+        };
+        let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &instructions, finish);
         let title = match run.request.trim() {
             "" => run.name.clone(),
             text => first_line(&format!("{} · {text}", run.name), TITLE_MAX).unwrap_or_else(|| run.name.clone()),
@@ -391,7 +423,143 @@ impl Engine {
                 verdict: None,
             },
             seen_ord,
+            notice: None,
         })
+    }
+
+    /// The move that opens step `step_id` at visit `n`: its visit; or, at the review step of a scaled loop whose task
+    /// asked for no review, the review skipped when the maker's latest result in the round stands in for it, else its
+    /// visit with a notice that says why it runs (compounding.md §2.3). `made` is a result being handed in now, which
+    /// `ledger` does not hold yet.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_step(
+        &self,
+        run: &WorkflowRun,
+        ledger: &Ledger,
+        step_id: &str,
+        n: u32,
+        extra: Option<Seen>,
+        extra_files: &[String],
+        made: Option<&Made>,
+    ) -> Result<RunThen> {
+        if let Some(skipped) = self.skip(run, ledger, step_id, n, extra, extra_files, made)? {
+            return Ok(skipped);
+        }
+        let mut open = self.visit_open(run, ledger, step_id, n, extra, extra_files)?;
+        if let Some(review) = self.skippable(run, ledger, step_id) {
+            let maker = review.review.as_ref().and_then(|r| workflow::step(&run.def, &r.maker));
+            let chat = self.latest_made(run, ledger, review, made)?.and_then(|made| made.visit.session_id);
+            let params = json!({"bot": maker.map(|s| self.step_handle(s)).unwrap_or_default(), "reviewer": self.step_handle(review)});
+            match self.chat_of(run, chat.as_deref()) {
+                Ok(chat) => open.notice = Some(NewMessage::system(&chat, REVIEW_NOT_SKIPPED, params)),
+                Err(error) => {
+                    tracing::warn!(workflow = %run.name, %error, "could not say why a review the task asked to skip runs")
+                }
+            }
+            tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review, but the maker handed in no test run that stands in for it; the review runs");
+        }
+        Ok(RunThen::Visit(open))
+    }
+
+    /// The review step `step_id` of `run`, when its task asked for no review and its loop is scaled.
+    fn skippable<'a>(&self, run: &'a WorkflowRun, ledger: &Ledger, step_id: &str) -> Option<&'a Step> {
+        let step = workflow::step(&run.def, step_id)?;
+        (ledger.review_depth == ReviewDepth::None && gates::scaled(step)).then_some(step)
+    }
+
+    /// The skipped review at step `step_id`, visit `n`, when the task asked for none and the maker's latest result in
+    /// the round stands in for it: Sonata records the visit with no bot, its verdict passed, and the run follows the
+    /// passed arrow. None when the review must run.
+    #[allow(clippy::too_many_arguments)]
+    fn skip(
+        &self,
+        run: &WorkflowRun,
+        ledger: &Ledger,
+        step_id: &str,
+        n: u32,
+        extra: Option<Seen>,
+        extra_files: &[String],
+        made: Option<&Made>,
+    ) -> Result<Option<RunThen>> {
+        let Some(review) = self.skippable(run, ledger, step_id) else { return Ok(None) };
+        let Some(made) = self.latest_made(run, ledger, review, made)? else { return Ok(None) };
+        let settings = self.store.scoped(&run.project_id).delivery_settings()?;
+        let command = settings.map(|s| s.test_command).unwrap_or_default();
+        if !made.receipts.iter().any(|receipt| gates::stands_in(receipt, &run.id, &command)) {
+            return Ok(None);
+        }
+        // The gates read the maker's visit as handed in and the review as handing in its passed verdict.
+        let at = now();
+        let mut visits = ledger.visits.clone();
+        for visit in visits.iter_mut().filter(|v| v.id == made.visit.id && v.ended_at.is_none()) {
+            (visit.result_message, visit.outcome, visit.ended_at) =
+                (Some(made.result_id.clone()), made.outcome.clone(), Some(at.clone()));
+        }
+        visits.push(Visit {
+            id: new_id(),
+            run_id: run.id.clone(),
+            ord: visits.last().map_or(1, |v| v.ord + 1),
+            step_id: review.id.clone(),
+            n,
+            session_id: None,
+            request_message: made.result_id.clone(),
+            result_message: None,
+            outcome: None,
+            verdict: None,
+            reminded: false,
+            started_at: at,
+            ended_at: None,
+        });
+        let report = StepReport { verdict: Some(Verdict::Passed), ..StepReport::default() };
+        let mut files = gates::deliverables(&made.files, &made.receipts);
+        let handed = files.clone();
+        files.extend(self.on_disk(run, &ledger.approvals, &files)?);
+        let from = Gate::Result { step: review, report: &report, files: &files };
+        let then = match gates::next(run, &visits, &ledger.approvals, &self.roster(&run.def)?, from) {
+            Next::Visit { step_id, n } => {
+                RunThen::Visit(self.visit_open(run, ledger, &step_id, n, extra, extra_files)?)
+            }
+            Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit: &made.visit, files: &handed }))?,
+            Next::Pause(reason) => RunThen::Pause(reason),
+            Next::Finish => self.finish_then(run, ledger, &made.visit, made.seen(), &made.files, report.verdict)?,
+            Next::Decide(_) => return Ok(None),
+        };
+        tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review and the maker's test run stands in for it; Sonata skipped the review");
+        let id = visits.pop().map(|v| v.id).unwrap_or_default();
+        let skipped = SkippedVisit { visit_id: id, step_id: review.id.clone(), n, evidence: made.result_id.clone() };
+        Ok(Some(RunThen::Skip { skipped, then: Box::new(then) }))
+    }
+
+    /// The maker's latest result in the round of `review`'s loop: `made` when the maker hands it in now, else the
+    /// maker's stored result when the maker's visit is the later of the loop's two steps.
+    fn latest_made(
+        &self,
+        run: &WorkflowRun,
+        ledger: &Ledger,
+        review: &Step,
+        made: Option<&Made>,
+    ) -> Result<Option<Made>> {
+        let Some(maker) = review.review.as_ref().map(|r| r.maker.as_str()) else { return Ok(None) };
+        if let Some(made) = made.filter(|made| made.visit.step_id == maker) {
+            return Ok(Some(made.clone()));
+        }
+        let latest = ledger.visits.iter().rev().find(|v| v.step_id == maker || v.step_id == review.id);
+        let Some(visit) = latest.filter(|v| v.step_id == maker) else { return Ok(None) };
+        let Some(result) = visit.result_message.as_deref().map(|id| self.store.get_message(id)).transpose()? else {
+            return Ok(None);
+        };
+        let Some(result) = result else { return Ok(None) };
+        let step = workflow::step(&run.def, maker);
+        Ok(Some(Made {
+            visit: visit.clone(),
+            result_id: result.id,
+            step: step.map_or_else(|| maker.to_string(), |s| s.name.trim().to_string()),
+            handle: step.map(|s| self.step_handle(s)).unwrap_or_default(),
+            outcome: visit.outcome.clone(),
+            body: result.body,
+            files: result.attachments,
+            receipts: result.receipts,
+        }))
     }
 
     fn inbox_copies(&self, handle: &str, message_id: &str, paths: &[&str]) -> Result<Vec<Attachment>> {
@@ -499,7 +667,18 @@ impl Engine {
             tracing::warn!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not look for the programs the step's bot left running in the copy");
             None
         });
-        let then = self.run_then(run, visit, from, seen, &files, left.as_ref()).inspect_err(|e| {
+        let result_id = new_id();
+        let made = Made {
+            visit: visit.clone(),
+            result_id: result_id.clone(),
+            step: step_name.clone(),
+            handle: sender.handle.clone(),
+            outcome: outcome.clone(),
+            body: body.clone(),
+            files: files.clone(),
+            receipts: receipts.clone(),
+        };
+        let then = self.run_then(run, visit, from, seen, &files, left.as_ref(), &made).inspect_err(|e| {
             tracing::error!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not prepare a workflow run's next move");
         })?;
 
@@ -514,7 +693,7 @@ impl Engine {
         };
         let close = VisitClose {
             visit_id: visit.id.clone(),
-            result_id: new_id(),
+            result_id,
             result: NewMessage {
                 receipts,
                 sender: sender.id.clone(),
@@ -614,8 +793,9 @@ impl Engine {
         }
     }
 
-    /// What comes after `visit` ends, from `from`. The next step's Code section names the programs the visit's bot
-    /// left running in the copy, `left`.
+    /// What comes after `visit` ends, from `from`, its result `made`. The next step's Code section names the programs
+    /// the visit's bot left running in the copy, `left`.
+    #[allow(clippy::too_many_arguments)]
     fn run_then(
         &self,
         run: &WorkflowRun,
@@ -624,6 +804,7 @@ impl Engine {
         seen: Seen,
         files: &[Attachment],
         left: Option<&LeftRunning>,
+        made: &Made,
     ) -> Result<RunThen> {
         let mut ledger = self.ledger(&run.id)?;
         if let Some(brief) = ledger.workspace.as_mut() {
@@ -641,10 +822,16 @@ impl Engine {
             Gate::Result { step, report, .. } => Gate::Result { step, report, files: &checked },
             gate => gate,
         };
+        let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
-            Next::Visit { step_id, n } => {
-                let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
-                RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, Some(seen), &paths)?)
+            Next::Visit { step_id, n } => self.open_step(run, &ledger, &step_id, n, Some(seen), &paths, Some(made))?,
+            // No bot reviews a skipped review, so neither its bot nor its independence holds the run.
+            Next::Pause(reason @ (PauseReason::NotIndependent { .. } | PauseReason::BotMissing { .. }))
+                if self.skippable(run, &ledger, reason.step_id()).is_some() =>
+            {
+                let n = gates::next_n(&ledger.visits, reason.step_id());
+                let skipped = self.skip(run, &ledger, reason.step_id(), n, Some(seen), &paths, Some(made))?;
+                skipped.unwrap_or(RunThen::Pause(reason))
             }
             Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit, files: snapshots }))?,
             Next::Decide(asked) => RunThen::AwaitDecision(DecisionOpen {
@@ -712,7 +899,7 @@ impl Engine {
             return Ok(None);
         };
         let mut path = Vec::new();
-        for v in &ledger.visits {
+        for v in ledger.visits.iter().filter(|v| !gates::skipped(v)) {
             if v.id == last.id {
                 path.push(Visited {
                     step: seen.step.to_string(),
@@ -925,7 +1112,7 @@ impl Engine {
     pub(super) fn target_then(&self, run: &WorkflowRun, to: &str, extra: Option<Seen>) -> Result<RunThen> {
         let ledger = self.ledger(&run.id)?;
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, Gate::Target(to)) {
-            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, &ledger, &step_id, n, extra, &[])?),
+            Next::Visit { step_id, n } => self.open_step(run, &ledger, &step_id, n, extra, &[], None)?,
             Next::Approve(ask) => {
                 let last = ledger.visits.iter().rev().find(|v| v.result_message.is_some());
                 self.approve_about(run, ask, last)?

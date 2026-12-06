@@ -1,8 +1,9 @@
 use super::delivery::Workspace;
 use super::*;
+use crate::model::ReviewDepth;
 use crate::orchestration::{self as orch, invalid, Assignment, TaskSpec};
 use crate::work_items::{NewWorkItem, WorkItem};
-use crate::workflow::gates::StepReport;
+use crate::workflow::gates::{self, StepReport};
 use crate::workflow::prompts::code_section;
 
 impl Engine {
@@ -302,13 +303,27 @@ impl Engine {
                 Assignment::Workflow { workflow_id: w.id, name: w.name, definition: w.def }
             }
         };
+        // A task skips its review only where the admin allows it, and only at a loop its workflow scales.
+        if input.review_depth == ReviewDepth::None {
+            let scaled =
+                matches!(&assignment, Assignment::Workflow { definition, .. } if gates::scales_review(definition));
+            if !scaled || !self.store.delivery_settings()?.is_some_and(|s| s.allow_no_review) {
+                return Err(Refusal::ReviewSkipNotAllowed.into());
+            }
+        }
         let files = attachments::check(&input.files, Path::new("/")).map_err(Refusal::Attachment)?;
         let id = new_id();
         let input_dir = self.inner.cfg.paths.data_dir.join("task-inputs").join(self.store.project_key()).join(&id);
         spec.files = attachments::snapshot_task_inputs(&files, &input_dir).map_err(Refusal::Attachment)?;
         let mut task = orch::Task::new(spec, assignment);
         task.inputs = attachments::snapshot_metadata(&task.spec.files).map_err(Refusal::Attachment)?;
-        let inserted = self.store.insert_pending_work_item(&id, &task, input.parent_id.as_deref(), &input.depends_on);
+        let inserted = self.store.insert_pending_work_item(
+            &id,
+            &task,
+            input.parent_id.as_deref(),
+            &input.depends_on,
+            input.review_depth,
+        );
         if inserted.is_err() && !files.is_empty() {
             let _ = std::fs::remove_dir_all(&input_dir);
         }
@@ -474,10 +489,12 @@ impl Engine {
                         created_at: crate::ids::now(),
                         ended_at: None,
                     };
-                    // The run is not stored yet, so its first visit is told the copy here.
+                    // The run is not stored yet, so its first visit is told the copy and the task's review here.
+                    let ledger =
+                        super::approvals::Ledger { workspace, review_depth: item.review_depth, ..Default::default() };
                     let first = self.visit_open(
                         &run,
-                        &super::approvals::Ledger { workspace, ..Default::default() },
+                        &ledger,
                         definition.start.as_deref().ok_or_else(|| invalid("Workflow has no start."))?,
                         1,
                         None,

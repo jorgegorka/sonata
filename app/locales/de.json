@@ -158,6 +158,7 @@
     "workflowContinueAnyway": "Trotzdem fortfahren",
     "workflowContinueNote": "Sag, warum die Arbeit weitergehen kann…",
     "workflowRound": "Runde {{round}} von {{max}}",
+    "visitSkipped": "Ausgelassen",
     "waitingTurn": "Wartet, bis dieser Teil an der Reihe ist: Die Teile einer Auslieferung laufen nacheinander, weil sie sich eine Kopie des Codes teilen."
   },
   "thread": {
@@ -460,7 +461,8 @@
     "copy_programs_stopped_one": "Sonata hat {{count}} Programm beendet, das ein Bot in der Kopie laufen ließ: {{names}}",
     "copy_programs_stopped_other": "Sonata hat {{count}} Programme beendet, die Bots in der Kopie laufen ließen: {{names}}",
     "copy_programs_left": "Laufen noch in der Kopie und wurden von keinem Bot gestartet: {{names}}. Sonata hat sie weiterlaufen lassen.",
-    "bot_programs_running": "@{{bot}} hat Programme in der Kopie laufen lassen: {{names}}"
+    "bot_programs_running": "@{{bot}} hat Programme in der Kopie laufen lassen: {{names}}",
+    "review_not_skipped": "Die Aufgabe wollte keine Prüfung, aber @{{bot}} hat keinen sauberen, bestandenen Lauf der Projekttests abgegeben, daher prüft @{{reviewer}} die Änderung."
   },
   "about": {
     "logoAlt": "Das Sonata-Logo",
@@ -903,7 +905,8 @@
     "publicationProgramFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{program}} meldete {{said}}",
     "lessonNotFound": "Diese Lektion gibt es nicht mehr.",
     "lessonEmpty": "Schreibe zuerst die Lektion.",
-    "lessonTooLong": "Halte die Lektion auf einer Zeile mit höchstens {{max}} Zeichen."
+    "lessonTooLong": "Halte die Lektion auf einer Zeile mit höchstens {{max}} Zeichen.",
+    "reviewSkipNotAllowed": "Diese Aufgabe kann die Prüfung nicht auslassen: Die Auslieferungs-Einrichtung erlaubt es nicht, oder ihr Workflow hat keine Prüfung, die sich auslassen lässt."
   },
   "linux": {
     "skills": {
@@ -975,6 +978,8 @@
     "testEnvironment": "Testumgebung",
     "testEnvironmentHint": "Was die Tests brauchen, etwa Dienste, die laufen müssen, Einstellungen oder Vorbereitungsschritte. Bots lesen das, bevor sie testen.",
     "browserQa": "Aufgaben können Tests im Browser brauchen",
+    "allowNoReview": "Aufgaben dürfen die Prüfung kleiner Änderungen auslassen",
+    "allowNoReviewHint": "Der eigene Testlauf des Schreibers ersetzt dann die Prüfung.",
     "bots": "Bots",
     "writer": "Schreibt den Code",
     "reviewer": "Prüft den Code",
@@ -1155,7 +1160,10 @@
     "keepEditing": "Weiter bearbeiten",
     "routeGroup": "Code ändern",
     "routeNeedsSetup": "Dieser Workflow nutzt die Bots, die in der Auslieferungs-Einrichtung gewählt sind. Bitte die Person, die das Projekt eingerichtet hat, die Einrichtung abzuschließen.",
-    "drafted": "Entworfen von @{{bot}}. Prüfe sie, bevor du die Aufgabe erstellst."
+    "drafted": "Entworfen von @{{bot}}. Prüfe sie, bevor du die Aufgabe erstellst.",
+    "reviewDepth": "Prüfung",
+    "reviewDepth_one": "Ein Prüfer",
+    "reviewDepth_none": "Keine Prüfung"
   },
   "editor": {
     "discardTitle": "Änderungen verwerfen?",
@@ -1164,6 +1172,7 @@
   "proposal": {
     "suggested": "Vorgeschlagen: {{workflow}}",
     "why": "Warum @{{bot}} sie vorschlägt",
+    "reviewDepth": "@{{bot}} schlägt vor: {{depth}}",
     "open": "Prüfen und erstellen"
   },
   "receipt": {
@@ -1274,6 +1283,7 @@
     "part": "Teil {{number}} von {{total}}, {{title}}: {{now}}",
     "failedBefore_one": "{{step}}: bestanden. {{count}} Prüfung schlug schon vor dieser Änderung fehl: {{checks}}",
     "failedBefore_other": "{{step}}: bestanden. {{count}} Prüfungen schlugen schon vor dieser Änderung fehl: {{checks}}",
+    "reviewSkipped": "Prüfung ausgelassen: Die Aufgabe wollte keine. Die Tests von @{{bot}} sind bestanden.",
     "copyFailed": "Sonata konnte den Code für diese Aufgabe nicht vorbereiten. Bitte die Person, die dieses Projekt eingerichtet hat, die Auslieferungs-Einrichtung zu prüfen.",
     "copyFailedDetails": "Details",
     "copyRemoving": "Die Kopie des Codes wird entfernt",

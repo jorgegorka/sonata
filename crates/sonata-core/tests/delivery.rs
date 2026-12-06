@@ -49,6 +49,7 @@ fn valid(s: &Setup) -> DeliverySettingsInput {
             qa: Some(s.qa.id.clone()),
         },
         publication: None,
+        allow_no_review: false,
     }
 }
 
@@ -88,7 +89,7 @@ fn second_project(s: &Setup) -> Engine {
 }
 
 /// The database version this build migrates to.
-const LATEST: i64 = 25;
+const LATEST: i64 = 26;
 
 fn user_version(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
@@ -142,6 +143,7 @@ fn a_valid_save_round_trips_and_records_where_pull_requests_go() {
             repository: "git.example.com/acme/shop".into(),
             allowed_at: publication.allowed_at.clone(),
         }),
+        allow_no_review: false,
     };
     assert_eq!(settings, expected);
     assert!(saved.problems.is_empty());
@@ -196,6 +198,7 @@ fn two_projects_keep_separate_settings() {
         browser_qa: false,
         roles: DeliveryRoles::default(),
         publication: None,
+        allow_no_review: false,
     };
     second.save_delivery_settings(input).unwrap();
     let mine = s.h.engine.delivery_settings().unwrap().settings.unwrap();
@@ -555,6 +558,7 @@ async fn a_role_workflow_does_not_start_once_the_bot_chosen_for_its_role_left() 
                 manual_start: true,
                 depends_on: vec![],
                 files: vec![],
+                review_depth: Default::default(),
             })
             .unwrap();
     s.h.engine.delete_workflow(&s.workflow.id).unwrap();
@@ -1368,6 +1372,7 @@ async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
         manual_start: false,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     s.h.engine.create_work_item(delivery).unwrap();
 
@@ -1397,6 +1402,7 @@ async fn the_check_task_is_told_no_lessons_while_a_delivery_is() {
         manual_start: false,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     s.h.engine.create_work_item(delivery).unwrap();
 
@@ -1411,6 +1417,7 @@ async fn the_check_task_is_told_no_lessons_while_a_delivery_is() {
         manual_start: false,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     let part = s.h.engine.create_work_item(part).unwrap();
     settle().await;
@@ -1706,6 +1713,7 @@ fn delivery_request(s: &Setup, title: &str) -> String {
         manual_start: false,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     s.h.engine.create_work_item(delivery).unwrap();
     let [request] = &received(s, &s.writer, &instructions)[..] else { panic!("one request for {title}") };

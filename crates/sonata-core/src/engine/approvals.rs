@@ -16,6 +16,8 @@ pub(super) struct Ledger {
     pub decisions: Vec<Decision>,
     pub overrides: Vec<(String, String)>,
     pub workspace: Option<CodeBrief>,
+    /// The review the run's task asked for: with none, a scaled loop's review may be skipped.
+    pub review_depth: ReviewDepth,
 }
 
 /// The result an approval is about: its visit and the engine's snapshots of its deliverables.
@@ -33,6 +35,7 @@ impl Engine {
             decisions: store.run_decisions(run_id)?,
             overrides: store.run_overrides(run_id)?,
             workspace: self.run_brief(run_id)?,
+            review_depth: store.review_depth_of_run(run_id)?,
         })
     }
 
@@ -145,7 +148,7 @@ impl Engine {
     }
 
     /// A chat of the run to tell the user in: `session`, else the run's first.
-    fn chat_of(&self, run: &WorkflowRun, session: Option<&str>) -> Result<Session> {
+    pub(super) fn chat_of(&self, run: &WorkflowRun, session: Option<&str>) -> Result<Session> {
         let id = session.or(run.root_session.as_deref());
         let found = match id {
             Some(id) => self.store.get_session(id)?,
@@ -229,7 +232,7 @@ impl Engine {
             _ => Gate::Result { step, report: &report, files: &[] },
         };
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
-            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(run, ledger, &step_id, n, Some(seen), &[])?),
+            Next::Visit { step_id, n } => self.open_step(run, ledger, &step_id, n, Some(seen), &[], None)?,
             Next::Approve(ask) => self.approve_about(run, ask, source)?,
             Next::Pause(reason) => RunThen::Pause(reason),
             Next::Decide(_) => return Err(CoreError::Internal(format!("approval {} asks no question", decided.id))),

@@ -231,6 +231,7 @@ impl Engine {
             manual_start: true,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })?;
         Ok(task.id)
     }
@@ -1227,6 +1228,7 @@ impl Engine {
             browser_qa: input.browser_qa,
             roles: input.roles,
             publication,
+            allow_no_review: input.allow_no_review,
         })
     }
 
@@ -1480,8 +1482,10 @@ fn bot_checks(settings: &DeliverySettings) -> Vec<&'static str> {
 }
 
 /// SHA-256 of the settings' JSON, as the store saves it.
+/// What the setup check checked of `settings`: whether tasks may skip a review changes nothing it checks.
 fn settings_hash(settings: &DeliverySettings) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_string(settings)?)))
+    let checked = DeliverySettings { allow_no_review: false, ..settings.clone() };
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_string(&checked)?)))
 }
 
 /// The ULID in the name of a setup check's throwaway copy, `check-<ulid>`, written exactly as the engine writes it.

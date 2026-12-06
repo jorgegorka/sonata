@@ -93,6 +93,9 @@ pub enum BridgeCommand {
         body: String,
         #[serde(default)]
         files: Vec<String>,
+        /// The review the bot suggests for the task; the user decides when they create it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review: Option<ReviewDepth>,
     },
     OnboardingPropose {
         generation: String,
@@ -241,6 +244,15 @@ pub enum BridgeCommand {
     WorkflowDelete {
         name: String,
     },
+}
+
+/// How much review a suggested task needs: none, where the writer's own test run stands in for the review, or one
+/// reviewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDepth {
+    None,
+    One,
 }
 
 /// A product question only the user can settle, asked with a workflow step's result: the run waits for the

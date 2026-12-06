@@ -62,12 +62,13 @@ fn settings(p: &Project) -> DeliverySettingsInput {
             qa: Some(p.qa.id.clone()),
         },
         publication: None,
+        allow_no_review: false,
     }
 }
 
-/// A board task that runs `route` and starts at once.
-async fn start(p: &Project, route: &str, title: &str) -> WorkItem {
-    let task = NewWorkItem {
+/// A board task that runs `route`, starts at once, and is reviewed with `depth`.
+fn task(route: &str, title: &str, depth: ReviewDepth) -> NewWorkItem {
+    NewWorkItem {
         parent_id: None,
         title: title.into(),
         instructions: format!("{title}, please."),
@@ -75,8 +76,18 @@ async fn start(p: &Project, route: &str, title: &str) -> WorkItem {
         manual_start: false,
         depends_on: vec![],
         files: vec![],
-    };
-    let task = p.h.engine.create_work_item(task).unwrap();
+        review_depth: depth,
+    }
+}
+
+/// A board task that runs `route` and starts at once.
+async fn start(p: &Project, route: &str, title: &str) -> WorkItem {
+    start_with(p, route, title, ReviewDepth::One).await
+}
+
+/// A board task that runs `route` with review `depth` and starts at once.
+async fn start_with(p: &Project, route: &str, title: &str, depth: ReviewDepth) -> WorkItem {
+    let task = p.h.engine.create_work_item(task(route, title, depth)).unwrap();
     settle().await;
     task
 }
@@ -819,4 +830,301 @@ async fn only_the_bot_the_setup_check_ran_on_is_told_browser_testing_works() {
     let (_, _, writing, checking) = feature_to_check(&p, "Import notes from CSV", &p.reviewer).await;
     assert!(!writing.contains(works), "{writing}");
     assert!(!checking.contains(works), "the check ran on another bot: {checking}");
+}
+
+/// Review the change scales in Quick fix, which a Large feature's parts run, and in Feature. The spec review and the
+/// requirements check always run.
+#[tokio::test]
+async fn the_change_reviews_are_scaled_and_no_other_loop_is() {
+    let p = project().await;
+    let scaled = |route: &str| -> Vec<(String, bool)> {
+        let flow = p.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == route).expect(route);
+        flow.def.steps.into_iter().filter_map(|s| s.review.map(|r| (s.id, r.scaled))).collect()
+    };
+    let own = |pairs: &[(&str, bool)]| pairs.iter().map(|(id, on)| (id.to_string(), *on)).collect::<Vec<_>>();
+    assert_eq!(scaled("Dev: Quick fix"), own(&[("review", true)]));
+    assert_eq!(scaled("Dev: Feature"), own(&[("spec_review", false), ("review", true), ("check", false)]));
+    assert_eq!(scaled("Dev: Large feature"), own(&[("spec_review", false), ("check", false)]));
+}
+
+/// Delivery setup with tasks allowed to skip the review of small changes.
+fn allowing(p: &Project) -> DeliverySettingsInput {
+    DeliverySettingsInput { allow_no_review: true, ..settings(p) }
+}
+
+fn skip_refused(made: sonata_core::Result<WorkItem>) -> bool {
+    matches!(made, Err(sonata_core::CoreError::Refused(sonata_core::Refusal::ReviewSkipNotAllowed)))
+}
+
+#[tokio::test]
+async fn a_task_asks_for_no_review_only_where_the_admin_allows_it_and_its_route_scales_a_review() {
+    let p = project().await;
+    let none = |route: &str| p.h.engine.create_work_item(task(route, "Fix the export button label", ReviewDepth::None));
+    assert!(skip_refused(none("Dev: Quick fix")), "Delivery setup does not allow it yet");
+
+    let checked = setup_checked(&p, settings(&p), "passed", vec![tests_check("npm test", "passed")]).await;
+    assert_eq!(checked.check.status, SetupStatus::Passed, "{checked:?}");
+    let allowed = p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    assert!(allowed.settings.as_ref().is_some_and(|s| s.allow_no_review), "{allowed:?}");
+    assert_eq!(allowed.check.status, SetupStatus::Passed, "the switch changes nothing the setup check saw");
+
+    assert!(skip_refused(none("Dev: Large feature")), "its parts are reviewed, and no loop of its own scales");
+    let by_bot = NewWorkItem {
+        executor: Executor::Bot { handle: p.writer.handle.clone() },
+        ..task("", "Fix the export button label", ReviewDepth::None)
+    };
+    assert!(skip_refused(p.h.engine.create_work_item(by_bot)), "a bot's task has no review to skip");
+
+    let quick = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let feature = start_with(&p, "Dev: Feature", "Export notes as CSV", ReviewDepth::None).await;
+    let one = start(&p, "Dev: Quick fix", "Fix the import button label").await;
+    for (task, depth) in [(&quick, ReviewDepth::None), (&feature, ReviewDepth::None), (&one, ReviewDepth::One)] {
+        assert_eq!((task.review_depth, item(&p, &task.id).await.review_depth), (depth, depth), "{}", task.title);
+    }
+}
+
+/// The writer's test run, as the receipt of its change: the `tests` check ran `command` and ended `status`, shown by
+/// `shown`.
+fn test_run(command: &str, status: &str, shown: &str) -> Receipt {
+    let tests = match status {
+        "passed" => {
+            json!({"name": "tests", "command": command, "exit_code": 0, "status": "passed", "evidence": [shown]})
+        }
+        _ => json!({"name": "tests", "command": command, "exit_code": 1, "status": status,
+                    "reason": "1 of 4 tests fails.", "evidence": [shown]}),
+    };
+    let verdict = if status == "passed" { "passed" } else { "failed" };
+    serde_json::from_value(json!({
+        "version": 2, "stage": "implement_change", "verdict": verdict, "specs": [], "checks": [tests],
+        "coverage": [], "limitations": [],
+    }))
+    .unwrap()
+}
+
+/// The writer commits a change in the copy and hands it in with `report`, attaching `files`. Returns what it was
+/// asked.
+async fn change_with(p: &Project, run: &str, copy: &Path, report: Option<Receipt>, files: &[&Path]) -> String {
+    let change = at(p, run, "change", &p.writer).await;
+    let message = asked(p, &change);
+    commit(copy, "src/export.js", &format!("label = 'Export {}';\n", files.len()));
+    let made = hand_in(p, &change, result("Made the change; the tests pass.", files, report, None)).await;
+    assert!(made.ok, "{made:?}");
+    message
+}
+
+/// The writer's clean test run on the setup's test command: the change, its receipt, and the log it cites.
+async fn change_tested(p: &Project, run: &str, copy: &Path) -> String {
+    let log = evidence(copy, "tests.log", "4 passing");
+    change_with(p, run, copy, Some(test_run("npm test", "passed", &log.display().to_string())), &[&log]).await
+}
+
+const NO_REVIEW: &str = "No review follows this step. Hand in a receipt with your test run (--receipt), or \
+                         @dev-reviewer reviews the change.";
+
+/// The notices `code` in the chat `session`, with their params.
+fn notices(p: &Project, session: &str, code: &str) -> Vec<Value> {
+    let messages = p.h.engine.session_messages(session).unwrap();
+    messages.into_iter().filter(|m| m.system_code.as_deref() == Some(code)).filter_map(|m| m.system_params).collect()
+}
+
+/// The chat of the run's first visit: the writer's, where the task's notices go.
+fn writers_chat(p: &Project, run: &str) -> String {
+    let visits = p.h.engine.get_workflow_run(run).unwrap().visits;
+    visits[0].session_id.clone().expect("the writer's chat")
+}
+
+#[tokio::test]
+async fn a_quick_fix_that_asked_for_no_review_skips_it_on_the_writers_clean_test_run() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+
+    let told = change_tested(&p, run, &copy).await;
+    assert!(told.contains(NO_REVIEW), "the writer learns no review follows: {told}");
+    assert_done(&p, &task).await;
+    assert_eq!(path(&p, run), ["change", "review"]);
+    let review = p.h.engine.get_workflow_run(run).unwrap().visits.pop().unwrap();
+    assert_eq!(
+        (review.outcome.as_deref(), review.verdict, review.session_id.as_deref(), review.ended_at.is_some()),
+        (Some("skipped"), Some(Verdict::Passed), None, true),
+        "Sonata records the skipped review with no bot: {review:?}"
+    );
+    let stood_in = receipt_at(&p, run, "review", 1);
+    assert_eq!(stood_in, receipt_at(&p, run, "change", 1), "the writer's receipt is the skipped review's evidence");
+    assert_eq!(stood_in.bot_id, p.writer.id);
+    assert!(p.h.engine.list_sessions(&p.reviewer.id).await.unwrap().is_empty(), "no reviewer was started");
+    assert!(notices(&p, &writers_chat(&p, run), "review_not_skipped").is_empty());
+
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    assert_eq!(card.review_skipped.as_deref(), Some("dev-writer"), "whose tests passed in the review's place");
+    assert!(card.failed_before.is_empty());
+}
+
+#[tokio::test]
+async fn a_task_that_asked_for_no_review_is_reviewed_when_the_writer_hands_in_no_test_run() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+
+    let log = evidence(&copy, "tests.log", "4 passing");
+    change_with(&p, run, &copy, None, &[&log]).await;
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let said = notices(&p, &writers_chat(&p, run), "review_not_skipped");
+    assert_eq!(said, [json!({"bot": "dev-writer", "reviewer": "dev-reviewer"})], "the PM learns why");
+    assert!(!asked(&p, &review).contains(NO_REVIEW), "the reviewer reviews as ever");
+    review_change(&p, run, &copy, "passed").await;
+    assert_done(&p, &task).await;
+    let visits = p.h.engine.get_workflow_run(run).unwrap().visits;
+    assert_eq!(visits[1].outcome.as_deref(), Some("passed"), "the review ran: {visits:?}");
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    assert_eq!(card.review_skipped, None);
+}
+
+/// Each way a writer's receipt falls short of the test run a skipped review stands on: the copy holds work it did not
+/// commit, the tests ran another command, they failed, or only a link shows them.
+#[tokio::test]
+async fn a_writers_test_run_stands_in_only_when_clean_on_the_setup_command_passed_and_shown_by_a_file() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let cases = ["dirty", "another command", "failed", "only a link"];
+    for case in cases {
+        let task = start_with(&p, "Dev: Quick fix", &format!("Fix the label, {case}"), ReviewDepth::None).await;
+        let (run, copy) = (run_of(&task), copy_of(&p, &task));
+        let log = evidence(&copy, "tests.log", "4 passing");
+        let shown = log.display().to_string();
+        let lint = evidence(&copy, "lint.log", "No problems.");
+        let report = match case {
+            "another command" => test_run("npm run test:unit", "passed", &shown),
+            "failed" => test_run("npm test", "failed", &shown),
+            "only a link" => {
+                let mut report = test_run("npm test", "passed", "https://ci.example.com/runs/7");
+                report.checks.push(
+                    serde_json::from_value(json!({"name": "lint", "command": "npm run lint", "exit_code": 0,
+                                                  "status": "passed", "evidence": [lint]}))
+                    .unwrap(),
+                );
+                report
+            }
+            _ => test_run("npm test", "passed", &shown),
+        };
+        if case == "dirty" {
+            std::fs::write(copy.join("notes.txt"), "Not committed.\n").unwrap();
+        }
+        change_with(&p, run, &copy, Some(report), &[&log, &lint]).await;
+        if case == "dirty" {
+            let made = receipt_at(&p, run, "change", 1).stamp.and_then(|s| s.candidate).expect("the copy as read");
+            assert!(made.dirty, "{made:?}");
+        }
+        at(&p, run, "review", &p.reviewer).await;
+        let said = notices(&p, &writers_chat(&p, run), "review_not_skipped");
+        assert_eq!(said.len(), 1, "{case}: {said:?}");
+    }
+}
+
+/// The receipt of a change the writer handed in with a clean test run: the command passed on a file it attached.
+#[tokio::test]
+async fn the_same_test_command_however_it_is_spaced_stands_in_for_the_review() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let log = evidence(&copy, "tests.log", "4 passing");
+    change_with(&p, run, &copy, Some(test_run(" npm  test ", "passed", &log.display().to_string())), &[&log]).await;
+    assert_done(&p, &task).await;
+}
+
+#[tokio::test]
+async fn a_feature_that_asked_for_no_review_still_reviews_its_spec_and_checks_the_requirements() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Feature", "Export notes as CSV", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    spec_approved(&p, &task, &copy).await;
+
+    change_tested(&p, run, &copy).await;
+    let check = at(&p, run, "check", &p.qa).await;
+    assert_eq!(path(&p, run), ["spec", "spec_review", "approve", "change", "review", "check"]);
+    let checking = asked(&p, &check);
+    assert!(checking.contains("--- Step \"Make the change\" (@dev-writer), visit 1:"), "{checking}");
+    assert!(!checking.contains("Step \"Review the change\""), "no one reviewed the change: {checking}");
+}
+
+#[tokio::test]
+async fn a_large_features_parts_are_reviewed_whatever_their_writer_hands_in() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let planned = large_feature_planned(&p).await;
+    let run = part_run(&p, &planned.parts, "button");
+    let items = p.h.engine.list_work_items().await.unwrap();
+    let part = items.iter().find(|w| w.workflow_run_id.as_deref() == Some(&run)).expect("the part's task");
+    assert_eq!(part.review_depth, ReviewDepth::One, "the planner's parts are reviewed");
+
+    let told = change_tested(&p, &run, &planned.copy).await;
+    assert!(!told.contains(NO_REVIEW), "{told}");
+    at(&p, &run, "review", &p.reviewer).await;
+    assert!(notices(&p, &writers_chat(&p, &run), "review_not_skipped").is_empty(), "the part asked for no skip");
+}
+
+/// The review a task asked for is fixed once it starts: an admin who stops allowing skips leaves it as it was.
+#[tokio::test]
+async fn a_task_keeps_the_review_it_asked_for_once_it_started() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    p.h.engine.save_delivery_settings(settings(&p)).unwrap();
+    assert!(skip_refused(p.h.engine.create_work_item(task_of_none())), "new tasks may no longer skip");
+
+    change_tested(&p, run, &copy).await;
+    assert_done(&p, &task).await;
+    assert_eq!(item(&p, &task.id).await.review_depth, ReviewDepth::None);
+    assert_eq!(p.h.engine.get_workflow_run(run).unwrap().visits[1].outcome.as_deref(), Some("skipped"));
+}
+
+fn task_of_none() -> NewWorkItem {
+    task("Dev: Quick fix", "Fix the import button label", ReviewDepth::None)
+}
+
+/// A bot's suggestion of a task in the user's chat: `route`, with the review it suggests.
+fn suggest(route: &str, review: Option<bridge_proto::ReviewDepth>) -> BridgeCommand {
+    BridgeCommand::OrchestrationPropose {
+        workflow: route.into(),
+        title: "Fix the export button label".into(),
+        why: "It is a one-line change.".into(),
+        body: "The export button says Exprot.".into(),
+        files: vec![],
+        review,
+    }
+}
+
+/// A bot suggests no review only where the PM could create the task that way; its suggestion shows on its card.
+#[tokio::test]
+async fn a_bot_suggests_no_review_only_where_a_task_could_ask_for_it() {
+    use bridge_proto::ReviewDepth::{None as NoReview, One};
+    let p = project().await;
+    let (chat, _) = p.h.engine.start_session_with_message(&p.writer.id, "The export button says Exprot.", &[]).unwrap();
+    p.h.engine.pump_session(&chat.id).await;
+    let refused = |route: &str| {
+        Some(format!(
+            "A task that runs \"{route}\" can't skip its review here: Delivery setup doesn't allow it, or the workflow \
+             has no review to skip. Leave out --review none."
+        ))
+    };
+    let said = |response: BridgeResponse| response.error.map(|e| e.message);
+    assert_eq!(said(submit(&p, &chat, suggest("Dev: Quick fix", Some(NoReview))).await), refused("Dev: Quick fix"));
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let large = submit(&p, &chat, suggest("Dev: Large feature", Some(NoReview))).await;
+    assert_eq!(said(large), refused("Dev: Large feature"));
+
+    for (review, word) in [(Some(NoReview), Some("none")), (Some(One), Some("one")), (None, None)] {
+        let suggested = submit(&p, &chat, suggest("Dev: Quick fix", review)).await;
+        assert!(suggested.ok, "{suggested:?}");
+        let card = p.h.engine.session_messages(&chat.id).unwrap().into_iter().rev().find(|m| m.system_code.is_some());
+        let params = card.and_then(|m| m.system_params).expect("the card");
+        assert_eq!(params.get("review").and_then(Value::as_str), word, "{params}");
+    }
 }

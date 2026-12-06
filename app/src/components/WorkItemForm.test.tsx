@@ -48,9 +48,9 @@ const feature = workflow("feature", "Dev: Feature", [
   step("check", { bot_id: "", role: "reviewer" }),
 ], "A change that needs a spec and a review.");
 const summary = workflow("summary", "Summary", [step("sum")], "Sums up a long thread.");
-const view = (roles: DeliveryRoles | null): DeliveryView => ({
+const view = (roles: DeliveryRoles | null, allow_no_review?: boolean): DeliveryView => ({
   settings: roles && { repository: "/code", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
-    test_environment: "", browser_qa: false, roles },
+    test_environment: "", browser_qa: false, roles, ...(allow_no_review ? { allow_no_review } : {}) },
   problems: [], check: { status: "not_checked", checked_at: null, items: [], task_id: null }, copies: 0,
 });
 const SETUP = "This workflow uses the bots chosen in Delivery setup. Ask whoever set up the project to finish it.";
@@ -248,5 +248,64 @@ describe("a task a bot drafted", () => {
     await describeTask("Export the notes as CSV, with a header row.");
     await close();
     expect(tauri.asked).toBe(1);
+  });
+});
+
+describe("the review a task asks for", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  afterEach(async () => {
+    await act(async () => root.unmount()); host.remove();
+    tauri.invoked = []; onSaved.mockReset();
+  });
+  const quick = workflow("quick", "Dev: Quick fix", [
+    step("change", { bot_id: "", role: "writer", arrows: [{ to: "review", outcome: null }] }),
+    step("review", { bot_id: "", role: "reviewer", review: { maker: "change", max_rounds: 3, scaled: true },
+      arrows: [{ to: "done", outcome: "passed" }, { to: "change", outcome: "changes_needed" }] }),
+  ]);
+  const roles = { writer: "b-writer", reviewer: "b-reviewer", qa: null };
+  const property = (label: string) => [...form().querySelectorAll<HTMLButtonElement>(".property-controls button")].find((b) => b.textContent === label);
+  async function pick(label: string) {
+    await act(async () => property("One reviewer")!.click());
+    const radio = [...form().querySelectorAll("label")].find((l) => l.textContent === label)!.querySelector("input")!;
+    await act(async () => radio.click());
+  }
+
+  it("is offered only for a workflow a task may skip the review of, where Delivery setup allows it", async () => {
+    await mount([quick, feature], "quick", view(roles));
+    expect(property("One reviewer")).toBeUndefined();
+    await act(async () => root.unmount()); host.remove();
+    await mount([quick, feature], "quick", view(roles, true));
+    expect(property("One reviewer")).toBeDefined();
+    await choose("workflow:feature");
+    expect(property("One reviewer")).toBeUndefined();
+  });
+
+  it("is one reviewer unless the user picks No review, which the task asks for", async () => {
+    await mount([quick, feature], "quick", view(roles, true));
+    await describeTask("Fix the export label");
+    await pick("No review");
+    expect(property("No review")).toBeDefined();
+    expect(form().querySelector("fieldset legend")?.textContent).toBe("Review");
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: expect.objectContaining({ review_depth: "none", executor: { kind: "workflow", name: "Dev: Quick fix" } }) }]);
+  });
+
+  it("asks for one reviewer when the user picks No review and then a workflow that can't skip it", async () => {
+    await mount([quick, feature], "quick", view(roles, true));
+    await describeTask("Fix the export label");
+    await pick("No review");
+    await choose("workflow:feature");
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: expect.not.objectContaining({ review_depth: expect.anything() }) }]);
+  });
+
+  it("shows the review a bot suggested, quoted as the bot's, and leaves the choice to the user", async () => {
+    const creation: TaskCreation = { id: 1, executor: { kind: "workflow", id: "quick" }, title: "Fix the label",
+      instructions: "The export button says Exprot.", drafted: { bot: "master", workflow: "Dev: Quick fix", review: "none" } };
+    await open([quick], creation, view(roles, true));
+    expect(form().querySelector(".property-controls")?.textContent).toContain("@master suggests: No review");
+    expect(property("One reviewer")).toBeDefined();
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: expect.not.objectContaining({ review_depth: expect.anything() }) }]);
   });
 });

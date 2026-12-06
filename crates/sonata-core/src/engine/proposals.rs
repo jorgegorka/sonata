@@ -5,6 +5,7 @@ use bridge_proto::{BridgeResponse, ErrorCode};
 use super::master::on_users_turn;
 use super::messaging::{file_error_code, internal, not_a_bot, refuse};
 use super::*;
+use crate::workflow::gates;
 
 /// What a bot fills in for `sbot board propose`. Every word of it stays the bot's until the user creates the task.
 pub(super) struct Suggestion {
@@ -13,6 +14,8 @@ pub(super) struct Suggestion {
     pub why: String,
     pub request: String,
     pub files: Vec<String>,
+    /// The review the bot suggests; the user decides in the task form.
+    pub review: Option<bridge_proto::ReviewDepth>,
 }
 
 /// The most a card takes, so that a bot can't fill the user's chat. Nothing else limits a bot's text or files, so these
@@ -59,6 +62,23 @@ impl Engine {
             }
             Err(e) => return internal(e),
         };
+        // A bot suggests no review only where the user could create the task that way.
+        if suggestion.review == Some(bridge_proto::ReviewDepth::None) {
+            let allowed = match self.store.delivery_settings() {
+                Ok(settings) => settings.is_some_and(|s| s.allow_no_review),
+                Err(e) => return internal(e),
+            };
+            if !allowed || !gates::scales_review(&workflow.def) {
+                return refuse(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "A task that runs \"{}\" can't skip its review here: Delivery setup doesn't allow it, or the \
+                         workflow has no review to skip. Leave out --review none.",
+                        workflow.name
+                    ),
+                );
+            }
+        }
         let session = match self.store.get_session(&caller.session_id) {
             Ok(Some(session)) => session,
             Ok(None) => return not_a_bot(),
@@ -71,9 +91,16 @@ impl Engine {
             Err(e) => return internal(e),
         };
         // The code and the fields are Sonata's; only their values come from the bot.
-        let params = json!({
+        let mut params = json!({
             "title": title, "workflow": workflow.name, "why": why, "request": request, "proposed_by": caller.bot_id,
         });
+        if let Some(review) = suggestion.review {
+            let depth = match review {
+                bridge_proto::ReviewDepth::None => ReviewDepth::None,
+                bridge_proto::ReviewDepth::One => ReviewDepth::One,
+            };
+            params["review"] = json!(depth.as_str());
+        }
         let card = NewMessage {
             attachments: files.files.clone(),
             chain_id: flight.chain_id.clone(),

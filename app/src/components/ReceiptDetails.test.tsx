@@ -175,7 +175,7 @@ it("uses the source task's existing review rather than acceptance of a dependent
 
 it("loads standalone and aggregate receipts in the task drawer, including legacy results", async () => {
   const load = vi.spyOn(api, "receiptRecords").mockResolvedValueOnce([record]).mockResolvedValueOnce([]);
-  const item: WorkItem = { id: "parent", project_id: "default", parent_id: null, title: "Batch", instructions: "Check", state: "finished", outcome: "succeeded", primary_session_id: "parent", session_ids: ["parent"], workflow_run_id: null, orchestration_id: null, execution: null, manual_start: false, created_at: "t", finished_at: "t", archived_at: null, result_message_id: "aggregate", depends_on: [] };
+  const item: WorkItem = { id: "parent", project_id: "default", parent_id: null, title: "Batch", instructions: "Check", state: "finished", outcome: "succeeded", primary_session_id: "parent", session_ids: ["parent"], workflow_run_id: null, orchestration_id: null, execution: null, manual_start: false, created_at: "t", finished_at: "t", archived_at: null, result_message_id: "aggregate", depends_on: [], review_depth: "one" };
   await act(async () => root.render(<WorkItemReceipts item={item} items={[item]} onError={vi.fn()} />));
   expect(load).toHaveBeenCalledWith("aggregate");
   expect(host.textContent).toContain("receipt-original");

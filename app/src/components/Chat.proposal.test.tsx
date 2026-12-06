@@ -73,6 +73,21 @@ describe("a task a bot suggested in the chat", () => {
     expect(card()).not.toBeNull();
   });
 
+  it("shows the review the bot suggests beside its reason, as the bot's, and passes it to the task form", async () => {
+    const opened: Proposal[] = [];
+    const none = { ...suggested, system_params: { ...suggested.system_params, review: "none" } };
+    await mount(<MessageItem message={none} senderName="Master" senderHandle="master" mine={false} onError={() => {}}
+      onProposal={(proposal) => opened.push(proposal)} />);
+    expect(card().querySelector(".proposal-review")?.textContent).toBe("@master suggests: No review");
+    await act(async () => review()!.click());
+    expect(opened).toEqual([{ ...expected, review: "none" }]);
+  });
+
+  it("shows no suggested review when the bot suggested none", async () => {
+    await mount(chat(() => {}));
+    expect(card().querySelector(".proposal-review")).toBeNull();
+  });
+
   it("has no button where the chat can only be read", async () => {
     await mount(<MessageItem message={suggested} senderName="Master" senderHandle="master" mine={false} onError={() => {}} readOnly
       onProposal={() => {}} />);

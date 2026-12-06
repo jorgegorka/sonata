@@ -158,6 +158,7 @@
     "workflowContinueAnyway": "Continuar de todos modos",
     "workflowContinueNote": "Explica por qué el trabajo puede seguir…",
     "workflowRound": "ronda {{round}} de {{max}}",
+    "visitSkipped": "Omitido",
     "waitingTurn": "Espera su turno: las partes de una entrega se ejecutan de una en una porque comparten una copia del código."
   },
   "thread": {
@@ -460,7 +461,8 @@
     "copy_programs_stopped_one": "Sonata detuvo {{count}} programa que un bot dejó en marcha en la copia: {{names}}",
     "copy_programs_stopped_other": "Sonata detuvo {{count}} programas que los bots dejaron en marcha en la copia: {{names}}",
     "copy_programs_left": "Siguen en marcha en la copia y no los inició un bot: {{names}}. Sonata los dejó en marcha.",
-    "bot_programs_running": "@{{bot}} dejó programas en marcha en la copia: {{names}}"
+    "bot_programs_running": "@{{bot}} dejó programas en marcha en la copia: {{names}}",
+    "review_not_skipped": "La tarea pidió no revisar, pero @{{bot}} no entregó ninguna ejecución limpia y superada de las pruebas del proyecto, así que @{{reviewer}} revisa el cambio."
   },
   "about": {
     "logoAlt": "El logotipo de Sonata",
@@ -903,7 +905,8 @@
     "publicationProgramFailed": "Sonata no pudo abrir la pull request en borrador: {{program}} dijo {{said}}",
     "lessonNotFound": "Esta lección ya no existe.",
     "lessonEmpty": "Escribe primero la lección.",
-    "lessonTooLong": "Deja la lección en una línea de {{max}} caracteres como máximo."
+    "lessonTooLong": "Deja la lección en una línea de {{max}} caracteres como máximo.",
+    "reviewSkipNotAllowed": "Esta tarea no puede saltarse la revisión: la configuración de entrega no lo permite, o su flujo de trabajo no tiene una revisión que se pueda omitir."
   },
   "linux": {
     "skills": {
@@ -975,6 +978,8 @@
     "testEnvironment": "Entorno de pruebas",
     "testEnvironmentHint": "Lo que necesitan las pruebas, como servicios que arrancar, ajustes o pasos de preparación. Los bots lo leen antes de probar.",
     "browserQa": "Las tareas pueden necesitar pruebas en el navegador",
+    "allowNoReview": "Las tareas pueden saltarse la revisión de cambios pequeños",
+    "allowNoReviewHint": "Las pruebas que ejecuta el propio escritor sustituyen entonces a la revisión.",
     "bots": "Bots",
     "writer": "Escribe el código",
     "reviewer": "Revisa el código",
@@ -1155,7 +1160,10 @@
     "keepEditing": "Seguir editando",
     "routeGroup": "Cambiar el código",
     "routeNeedsSetup": "Este flujo de trabajo usa los bots elegidos en la configuración de entrega. Pide a quien configuró el proyecto que la termine.",
-    "drafted": "Redactada por @{{bot}}. Revísala antes de crear la tarea."
+    "drafted": "Redactada por @{{bot}}. Revísala antes de crear la tarea.",
+    "reviewDepth": "Revisión",
+    "reviewDepth_one": "Un revisor",
+    "reviewDepth_none": "Sin revisión"
   },
   "editor": {
     "discardTitle": "¿Descartar los cambios?",
@@ -1164,6 +1172,7 @@
   "proposal": {
     "suggested": "Sugerido: {{workflow}}",
     "why": "Por qué la sugiere @{{bot}}",
+    "reviewDepth": "@{{bot}} sugiere: {{depth}}",
     "open": "Revisar y crear"
   },
   "receipt": {
@@ -1274,6 +1283,7 @@
     "part": "Parte {{number}} de {{total}}, {{title}}: {{now}}",
     "failedBefore_one": "{{step}}: correcto. {{count}} comprobación ya fallaba antes de este cambio: {{checks}}",
     "failedBefore_other": "{{step}}: correcto. {{count}} comprobaciones ya fallaban antes de este cambio: {{checks}}",
+    "reviewSkipped": "Revisión omitida: la tarea pidió no revisar. Las pruebas de @{{bot}} pasaron.",
     "copyFailed": "Sonata no pudo preparar el código para esta tarea. Pide a quien configuró este proyecto que revise la configuración de entrega.",
     "copyFailedDetails": "Detalles",
     "copyRemoving": "Quitando la copia del código",

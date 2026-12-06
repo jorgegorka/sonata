@@ -413,7 +413,7 @@ export default function App() {
     const flow = workflows.find((w) => w.name === proposal.workflow);
     navigate({ kind: "board" }); setDrawer(null); setBoardItemId(null);
     setCreation({ id: ++creationSequence.current, executor: flow && { kind: "workflow", id: flow.id }, title: proposal.title,
-      instructions: proposal.request, files: proposal.files, drafted: { bot: proposal.bot, workflow: proposal.workflow } });
+      instructions: proposal.request, files: proposal.files, drafted: { bot: proposal.bot, workflow: proposal.workflow, review: proposal.review } });
   };
   /** Opens the task form for a new delivery on the route that agrees the spec first, found by name in this project. */
   const beginDelivery = () => {

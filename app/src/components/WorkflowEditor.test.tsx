@@ -756,6 +756,15 @@ describe("the workflow editor", () => {
     expect(button("Save").disabled).toBe(true);
   });
 
+  it("the run map says a review Sonata skipped was skipped", async () => {
+    const step = nodeTypes.step as unknown as ComponentType<Props>;
+    const data = { name: "Review", handle: "critic", color: "", problem: false, approval: false, visits: 1 };
+    await act(async () => root.render(createElement(step, { data: { ...data, skipped: true } })));
+    expect(host.querySelector(".wf-skipped")?.textContent).toBe("Skipped");
+    await act(async () => root.render(createElement(step, { data })));
+    expect(host.querySelector(".wf-skipped")).toBeNull();
+  });
+
   it("the canvas names the role's bot, or says the role has none yet", async () => {
     const step = nodeTypes.step as unknown as ComponentType<Props>;
     const data = { name: "Write", handle: "", color: "", problem: false, approval: false, role: "writer" };

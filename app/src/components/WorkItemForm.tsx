@@ -3,11 +3,11 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { useTranslation } from "react-i18next";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
-import type { BotView, DeliverySettings, NewWorkItem, WorkItem, Workflow } from "../api";
+import type { BotView, DeliverySettings, NewWorkItem, ReviewDepth, WorkItem, Workflow } from "../api";
 import { useProjectApi } from "../projectContext";
 import { errorMessage } from "../errors";
 import { addFiles, fileName } from "../files";
-import { botOf, isApproval, usesRoles } from "../workflows";
+import { botOf, isApproval, scalesReview, usesRoles } from "../workflows";
 
 export interface TaskCreation {
   id: number;
@@ -17,8 +17,9 @@ export interface TaskCreation {
   instructions?: string;
   files?: string[];
   /** A task a bot suggested: who drafted it, and the workflow it suggested, by name. With no executor, the suggested
-   * workflow is no longer in the project and the form selects none. */
-  drafted?: { bot: string; workflow: string };
+   * workflow is no longer in the project and the form selects none. `review`: the review the bot suggested, which the
+   * form shows as the bot's and leaves to the user. */
+  drafted?: { bot: string; workflow: string; review?: ReviewDepth };
 }
 
 interface Props {
@@ -37,7 +38,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const dialog = useRef<HTMLDialogElement>(null);
   const description = useRef<HTMLTextAreaElement>(null);
   const propertyButton = useRef<HTMLButtonElement | null>(null);
-  const [property, setProperty] = useState<"start" | "dependencies" | null>(null);
+  const [property, setProperty] = useState<"start" | "review" | "dependencies" | null>(null);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [workflowError, setWorkflowError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -47,6 +48,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
     ? `${creation.executor.kind}:${creation.executor.id}` : creation.drafted ? "" : `bot:${bots[0]?.id ?? ""}`);
   const [executor, setExecutor] = useState(initialExecutor);
   const [manual, setManual] = useState(false);
+  const [review, setReview] = useState<ReviewDepth>("one");
   const [dependencies, setDependencies] = useState<string[]>([]);
   const [files, setFiles] = useState<string[]>(creation.files ?? []);
   const [error, setError] = useState<unknown>(null);
@@ -92,6 +94,9 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const needsSetup = delivery !== undefined
     && botSteps.some((s) => s.role && !inProject(botOf(s, delivery?.roles ?? null)));
   const canSubmit = instructions.trim() !== "" && Boolean(selectedBot || selectedWorkflow) && !missingBot && !needsSetup;
+  // A task may skip its review only at a loop its workflow scales, and only where Delivery setup allows it.
+  const reviewOffered = Boolean(selectedWorkflow && scalesReview(selectedWorkflow.def) && delivery?.allow_no_review);
+  const depth: ReviewDepth = reviewOffered ? review : "one";
   const routes = workflows.filter((w) => usesRoles(w.def));
   const otherWorkflows = workflows.filter((w) => !usesRoles(w.def));
   const workflowOption = (w: Workflow) => <option key={w.id} value={`workflow:${w.id}`}>{w.name}</option>;
@@ -101,7 +106,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const initialFiles = creation.files ?? [];
   const dirty = title !== (creation.title ?? "") || instructions !== (creation.instructions ?? "") || manual
     || files.length !== initialFiles.length || files.some((file, i) => file !== initialFiles[i])
-    || dependencies.length > 0 || executor !== initialExecutor;
+    || dependencies.length > 0 || executor !== initialExecutor || depth !== "one";
   async function requestClose() {
     if (inFlight.current || closing.current) return;
     if (!dirty) { onClose(); return; }
@@ -140,6 +145,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
     const input: NewWorkItem = {
       parent_id: parent?.id ?? null, title, instructions, manual_start: manual, depends_on: dependencies, files,
       executor: selectedBot ? { kind: "bot", handle: selectedBot.handle } : { kind: "workflow", name: selectedWorkflow!.name },
+      ...(depth === "none" ? { review_depth: depth } : {}),
     };
     inFlight.current = true; setBusy(true); setError(null);
     try {
@@ -171,6 +177,8 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
             </select>
           </label>
           {creation.drafted && <span className="work-suggested">{t("proposal.suggested", { workflow: creation.drafted.workflow })}</span>}
+          {reviewOffered && <PropertyButton icon="review" disabled={locked} aria-expanded={property === "review"} aria-controls={`${id}-review`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "review" ? null : "review"); }}>{t(`work.reviewDepth_${depth}`)}</PropertyButton>}
+          {reviewOffered && creation.drafted?.review && <span className="work-suggested">{t("proposal.reviewDepth", { bot: creation.drafted.bot, depth: t(`work.reviewDepth_${creation.drafted.review}`) })}</span>}
           <PropertyButton icon={manual ? "pause" : "play"} disabled={locked} aria-expanded={property === "start"} aria-controls={`${id}-start`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "start" ? null : "start"); }}>{t(manual ? "work.manual" : "work.automaticStart")}</PropertyButton>
           {siblings.length > 0 && <PropertyButton icon="dependency" disabled={locked} aria-expanded={property === "dependencies"} aria-controls={`${id}-dependencies`} onClick={(e) => { propertyButton.current = e.currentTarget; setProperty(property === "dependencies" ? null : "dependencies"); }}>{t("work.dependenciesLabel")}{dependencies.length > 0 && <span className="property-count">{dependencies.length}</span>}</PropertyButton>}
         </div>
@@ -178,6 +186,9 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
         {property === "start" && <fieldset id={`${id}-start`} className="property-panel" disabled={locked}><legend className="sr-only">{t("work.startMode")}</legend>
           <label className="work-check"><input type="radio" name={`${id}-start-mode`} checked={!manual} onChange={() => setManual(false)} />{t("work.automaticStart")}</label>
           <label className="work-check"><input type="radio" name={`${id}-start-mode`} checked={manual} onChange={() => setManual(true)} />{t("work.manual")}</label>
+        </fieldset>}
+        {property === "review" && reviewOffered && <fieldset id={`${id}-review`} className="property-panel" disabled={locked}><legend>{t("work.reviewDepth")}</legend>
+          {(["one", "none"] as const).map((value) => <label key={value} className="work-check"><input type="radio" name={`${id}-review`} checked={depth === value} onChange={() => setReview(value)} />{t(`work.reviewDepth_${value}`)}</label>)}
         </fieldset>}
         {property === "dependencies" && <fieldset id={`${id}-dependencies`} className="property-panel" disabled={locked}><legend className="sr-only">{t("work.dependenciesLabel")}</legend>{siblings.map((w) => <label key={w.id} className="work-check"><input type="checkbox" checked={dependencies.includes(w.id)} onChange={(e) => setDependencies((ids) => e.target.checked ? [...ids, w.id] : ids.filter((value) => value !== w.id))} /><span>{w.title}</span></label>)}</fieldset>}
         {workflowError != null && <div role="alert" className="error">{errorMessage(t, workflowError)} <button type="button" disabled={locked} onClick={() => setAttempt((n) => n + 1)}>{t("work.retry")}</button></div>}

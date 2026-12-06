@@ -52,7 +52,7 @@ function itemsOf(sessions: SessionView[]): WorkItem[] {
   return buildTasks({ sessions, activity: {}, glances: {}, attentionSince: {}, paused: false, limits: [], providers: {} }).map((task) => ({
     id: task.id, project_id: "default", parent_id: null, title: `Session ${task.root.number}`, instructions: "", state: task.column === "finished" ? "finished" : "working",
     outcome: null, primary_session_id: task.root.id, session_ids: task.members.map((s) => s.id), workflow_run_id: null, orchestration_id: null, execution: null,
-    manual_start: false, created_at: task.root.created_at, finished_at: task.root.last_activity_at, archived_at: null, result_message_id: null, depends_on: [],
+    manual_start: false, created_at: task.root.created_at, finished_at: task.root.last_activity_at, archived_at: null, result_message_id: null, depends_on: [], review_depth: "one",
   }));
 }
 function board(sessions: SessionView[], data: BoardData = empty, paused = false): string {

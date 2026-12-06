@@ -64,6 +64,7 @@ fn work_item(h: &Harness, bot: &Bot, files: &[&Path]) -> WorkItem {
             manual_start: true,
             depends_on: vec![],
             files: files.iter().map(|f| f.display().to_string()).collect(),
+            review_depth: Default::default(),
         })
         .unwrap()
 }
@@ -371,6 +372,7 @@ async fn an_archived_project_keeps_what_it_names() {
             manual_start: true,
             depends_on: vec![],
             files: vec![brief.display().to_string()],
+            review_depth: Default::default(),
         })
         .unwrap();
     let result = snapshot(&evidence(&h), &old());

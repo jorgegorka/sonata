@@ -7,4 +7,4 @@ Make the change the request asks for, in the code the Code section points to.
 - Open a browser only when the Code section says browser testing works here. Otherwise say in your result what still needs one.
 - Commit your work if the Code section tells you to commit. Never push.
 
-Hand in: start the result with two or three plain sentences for the user on what changed, then say what you tested. Attach the test output with `--file`. No receipt and no verdict here: the next step reviews your work.
+Hand in: start the result with two or three plain sentences for the user on what changed, then say what you tested. Attach the test output with `--file`. No verdict here, and no receipt unless your step ends with "No review follows this step": then your receipt of the test run stands in for the review (stage `implement_change`, see the receipts reference). Otherwise the next step reviews your work.

@@ -498,6 +498,14 @@ pub enum Author<'a> {
 /// A step's message: the request on the bot's first visit, the Code section of a delivery (with the Lessons section
 /// after it, when the user kept any), the results it has not seen, what the user settled, its instructions and how
 /// to finish.
+/// The line under a maker's step when its task asked for no review and the next review, `reviewer`'s, may be skipped.
+pub fn no_review_line(reviewer: &str) -> String {
+    format!(
+        "No review follows this step. Hand in a receipt with your test run (--receipt), or @{reviewer} reviews the \
+         change."
+    )
+}
+
 pub fn visit_body(
     request: Option<(&str, Author)>,
     code: Option<&str>,
@@ -1663,6 +1671,7 @@ mod tests {
             browser_qa,
             roles: Default::default(),
             publication: None,
+            allow_no_review: false,
         }
     }
 

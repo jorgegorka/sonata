@@ -19,6 +19,9 @@ pub const NO_RESULT: &str = "step_turn_no_result";
 pub const COPY_PROGRAMS_STOPPED: &str = "copy_programs_stopped";
 pub const COPY_PROGRAMS_LEFT: &str = "copy_programs_left";
 pub const BOT_PROGRAMS_RUNNING: &str = "bot_programs_running";
+/// The system code of the notice that a review the task asked to skip runs after all, since the maker (`bot`) handed
+/// in no test run that stands in for it; `reviewer` reviews the change.
+pub const REVIEW_NOT_SKIPPED: &str = "review_not_skipped";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -548,7 +551,7 @@ mod tests {
     #[test]
     fn a_review_loop_keeps_lessons_only_when_it_says_so() {
         let old: ReviewLoop = serde_json::from_value(json!({"maker": "write", "max_rounds": 3})).unwrap();
-        assert_eq!(old, ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false });
+        assert_eq!(old, ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false });
         assert_eq!(
             serde_json::to_value(&old).unwrap(),
             json!({"maker": "write", "max_rounds": 3}),
@@ -561,6 +564,45 @@ mod tests {
     }
 
     #[test]
+    fn a_review_loop_is_scaled_only_when_it_says_so() {
+        let old: ReviewLoop = serde_json::from_value(json!({"maker": "write", "max_rounds": 3})).unwrap();
+        assert!(!old.scaled, "a 1.0.17 loop always runs its review");
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            json!({"maker": "write", "max_rounds": 3}),
+            "a loop that is not scaled is written as 1.0.17 wrote it"
+        );
+        let scaled = ReviewLoop { scaled: true, ..old };
+        let written = serde_json::to_value(&scaled).unwrap();
+        assert_eq!(written, json!({"maker": "write", "max_rounds": 3, "scaled": true}));
+        assert_eq!(serde_json::from_value::<ReviewLoop>(written).unwrap(), scaled);
+    }
+
+    #[test]
+    fn a_task_has_one_reviewer_unless_it_asks_for_none() {
+        assert_eq!(ReviewDepth::default(), ReviewDepth::One);
+        assert_eq!(serde_json::to_value(ReviewDepth::None).unwrap(), json!("none"));
+        assert_eq!(serde_json::to_value(ReviewDepth::One).unwrap(), json!("one"));
+        assert_eq!(ReviewDepth::of(None), ReviewDepth::One, "a task stored before review depths has one reviewer");
+        assert_eq!(ReviewDepth::of(Some("none")), ReviewDepth::None);
+        assert_eq!(ReviewDepth::of(Some("three")), ReviewDepth::One, "an unknown depth reviews");
+        assert_eq!(ReviewDepth::None.as_str(), "none");
+    }
+
+    #[test]
+    fn delivery_settings_allow_no_review_only_when_they_say_so() {
+        let saved = json!({"repository": "/code", "base_branch": "main"});
+        let settings: DeliverySettings = serde_json::from_value(saved.clone()).unwrap();
+        assert!(!settings.allow_no_review, "off by default");
+        let written = serde_json::to_value(&settings).unwrap();
+        assert!(written.get("allow_no_review").is_none(), "left out when off: {written}");
+        let allowing = DeliverySettings { allow_no_review: true, ..settings };
+        let written = serde_json::to_value(&allowing).unwrap();
+        assert_eq!(written["allow_no_review"], json!(true));
+        assert_eq!(serde_json::from_value::<DeliverySettings>(written).unwrap(), allowing);
+    }
+
+    #[test]
     fn a_step_with_gates_round_trips() {
         let review = json!({
             "automatic_child_review": false, "id": "review", "name": "Review spec", "bot_id": "01J",
@@ -570,7 +612,10 @@ mod tests {
         });
         let step: Step = serde_json::from_value(review.clone()).unwrap();
         assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
-        assert_eq!(step.review, Some(ReviewLoop { maker: "spec".into(), max_rounds: 3, lessons: false }));
+        assert_eq!(
+            step.review,
+            Some(ReviewLoop { maker: "spec".into(), max_rounds: 3, lessons: false, scaled: false })
+        );
         assert_eq!(serde_json::to_value(&step).unwrap(), review);
         let mut covering = review.clone();
         covering["verdict"] = json!({"evidence": "receipt", "covers_approved": true});
@@ -835,6 +880,39 @@ pub struct ReviewLoop {
     /// written as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lessons: bool,
+    /// The task's review depth applies to this loop (compounding.md §2.3): when the task asked for no review and the
+    /// maker's own receipt shows the project's tests passing on committed work, the engine skips the review step
+    /// (`gates::skip_evidence`). Left out when false, so a loop that always reviews is written as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scaled: bool,
+}
+
+/// How many bots review a task's change at the scaled review loops of its workflow (`ReviewLoop.scaled`): one, as
+/// every loop does, or none, which the project's Delivery setup must allow. The user sets it when creating the task;
+/// it can't change once the task starts. A loop that is not scaled always reviews.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDepth {
+    None,
+    #[default]
+    One,
+}
+
+impl ReviewDepth {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReviewDepth::None => "none",
+            ReviewDepth::One => "one",
+        }
+    }
+
+    /// The depth a task's stored word names: one reviewer for a task stored before depths, or for any other word.
+    pub fn of(word: Option<&str>) -> Self {
+        match word {
+            Some("none") => ReviewDepth::None,
+            _ => ReviewDepth::One,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1304,6 +1382,10 @@ pub struct DeliverySettings {
     /// Sonata may open draft pull requests, and where. None: it may not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<Publication>,
+    /// A task may ask for no review at its workflow's scaled review loops (`ReviewDepth::None`); the writer's own test
+    /// run then stands in for the review. Off by default, and left out when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_no_review: bool,
 }
 
 /// The bots of this project that write, review and test the code; each is optional.
@@ -1385,6 +1467,8 @@ pub struct DeliverySettingsInput {
     pub roles: DeliveryRoles,
     #[serde(default)]
     pub publication: Option<PublicationInput>,
+    #[serde(default)]
+    pub allow_no_review: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

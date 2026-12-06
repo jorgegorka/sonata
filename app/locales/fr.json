@@ -158,6 +158,7 @@
     "workflowContinueAnyway": "Continuer quand même",
     "workflowContinueNote": "Dites pourquoi le travail peut continuer…",
     "workflowRound": "tour {{round}} sur {{max}}",
+    "visitSkipped": "Sautée",
     "waitingTurn": "Attend son tour : les parties d'une livraison s'exécutent une à une, car elles partagent une copie du code."
   },
   "thread": {
@@ -460,7 +461,8 @@
     "copy_programs_stopped_one": "Sonata a arrêté {{count}} programme qu’un bot avait laissé tourner dans la copie : {{names}}",
     "copy_programs_stopped_other": "Sonata a arrêté {{count}} programmes que des bots avaient laissés tourner dans la copie : {{names}}",
     "copy_programs_left": "Toujours en cours dans la copie, sans avoir été lancés par un bot : {{names}}. Sonata les a laissés tourner.",
-    "bot_programs_running": "@{{bot}} a laissé des programmes tourner dans la copie : {{names}}"
+    "bot_programs_running": "@{{bot}} a laissé des programmes tourner dans la copie : {{names}}",
+    "review_not_skipped": "La tâche demandait de ne pas relire, mais @{{bot}} n'a remis aucun passage propre et réussi des tests du projet, donc @{{reviewer}} relit la modification."
   },
   "about": {
     "logoAlt": "Le logo de Sonata",
@@ -903,7 +905,8 @@
     "publicationProgramFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{program}} a répondu {{said}}",
     "lessonNotFound": "Cette leçon n'existe plus.",
     "lessonEmpty": "Écrivez d'abord la leçon.",
-    "lessonTooLong": "Gardez la leçon sur une ligne de {{max}} caractères au plus."
+    "lessonTooLong": "Gardez la leçon sur une ligne de {{max}} caractères au plus.",
+    "reviewSkipNotAllowed": "Cette tâche ne peut pas sauter sa relecture : la configuration de la livraison ne le permet pas, ou son workflow n'a aucune relecture à sauter."
   },
   "linux": {
     "skills": {
@@ -975,6 +978,8 @@
     "testEnvironment": "Environnement de test",
     "testEnvironmentHint": "Ce dont les tests ont besoin : services à démarrer, réglages ou étapes de préparation. Les bots le lisent avant de tester.",
     "browserQa": "Les tâches peuvent nécessiter des tests dans le navigateur",
+    "allowNoReview": "Les tâches peuvent sauter la relecture des petites modifications",
+    "allowNoReviewHint": "Les tests lancés par le rédacteur lui-même remplacent alors la relecture.",
     "bots": "Bots",
     "writer": "Écrit le code",
     "reviewer": "Relit le code",
@@ -1155,7 +1160,10 @@
     "keepEditing": "Continuer à modifier",
     "routeGroup": "Modifier le code",
     "routeNeedsSetup": "Ce workflow utilise les bots choisis dans la configuration de la livraison. Demandez à la personne qui a configuré le projet de la terminer.",
-    "drafted": "Rédigée par @{{bot}}. Vérifiez-la avant de créer la tâche."
+    "drafted": "Rédigée par @{{bot}}. Vérifiez-la avant de créer la tâche.",
+    "reviewDepth": "Relecture",
+    "reviewDepth_one": "Un relecteur",
+    "reviewDepth_none": "Pas de relecture"
   },
   "editor": {
     "discardTitle": "Abandonner les modifications ?",
@@ -1164,6 +1172,7 @@
   "proposal": {
     "suggested": "Suggéré : {{workflow}}",
     "why": "Pourquoi @{{bot}} la suggère",
+    "reviewDepth": "@{{bot}} suggère : {{depth}}",
     "open": "Vérifier et créer"
   },
   "receipt": {
@@ -1274,6 +1283,7 @@
     "part": "Partie {{number}} sur {{total}}, {{title}} : {{now}}",
     "failedBefore_one": "{{step}} : réussi. {{count}} vérification échouait déjà avant ce changement : {{checks}}",
     "failedBefore_other": "{{step}} : réussi. {{count}} vérifications échouaient déjà avant ce changement : {{checks}}",
+    "reviewSkipped": "Relecture sautée : la tâche n'en demandait pas. Les tests de @{{bot}} sont passés.",
     "copyFailed": "Sonata n’a pas pu préparer le code de cette tâche. Demandez à la personne qui a configuré ce projet de vérifier la configuration de la livraison.",
     "copyFailedDetails": "Détails",
     "copyRemoving": "Suppression de la copie du code en cours",

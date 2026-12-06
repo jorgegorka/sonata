@@ -17,6 +17,7 @@ async fn receipt_artifact_actions_resolve_only_recorded_files_in_the_message_pro
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     let session = h.engine.find_session_view(task.primary_session_id.as_deref().unwrap()).await.unwrap().session;

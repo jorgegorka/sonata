@@ -39,6 +39,8 @@ import { Icon } from "./ui";
 export interface StepNodeData extends FlowNodeData {
   visits?: number;
   current?: boolean;
+  /** Sonata skipped the step's latest visit: a review the task asked to skip. */
+  skipped?: boolean;
 }
 export type FlowNode = Node<StepNodeData>;
 
@@ -146,6 +148,7 @@ function StepNode({ data }: NodeProps<FlowNode>) {
           {t("workflowEditor.visitBadge", { n: data.visits })}
         </span>
       ) : null}
+      {data.skipped ? <span className="wf-skipped">{t("board.visitSkipped")}</span> : null}
       <Handle type="source" position={Position.Bottom} />
     </div>
   );
@@ -245,7 +248,7 @@ export default function WorkflowMap({ def, bots, state, onOpenStep }: Props) {
     return {
       nodes: nodes.map((n): FlowNode => {
         const step = state?.steps[n.id];
-        return step ? { ...n, data: { ...n.data, visits: step.visits, current: step.current } } : n;
+        return step ? { ...n, data: { ...n.data, visits: step.visits, current: step.current, skipped: step.skipped } } : n;
       }),
       edges: edges.map((e) => arrowEdge(e, state?.taken.has(e.id) ? "taken" : null)),
     };

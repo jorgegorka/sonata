@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: dialog.openUrl }));
 const task = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({ id, project_id: "default", parent_id: null, title: id,
   instructions: id, state: "working", outcome: null, primary_session_id: `s-${id}`, session_ids: [`s-${id}`], workflow_run_id: `r-${id}`,
   orchestration_id: null, execution: null, manual_start: false, created_at: "2026-12-01", finished_at: null, archived_at: null,
-  result_message_id: null, depends_on: [], ...extra });
+  result_message_id: null, depends_on: [], review_depth: "one", ...extra });
 const glance = (run: string, extra: Partial<RunGlance> = {}): RunGlance => ({ run_id: run, name: "Dev: Feature", status: "paused",
   step: "Approve the spec", handle: null, visit: 1, pause: { kind: "approval", step_id: "approve" }, outcomes: [], holder: "s-writer",
   gated: false, round: null, independence: null, decision: null, role: null, approval: { approval_id: "a1", step: "Approve the spec",
@@ -29,7 +29,7 @@ const FEATURE = ["Write the spec", "Review the spec", "Approve the spec", "Make 
 const steps = (at: number, names = FEATURE) => names.map((name, i) => ({ name, state: i < at ? "done" as const : i === at ? "current" as const : "ahead" as const }));
 const delivery = (id: string, extra: Partial<DeliveryGlance> = {}): DeliveryGlance => ({ task: task(id, { title: `Delivery ${id}` }),
   route: "Dev: Feature", steps: steps(0), now: { kind: "working", step: "Write the spec", round: null }, parts: null,
-  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, lessons: [], ...extra });
+  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, lessons: [], review_skipped: null, ...extra });
 const routes = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((name, i): Workflow => ({ id: `w${i}`, project_id: "default",
   name, when_to_use: "", def: { version: 2, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" }));
 const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
@@ -398,6 +398,24 @@ describe("the overview's deliveries", () => {
     for (const language of ["es", "fr", "de"]) {
       await i18n.changeLanguage(language); await render();
       expect(said(cards()[0])).toEqual([i18n.t("overview.failedBefore", { step: "Review the change", count: 1, checks: "tests" })]);
+      expect(host.textContent).not.toContain("overview.");
+    }
+  });
+
+  it("says plainly when Sonata skipped the review a task asked to skip, and whose tests stood in for it", async () => {
+    data.deliveries = [
+      delivery("skipped", { route: "Dev: Quick fix", steps: steps(2, ["Make the change", "Review the change"]), now: { kind: "done", verified: null },
+        review_skipped: "writer" }),
+      delivery("reviewed", { route: "Dev: Quick fix", steps: steps(2, ["Make the change", "Review the change"]), now: { kind: "done", verified: null } }),
+    ];
+    await render();
+    const [skipped, reviewed] = cards();
+    const said = (card: HTMLElement) => [...card.querySelectorAll(".delivery-review-skipped")].map(p => p.textContent);
+    expect(said(skipped)).toEqual(["Review skipped: the task asked for none. @writer's tests passed."]);
+    expect(said(reviewed)).toEqual([]);
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      expect(said(cards()[0])).toEqual([i18n.t("overview.reviewSkipped", { bot: "writer" })]);
       expect(host.textContent).not.toContain("overview.");
     }
   });

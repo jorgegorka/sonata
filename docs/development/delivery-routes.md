@@ -570,7 +570,8 @@ creates.
 
 - **New bridge command** `OrchestrationPropose`, exposed as
   `sbot board propose --workflow "<name>" --title "<title>" --why "<one sentence>"
-  [--file <path>…]` with the request on stdin (`engine/proposals.rs`). The engine
+  [--file <path>…] [--review none|one]` with the request on stdin
+  (`engine/proposals.rs`; `--review` since compounding.md T24). The engine
   checks that:
   - the calling turn answers the user's own message: `on_users_turn`
     (`engine/master.rs`), as the other commands that need the user's message use, so
@@ -583,7 +584,13 @@ creates.
     its own, counted in characters and checked before anything is kept. A title
     takes at most 200, the why 2,000, the request 20,000, and the card at most 20
     files. Files pass the checks every attachment passes (they exist, are files, at
-    most 100 MB).
+    most 100 MB);
+  - a suggested `--review none` is one the task could ask for: Delivery setup
+    allows tasks to skip review (`allow_no_review`) and the workflow has a review
+    a task may skip (a loop with `scaled: true`). Otherwise it is refused with
+    "A task that runs "<name>" can't skip its review here: Delivery setup doesn't
+    allow it, or the workflow has no review to skip. Leave out --review none."
+    The card keeps the suggestion in its `review` param.
 
   It then posts a `delivery_proposal` message to the user in that chat (§2.5), with
   the files snapshotted as a result's are (`prepare_evidence`, under
@@ -914,6 +921,8 @@ database:
   - `Verified` from the last `covers_approved` step's receipt (§3.8);
   - `failed_before`: the steps whose latest result passed with checks that already
     failed before the change (§3.17);
+  - `review_skipped`: the handle of the bot whose result stood in for the latest
+    review Sonata skipped (compounding.md §2.3), else none;
   - `parts` from the orchestration of the step with `automatic_child_review`. Its
     `running` part is the first in plan order whose run is running or paused: its
     number and title, and its run read with the same `now_of` as the delivery's own,
@@ -1360,6 +1369,13 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   role workflow run from there is a board task, a delivery, like any other. The
   app has no direct run (its `start_workflow` command is removed). The page's
   "has no bot" line skips role steps, as it skips approval steps.
+- **Review.** For a workflow with a review a task may skip (a loop with `scaled:
+  true`) and Delivery setup that allows it (`allow_no_review`), the form offers
+  "Review": "One reviewer" (the default) or "No review" (compounding.md §2.3,
+  T24). It sends `review_depth: "none"` only when "No review" is chosen; every
+  other task asks for one reviewer. A depth Master suggested shows beside the
+  choice ("@master suggests: No review"), and the form doesn't choose it for the
+  PM. The depth is fixed once the task is created.
 - **From a suggestion.** The form opens filled in, with `work.drafted` above the
   request and "Suggested: Feature" next to the select. Every field stays editable.
   `TaskCreation` gains `title` and `drafted: { bot, workflow }`; `App.tsx` finds the
@@ -1377,7 +1393,9 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
 stays after the task is created, and opening it again opens a new filled-in form.
 `MessageItem.tsx` draws it (`ProposalCard.tsx`, `app/src/proposals.ts`); the
 archived chat, which can only be read, shows it without the button. The why is
-under "Why @master suggests it" (`proposal.why`). `system.delivery_proposal` is
+under "Why @master suggests it" (`proposal.why`). A suggested review depth shows
+after the why as the bot's: "@master suggests: No review" (`proposal.reviewDepth`,
+compounding.md T24). `system.delivery_proposal` is
 the card's accessible name and the text of the desktop notification it raises when
 Sonata isn't in front (`app/src-tauri/src/notify.rs`); no other place shows system
 messages as text.
@@ -1465,6 +1483,10 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
   - "Parts: 2 of 5 done" for Large;
   - "Review the change passed. 1 check already failed before this change: tests"
     for each step whose latest result passed with such checks (§3.17);
+  - "Review skipped: the task asked for none. @dev-writer's tests passed." when
+    Sonata skipped a review the task asked to skip, naming the bot whose own test
+    run stood in for it (`DeliveryGlance.review_skipped`, compounding.md §2.3,
+    T24);
   - "Removing the copy of the code" while an ended delivery's copy is still there;
   - its draft pull request (compounding.md §2.5, T21; `PublicationPanel.tsx`), below.
   - the lessons its reviews, and its parts' reviews, suggested that wait for the PM
@@ -1714,7 +1736,8 @@ Overview; set up Delivery once per project.
 
 ## 8. Out of scope (Phase 4 and later)
 
-- Plan-sync, risk-tiered review (0/1/3), a test-first defect route. The lessons store
+- Plan-sync, a review panel of three, a test-first defect route. Review depth none
+  and one is compounding.md §2.3, since T24 (§5.1, §5.6). The lessons store
   is Phase 4: compounding.md §2.1, in the engine since T22 and in the app and the
   pack since T23 (§3.1, §5.6).
 - Publication: pushing branches and opening draft pull requests. Delivery setup

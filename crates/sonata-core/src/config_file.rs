@@ -468,7 +468,7 @@ mod tests {
             id: "s2".into(),
             name: "Review".into(),
             verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-            review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false }),
+            review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false, scaled: false }),
             independent_of: vec!["s1".into()],
             ..plain_step()
         };
@@ -485,6 +485,28 @@ mod tests {
         );
         assert!(yaml.contains("      name: Approve\n      bot: null\n"), "{yaml}");
         assert!(yaml.ends_with("      instructions: Plan it.\n      kind: approval\n"), "{yaml}");
+        assert_eq!(from_yaml(&yaml).unwrap(), file);
+    }
+
+    /// A loop that is not scaled is exported as 1.0.17 exported it; a scaled one says so and reads back.
+    #[test]
+    fn a_scaled_review_loop_travels_and_one_that_is_not_is_written_as_before() {
+        let review = |scaled| FileStep {
+            id: "s2".into(),
+            name: "Review".into(),
+            verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
+            review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false, scaled }),
+            ..plain_step()
+        };
+        let plain = to_yaml(&workflow(vec![plain_step(), review(false)])).unwrap();
+        assert!(plain.contains("      review:\n        maker: s1\n        max_rounds: 2\n"), "{plain}");
+        assert!(!plain.contains("scaled"), "{plain}");
+        let file = workflow(vec![plain_step(), review(true)]);
+        let yaml = to_yaml(&file).unwrap();
+        assert!(
+            yaml.contains("      review:\n        maker: s1\n        max_rounds: 2\n        scaled: true\n"),
+            "{yaml}"
+        );
         assert_eq!(from_yaml(&yaml).unwrap(), file);
     }
 

@@ -345,6 +345,7 @@ async fn delivery(options: Options, prepare: impl FnOnce(&GitRepo, &Fixture)) ->
                 remote: "origin".into(),
                 target: "main".into(),
             }),
+            allow_no_review: false,
         })
         .unwrap();
     let task = h
@@ -357,6 +358,7 @@ async fn delivery(options: Options, prepare: impl FnOnce(&GitRepo, &Fixture)) ->
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     settle().await;
@@ -388,7 +390,7 @@ fn build_workflow(writer: &Bot, reviewer: &Bot) -> NewWorkflow {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
     let def = WorkflowDef {
@@ -987,6 +989,7 @@ async fn only_a_delivery_that_succeeded_on_its_own_branch_with_drafts_allowed_is
                 manual_start: true,
                 depends_on: vec![],
                 files: vec![],
+                review_depth: Default::default(),
             })
             .unwrap();
     assert_eq!(
@@ -1213,11 +1216,11 @@ fn a_version_23_database_gains_the_behind_column_and_a_rewound_one_still_opens()
         let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
         conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap()
     };
-    assert_eq!(version(&next), 25);
+    assert_eq!(version(&next), 26);
     assert_eq!(next.engine.delivery_publication("old").unwrap(), Some(row.clone()), "an earlier row is not behind");
     rusqlite::Connection::open(next.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=23;").unwrap();
     let rewound = relaunch(&next);
-    assert_eq!(version(&rewound), 25);
+    assert_eq!(version(&rewound), 26);
     assert_eq!(rewound.engine.delivery_publication("old").unwrap(), Some(row));
 }
 
@@ -1328,6 +1331,7 @@ fn allowed(forge: Forge) -> (Harness, GitRepo, Fixture) {
             browser_qa: false,
             roles: DeliveryRoles::default(),
             publication: Some(PublicationInput { forge, remote: "origin".into(), target: "main".into() }),
+            allow_no_review: false,
         })
         .unwrap();
     (h, repo, fixture)
@@ -1411,6 +1415,7 @@ fn without_draft_pull_requests_the_forge_is_not_checked() {
             browser_qa: false,
             roles: DeliveryRoles::default(),
             publication: None,
+            allow_no_review: false,
         })
         .unwrap();
 

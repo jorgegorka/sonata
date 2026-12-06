@@ -36,15 +36,16 @@ const chat: SessionView = { project_id: "default", id: "chat", bot_id: "master",
 const task: WorkItem = { id: "chat", project_id: "default", parent_id: null, title: "Notes export", instructions: "Export notes",
   state: "finished", outcome: "succeeded", primary_session_id: "chat", session_ids: ["chat"], workflow_run_id: null,
   orchestration_id: null, execution: null, manual_start: false, created_at: NOW, finished_at: NOW, archived_at: null,
-  result_message_id: null, depends_on: [] };
+  result_message_id: null, depends_on: [], review_depth: "one" };
 const route = (id: string, name: string): Workflow => ({ project_id: "default", id, name, when_to_use: "", created_at: NOW, updated_at: NOW,
   def: { version: 2, start: "write", start_pos: null, done_pos: null,
     steps: [{ id: "write", name: "Write", bot_id: "", role: "writer", instructions: "Write it.", arrows: [{ to: "done", outcome: null }], pos: null }] } });
-const card = (workflow: string): Message => ({
+const card = (workflow: string, review?: string): Message => ({
   id: "card", thread_id: "t", sender: "master", recipient: "user", sender_session: "chat", recipient_session: null, kind: "system",
   body: "", attachments: [{ name: "mockup.png", path: "/data/result-evidence/01/mockup.png", sha256: "abc" }],
   system_code: "delivery_proposal", system_params: { title: "Export notes as CSV", workflow,
-    why: "It adds a screen, so the spec is worth agreeing first.", request: "Let people export their notes as CSV.", proposed_by: "master" },
+    why: "It adds a screen, so the spec is worth agreeing first.", request: "Let people export their notes as CSV.", proposed_by: "master",
+    ...(review ? { review } : {}) },
   status: "delivered", chain_id: "c", hop: 1, in_reply_to: null, created_at: NOW, delivered_at: NOW,
   task_id: null, task_name: null, task_since: null, workflow_mark: null, workflow_request: false,
 });
@@ -87,6 +88,28 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("a task a bot suggested in a chat", () => {
+  it("shows the review the bot suggested in the task form, and leaves one reviewer chosen", async () => {
+    const quick = route("quick", "Dev: Quick fix");
+    quick.def.steps = [
+      { id: "write", name: "Write", bot_id: "", role: "writer", instructions: "Write it.", arrows: [{ to: "review", outcome: null }], pos: null },
+      { id: "review", name: "Review", bot_id: "", role: "reviewer", instructions: "Review it.", pos: null,
+        review: { maker: "write", max_rounds: 3, scaled: true },
+        arrows: [{ to: "done", outcome: "passed" }, { to: "write", outcome: "changes_needed" }] },
+    ];
+    tauri.answers.list_workflows = () => [quick];
+    tauri.answers.get_delivery_settings = () => ({ settings: { repository: "/code", base_branch: "main", separate_copies: true,
+      workflows: [], test_command: "npm test", test_environment: "", browser_qa: false, allow_no_review: true,
+      roles: { writer: "writer", reviewer: "master", qa: null } },
+      problems: [], check: { status: "not_checked", checked_at: null, items: [], task_id: null }, copies: 0 });
+    tauri.answers.get_session_messages = () => [card("Dev: Quick fix", "none")];
+    await act(async () => root.render(<App />));
+    await click(button("Task board"));
+    await openSuggestion();
+    expect(form()!.textContent).toContain("@master suggests: No review");
+    await click(button("Create task"));
+    expect(called("create_work_item")).toEqual([{ projectId: "default", input: expect.not.objectContaining({ review_depth: "none" }) }]);
+  });
+
   it("opens the task form filled in, and creates the task only as the user leaves it when they press Create", async () => {
     await act(async () => root.render(<App />));
     await click(button("Task board"));

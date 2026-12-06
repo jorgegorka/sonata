@@ -53,6 +53,7 @@ async fn project() -> Project {
                 qa: Some(qa.id.clone()),
             },
             publication: None,
+            allow_no_review: false,
         })
         .unwrap();
     Project { h, repo }
@@ -68,6 +69,7 @@ async fn task(p: &Project, route: &str, title: &str, manual: bool) -> WorkItem {
         manual_start: manual,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     let task = p.h.engine.create_work_item(task).unwrap();
     settle().await;
@@ -821,6 +823,7 @@ async fn a_workflow_ticked_in_delivery_setup_makes_a_delivery_and_the_setup_chec
                 browser_qa: false,
                 roles: saved.roles,
                 publication: None,
+                allow_no_review: false,
             })
             .unwrap();
     };
@@ -888,6 +891,7 @@ fn board_task(h: &Harness, parent: Option<&WorkItem>, title: &str, executor: Exe
         manual_start: true,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     h.engine.create_work_item(input).unwrap()
 }

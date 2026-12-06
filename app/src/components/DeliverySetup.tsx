@@ -189,6 +189,8 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
           <textarea rows={4} value={draft.test_environment} onChange={(e) => edit({ test_environment: e.target.value })} />
         </Field>
         <Toggle label={t("deliverySetup.browserQa")} checked={draft.browser_qa} onChange={(on) => edit({ browser_qa: on })} />
+        <Toggle label={t("deliverySetup.allowNoReview")} hint={t("deliverySetup.allowNoReviewHint")} checked={draft.allow_no_review}
+          onChange={(on) => edit({ allow_no_review: on })} />
       </EditorSection>
       <EditorSection title={t("deliverySetup.bots")}>
         <p className="muted">{t("deliverySetup.rolesHint")}</p>

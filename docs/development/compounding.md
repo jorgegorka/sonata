@@ -105,7 +105,7 @@ only if a trial shows a part misled by stale instructions (§8, Q3). The design,
 ### 2.3 Risk-tiered review: depth none, one, three
 
 - **Who sets it.** The PM, per task, when creating it: "Review: One reviewer" (default) or "No review". Master's
-  drafted task card may suggest a depth (`sbot orchestration propose --review`), beside its why, quoted as the
+  drafted task card may suggest a depth (`sbot board propose --review`), beside its why, quoted as the
   bot's. The admin decides in Delivery setup whether tasks may skip review at all (`allow_no_review`, off by
   default); without it the form offers no choice and the engine refuses `none` (`Refusal::ReviewSkipNotAllowed`).
   The depth can't change once the task starts (`delivery-routes.md`, §8). Rules that raise depth by path wait.
@@ -323,11 +323,11 @@ error and system codes. English values below.
 - **Receipts and run views:** `receipt.status.failed_as_expected` = "Failed as expected (shows the defect)";
   `board.visitSkipped` = "Skipped"; `work.instructionsChanged` = "Instructions updated after part {{number}} by
   @{{bot}}"; `work.whatChanged` = "What changed".
-- **System notices:** `system.review_not_skipped` = "The task asked for no review, but @{{bot}} handed in no test run,
-  so @{{reviewer}} reviews the change."; `system.step_turn_no_result` = "@{{bot}}'s turn ended without a result. Last
-  line on its screen: {{line}}", where the engine gives `line` already quoted (“…”, `envelope::last_line_quoted`),
-  the terminal text folded under it as `message.showTerminalText` = "Show the terminal text";
-  `system.copy_programs_stopped_one`/`_other` = "Sonata
+- **System notices:** `system.review_not_skipped` = "The task asked for no review, but @{{bot}} handed in no clean,
+  passing run of the project's tests, so @{{reviewer}} reviews the change."; `system.step_turn_no_result` =
+  "@{{bot}}'s turn ended without a result. Last line on its screen: {{line}}", where the engine gives `line` already
+  quoted (“…”, `envelope::last_line_quoted`), the terminal text folded under it as `message.showTerminalText` = "Show
+  the terminal text"; `system.copy_programs_stopped_one`/`_other` = "Sonata
   stopped {{count}} program(s) a bot left running in the copy: {{names}}"; `system.copy_programs_left` = "Still
   running in the copy, not started by a bot: {{names}}. Sonata left them running."; `system.bot_programs_running` =
   "@{{bot}} left programs running in the copy: {{names}}"; `system.plan_check_skipped` = "@{{bot}} didn't check the

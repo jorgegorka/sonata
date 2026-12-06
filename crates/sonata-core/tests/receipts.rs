@@ -44,6 +44,7 @@ async fn root(h: &Harness, bot: &Bot) -> Session {
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     let session = h.engine.find_session_view(item.primary_session_id.as_deref().unwrap()).await.unwrap().session;
@@ -337,7 +338,7 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
-            if blocked { 16 } else { 25 }
+            if blocked { 16 } else { 26 }
         );
         if !blocked {
             let old = rusqlite::Connection::open(&backup).unwrap();
@@ -719,6 +720,7 @@ async fn coordinating_workflow_step_releases_held_receipts_into_later_steps() {
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     let workflow_id = item.workflow_run_id.unwrap();
@@ -924,7 +926,7 @@ fn delivery(separate_copies: bool) -> Delivery {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
     let def = WorkflowDef {
@@ -947,6 +949,7 @@ fn delivery(separate_copies: bool) -> Delivery {
             browser_qa: false,
             roles: DeliveryRoles::default(),
             publication: None,
+            allow_no_review: false,
         })
         .unwrap();
     Delivery { h, repo, writer, reviewer }
@@ -964,6 +967,7 @@ async fn build_task(d: &Delivery) -> WorkItem {
                 manual_start: false,
                 depends_on: vec![],
                 files: vec![],
+                review_depth: Default::default(),
             })
             .unwrap();
     settle().await;

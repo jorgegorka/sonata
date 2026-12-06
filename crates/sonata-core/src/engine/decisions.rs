@@ -76,7 +76,7 @@ impl Engine {
         let mut run = run.clone();
         let (next, extra_for) = gates::answered(&mut run, &ledger.visits, &ledger.approvals, &roster, visit, &files);
         let then = match next {
-            Next::Visit { step_id, n } => RunThen::Visit(self.visit_open(&run, ledger, &step_id, n, None, &[])?),
+            Next::Visit { step_id, n } => self.open_step(&run, ledger, &step_id, n, None, &[], None)?,
             Next::Approve(ask) => self.approve_about(&run, ask, Some(visit))?,
             Next::Pause(reason) => RunThen::Pause(reason),
             Next::Decide(_) => {

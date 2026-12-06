@@ -38,6 +38,8 @@ export interface DeliveryDraft {
   test_command: string;
   test_environment: string;
   browser_qa: boolean;
+  /** Tasks may ask for no review of a small change, where the writer's own test run stands in for it. */
+  allow_no_review: boolean;
   /** Bot ids of the project; "" when no bot is chosen. */
   roles: Record<Role, string>;
   /** Sonata may open draft pull requests. */
@@ -66,6 +68,7 @@ export function draftOf(settings: DeliverySettings | null, bots: Pick<BotView, "
     test_command: settings?.test_command ?? "",
     test_environment: settings?.test_environment ?? "",
     browser_qa: settings?.browser_qa ?? false,
+    allow_no_review: settings?.allow_no_review ?? false,
     roles: { writer: role(settings?.roles.writer), reviewer: role(settings?.roles.reviewer), qa: role(settings?.roles.qa) },
     publish: publication != null,
     forge: publication?.forge ?? "github",
@@ -99,6 +102,7 @@ export function inputOf(draft: DeliveryDraft, workflows: Pick<Workflow, "id">[])
     test_command: draft.test_command,
     test_environment: draft.test_environment,
     browser_qa: draft.browser_qa,
+    allow_no_review: draft.allow_no_review,
     roles: { writer: draft.roles.writer || null, reviewer: draft.roles.reviewer || null, qa: draft.roles.qa || null },
     publication: draft.publish ? { forge: draft.forge, remote: draft.remote, target: targetOf(draft) } : null,
   };

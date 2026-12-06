@@ -13,7 +13,7 @@ interface Props {
 /** A task a bot suggested: shown as the bot's words, in plain text, until the user creates the task from it. */
 export default function ProposalCard({ proposal, files, onOpen }: Props) {
   const { t } = useTranslation();
-  const { title, workflow, why, bot } = proposal;
+  const { title, workflow, why, bot, review } = proposal;
   return (
     <section className="proposal-card" aria-label={t("system.delivery_proposal", { title, workflow })}>
       <p className="proposal-title">{title}</p>
@@ -22,6 +22,7 @@ export default function ProposalCard({ proposal, files, onOpen }: Props) {
         <figcaption>{t("proposal.why", { bot })}</figcaption>
         <blockquote>{why}</blockquote>
       </figure>
+      {review && <p className="proposal-review">{t("proposal.reviewDepth", { bot, depth: t(`work.reviewDepth_${review}`) })}</p>}
       {files.length > 0 && (
         <ul className="proposal-files">
           {files.map((name, i) => <li key={`${i}-${name}`} className="chip"><Icon name="attach" /><span>{name}</span></li>)}

@@ -204,7 +204,9 @@ bots/workflows and actions outside the authorized scope.
 `sbot board propose --workflow NAME --title TITLE --why REASON` suggests a task instead of starting it, with
 the request on stdin and optional `--file`s. The user sees a card in the chat, reviews and changes the task in
 the task form, and creates it; nothing runs before that. A bot can suggest only while answering the user's own
-message.
+message. `--review none` suggests that the task skip its review, which the engine accepts only where Delivery
+setup lets a task skip a review its workflow marks as one that may be skipped; the card shows the suggestion
+and the user chooses in the task form.
 
 The database stores this hierarchy in `work_items`, with session membership and dependencies
 in separate tables. The older `tasks` table remains the recurring schedule configuration.

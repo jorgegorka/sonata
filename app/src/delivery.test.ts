@@ -22,16 +22,17 @@ describe("the Delivery setup draft", () => {
   it("starts a new setup with a copy of the code per task, no bots and no pull requests", () => {
     expect(draftOf(null, bots)).toEqual({
       repository: "", base_branch: "", separate_copies: true, workflows: [], test_command: "", test_environment: "",
-      browser_qa: false, roles: roles(), publish: false, forge: "github", remote: "origin", target: null,
+      browser_qa: false, allow_no_review: false, roles: roles(), publish: false, forge: "github", remote: "origin", target: null,
     });
   });
 
   it("reads the saved settings", () => {
     expect(draftOf(settings, bots)).toEqual({
       repository: "/code/shop", base_branch: "main", separate_copies: false, workflows: ["build"], test_command: "npm test",
-      test_environment: "Start the database first.", browser_qa: true, roles: roles("coder", "critic"), publish: true,
-      forge: "gitlab", remote: "upstream", target: "release",
+      test_environment: "Start the database first.", browser_qa: true, allow_no_review: false, roles: roles("coder", "critic"),
+      publish: true, forge: "gitlab", remote: "upstream", target: "release",
     });
+    expect(draftOf({ ...settings, allow_no_review: true }, bots).allow_no_review).toBe(true);
   });
 
   it("shows a role whose bot is no longer in the project as unset", () => {
@@ -46,9 +47,10 @@ describe("what the Delivery setup saves", () => {
   it("sends the settings the admin chose, with unset roles as none", () => {
     expect(inputOf({ ...draft, roles: roles("coder", "", "tester") }, workflows)).toEqual({
       repository: "/code/shop", base_branch: "main", separate_copies: false, workflows: ["build"], test_command: "npm test",
-      test_environment: "Start the database first.", browser_qa: true, roles: { writer: "coder", reviewer: null, qa: "tester" },
-      publication: { forge: "gitlab", remote: "upstream", target: "release" },
+      test_environment: "Start the database first.", browser_qa: true, allow_no_review: false,
+      roles: { writer: "coder", reviewer: null, qa: "tester" }, publication: { forge: "gitlab", remote: "upstream", target: "release" },
     });
+    expect(inputOf({ ...draft, allow_no_review: true }, workflows).allow_no_review).toBe(true);
   });
 
   it("drops a ticked workflow that no longer exists", () => {

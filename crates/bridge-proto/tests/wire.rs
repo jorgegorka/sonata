@@ -634,6 +634,7 @@ fn a_suggested_task_keeps_its_fields_and_needs_the_protocol_it_ships_with() {
         why: "It adds a screen and a setting, so the spec is worth agreeing first.".into(),
         body: "Let people export their notes\nas a CSV file.".into(),
         files: vec!["/tmp/mockup.png".into()],
+        review: Some(ReviewDepth::None),
     };
     assert_eq!(command.protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
     let request = BridgeRequest { v: command.protocol_version(), pane_id: "p1".into(), cli_session_id: None, command };
@@ -646,5 +647,27 @@ fn a_suggested_task_keeps_its_fields_and_needs_the_protocol_it_ships_with() {
         "workflow": "Dev: Quick fix", "title": "Fix", "why": "Small.", "body": "Fix it."
     }))
     .unwrap();
-    assert!(matches!(without_files.command, BridgeCommand::OrchestrationPropose { files, .. } if files.is_empty()));
+    assert!(
+        matches!(without_files.command, BridgeCommand::OrchestrationPropose { files, review: None, .. } if files.is_empty())
+    );
+}
+
+#[test]
+fn a_suggested_tasks_review_is_a_word_and_left_out_when_the_bot_suggests_none() {
+    let command = |review| BridgeCommand::OrchestrationPropose {
+        workflow: "Dev: Quick fix".into(),
+        title: "Fix".into(),
+        why: "Small.".into(),
+        body: "Fix it.".into(),
+        files: vec![],
+        review,
+    };
+    let value = serde_json::to_value(command(Some(ReviewDepth::One))).unwrap();
+    assert_eq!(value["review"], "one");
+    assert!(serde_json::to_value(command(None)).unwrap().get("review").is_none());
+    let none: BridgeCommand =
+        serde_json::from_value(json!({"cmd": "orchestration_propose", "workflow": "Dev: Quick fix",
+        "title": "Fix", "why": "Small.", "body": "Fix it.", "review": "none"}))
+        .unwrap();
+    assert_eq!(none, command(Some(ReviewDepth::None)));
 }

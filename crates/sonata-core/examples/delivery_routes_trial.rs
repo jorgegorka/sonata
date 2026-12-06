@@ -1201,6 +1201,7 @@ fn proposal_task(card: &Message) -> Option<NewWorkItem> {
         manual_start: false,
         depends_on: vec![],
         files: card.attachments.iter().map(|a| a.path.clone()).collect(),
+        review_depth: Default::default(),
     })
 }
 
@@ -1213,6 +1214,7 @@ fn task_input(title: &str, request: &str, route: &str, manual_start: bool) -> Ne
         manual_start,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     }
 }
 
@@ -2754,6 +2756,7 @@ impl Ctx<'_> {
                 qa: ids.get(QA).cloned(),
             },
             publication: None,
+            allow_no_review: false,
         };
         let detail = json!({"repository": input.repository, "base_branch": "main", "test_command": "npm test",
                             "browser_qa": true, "roles": input.roles, "publication": null});
@@ -5937,6 +5940,7 @@ mod tests {
             depends_on: vec![],
             waiting: None,
             waiting_turn: false,
+            review_depth: Default::default(),
         }
     }
 

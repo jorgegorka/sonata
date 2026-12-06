@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bridge_proto::receipt::Verdict;
 use bridge_proto::{
-    BotDetail, BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest, SkillSummary,
+    BotDetail, BotSummary, BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest, ReviewDepth, SkillSummary,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
@@ -173,10 +173,32 @@ enum BoardCommand {
         #[arg(help = "One sentence on why this workflow fits")]
         #[arg(long, value_name = "TEXT")]
         why: String,
+        #[arg(
+            help = "The review you suggest: none (the writer's own test run stands in for it, where Delivery setup allows it) or one reviewer. The user decides"
+        )]
+        #[arg(long, value_name = "DEPTH", value_enum)]
+        review: Option<ReviewArg>,
         #[arg(help = "Attach a file; repeat for several")]
         #[arg(long = "file", value_name = "PATH")]
         files: Vec<PathBuf>,
     },
+}
+
+/// The review a suggested task needs, written as the wire word the app reads.
+#[derive(Clone, Copy, ValueEnum)]
+enum ReviewArg {
+    #[value(name = "none")]
+    NoReview,
+    One,
+}
+
+impl From<ReviewArg> for ReviewDepth {
+    fn from(review: ReviewArg) -> Self {
+        match review {
+            ReviewArg::NoReview => ReviewDepth::None,
+            ReviewArg::One => ReviewDepth::One,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -486,8 +508,15 @@ fn run(cli: Cli) -> Result<String, CliError> {
             },
             OrchestrationCommand::Cancel { id, task } => BridgeCommand::OrchestrationCancel { id, task },
         },
-        Command::Board { command: BoardCommand::Propose { workflow, title, why, files } } => {
-            BridgeCommand::OrchestrationPropose { workflow, title, why, files: absolute(files)?, body: read_body()? }
+        Command::Board { command: BoardCommand::Propose { workflow, title, why, review, files } } => {
+            BridgeCommand::OrchestrationPropose {
+                workflow,
+                title,
+                why,
+                files: absolute(files)?,
+                body: read_body()?,
+                review: review.map(ReviewDepth::from),
+            }
         }
         Command::Onboarding { command: OnboardingCommand::Propose { generation } } => {
             BridgeCommand::OnboardingPropose { generation, body: read_body()? }

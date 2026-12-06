@@ -1387,6 +1387,15 @@ describe("runMapState", () => {
     ).toEqual(["review:0", "start:0", "write:0"]);
   });
 
+  it("marks a review Sonata skipped, which takes its passed arrow, until the step runs again", () => {
+    const skipped = (ord: number): Visit => ({ ...judged(ord, "review", "passed"), outcome: "skipped", session_id: null });
+    const state = runMapState(reviewed, [judged(1, "write", null), skipped(2)], []);
+    expect(state.steps).toEqual({ write: { visits: 1, current: false }, review: { visits: 1, current: false, skipped: true } });
+    expect([...state.taken].sort()).toEqual(["review:0", "start:0", "write:0"]);
+    const again = runMapState(reviewed, [judged(1, "write", null), skipped(2), judged(3, "write", null), judged(4, "review", "passed")], []);
+    expect(again.steps.review).toEqual({ visits: 2, current: false });
+  });
+
   it("follows passed into Done from a review the user went on past with Continue anyway", () => {
     const visits = [judged(1, "write", null), judged(2, "review", "changes_needed")];
     const taken = (overrides: string[]) =>

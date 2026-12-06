@@ -646,7 +646,7 @@ async fn a_version_18_database_migrates_without_a_backup() {
     drop(conn);
     let next = relaunch(&h);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 25);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 26);
     for table in ["workflow_approvals", "workflow_decisions"] {
         let exists: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| {
@@ -682,7 +682,7 @@ async fn a_version_24_database_gains_the_lessons_without_a_backup_and_a_rewound_
     drop(conn);
 
     let next = relaunch(&h);
-    assert_eq!(version(&next), 25);
+    assert_eq!(version(&next), 26);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
     conn.execute(
         "INSERT INTO lessons (id, project_id, text, author, state, created_at, decided_at) \
@@ -708,9 +708,51 @@ async fn a_version_24_database_gains_the_lessons_without_a_backup_and_a_rewound_
     assert!(backups.is_empty(), "an added table needs no backup: {backups:?}");
 
     let rewound = relaunch(&next);
-    assert_eq!(version(&rewound), 25);
+    assert_eq!(version(&rewound), 26);
     let texts: Vec<String> = rewound.engine.lessons().unwrap().into_iter().map(|l| l.text).collect();
     assert_eq!(texts, ["Check /legacy too."]);
+}
+
+/// Migration 26 gives tasks their review depth; a task stored before it has one reviewer, and a database rewound to
+/// version 25 that has the column still opens.
+#[tokio::test]
+async fn a_version_25_database_gains_review_depths_that_read_as_one_reviewer() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let task = sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: "Notes".into(),
+        instructions: "Write the release notes.".into(),
+        executor: Executor::Bot { handle: t.writer.handle.clone() },
+        manual_start: true,
+        depends_on: vec![],
+        files: vec![],
+        review_depth: Default::default(),
+    };
+    let task = h.engine.create_work_item(task).unwrap();
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute_batch("ALTER TABLE work_items DROP COLUMN review_depth; PRAGMA user_version=25;").unwrap();
+    drop(conn);
+
+    let next = relaunch(&h);
+    assert_eq!(version(&next), 26);
+    let items = next.engine.list_work_items().await.unwrap();
+    assert_eq!(items.iter().find(|w| w.id == task.id).unwrap().review_depth, ReviewDepth::One);
+    let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
+    conn.execute("UPDATE work_items SET review_depth = 'none' WHERE id = ?1", [&task.id]).unwrap();
+    conn.execute_batch("PRAGMA user_version=25;").unwrap();
+    drop(conn);
+    let backups: Vec<_> = std::fs::read_dir(&next.paths.data_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+        .collect();
+    assert!(backups.is_empty(), "an added column needs no backup: {backups:?}");
+
+    let rewound = relaunch(&next);
+    assert_eq!(version(&rewound), 26);
+    let items = rewound.engine.list_work_items().await.unwrap();
+    assert_eq!(items.iter().find(|w| w.id == task.id).unwrap().review_depth, ReviewDepth::None);
 }
 
 /// Write → Review (reviews Write for up to 3 rounds: passed → Ship, changes_needed → Write) → Ship → Done.
@@ -723,7 +765,7 @@ fn looped(h: &Harness, t: &Team, independent: bool) -> Workflow {
         Evidence::None,
     );
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false }),
         independent_of: if independent { vec!["write".into()] } else { vec![] },
         ..review
     };
@@ -953,7 +995,7 @@ async fn after_continue_anyway_the_glance_shows_a_round_until_the_run_leaves_the
     let t = team(&h);
     let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
     let reviewing = |id: &str, name: &str, bot: &Bot, passed: &str, max_rounds: u32| Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds, lessons: false, scaled: false }),
         ..verdict_step(
             id,
             name,
@@ -1132,6 +1174,7 @@ async fn starting_a_task_whose_first_step_breaks_the_company_rule_is_refused() {
             manual_start: true,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
@@ -1169,7 +1212,7 @@ async fn continue_anyway_past_the_last_review_finishes_the_task() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false, scaled: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1547,7 +1590,7 @@ async fn request_changes_needs_a_comment_and_sends_it_back_to_the_maker() {
 /// changes_requested → Write) → Ship → Done.
 fn reviewed_then_approved(h: &Harness, t: &Team) -> Workflow {
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false, scaled: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1604,7 +1647,7 @@ async fn the_step_a_request_for_changes_goes_to_starts_a_new_pass() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false, scaled: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1836,7 +1879,7 @@ async fn the_users_override_is_settled_for_every_later_step() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false, scaled: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1933,7 +1976,7 @@ async fn continue_anyway_asks_again_for_an_approved_file_the_review_changed() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false, scaled: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -2628,6 +2671,7 @@ fn choose_roles(h: &Harness, repo: &GitRepo, writer: &Bot, reviewer: &Bot) {
             browser_qa: false,
             roles: DeliveryRoles { writer: Some(writer.id.clone()), reviewer: Some(reviewer.id.clone()), qa: None },
             publication: None,
+            allow_no_review: false,
         })
         .unwrap();
 }
@@ -2657,6 +2701,7 @@ fn role_task(h: &Harness, workflow: &Workflow) -> String {
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     item.workflow_run_id.expect("the task started its run")
@@ -3014,7 +3059,7 @@ async fn a_step_that_must_cover_the_approved_requirements_without_a_receipt_is_r
 fn reviews(id: &str, name: &str, bot: &Bot, maker: &str, rounds: u32, then: &str) -> Step {
     let arrows = vec![to(then, Some("passed")), to(maker, Some("changes_needed"))];
     Step {
-        review: Some(ReviewLoop { maker: maker.into(), max_rounds: rounds, lessons: false }),
+        review: Some(ReviewLoop { maker: maker.into(), max_rounds: rounds, lessons: false, scaled: false }),
         ..verdict_step(id, name, bot, arrows, Evidence::None)
     }
 }
@@ -3124,7 +3169,10 @@ fn teaching(h: &Harness, t: &Team) -> Workflow {
         vec![to("ship", Some("passed")), to("write", Some("changes_needed"))],
         Evidence::None,
     );
-    let review = Step { review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: true }), ..review };
+    let review = Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: true, scaled: false }),
+        ..review
+    };
     save(
         h,
         "Taught",
@@ -3166,6 +3214,7 @@ async fn at_round_2(h: &Harness, t: &Team, wf: &Workflow) -> (Session, Session, 
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     settle().await;
@@ -3215,6 +3264,7 @@ async fn each_lesson_refusal_leaves_the_run_where_it_was_and_records_nothing() {
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     settle().await;
@@ -3354,7 +3404,7 @@ async fn a_held_result_keeps_its_lesson_and_records_it_on_release() {
     );
     let review = Step {
         automatic_child_review: true,
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: true }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: true, scaled: false }),
         ..review
     };
     let wf = save(&h, "Held", vec![bot_step("write", "Write", &t.writer, vec![to("review", None)]), review]);
@@ -3562,6 +3612,7 @@ fn deliver(h: &Harness, repo: &GitRepo, wf: &Workflow) {
             browser_qa: false,
             roles: DeliveryRoles::default(),
             publication: None,
+            allow_no_review: false,
         })
         .unwrap();
 }
@@ -3579,6 +3630,7 @@ async fn next_task(h: &Harness, wf: &Workflow, bot: &Bot, title: &str) -> Sessio
             manual_start: false,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     settle().await;

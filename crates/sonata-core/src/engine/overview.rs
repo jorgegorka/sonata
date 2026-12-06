@@ -149,6 +149,7 @@ impl Engine {
         let ended = finished(&now);
         let result = if ended { last_result(&visits) } else { None };
         let failed_before = self.failed_before_of(&route.def, &visits)?;
+        let review_skipped = self.review_skipped_of(&visits)?;
         Ok(DeliveryGlance {
             task: root.clone(),
             steps: marks(&route.def, route.run.as_ref(), &visits, ended),
@@ -161,6 +162,7 @@ impl Engine {
             publishable: false,
             publication: None,
             lessons: Vec::new(),
+            review_skipped,
         })
     }
 
@@ -273,6 +275,15 @@ impl Engine {
             return Ok(None);
         };
         self.verified(&run.id, &receipt)
+    }
+
+    /// The bot whose own test run stood in for the latest review Sonata skipped: who handed in that visit's evidence.
+    fn review_skipped_of(&self, visits: &[Visit]) -> Result<Option<String>> {
+        let skipped = visits.iter().rev().find(|v| gates::skipped(v)).and_then(|v| v.result_message.as_deref());
+        let Some(evidence) = skipped.map(|id| self.store.get_message(id)).transpose()?.flatten() else {
+            return Ok(None);
+        };
+        Ok(Some(self.handle_of(&evidence.sender)))
     }
 
     /// The steps that report a verdict whose latest result passed with checks its own receipt calls failed before the

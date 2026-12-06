@@ -1266,6 +1266,7 @@ fn propose(workflow: &str, title: &str, why: &str, request: &str, files: &[&Path
         why: why.into(),
         body: request.into(),
         files: files.iter().map(|f| f.to_string_lossy().into_owned()).collect(),
+        review: None,
     }
 }
 
@@ -1493,5 +1494,12 @@ async fn the_playbook_suggests_code_changes_as_board_tasks() {
              test expectations."
         ),
         "the playbook leaves testing to the route's bots"
+    );
+    assert!(
+        words.contains(
+            "Add `--review none` only for a small change that its writer's own test run can show works; the \
+             engine refuses it where Delivery setup doesn't let a task skip its review."
+        ),
+        "the playbook says when to suggest no review"
     );
 }

@@ -68,6 +68,7 @@ pub struct ReviewLoop {
     pub maker: String,
     pub max_rounds: u32,                                            // 1..=REVIEW_ROUNDS_MAX
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub lessons: bool,   // compounding.md §2.1
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub scaled: bool,    // compounding.md §2.3
 }
 
 pub struct Step {
@@ -117,6 +118,10 @@ TypeScript (`app/src/api.ts:304-312`): add `kind?: "bot" | "approval"`,
 `ReviewLoop.lessons` (compounding.md §2.1, migration 25) lets the loop's reviewer hand in a lesson (§3.3). It is
 false by default and left out of the JSON when false, so older definitions and exports read the same. An edit in
 the text format keeps it from the step it edits. The app carries it from T23 on.
+
+`ReviewLoop.scaled` (compounding.md §2.3) marks a review a task may ask to skip (§3.3). It is false by default and
+left out of the JSON when false, like `lessons`, and an edit in the text format keeps it too. The pack sets it on
+Review the change in Dev: Quick fix and Dev: Feature.
 
 ### 2.2 Vendor detection (`workflow/gates.rs`, new)
 
@@ -377,6 +382,31 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   later work. A good lesson is a fact about this project that the changes this
   review asked for taught, not a summary of them." (`prompts::lesson_line`,
   `Finish::Verdict.lessons`, compounding.md T23).
+- **Scaled loops and skipped visits.** A task records the review it asks for:
+  `work_items.review_depth` (`none` or `one`; migration 26, NULL reads as
+  `one`), set when the task is created and fixed for its life. `none` is
+  refused (`Refusal::ReviewSkipNotAllowed`) unless Delivery setup allows it
+  (`allow_no_review`) and the task's workflow has a loop with `scaled: true`
+  (`gates::scales_review`). Parts are created with the default, so they are
+  reviewed. For a task that asked for `none`, the maker of a scaled loop gets
+  an engine line in its "Your step": "No review follows this step. Hand in a
+  receipt with your test run (--receipt), or @<reviewer> reviews the change."
+  (`prompts::no_review_line`). When the run reaches the scaled review step,
+  the engine looks at the maker's latest result first. It skips the review
+  only when that result carries a receipt that stands in for it
+  (`gates::stands_in`): stamped by the engine for this run, stage
+  `implement_change`, a clean candidate, verdict `passed`, and a `passed`
+  check whose command is the Delivery setup test command (`same_command`)
+  and whose evidence is a local file the receipt binds. It then records the
+  review's visit with outcome `skipped` and verdict `passed`, no session, the
+  maker's result as its request and result (`RunThen::Skip`), and follows the
+  passed arrow as a passed review would (`gates::skipped` tells such a visit
+  apart). Independence is not checked for it, since no bot reviews; a pause
+  for independence or a missing reviewer gives way to the skip on the main
+  path. Otherwise the review opens as usual with one reviewer, and the engine
+  posts `review_not_skipped` in the maker's chat. A skipped visit is left out
+  of "Results so far" and of the run's finished message, and the run map marks
+  the step "Skipped".
 - **Continue anyway** (only if Q1 is accepted) follows the `passed` arrow and
   records a `workflow_decisions` row (`kind='override'`, the user's note).
 - The review step's prompt says "This is review round 2 of 3." If it attaches a

@@ -160,6 +160,9 @@ pub enum Refusal {
     /// A board task with a workflow that takes its bots from Delivery roles, in a project with no Delivery setup.
     #[error("{workflow} works on the project's code, and the project's delivery is not set up")]
     WorkflowNeedsDelivery { workflow: String },
+    /// A task that asks for no review, where Delivery setup does not allow it or its workflow has no scaled review.
+    #[error("the task can't skip its review: Delivery setup does not allow it, or its workflow has no review to skip")]
+    ReviewSkipNotAllowed,
     #[error("workflow {0} not found")]
     WorkflowNotFound(String),
     #[error("workflow run {0} not found")]
@@ -393,6 +396,7 @@ impl Refusal {
             Refusal::WorkflowCoverageNeedsReceipt { .. } => "workflowCoverageNeedsReceipt",
             Refusal::WorkflowSameRole { .. } => "workflowSameRole",
             Refusal::WorkflowNeedsDelivery { .. } => "workflowNeedsDelivery",
+            Refusal::ReviewSkipNotAllowed => "reviewSkipNotAllowed",
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
             Refusal::WorkflowRunNotFound(_) => "workflowRunNotFound",
             Refusal::WorkflowRunNotPaused => "workflowRunNotPaused",
@@ -662,6 +666,7 @@ impl Refusal {
             Refusal::WorkflowCoverageNeedsReceipt { step: "Check".into() },
             Refusal::WorkflowSameRole { step: "Review".into(), other: "Write".into(), role: DeliveryRole::Writer },
             Refusal::WorkflowNeedsDelivery { workflow: "Dev: Feature".into() },
+            Refusal::ReviewSkipNotAllowed,
             Refusal::WorkflowNotFound("01JWORKFLOW".into()),
             Refusal::WorkflowRunNotFound("01JRUN".into()),
             Refusal::WorkflowRunNotPaused,

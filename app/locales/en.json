@@ -158,6 +158,7 @@
     "workflowContinueAnyway": "Continue anyway",
     "workflowContinueNote": "Say why the work can go on…",
     "workflowRound": "round {{round}} of {{max}}",
+    "visitSkipped": "Skipped",
     "waitingTurn": "Waits for its turn: parts of one delivery run one at a time because they share one copy of the code."
   },
   "thread": {
@@ -460,7 +461,8 @@
     "copy_programs_stopped_one": "Sonata stopped {{count}} program a bot left running in the copy: {{names}}",
     "copy_programs_stopped_other": "Sonata stopped {{count}} programs bots left running in the copy: {{names}}",
     "copy_programs_left": "Still running in the copy, not started by a bot: {{names}}. Sonata left them running.",
-    "bot_programs_running": "@{{bot}} left programs running in the copy: {{names}}"
+    "bot_programs_running": "@{{bot}} left programs running in the copy: {{names}}",
+    "review_not_skipped": "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change."
   },
   "about": {
     "logoAlt": "The Sonata logo",
@@ -903,7 +905,8 @@
     "publicationProgramFailed": "Sonata could not open the draft pull request: {{program}} said {{said}}",
     "lessonNotFound": "This lesson no longer exists.",
     "lessonEmpty": "Write the lesson first.",
-    "lessonTooLong": "Keep the lesson to one line of {{max}} characters at most."
+    "lessonTooLong": "Keep the lesson to one line of {{max}} characters at most.",
+    "reviewSkipNotAllowed": "This task can't skip its review: Delivery setup doesn't allow it, or its workflow has no review to skip."
   },
   "linux": {
     "skills": {
@@ -975,6 +978,8 @@
     "testEnvironment": "Test environment",
     "testEnvironmentHint": "What the tests need, such as services to start, settings or setup steps. Bots read this before they test.",
     "browserQa": "Tasks may need browser testing",
+    "allowNoReview": "Tasks may skip the review of small changes",
+    "allowNoReviewHint": "The writer's own test run then stands in for the review.",
     "bots": "Bots",
     "writer": "Writes the code",
     "reviewer": "Reviews the code",
@@ -1155,7 +1160,10 @@
     "keepEditing": "Keep editing",
     "routeGroup": "Change the code",
     "routeNeedsSetup": "This workflow uses the bots chosen in Delivery setup. Ask whoever set up the project to finish it.",
-    "drafted": "Drafted by @{{bot}}. Check it before you create the task."
+    "drafted": "Drafted by @{{bot}}. Check it before you create the task.",
+    "reviewDepth": "Review",
+    "reviewDepth_one": "One reviewer",
+    "reviewDepth_none": "No review"
   },
   "editor": {
     "discardTitle": "Discard changes?",
@@ -1164,6 +1172,7 @@
   "proposal": {
     "suggested": "Suggested: {{workflow}}",
     "why": "Why @{{bot}} suggests it",
+    "reviewDepth": "@{{bot}} suggests: {{depth}}",
     "open": "Review and create"
   },
   "receipt": {
@@ -1274,6 +1283,7 @@
     "part": "Part {{number}} of {{total}}, {{title}}: {{now}}",
     "failedBefore_one": "{{step}} passed. {{count}} check already failed before this change: {{checks}}",
     "failedBefore_other": "{{step}} passed. {{count}} checks already failed before this change: {{checks}}",
+    "reviewSkipped": "Review skipped: the task asked for none. @{{bot}}'s tests passed.",
     "copyFailed": "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.",
     "copyFailedDetails": "Details",
     "copyRemoving": "Removing the copy of the code",

@@ -45,6 +45,7 @@ const SYSTEM_CODES = [
   "copy_programs_stopped_other",
   "copy_programs_left",
   "bot_programs_running",
+  "review_not_skipped",
 ];
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",
@@ -81,7 +82,7 @@ const ERROR_CODES = [
   "deliveryRolesBreakWorkflow", "deliveryRoleNotSet", "deliveryForgeMissing", "deliveryForgeSignedOut",
   "publicationNotAllowed", "publicationBranchMoved", "publicationUnreviewed", "publicationRemoteChanged",
   "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed", "publicationProgramFailed",
-  "lessonNotFound", "lessonEmpty", "lessonTooLong",
+  "lessonNotFound", "lessonEmpty", "lessonTooLong", "reviewSkipNotAllowed",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 
@@ -288,6 +289,20 @@ describe("en.json", () => {
     });
     for (const key of ["keep", "discard", "edit", "retire", "delete", "add"]) expect(en.lessons).toHaveProperty(key);
     expect(en.workflowEditor.keepsLessons).toBe("The reviewer may suggest lessons for later work");
+  });
+
+  it("has the strings of a task's review depth", () => {
+    expect([en.work.reviewDepth, en.work.reviewDepth_one, en.work.reviewDepth_none]).toEqual([
+      "Review", "One reviewer", "No review",
+    ]);
+    expect(en.proposal.reviewDepth).toBe("@{{bot}} suggests: {{depth}}");
+    expect(en.deliverySetup.allowNoReview).toBe("Tasks may skip the review of small changes");
+    expect(en.deliverySetup.allowNoReviewHint).toBe("The writer's own test run then stands in for the review.");
+    expect(en.system.review_not_skipped).toBe(
+      "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change.",
+    );
+    expect(en.overview.reviewSkipped).toBe("Review skipped: the task asked for none. @{{bot}}'s tests passed.");
+    expect(en.board.visitSkipped).toBe("Skipped");
   });
 
   it("has the strings of the Development pack's update", () => {

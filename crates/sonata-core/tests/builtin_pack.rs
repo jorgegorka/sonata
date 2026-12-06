@@ -82,6 +82,7 @@ fn task_running(engine: &Engine, name: &str, title: &str, started: bool) -> Work
             manual_start: !started,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap()
 }
@@ -452,6 +453,7 @@ async fn after_the_update_a_workflow_with_a_pack_helper_as_its_bot_can_be_ticked
         browser_qa: false,
         roles: DeliveryRoles::default(),
         publication: None,
+        allow_no_review: false,
     };
     let Err(CoreError::Refused(refusal)) = h.engine.save_delivery_settings(input()) else {
         panic!("the old skill's coordinator makes its own copy")

@@ -739,6 +739,7 @@ async fn work_items_reject_blank_descriptions_even_with_a_title() {
                     manual_start: false,
                     depends_on: vec![],
                     files: vec![],
+                    review_depth: Default::default(),
                 })
                 .unwrap_err();
             assert!(error.to_string().contains("Instructions are required."));
@@ -771,6 +772,7 @@ async fn generated_work_item_titles_survive_starting_bot_workflow_and_child_task
                     manual_start,
                     depends_on: vec![],
                     files: vec![],
+                    review_depth: Default::default(),
                 })
                 .unwrap();
             assert_eq!(parent.state, if manual_start { "pending" } else { "working" });
@@ -785,6 +787,7 @@ async fn generated_work_item_titles_survive_starting_bot_workflow_and_child_task
                     manual_start: true,
                     depends_on: vec![],
                     files: vec![],
+                    review_depth: Default::default(),
                 })
                 .unwrap();
             assert_eq!(child.title, "Check the reset email");
@@ -818,6 +821,7 @@ async fn pending_tasks_have_no_session_and_idle_is_not_completion() {
             manual_start: true,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     assert_eq!(item.state, "pending");
@@ -1227,6 +1231,7 @@ async fn a_pending_parent_can_have_pending_children_without_creating_sessions() 
         manual_start: true,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     let parent = h.engine.create_work_item(input(None)).unwrap();
     let child = h.engine.create_work_item(input(Some(parent.id.clone()))).unwrap();
@@ -1256,6 +1261,7 @@ async fn cancelling_a_pending_parent_cancels_its_entire_unstarted_tree() {
         manual_start: true,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     let parent = h.engine.create_work_item(input(None)).unwrap();
     let child = h.engine.create_work_item(input(Some(parent.id.clone()))).unwrap();
@@ -1285,6 +1291,7 @@ async fn starting_a_pending_tree_attaches_grandchildren_when_their_parent_starts
         manual_start: manual,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     };
     let parent = h.engine.create_work_item(input(None, true)).unwrap();
     let child = h.engine.create_work_item(input(Some(parent.id.clone()), false)).unwrap();
@@ -1362,6 +1369,7 @@ async fn new_subtasks_can_depend_on_accepted_siblings_from_an_earlier_plan() {
             manual_start: false,
             depends_on: vec![sibling.id.clone()],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     assert_eq!(next.state, "working");
@@ -1866,6 +1874,7 @@ async fn cancelled_unstarted_board_child_does_not_block_a_later_batch() {
                 manual_start: true,
                 depends_on: vec![],
                 files: vec![],
+                review_depth: Default::default(),
             })
             .unwrap()
     };
@@ -1970,7 +1979,7 @@ async fn receipt_upgrade_preserves_a_hold_waiting_for_an_unstarted_board_child()
     let store = Store::open(&h.paths.db_path()).unwrap();
     let mut task = Task::new(bot_spec("later", &bot, &[]), Assignment::Bot { bot_id: bot.id.clone() });
     task.spec.manual_start = true;
-    store.insert_pending_work_item("unstarted", &task, Some(&first.session_id), &[]).unwrap();
+    store.insert_pending_work_item("unstarted", &task, Some(&first.session_id), &[], Default::default()).unwrap();
     let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
     conn.execute("UPDATE work_items SET state='working' WHERE id=?1", [&first.session_id]).unwrap();
     assert!(store.stage_work_item_result(&first.session_id, "Waiting for later child", &[], None, &[]).unwrap());

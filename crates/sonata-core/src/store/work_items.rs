@@ -3,6 +3,11 @@ use crate::orchestration::{self as orch, invalid, Orchestration, TaskState};
 use crate::work_items::WorkItem;
 use crate::workflow::gates::{verdict_of, verdict_word, StepReport};
 
+/// Migration 26 gives each task its review depth (`ReviewDepth`); a task stored before it, with none, has one reviewer.
+pub(super) fn review_depth(conn: &Connection) -> rusqlite::Result<()> {
+    add_column(conn, "work_items", "review_depth", "TEXT")
+}
+
 pub(super) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(r#"
 CREATE TABLE work_items (
@@ -412,6 +417,19 @@ fn leading_name(rest: &str) -> &str {
 }
 
 impl Store {
+    /// The review the task that runs `run_id` asked for when it was created; one reviewer for a run no task runs.
+    pub fn review_depth_of_run(&self, run_id: &str) -> Result<ReviewDepth> {
+        let conn = self.conn.lock().unwrap();
+        let word: Option<Option<String>> = conn
+            .query_row(
+                "SELECT review_depth FROM work_items WHERE workflow_run_id = ?1 ORDER BY rowid LIMIT 1",
+                [run_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(ReviewDepth::of(word.flatten().as_deref()))
+    }
+
     /// Every snapshot folder a column of `EVIDENCE_DOCUMENTS` names, in any project, archived ones included, and
     /// every task, in one read transaction.
     pub(crate) fn evidence_in_use(&self) -> Result<EvidenceInUse> {
@@ -749,6 +767,7 @@ impl Store {
         task: &orch::Task,
         parent: Option<&str>,
         dependencies: &[String],
+        review_depth: ReviewDepth,
     ) -> Result<WorkItem> {
         self.require_active()?;
         let mut task = task.clone();
@@ -765,8 +784,8 @@ impl Store {
             }
         }
         let created_at = now();
-        tx.execute("INSERT INTO work_items (id,project_id,parent_id,title,instructions,state,execution,manual_start,created_at) VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,?8)",
-            params![id,self.project_key(),parent,task.spec.title,task.spec.instructions,serde_json::to_string(&task)?,task.spec.manual_start,created_at])?;
+        tx.execute("INSERT INTO work_items (id,project_id,parent_id,title,instructions,state,execution,manual_start,created_at,review_depth) VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,?8,?9)",
+            params![id,self.project_key(),parent,task.spec.title,task.spec.instructions,serde_json::to_string(&task)?,task.spec.manual_start,created_at,review_depth.as_str()])?;
         for dep in dependencies {
             let sibling: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM work_items WHERE id=?1 AND parent_id=?2 AND project_id=?3)",
@@ -800,6 +819,7 @@ impl Store {
             depends_on: dependencies.to_vec(),
             waiting: None,
             waiting_turn: false,
+            review_depth,
         })
     }
 
@@ -890,7 +910,7 @@ impl Store {
 
     pub fn list_work_items(&self) -> Result<Vec<WorkItem>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id,project_id,parent_id,title,instructions,state,outcome,primary_session_id,workflow_run_id,orchestration_id,execution,manual_start,created_at,finished_at,archived_at,result_message_id FROM work_items WHERE ?1 IS NULL OR project_id=?1 ORDER BY created_at,rowid")?;
+        let mut stmt = conn.prepare("SELECT id,project_id,parent_id,title,instructions,state,outcome,primary_session_id,workflow_run_id,orchestration_id,execution,manual_start,created_at,finished_at,archived_at,result_message_id,review_depth FROM work_items WHERE ?1 IS NULL OR project_id=?1 ORDER BY created_at,rowid")?;
         let mut items = stmt
             .query_map([&self.project_id], |r| {
                 let data: Option<String> = r.get(10)?;
@@ -922,6 +942,7 @@ impl Store {
                     depends_on: vec![],
                     waiting: None,
                     waiting_turn: false,
+                    review_depth: ReviewDepth::of(r.get::<_, Option<String>>(16)?.as_deref()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

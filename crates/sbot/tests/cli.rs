@@ -807,6 +807,19 @@ async fn board_propose_sends_the_request_from_stdin_with_its_files() {
 }
 
 #[tokio::test]
+async fn board_propose_may_suggest_how_much_review_the_task_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = r#"{"ok":true,"message_id":"m1","output":"The user sees your suggestion."}"#;
+    let (plain, _) = exchanged(dir.path(), &PROPOSE, "Export the notes.\n", answer).await;
+    assert!(plain.get("review").is_none(), "{plain}");
+    let args = [&PROPOSE[..], &["--review", "none"]].concat();
+    let (request, _) = exchanged(dir.path(), &args, "Export the notes.\n", answer).await;
+    assert_eq!((request["v"].as_u64(), request["review"].as_str()), (Some(4), Some("none")));
+    let stderr = usage_error(&[&PROPOSE[..], &["--review", "three"]].concat()).await;
+    assert!(stderr.contains("none") && stderr.contains("one"), "{stderr}");
+}
+
+#[tokio::test]
 async fn board_propose_needs_a_request_on_stdin_and_every_flag() {
     let nowhere = Path::new("/nonexistent/bridge.sock");
     let (ok, _, stderr) = sbot(&PROPOSE, Some("w1:p1"), nowhere, Some(" \n")).await;
@@ -816,7 +829,7 @@ async fn board_propose_needs_a_request_on_stdin_and_every_flag() {
     assert!(stderr.contains("--why"), "{stderr}");
     let (ok, help, stderr) = sbot(&["board", "propose", "--help"], None, nowhere, None).await;
     assert!(ok, "{stderr}");
-    for text in ["--workflow <NAME>", "--title <TEXT>", "--why <TEXT>", "--file <PATH>", "stdin"] {
+    for text in ["--workflow <NAME>", "--title <TEXT>", "--why <TEXT>", "--review <DEPTH>", "--file <PATH>", "stdin"] {
         assert!(help.contains(text), "missing {text}: {help}");
     }
 }

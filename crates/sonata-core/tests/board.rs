@@ -330,6 +330,7 @@ async fn a_task_change_names_its_project() {
             manual_start: true,
             depends_on: vec![],
             files: vec![],
+            review_depth: Default::default(),
         })
         .unwrap();
     shop.start_work_item(&item.id).unwrap();

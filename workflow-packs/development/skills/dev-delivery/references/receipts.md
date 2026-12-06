@@ -102,6 +102,19 @@ a problem. Where a passed review or check is shown, the Overview and the receipt
 view say plainly: "Passed. 1 check already failed before this change: tests",
 with the bot's reason quoted as its own words.
 
+## A change that asks for no review
+
+Where Delivery setup allows it, a task may ask for no review of its change. The
+step that makes the change then ends with "No review follows this step." Its
+receipt of the test run stands in for the review when its stage is
+`implement_change`, its verdict `passed`, and it has a `passed` check whose
+`command` is the Delivery setup's test command (spacing aside), with its exit
+code and an attached local file with the output. Sonata must also have read the
+copy of the code clean when the receipt was handed in: commit your work first.
+Sonata then records the review as skipped, with that receipt as its evidence, and
+the run goes on as if the review passed. Otherwise the review runs as usual, and
+the task's chat says why.
+
 ## What Sonata records
 
 On a receipt handed in at a workflow step, Sonata records a stamp beside the

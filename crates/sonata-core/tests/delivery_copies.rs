@@ -54,6 +54,7 @@ fn delivery_of(separate_copies: bool, make: fn(&str, &Bot, &Bot) -> NewWorkflow)
         browser_qa: false,
         roles: DeliveryRoles::default(),
         publication: None,
+        allow_no_review: false,
     };
     h.engine.save_delivery_settings(settings).unwrap();
     Delivery { h, repo, writer, reviewer, code, other }
@@ -96,6 +97,7 @@ fn new_task(title: &str, executor: Executor, parent: Option<&WorkItem>, manual_s
         manual_start,
         depends_on: vec![],
         files: vec![],
+        review_depth: Default::default(),
     }
 }
 
@@ -1306,6 +1308,7 @@ async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_re
         browser_qa: false,
         roles: DeliveryRoles::default(),
         publication: None,
+        allow_no_review: false,
     };
     d.h.engine.save_delivery_settings(settings).unwrap();
     let freed = task(&d, &d.code, "Add PDF export");
@@ -1849,7 +1852,7 @@ fn reviewed_after_approval(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkf
         instructions: "Review it.".into(),
         arrows: vec![to(DONE, Some("passed")), to("ship", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "ship".into(), max_rounds: 1, lessons: false }),
+        review: Some(ReviewLoop { maker: "ship".into(), max_rounds: 1, lessons: false, scaled: false }),
         ..Step::bot("review", "Review", &writer.id)
     });
     workflow
@@ -1900,6 +1903,7 @@ fn choose(d: &Delivery, roles: DeliveryRoles) {
         browser_qa: saved.browser_qa,
         roles,
         publication: None,
+        allow_no_review: false,
     };
     d.h.engine.save_delivery_settings(input).unwrap();
 }

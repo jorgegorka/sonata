@@ -120,6 +120,8 @@ export function botOf(s: WorkflowStep, roles: DeliveryRoles | null): string {
 
 /** A step of `def` takes its bot from a Delivery role. */
 export const usesRoles = (def: WorkflowDef) => def.steps.some((s) => s.role != null);
+/** Whether a task that runs `def` may ask for no review: one of its review loops is scaled. */
+export const scalesReview = (def: WorkflowDef) => def.steps.some((s) => s.review?.scaled === true);
 
 /** Step `s` done by what the bot select chose: a bot id, or `role:<role>` for the bot the Delivery setup chose for
  * that role. */
@@ -1035,16 +1037,27 @@ export function toFlow(
 /** What the run map highlights: each step's visits, and the arrows the run
  * took. `overrides` are the review visits the user went on past with
  * Continue anyway, which took their passed arrow. */
+/** A step on the run map: how many times it ran, whether it runs now, and
+ * `skipped` when Sonata skipped its latest visit, a review the task asked to
+ * skip. */
+export type RunMapStep = { visits: number; current: boolean; skipped?: true };
+
+/** Sonata skipped this review: the task asked for none and the writer's own
+ * test run stood in for it. It is recorded as passed, with outcome `skipped`. */
+export function skippedVisit(v: Visit): boolean {
+  return v.verdict != null && v.outcome === "skipped";
+}
+
 export function runMapState(
   def: WorkflowDef,
   visits: Visit[],
   overrides: string[],
 ): {
-  steps: Record<string, { visits: number; current: boolean }>;
+  steps: Record<string, RunMapStep>;
   taken: Set<string>;
 } {
   const ordered = [...visits].sort((a, b) => a.ord - b.ord);
-  const steps: Record<string, { visits: number; current: boolean }> = {};
+  const steps: Record<string, RunMapStep> = {};
   const taken = new Set<string>();
   /** `to` is the next visit's step, or Done after the last visit. A
    * verdict takes its own arrow, passed after Continue anyway; when the user
@@ -1073,6 +1086,8 @@ export function runMapState(
     const entry = (steps[v.step_id] ??= { visits: 0, current: false });
     entry.visits += 1;
     if (v.ended_at === null) entry.current = true;
+    if (skippedVisit(v)) entry.skipped = true;
+    else delete entry.skipped;
     if (k === 0 && def.start === v.step_id) taken.add(`${START}:0`);
     const next = ordered[k + 1];
     if (next) {

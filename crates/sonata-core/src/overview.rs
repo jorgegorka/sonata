@@ -44,6 +44,9 @@ pub struct DeliveryGlance {
     /// The lessons its reviews suggested that wait for the user to keep or discard: those of its own task and of its
     /// parts, in the order the Lessons list shows them. Each is a bot's words, shown quoted under its handle.
     pub lessons: Vec<Lesson>,
+    /// The bot whose own test run stood in for the review the task asked to skip: its handle, from the latest review
+    /// Sonata skipped. None when no review was skipped.
+    pub review_skipped: Option<String>,
 }
 
 /// A step whose latest result passed while some of its checks fail as they did before the change: the step's name

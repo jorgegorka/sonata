@@ -217,7 +217,7 @@ fn review_of(step: &str, value: &str, id_of: impl Fn(&str) -> Result<String, Str
             (id_of(name)?, rounds)
         }
     };
-    Ok(ReviewLoop { maker, max_rounds, lessons: false })
+    Ok(ReviewLoop { maker, max_rounds, lessons: false, scaled: false })
 }
 
 fn rounds_in(text: &str) -> Option<u32> {
@@ -338,10 +338,11 @@ pub fn parse_text(
                 .map(|at| ids[at].clone())
                 .ok_or_else(|| format!("Step \"{}\": \"{name}\" is not a step of this workflow.", b.name))
         };
-        // The text has no line for a loop's lessons: an edit keeps them from the step of the same name.
-        let lessons = kept(&b.name).and_then(|s| s.review.as_ref()).is_some_and(|r| r.lessons);
+        // The text has no line for a loop's lessons or its scale: an edit keeps them from the step of the same name.
+        let was = kept(&b.name).and_then(|s| s.review.as_ref());
+        let (lessons, scaled) = (was.is_some_and(|r| r.lessons), was.is_some_and(|r| r.scaled));
         let review = b.header.reviews.as_deref().map(|value| review_of(&b.name, value, id_of)).transpose()?;
-        let review = review.map(|r| ReviewLoop { lessons, ..r });
+        let review = review.map(|r| ReviewLoop { lessons, scaled, ..r });
         let independent_of = b.header.different.iter().map(|name| id_of(name)).collect::<Result<Vec<_>, _>>()?;
         let pos = kept(&b.name).filter(|s| &s.id == id).and_then(|s| s.pos.clone());
         steps.push(Step {
@@ -539,7 +540,7 @@ mod tests {
         let [plan, implement, review, test] = &mut w.def.steps[..] else { unreachable!() };
         plan.arrows = vec![arrow("review", None)];
         review.verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false });
-        review.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2, lessons: false });
+        review.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2, lessons: false, scaled: false });
         review.independent_of = vec!["plan".into()];
         review.arrows = vec![arrow("test", Some("passed")), arrow("plan", Some("changes_needed"))];
         *test = Step {
@@ -550,7 +551,7 @@ mod tests {
         };
         implement.automatic_child_review = true;
         implement.verdict = Some(VerdictRule::default());
-        implement.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 1, lessons: false });
+        implement.review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 1, lessons: false, scaled: false });
         implement.independent_of = vec!["plan".into(), "review".into()];
         implement.arrows = vec![arrow(DONE, Some("passed")), arrow("plan", Some("changes_needed"))];
         w
@@ -572,7 +573,10 @@ mod tests {
         assert_eq!(parse_text(GATED, bot_id_of, Some(&w.def)).unwrap(), w);
         let fresh = parse_text(GATED, bot_id_of, None).unwrap();
         let review = &fresh.def.steps[2];
-        assert_eq!(review.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false }));
+        assert_eq!(
+            review.review,
+            Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false, scaled: false })
+        );
         assert_eq!(review.independent_of, ["s1"]);
         assert_eq!(fresh.def.steps[1].independent_of, ["s1", "s3"]);
         let approval = &fresh.def.steps[3];
@@ -600,7 +604,7 @@ mod tests {
     #[test]
     fn an_edit_keeps_a_loops_lessons() {
         let mut w = gated();
-        w.def.steps[2].review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2, lessons: true });
+        w.def.steps[2].review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2, lessons: true, scaled: false });
         let text = write(&w);
         assert_eq!(text, GATED, "the text does not show them");
         assert_eq!(parse_text(&text, bot_id_of, Some(&w.def)).unwrap(), w);
@@ -608,6 +612,18 @@ mod tests {
         assert!(!fresh.def.steps[2].review.as_ref().unwrap().lessons, "a new workflow keeps none");
         let unreviewed = text.replace("Reviews: Plan (2 rounds)\n", "");
         assert_eq!(parse_text(&unreviewed, bot_id_of, Some(&w.def)).unwrap().def.steps[2].review, None);
+    }
+
+    /// Nor has it a line for a scaled loop: an edit keeps it by the step's name, and a new workflow scales none.
+    #[test]
+    fn an_edit_keeps_a_scaled_loop() {
+        let mut w = gated();
+        w.def.steps[2].review = Some(ReviewLoop { maker: "plan".into(), max_rounds: 2, lessons: false, scaled: true });
+        let text = write(&w);
+        assert_eq!(text, GATED, "the text does not show it");
+        assert_eq!(parse_text(&text, bot_id_of, Some(&w.def)).unwrap(), w);
+        let fresh = parse_text(&text, bot_id_of, None).unwrap();
+        assert!(!fresh.def.steps[2].review.as_ref().unwrap().scaled, "a new workflow scales none");
     }
 
     /// The gated workflow, where Implement takes the bot that writes the code from the project's Delivery setup.
@@ -653,7 +669,7 @@ mod tests {
                     ## Check\nBot: @review\nDifferent company from: write\nReviews:  WRITE \nVerdict: required\n\
                     Subtasks: automatic\npassed -> Done\nchanges_needed -> Write\n\nCheck.\n";
         let check = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(1);
-        assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false }));
+        assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false, scaled: false }));
         assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::None, covers_approved: false }));
         assert_eq!(check.independent_of, ["s1"]);
         assert!(check.automatic_child_review);
@@ -666,7 +682,7 @@ mod tests {
                     ## Check\nBot: @review\nReviews: Write (draft)\npassed -> Done\nchanges_needed -> Write (draft)\n\n\
                     Check.\n";
         let check = parse_text(text, bot_id_of, None).unwrap().def.steps.remove(1);
-        assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false }));
+        assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false, scaled: false }));
     }
 
     #[test]

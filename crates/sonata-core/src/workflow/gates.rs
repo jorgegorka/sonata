@@ -1,7 +1,7 @@
 //! Gates: approval steps, verdicts, review loops and independent AI companies.
 use std::collections::HashMap;
 
-use bridge_proto::receipt::{Check, CheckStatus, Receipt, Verdict};
+use bridge_proto::receipt::{Check, CheckStatus, Receipt, Stage, Verdict};
 use bridge_proto::DecisionRequest;
 
 use super::prompts::{Finish, Round};
@@ -318,7 +318,7 @@ pub fn answered(
 }
 
 /// The number of the next visit of `step_id`, counted over the whole run.
-fn next_n(visits: &[Visit], step_id: &str) -> u32 {
+pub fn next_n(visits: &[Visit], step_id: &str) -> u32 {
     visits.iter().filter(|v| v.step_id == step_id).count() as u32 + 1
 }
 
@@ -605,6 +605,48 @@ pub fn failed_before(receipt: &Receipt, setup: &SetupRecord) -> Result<(), Strin
 /// Two commands are the same when they have the same words; spacing aside, a bot reruns what the setup check ran.
 fn same_command(a: &str, b: &str) -> bool {
     a.split_whitespace().eq(b.split_whitespace())
+}
+
+/// The outcome Sonata records for a review it skipped because the task asked for none (compounding.md §2.3).
+pub const SKIPPED: &str = "skipped";
+
+/// Whether Sonata skipped `visit`: a step that reports a verdict records its verdict's word as its outcome, and a
+/// skipped review records `skipped`.
+pub fn skipped(visit: &Visit) -> bool {
+    visit.verdict.is_some() && visit.outcome.as_deref() == Some(SKIPPED)
+}
+
+/// Whether `step` is the review step of a loop whose review a task may skip.
+pub fn scaled(step: &Step) -> bool {
+    step.review.as_ref().is_some_and(|r| r.scaled)
+}
+
+/// Whether a task that runs `def` may ask for no review: one of its loops is scaled.
+pub fn scales_review(def: &WorkflowDef) -> bool {
+    def.steps.iter().any(scaled)
+}
+
+/// Whether the maker's `receipt` stands in for the review its task asked to skip: Sonata stamped it in run `run_id`
+/// on a clean copy of the code, at stage implement_change with a passed verdict, and its passed check of the Delivery
+/// setup's `test_command` is shown by a file the maker attached.
+pub fn stands_in(receipt: &RecordedReceipt, run_id: &str, test_command: &str) -> bool {
+    let Some(stamp) = &receipt.stamp else { return false };
+    let report = &receipt.report;
+    let clean = stamp.candidate.as_ref().is_some_and(|code| !code.dirty);
+    let attached = |shown: &String| {
+        !bridge_proto::receipt::external(shown) && receipt.artifacts.iter().any(|bound| &bound.reference == shown)
+    };
+    let tested = |check: &Check| {
+        check.status == CheckStatus::Passed
+            && check.command.as_deref().is_some_and(|command| same_command(command, test_command))
+            && check.evidence.iter().any(attached)
+    };
+    stamp.run_id == run_id
+        && clean
+        && report.stage == Stage::ImplementChange
+        && report.verdict == Verdict::Passed
+        && !test_command.trim().is_empty()
+        && report.checks.iter().any(tested)
 }
 
 /// A check's status as the receipt writes it.
@@ -946,7 +988,7 @@ mod tests {
     /// Review, reviewing Write for up to 3 rounds, keeping lessons or not.
     fn keeping(lessons: bool) -> Step {
         Step {
-            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons }),
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons, scaled: false }),
             ..with_arrows(vec![arrow("ship", Some("passed")), arrow("write", Some("changes_needed"))])
         }
     }
@@ -1044,7 +1086,7 @@ mod tests {
             Step { kind: StepKind::Approval, ..Step::bot("approve", "Approve", "") },
             Step { verdict: Some(VerdictRule::default()), ..Step::bot("review", "Review", "b") },
             Step {
-                review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
+                review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false }),
                 ..Step::bot("review", "Review", "b")
             },
             Step { independent_of: vec!["write".into()], ..Step::bot("review", "Review", "b") },
@@ -1229,7 +1271,7 @@ mod tests {
         assert_eq!(report(&review, None, None, None), Err(needs.into()));
         let reviewing = Step {
             verdict: None,
-            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false }),
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false, scaled: false }),
             ..review.clone()
         };
         assert_eq!(report(&reviewing, None, None, None), Err(needs.into()), "a review step reports a verdict");
@@ -1354,7 +1396,8 @@ mod tests {
     /// approved → Ship, changes_requested → Write.
     fn loop_run() -> WorkflowRun {
         let mut run = gated_run();
-        run.def.steps[1].review = Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false });
+        run.def.steps[1].review =
+            Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false, scaled: false });
         run.def.steps.push(Step {
             kind: StepKind::Approval,
             arrows: vec![arrow("ship", Some(APPROVED)), arrow("write", Some(CHANGES_REQUESTED))],
@@ -2046,7 +2089,7 @@ mod tests {
             id: "check".into(),
             name: "Check".into(),
             bot_id: "b-review".into(),
-            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false }),
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false, scaled: false }),
             ..check
         });
         run

@@ -112,7 +112,7 @@ impl Engine {
         let then = match gates::next(&run, visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => {
                 let seen = Seen { step: &name, handle: USER, visit: last.n, outcome: None, body: note };
-                RunThen::Visit(self.visit_open(&run, &ledger, &step_id, n, Some(seen), &[])?)
+                self.open_step(&run, &ledger, &step_id, n, Some(seen), &[], None)?
             }
             Next::Approve(ask) => self.approve_about(&run, ask, Some(last))?,
             Next::Pause(reason) => RunThen::Pause(reason),

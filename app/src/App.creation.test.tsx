@@ -30,7 +30,7 @@ const bot = (id: string, project_id = "default"): BotView => ({ id, project_id, 
   color: "#456789", provider: "claude", model: null, instructions: "", config_version: 1, skill_ids: [], created_at: "t", updated_at: "t", status: "offline" });
 const item = (id: string, project_id = "default"): WorkItem => ({ id, project_id, parent_id: null, title: id, instructions: "Work", state: "pending",
   outcome: null, primary_session_id: null, session_ids: [], workflow_run_id: null, orchestration_id: null, execution: null, manual_start: true,
-  created_at: "2026-11-27T12:00:00Z", finished_at: null, archived_at: null, result_message_id: null, depends_on: [] });
+  created_at: "2026-11-27T12:00:00Z", finished_at: null, archived_at: null, result_message_id: null, depends_on: [], review_depth: "one" });
 const workflow = { id: "flow", project_id: "default", name: "Review", when_to_use: "", def: { version: 1, start: "first", steps: [
   { id: "first", name: "Review", bot_id: "worker", instructions: "Review", arrows: [], automatic_child_review: false },
 ], start_pos: null, done_pos: null }, created_at: "t", updated_at: "t" };

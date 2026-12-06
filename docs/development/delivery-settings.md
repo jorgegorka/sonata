@@ -80,6 +80,8 @@ pub struct DeliverySettings {
     #[serde(default)]
     pub browser_qa: bool,
     #[serde(default)]
+    pub allow_no_review: bool,         // tasks may skip a scaled review (compounding.md §2.3); default off
+    #[serde(default)]
     pub roles: DeliveryRoles,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<Publication>,
@@ -348,6 +350,8 @@ break later. They come back in `problems`, and nothing is blocked.
    `checking` comes first. Otherwise the status is `outdated` when the SHA-256 of
    the saved settings JSON differs from `probe.settings_hash`, `passed` when every
    item passed, was skipped or is `already_failing`, and `problems` otherwise.
+   The hash leaves `allow_no_review` out (it reads as false), since the check
+   doesn't look at it, so turning it on or off doesn't outdate the check.
    `checked_at` is when the check started. Items always come in the order repository, copy, roles,
    publication, forge, tests, browser.
 6. **Cleanup at startup.** `recover_copies` sweeps each project with settings,
@@ -996,8 +1000,11 @@ Sections, top to bottom:
    from branch**, and **Give each task its own copy of the code** (on by default)
    with its hint.
 2. **Workflows that change code**: a checkbox per project workflow.
-3. **Tests**: test command, test environment (textarea), and **Tasks may need
-   browser testing**.
+3. **Tests**: test command, test environment (textarea), **Tasks may need
+   browser testing**, and **Tasks may skip the review of small changes** (off by
+   default; compounding.md §2.3) with its hint "The writer's own test run then
+   stands in for the review." When it is on, the task form offers "Review: No
+   review" for a workflow whose review a task may skip.
 4. **Bots**: three selects (writes the code, reviews the code, tests the result).
    Each option shows the bot's AI company (`vendorOf`/`vendorName`,
    `app/src/workflows.ts:69-92`). Same-company and unknown-company problems show
@@ -1080,7 +1087,7 @@ the changed-file line. The check task is an ordinary task.
 - `deliverySetup.`: `title`, `intro`, `back`, `code`, `repository`, `repositoryHint`,
   `chooseFolder`, `baseBranch`, `separateCopies`, `separateCopiesHint`, `workflows`,
   `workflowsHint`, `workflowsNone`, `tests`, `testCommand`, `testEnvironment`,
-  `testEnvironmentHint`, `browserQa`, `bots`, `writer`, `reviewer`, `qa`,
+  `testEnvironmentHint`, `browserQa`, `allowNoReview`, `allowNoReviewHint` (compounding.md T24), `bots`, `writer`, `reviewer`, `qa`,
   `roleNone`, `rolesHint`, `companyOf`, `companyUnknown`, `publication`,
   `publicationAllow`, `forge`, `forge_github`, `forge_gitlab`, `remote`, `target`,
   `draftsOnly`, `publicationLater`, `check`, `checking`, `checkTaskTitle`,

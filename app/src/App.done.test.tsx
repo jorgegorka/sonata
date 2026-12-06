@@ -59,7 +59,7 @@ function listWorkItems(args: unknown): WorkItem[] {
     id: s.id, project_id: s.project_id, parent_id: null, title: s.title ?? s.id, instructions: "Saved work", state: s.archived_at ? "done" : "finished",
     outcome: "succeeded", primary_session_id: s.id, session_ids: sessions.filter((m) => m.id === s.id || m.opened_by === s.id).map((m) => m.id),
     workflow_run_id: null, orchestration_id: null, execution: null, manual_start: false, created_at: s.created_at,
-    finished_at: s.last_activity_at, archived_at: s.archived_at, result_message_id: null, depends_on: [],
+    finished_at: s.last_activity_at, archived_at: s.archived_at, result_message_id: null, depends_on: [], review_depth: "one",
   }));
 }
 const called = (command: string) => tauri.calls.filter(([name]) => name === command).map(([, args]) => args);

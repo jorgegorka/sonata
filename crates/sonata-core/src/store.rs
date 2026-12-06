@@ -206,6 +206,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Sql(publication::SCHEMA),
     Migration::Code(publication::behind),
     Migration::Code(lessons::migrate),
+    Migration::Code(work_items::review_depth),
 ];
 
 const GATES_SCHEMA: &str = "
@@ -744,8 +745,8 @@ fn next_ord_conn(conn: &Connection, run_id: &str) -> rusqlite::Result<i64> {
     })
 }
 
-/// Records `then`. Returns the visit it opened and the message it left: a finished run's last message, or the
-/// request of the approval the run waits for.
+/// Records `then`. Returns the visit it opened and the message it left: a finished run's last message, the request
+/// of the approval the run waits for, or the notice of the visit it opened.
 fn run_then_conn(
     conn: &Connection,
     run_id: &str,
@@ -756,7 +757,28 @@ fn run_then_conn(
         RunThen::Visit(open) => {
             let mut open = open.clone();
             crate::receipts::extend_unique(&mut open.message.receipts, &workflow_receipts_conn(conn, run_id)?);
-            (Some(open_visit_conn(conn, run_id, next_ord_conn(conn, run_id)?, &open)?), None)
+            let routed = open_visit_conn(conn, run_id, next_ord_conn(conn, run_id)?, &open)?;
+            let notice = open.notice.as_ref().map(|notice| insert_message_conn(conn, &new_id(), notice)).transpose()?;
+            (Some(routed), notice)
+        }
+        RunThen::Skip { skipped, then } => {
+            conn.execute(
+                &format!(
+                    "INSERT INTO workflow_visits ({VISIT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?6, ?7, 0, ?8, ?8, ?9)"
+                ),
+                params![
+                    skipped.visit_id,
+                    run_id,
+                    next_ord_conn(conn, run_id)?,
+                    skipped.step_id,
+                    skipped.n,
+                    skipped.evidence,
+                    crate::workflow::gates::SKIPPED,
+                    at,
+                    crate::workflow::gates::verdict_word(bridge_proto::receipt::Verdict::Passed)
+                ],
+            )?;
+            run_then_conn(conn, run_id, then, at)?
         }
         RunThen::AwaitApproval(open) => (None, Some(gates::await_approval_conn(conn, run_id, open, at)?)),
         RunThen::AwaitDecision(open) => {
@@ -1212,6 +1234,19 @@ pub struct VisitOpen {
     pub message: NewMessage,
     pub mark: WorkflowMark,
     pub seen_ord: i64,
+    /// The notice the visit posts as it opens: a review the task asked to skip that runs after all says why.
+    pub notice: Option<NewMessage>,
+}
+
+/// A review Sonata skipped because its task asked for none: the visit it records in the review's place, with no bot
+/// and no session, its verdict passed. `evidence` is the maker's result, whose receipt stands in for the review; the
+/// visit records it as its request and its result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkippedVisit {
+    pub visit_id: String,
+    pub step_id: String,
+    pub n: u32,
+    pub evidence: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1219,8 +1254,8 @@ pub struct RunMoved {
     pub run: WorkflowRun,
     pub result: Option<Message>,
     pub opened: Option<Routed>,
-    /// The message the move left: a finished run's last message, or the request of the approval the run
-    /// waits for.
+    /// The message the move left: a finished run's last message, the request of the approval the run waits for, or
+    /// the notice of the visit it opened.
     pub left: Option<Message>,
 }
 
@@ -1253,6 +1288,11 @@ pub enum RunThen {
         id: String,
         message: NewMessage,
         mark: WorkflowMark,
+    },
+    /// The review step of a scaled loop, skipped: Sonata records `skipped`, then the run goes on with `then`.
+    Skip {
+        skipped: SkippedVisit,
+        then: Box<RunThen>,
     },
 }
 

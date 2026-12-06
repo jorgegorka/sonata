@@ -216,6 +216,8 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onEr
     {delivery.failed_before.map(passed => <p key={passed.step} className="delivery-failed-before">
       {t("overview.failedBefore", { step: passed.step, count: passed.checks.length, checks: passed.checks.join(", ") })}
     </p>)}
+    {/* The review the task asked to skip: Sonata skipped it on the writer's own passing test run, said plainly. */}
+    {delivery.review_skipped && <p className="delivery-review-skipped">{t("overview.reviewSkipped", { bot: delivery.review_skipped })}</p>}
     {asks?.pause ? <WorkflowPause key={asks.run_id} glance={asks} onError={onError} headline={false} />
       : shown.kind === "approval" && shown.files.length > 0 && <p className="muted">{shown.files.join(", ")}</p>}
     {/* The question is the bot's words: quoted and named as its own, never as Sonata's. */}
