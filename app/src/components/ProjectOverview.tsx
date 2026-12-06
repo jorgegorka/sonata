@@ -54,7 +54,8 @@ function nowText(now: DeliveryNow, t: Translate): string {
     case "not_started": return t("overview.now.not_started");
     case "working": return now.round ? t("overview.now.round", { step: now.step, round: now.round.round, max: now.round.max })
       : t("overview.now.working", { step: now.step });
-    case "changes_requested": return t("overview.now.changes_requested", { round: now.round, max: now.max });
+    // `round` is the one under way, toward which the bot makes the changes; the review that asked was the round before.
+    case "changes_requested": return t("overview.now.changes_requested", { asked: now.round - 1, max: now.max });
     case "question": return now.round ? t("overview.now.questionRound", { step: now.step, round: now.round.round, max: now.round.max })
       : t("overview.now.question", { step: now.step });
     case "approval": return t(now.changed ? "overview.now.approvalChanged" : "overview.now.approval");

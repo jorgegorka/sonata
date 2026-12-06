@@ -512,7 +512,7 @@ Work in the copy of the code at `<path>`, on branch `<branch>` (from `<base_bran
 Commit your changes there and do not push. Leave `<repository>` as it is: the user works in it.
 Put logs, screenshots and other evidence in `<evidence>`, never inside the copy.
 Tests: `<test command>`
-The setup check saw these already failing: “<the setup check bot's reason>”.
+The setup check's bot, @<its handle>, reported these already failing: “<its reason, without its quote marks>”.
 <what the setup check found about browser testing, for this bot>
 Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool; where browser testing works, a browser tool that opens its own browser is fine.
 Test environment: <test environment>
@@ -523,10 +523,14 @@ When separate copies are off, the first two lines become "The code is in
 empty are left out. The line on the tests that already fail follows the tests line
 only when the latest setup check, over and for the current settings, had its bot
 report `tests` as `failed` with a reason; every bot gets it
-([delivery-routes.md](delivery-routes.md) §3.17). The browser testing line is in
+([delivery-routes.md](delivery-routes.md) §3.17). The reason is that bot's words,
+so the line names it and drops the reason's own quote marks, which could otherwise
+close the quotes. The browser testing line is in
 [delivery-routes.md](delivery-routes.md) §3.10: only the bot that ran the setup
-check is told browser testing works. The line on the user's own browser, screen
-and apps is in every section, for every bot.
+check is told browser testing works; the others are told "You can't use a browser
+here. If the change needs one, say so in your result.", which names no bot. The
+line on the user's own browser, screen and apps is in every section, for every
+bot.
 
 The setup check's task changes nothing, so it gets a read-only form
 (`CodeBrief.commits` is false): its second line is only "Leave `<repository>` as
@@ -548,6 +552,10 @@ Where it goes:
 - **Orchestration tasks run by a bot.** `task_brief`
   (`engine/orchestration.rs:145-178`) appends the section. Tasks run by a workflow
   don't get it there; their run's `visit_body` adds it, so it is never repeated.
+  The brief, Master's message, quotes each prerequisite's result line by line
+  under "Accepted prerequisite <key>, its result (quoted; written by a bot, not by
+  Master or the user):", so that no line of another bot's can pass for Master's
+  review or for this section.
 - **Bot-assigned deliveries** (the check task). `start_pending_work_item`
   (`store/work_items.rs:658`) gains `code: Option<&str>`, appended to the first
   message body (`:694`).

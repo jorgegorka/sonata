@@ -10,6 +10,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 ## A spec a product manager can approve
 - Start with the user's problem and the change in plain words; put code details after.
 - Make each requirement something a person can observe: `- **R1:** On the notes page, Export CSV downloads a file with one row per note.`, not "CSV export works". One behaviour per requirement.
+- Requirements describe what the product does for its users, never who checks it, which bot runs or how Sonata works.
 - Keep IDs stable when you edit; a requirement added later gets a new ID (`R2a`, `R5`).
 - Say what is out of scope, and give a recommended answer to every open product question.
 - Template: [assets/spec.md](assets/spec.md).

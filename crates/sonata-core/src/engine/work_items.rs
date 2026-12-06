@@ -170,6 +170,15 @@ impl Engine {
 
     pub async fn list_work_items(&self) -> Result<Vec<WorkItem>> {
         let mut items = self.store.list_work_items()?;
+        // The setup check's task finishes with its bot's verdict, `failed` when tests ran and some fail. Delivery
+        // setup reads those as already failing and the check as passed, and the task's card says the same; the
+        // receipt keeps the bot's verdict.
+        if let Some(task) = self.check_task_passed()? {
+            let failed = items.iter_mut().find(|w| w.id == task && w.outcome.as_deref() == Some("failed"));
+            if let Some(item) = failed {
+                item.outcome = Some("succeeded".into());
+            }
+        }
         let ids = items.iter().flat_map(|w| w.session_ids.clone()).collect::<Vec<_>>();
         let activity = self.session_activity(&ids).await?;
         let live = self.inner.live.lock().await;

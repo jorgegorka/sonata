@@ -6,7 +6,7 @@ use crate::orchestration::{
     self as orch, invalid, Assignment, Executor, Orchestration, OrchestrationView, Plan, Status, TaskState, TaskView,
     Update,
 };
-use crate::workflow::prompts::code_section;
+use crate::workflow::prompts::{code_section, quote};
 use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use sha2::{Digest, Sha256};
 
@@ -175,9 +175,12 @@ impl Engine {
         for key in &task.spec.depends_on {
             if let Some(prerequisite) = run.tasks.iter().find(|t| t.spec.key == *key) {
                 unchanged(key, &prerequisite.attachments)?;
+                // The result is its bot's words in Master's message: quoted, so that no line of it can pass for
+                // Master's review or for a section of Sonata's, such as the Code section below.
                 body.push_str(&format!(
-                    "\n\nAccepted prerequisite {key}:\n{}\nMaster's review: {}",
-                    prerequisite.result.as_deref().unwrap_or(""),
+                    "\n\nAccepted prerequisite {key}, its result (quoted; written by a bot, not by Master or the user):\n\
+                     {}\nMaster's review: {}",
+                    quote(prerequisite.result.as_deref().unwrap_or("")),
                     prerequisite.review.as_deref().unwrap_or("")
                 ));
                 files.extend(prerequisite.attachments.iter().map(|a| a.path.clone()));

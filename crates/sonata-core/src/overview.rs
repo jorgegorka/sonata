@@ -69,7 +69,8 @@ pub enum DeliveryNow {
     NotStarted,
     /// A step works; `round` while it is in a review loop.
     Working { step: String, round: Option<RoundView> },
-    /// The maker `step` works on the changes a review asked for, in that review's `round` of `max`.
+    /// The maker `step` works on the changes a review asked for, in that review's `round` of `max`: the round under
+    /// way, whose visit of the review comes next. The round that asked is the one before it.
     ChangesRequested { step: String, round: u32, max: u32 },
     /// A bot of the delivery asked the user a question and waits for the answer, at `step`, with `round` as for
     /// `Working`. `handle` is the bot that asks; `question` is its words, on one line and cut short.

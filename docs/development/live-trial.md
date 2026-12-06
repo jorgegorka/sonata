@@ -108,9 +108,10 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
   receipt. The practice repository's one failing test reads as planned: the tests item is `already_failing` and the
   bot's own `tests` check `failed` (`setup_tests`); the browser item `passed` (`setup_browser`). After every
   scenario, `setup_browser_line` reads each delivery step's request as its bot got it: only `dev-qa`, which the setup
-  check proved a browser for, is told "Browser testing works here", and every other bot that it was checked only for
-  `@dev-qa`. A step that asks the PM, such as an approval, has no bot and is left out. It is `not_observed` when no
-  step went to `dev-qa` or the check proved no browser.
+  check proved a browser for, is told "Browser testing works here", and every other bot "You can't use a browser
+  here", a line that names no bot (before the second live trial it said the browser was checked only for `@dev-qa`).
+  A step that asks the PM, such as an approval, has no bot and is left out. It is `not_observed` when no step went to
+  `dev-qa` or the check proved no browser.
 - `quick-fix` and `feature`: the task, its copy, commits, review rounds and the finish, as above. `qf_copy_removed`
   and `ft_copy_removed` wait up to three minutes for the copy to go once the task finished, once the harness stopped
   it (its time ran out, or its bot waits for the PM's answer), or when it ended cancelled; a stopped task's copy goes

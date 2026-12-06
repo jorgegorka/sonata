@@ -222,6 +222,28 @@ fn nothing_in_the_bundle_mentions_the_retired_coordinator() {
     }
 }
 
+/// In the second live trial a spec the PM approved held "R1: … @dev-qa verifies its visible placement in the
+/// permitted browser". The step that writes a spec and the skill's spec guidance keep Sonata's process out of it.
+#[test]
+fn the_spec_guidance_keeps_who_checks_it_out_of_the_requirements() {
+    let rule = "Requirements describe what the product does for its users, never who checks it, which bot runs or how \
+                Sonata works.";
+    let file = bundle();
+    let spec_steps: Vec<_> = file
+        .workflows
+        .iter()
+        .flat_map(|w| &w.definition.steps)
+        .filter(|s| s.instructions.starts_with("Write a spec for the request"))
+        .collect();
+    assert_eq!(spec_steps.len(), 2, "Dev: Feature and Dev: Large feature write a spec");
+    for step in spec_steps {
+        assert!(step.instructions.contains(rule), "{}: {}", step.name, step.instructions);
+    }
+    let decoded = config_file::decode_skill(&file.skills[0]).unwrap();
+    let skill = decoded.blobs.iter().find(|b| b.path == "SKILL.md").expect("SKILL.md");
+    assert!(String::from_utf8(skill.bytes.clone()).unwrap().contains(rule), "the skill's spec guidance");
+}
+
 /// The JSON examples in a step's instructions: the lines that start with `{`.
 fn examples(instructions: &str) -> Vec<serde_json::Value> {
     let lines = instructions.lines().filter(|line| line.starts_with('{'));

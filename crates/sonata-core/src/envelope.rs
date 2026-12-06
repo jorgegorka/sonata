@@ -40,6 +40,20 @@ pub fn flat(text: &str) -> String {
     text.replace("\r\n", " ").replace(LINE_BREAKS, " ")
 }
 
+/// The characters a reader may take for a quote mark: ASCII quotes and backticks, typographic quotes with their low
+/// and reversed forms, guillemets, primes, CJK quotes and corner brackets, the fullwidth forms and ornamental quotes.
+pub const QUOTE_MARKS: [char; 36] = [
+    '"', '\'', '`', '“', '”', '„', '‟', '‘', '’', '‚', '‛', '«', '»', '‹', '›', '′', '″', '‴', '‵', '‶', '‷', '「',
+    '」', '『', '』', '〝', '〞', '〟', '＂', '＇', '｀', '❛', '❜', '❝', '❞', '⹂',
+];
+
+/// Text a bot wrote, inline between “ and ” in a line of Sonata's: on one line, as `flat` keeps it, and with its quote
+/// marks dropped, so that no part of it can close the quotes and read as Sonata's own words after them.
+pub fn inline_quoted(text: &str) -> String {
+    let inside: String = flat(text).chars().filter(|c| !QUOTE_MARKS.contains(c)).collect();
+    format!("“{inside}”")
+}
+
 fn escaped(text: &str, in_quotes: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

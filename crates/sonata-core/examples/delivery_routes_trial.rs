@@ -804,8 +804,10 @@ fn now_text(now: &Value, w: &Words) -> String {
             ),
             None => w.t("overview.now.working", &[("step", text(&now["step"]))]),
         },
+        // As the app shows it: the round under way is the one after the review that asked for the changes.
         "changes_requested" => {
-            w.t("overview.now.changes_requested", &[("round", text(&now["round"])), ("max", text(&now["max"]))])
+            let asked = now["round"].as_u64().map_or_else(String::new, |round| round.saturating_sub(1).to_string());
+            w.t("overview.now.changes_requested", &[("asked", asked), ("max", text(&now["max"]))])
         }
         "question" => match present(&now["round"]) {
             Some(round) => w.t(
@@ -1886,8 +1888,8 @@ fn as_planned(name: &str, result: &str, bot: Option<&str>) -> bool {
 fn browser_word(body: &str) -> &'static str {
     if body.contains("\nBrowser testing works here") {
         "works"
-    } else if body.contains(&format!("\nBrowser testing was checked only for @{QA}.")) {
-        "only_for_qa"
+    } else if body.contains("\nYou can't use a browser here.") {
+        "no_browser"
     } else if body.contains("\nBrowser testing did not work") {
         "did_not_work"
     } else {
@@ -1904,15 +1906,15 @@ fn told_bot(handle: Option<String>, body: &str) -> Option<(String, &'static str)
 
 /// Whether the delivery steps' messages, `told` as each one's bot and its `browser_word`, said browser testing works
 /// to the QA bot only. The setup check proves a browser for its own bot (abaa5be): once it has (`proven`), the QA bot
-/// is told it works and every other bot that it was checked for the QA bot only. Passed only when the QA bot was
-/// told and no other bot was.
+/// is told it works and every other bot that it can't use a browser, a line that names no bot since the second live
+/// trial. Passed only when the QA bot was told and no other bot was.
 fn browser_lines(told: &[(String, &str)], proven: bool) -> (Status, String) {
     let (qa, others): (Vec<_>, Vec<_>) = told.iter().partition(|(bot, _)| bot == QA);
     if let Some((bot, _)) = others.iter().find(|(_, line)| *line == "works") {
         return (Status::Failed, format!("@{bot} was told browser testing works"));
     }
     if proven {
-        if let Some((bot, line)) = others.iter().find(|(_, line)| *line != "only_for_qa") {
+        if let Some((bot, line)) = others.iter().find(|(_, line)| *line != "no_browser") {
             return (Status::Failed, format!("@{bot} was not told to keep off a browser (its line: {line})"));
         }
         if let Some((_, line)) = qa.iter().find(|(_, line)| *line != "works") {
@@ -3602,8 +3604,13 @@ mod tests {
         let body = |line: &str| format!("Code:\nTests: `npm test`\n{line}\nNever use the user's own browser.");
         assert_eq!(browser_word(&body("Browser testing works here (checked on 2026-12-06).")), "works");
         assert_eq!(
+            browser_word(&body("You can't use a browser here. If the change needs one, say so in your result.")),
+            "no_browser"
+        );
+        assert_eq!(
             browser_word(&body("Browser testing was checked only for @dev-qa. Do not open a browser; say so.")),
-            "only_for_qa"
+            "none",
+            "the line before the second live trial, which named the bot that would look"
         );
         assert_eq!(browser_word(&body("Browser testing did not work in the setup check.")), "did_not_work");
         assert_eq!(browser_word(&body("Test environment: Node.js only.")), "none");
@@ -3612,7 +3619,7 @@ mod tests {
             let told: Vec<(String, &str)> = told.iter().map(|(bot, line)| (bot.to_string(), *line)).collect();
             browser_lines(&told, proven).0
         };
-        let others = [(WRITER, "only_for_qa"), (REVIEWER, "only_for_qa")];
+        let others = [(WRITER, "no_browser"), (REVIEWER, "no_browser")];
         assert_eq!(lines(&[others[0], others[1], (QA, "works")], true), Status::Passed);
         assert_eq!(lines(&[(WRITER, "works"), (QA, "works")], true), Status::Failed, "a writer told it works");
         assert_eq!(lines(&[(REVIEWER, "works")], false), Status::Failed, "told it works with nothing proven");
@@ -3625,26 +3632,26 @@ mod tests {
 
     #[test]
     fn a_step_that_asks_the_pm_is_no_bot_told_about_a_browser() {
-        let only_for_qa = "Code:\nBrowser testing was checked only for @dev-qa. Do not open a browser.";
+        let no_browser = "Code:\nYou can't use a browser here. If the change needs one, say so in your result.";
         let works = "Code:\nBrowser testing works here (checked on 2026-12-06).";
         // The Feature's requests in the second live trial, in order: an approval's request to the PM has no bot and
         // an empty body.
         let requests = [
-            (Some(WRITER), only_for_qa),
-            (Some(REVIEWER), only_for_qa),
+            (Some(WRITER), no_browser),
+            (Some(REVIEWER), no_browser),
             (None, ""),
-            (Some(WRITER), only_for_qa),
-            (Some(REVIEWER), only_for_qa),
+            (Some(WRITER), no_browser),
+            (Some(REVIEWER), no_browser),
             (None, ""),
-            (Some(WRITER), only_for_qa),
-            (Some(REVIEWER), only_for_qa),
+            (Some(WRITER), no_browser),
+            (Some(REVIEWER), no_browser),
             (Some(QA), works),
         ];
         let told: Vec<(String, &str)> =
             requests.iter().filter_map(|(bot, body)| told_bot(bot.map(str::to_string), body)).collect();
         assert_eq!(told.len(), 7, "the two approvals are left out");
         assert_eq!(told_bot(None, works), None, "a request to the PM, whatever it says");
-        assert_eq!(told_bot(Some(WRITER.into()), only_for_qa), Some((WRITER.to_string(), "only_for_qa")));
+        assert_eq!(told_bot(Some(WRITER.into()), no_browser), Some((WRITER.to_string(), "no_browser")));
         assert_eq!(browser_lines(&told, true).0, Status::Passed);
     }
 
@@ -3926,12 +3933,13 @@ mod tests {
         let view = json!({
             "deliveries": [{"task": {"id": "t", "title": "Fix prices", "state": "working", "waiting": null}, "route": QUICK_FIX,
                             "steps": [{"name": "Make the change", "state": "done"}, {"name": "Review the change", "state": "current"}],
-                            "now": {"kind": "changes_requested", "step": "Make the change", "round": 1, "max": 3},
+                            "now": {"kind": "changes_requested", "step": "Make the change", "round": 2, "max": 3},
                             "parts": null, "copy": {"kind": "ready"}, "result": null}],
             "earlier": [], "needs_you": [], "waiting": [],
         });
         let texts = overview_texts(&view, &Words::english());
-        assert_eq!(texts["deliveries"][0]["now"], "Changes requested (round 1 of 3)");
+        // The writer works on round 2; round 1's review asked for the changes.
+        assert_eq!(texts["deliveries"][0]["now"], "Changes requested in round 1 of 3; the bot is making them");
         assert_eq!(texts["deliveries"][0]["steps"][1], "Review the change (current)");
         assert_eq!(texts["deliveries"][0]["copy"], "ready");
         let asked = json!({"kind": "question", "step": "Review the change", "round": {"step": "Review the change", "round": 1, "max": 3},

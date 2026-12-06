@@ -19,7 +19,7 @@ use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
 use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{check_role_pairs, vendor, vendor_name, SetupRecord};
-use crate::workflow::prompts::{self, BrowserCheck, CodeBrief, CodeCopy};
+use crate::workflow::prompts::{self, AlreadyFailing, BrowserCheck, CodeBrief, CodeCopy};
 
 /// The oldest Git whose worktree commands the engine relies on.
 const OLDEST_GIT: (u32, u32) = (2, 17);
@@ -404,6 +404,16 @@ impl Engine {
         Ok((SetupCheck { status, checked_at: Some(probe.started_at), items, task_id: probe.task_id }, checker))
     }
 
+    /// The latest setup check's task, once it is over, when Delivery setup reads none of the check's items as a
+    /// problem, whatever its bot's receipt says: tests that ran with some failing are `failed` in the receipt and
+    /// already failing, a notice, in Delivery setup (`reported`).
+    pub(super) fn check_task_passed(&self) -> Result<Option<String>> {
+        let Some(settings) = self.store.delivery_settings()? else { return Ok(None) };
+        let (check, _) = self.last_setup_check(&settings)?;
+        let problem = check.items.iter().any(|item| item.result == CheckResult::Failed);
+        Ok(check.task_id.filter(|_| check.status != SetupStatus::Checking && !problem))
+    }
+
     /// What the last setup check of the project `project` found about browser testing, for its deliveries' bots, and
     /// the bot that checked it: only once the check is over, for the settings saved now, and when its browser check
     /// passed or failed. Nothing when the check never ran, still runs or is outdated, when it skipped the browser or
@@ -424,39 +434,54 @@ impl Engine {
         };
         let Some(bot) = checker.map(|id| self.store.get_bot(&id)).transpose()?.flatten() else { return Ok(None) };
         let Some(checked_on) = check.checked_at.as_deref().and_then(local_day) else { return Ok(None) };
-        Ok(Some(BrowserCheck { works, checked_on, bot_id: bot.id, handle: bot.handle }))
+        Ok(Some(BrowserCheck { works, checked_on, bot_id: bot.id }))
     }
 
     /// What the project's latest setup check recorded of its bot's checks, which a receipt's `failed_before` checks are
     /// held against (`gates::failed_before`): only once the check is over, and for the Delivery setup saved now, as
     /// `last_setup_check` reads it.
     pub(super) fn setup_record(&self) -> Result<SetupRecord> {
+        Ok(match self.setup_receipt()? {
+            Ok(receipt) => SetupRecord::Checked(receipt.map(|r| r.report.checks).unwrap_or_default()),
+            Err(why) => SetupRecord::Missing(why),
+        })
+    }
+
+    /// The `qa_probe` receipt of the project's latest setup check, if its bot handed one in, as `setup_record` reads
+    /// it: once the check is over and for the Delivery setup saved now. Else why Sonata has no such record.
+    fn setup_receipt(&self) -> Result<std::result::Result<Option<Box<RecordedReceipt>>, &'static str>> {
         let Some(settings) = self.store.delivery_settings()? else {
-            return Ok(SetupRecord::Missing("this project has no Delivery setup"));
+            return Ok(Err("this project has no Delivery setup"));
         };
         let hash = settings_hash(&settings)?;
         let Some(probe) = self.store.delivery_probe()?.filter(|probe| probe.settings_hash == hash) else {
-            return Ok(SetupRecord::Missing("no setup check has run for the current Delivery setup"));
+            return Ok(Err("no setup check has run for the current Delivery setup"));
         };
         let task = match &probe.task_id {
             Some(task) => self.check_task(task)?,
             None => CheckTask::Over(None),
         };
         Ok(match task {
-            CheckTask::Running => SetupRecord::Missing("the setup check is still running"),
-            CheckTask::Over(receipt) => SetupRecord::Checked(receipt.map(|r| r.report.checks).unwrap_or_default()),
+            CheckTask::Running => Err("the setup check is still running"),
+            CheckTask::Over(receipt) => Ok(receipt),
         })
     }
 
     /// What the latest setup check of the project `project` said of the tests it saw fail, for its deliveries' bots:
-    /// the reason its bot gave for a `tests` check it reported `failed`, on one line and cut short. Read from the same
-    /// record that a `failed_before` check is held against (`setup_record`), so only once the check is over and for
-    /// the Delivery setup saved now. Nothing when the tests passed or could not run, or the bot gave no reason.
-    fn already_failing(&self, project: &str) -> Result<Option<String>> {
-        let SetupRecord::Checked(checks) = self.for_project(project)?.setup_record()? else { return Ok(None) };
-        let tests = checks.iter().rev().find(|check| check.name.trim().eq_ignore_ascii_case(TESTS));
+    /// the reason its bot gave for a `tests` check it reported `failed`, on one line and cut short, and that bot.
+    /// Read from the same record that a `failed_before` check is held against (`setup_record`), so only once the
+    /// check is over and for the Delivery setup saved now. Nothing when the tests passed or could not run, or the bot
+    /// gave no reason.
+    fn already_failing(&self, project: &str) -> Result<Option<AlreadyFailing>> {
+        let Ok(Some(receipt)) = self.for_project(project)?.setup_receipt()? else { return Ok(None) };
+        let tests = receipt.report.checks.iter().rev().find(|check| check.name.trim().eq_ignore_ascii_case(TESTS));
         let reason = tests.filter(|check| check.status == Reported::Failed).and_then(|check| check.reason.as_deref());
-        Ok(reason.map(|reason| preview(&flat(reason), ALREADY_FAILING_MAX)).filter(|reason| !reason.is_empty()))
+        let Some(reason) = reason.map(|reason| preview(&flat(reason), ALREADY_FAILING_MAX)).filter(|r| !r.is_empty())
+        else {
+            return Ok(None);
+        };
+        let handle = self.store.get_bot(&receipt.bot_id)?.map(|bot| bot.handle).unwrap_or_default();
+        Ok(Some(AlreadyFailing { reason, handle }))
     }
 
     fn check_task(&self, task: &str) -> Result<CheckTask> {
@@ -1384,7 +1409,7 @@ fn brief(
     settings: &DeliverySettings,
     commits: bool,
     browser: Option<BrowserCheck>,
-    failing: Option<String>,
+    failing: Option<AlreadyFailing>,
 ) -> CodeBrief {
     let (repository, base_branch) = match copy {
         Some(row) => (row.repository.clone(), row.base_branch.clone()),

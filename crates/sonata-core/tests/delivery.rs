@@ -1311,6 +1311,34 @@ async fn without_a_tester_or_a_writer_the_bot_checks_are_refused() {
     assert!(s.h.engine.list_work_items().await.unwrap().is_empty());
 }
 
+/// The check task's card says what Delivery setup says of the check: tests that ran with one failing are a notice there,
+/// though the tester's receipt calls them `failed`, so the task that found them did not fail. A check that found a
+/// problem keeps the verdict its tester reported.
+#[tokio::test]
+async fn the_check_tasks_card_agrees_with_delivery_setup_when_tests_already_fail() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let failing = json!({ "name": "tests", "command": "npm test", "exit_code": 1, "status": "failed",
+            "reason": "1 of 12 tests fails: rounds the total.", "evidence": ["<evidence>/tests.log"] });
+    let files = [("tests.log", "11 passing, 1 failing"), ("page.png", "a page")];
+    report(&s, &id, "failed", &files, json!([failing, browser_passed()])).await;
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!((status(&view), word(item(&view, "tests").result)), ("passed".to_string(), "already_failing".into()));
+    let task = task_of(&s, &id).await;
+    assert_eq!(task.outcome.as_deref(), Some("succeeded"), "Delivery setup says the setup passed its check");
+    let receipts = s.h.engine.receipt_records(task.result_message_id.as_deref().unwrap()).unwrap();
+    assert_eq!(word(receipts[0].report.verdict), "failed", "the tester's receipt stays as it handed it in");
+
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let browser_failed = json!({ "name": "browser", "status": "failed", "reason": "The page did not load.",
+            "evidence": ["<evidence>/page.png"] });
+    report(&s, &id, "failed", &files, json!([failing, browser_failed])).await;
+    assert_eq!(status(&s.h.engine.delivery_settings().unwrap()), "problems");
+    assert_eq!(task_of(&s, &id).await.outcome.as_deref(), Some("failed"), "the browser did not work");
+}
+
 #[tokio::test]
 async fn a_qa_probe_receipt_gives_the_tests_and_browser_results() {
     let s = setup();
@@ -1554,9 +1582,8 @@ async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_fo
     let view = s.h.engine.delivery_settings().unwrap();
     assert_eq!(status(&view), "passed");
     let line = format!(
-        "\nTests: `npm test`\nBrowser testing was checked only for @{}. Do not open a browser; if the change needs \
-         one, say so in your result.\n{OWN_DESKTOP}\nTest environment: ",
-        s.qa.handle
+        "\nTests: `npm test`\nYou can't use a browser here. If the change needs one, say so in your result.\n\
+         {OWN_DESKTOP}\nTest environment: "
     );
     let after = delivery_request(&s, "Add XML export");
     assert_eq!(after.matches(&line).count(), 1, "{after}");

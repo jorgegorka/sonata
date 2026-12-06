@@ -1227,7 +1227,7 @@
       "not_started": "Waiting for you to start it",
       "working": "{{step}}",
       "round": "{{step}} · round {{round}} of {{max}}",
-      "changes_requested": "Changes requested (round {{round}} of {{max}})",
+      "changes_requested": "Changes requested in round {{asked}} of {{max}}; the bot is making them",
       "question": "Waiting for your answer · {{step}}",
       "questionRound": "Waiting for your answer · {{step}} · round {{round}} of {{max}}",
       "approval": "Ready for your approval",

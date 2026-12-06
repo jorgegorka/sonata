@@ -77,7 +77,8 @@ describe("the overview's deliveries", () => {
     const marks = [...review.querySelectorAll(".delivery-step")].map(s => [s.textContent, s.className.split(" ").pop()]);
     expect(marks).toEqual(FEATURE.map((name, i) => [`${i < 4 ? "✓" : i === 4 ? "●" : "○"}${name}`, i < 4 ? "done" : i === 4 ? "current" : "ahead"]));
     expect(review.querySelector("[aria-current='step']")?.textContent).toContain("Review the change");
-    expect(rework.textContent).toContain("Changes requested (round 2 of 3)");
+    // The engine gives the round under way; the review that asked for the changes was the one before.
+    expect(rework.textContent).toContain("Changes requested in round 1 of 3; the bot is making them");
     expect(large.textContent).toContain("Dev: Large feature");
     expect(large.textContent).toContain("Parts: 2 of 5 done");
     expect(waiting.textContent).toContain("Waiting for you to start it");

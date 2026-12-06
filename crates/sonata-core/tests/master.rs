@@ -1485,4 +1485,13 @@ async fn the_playbook_suggests_code_changes_as_board_tasks() {
     for text in ["sbot board propose", "Quick fix", "Feature", "Large feature", "Role: ", "Delivery setup"] {
         assert!(body.contains(text), "the playbook never says `{text}`");
     }
+    // In the second live trial Master's suggestion asked that `npm test` still pass, though a test already failed.
+    let words = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains(
+            "The request says what the user wants changed; the route's bots do the testing, so it sets no \
+             test expectations."
+        ),
+        "the playbook leaves testing to the route's bots"
+    );
 }
