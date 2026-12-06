@@ -75,6 +75,10 @@ code" and describe what you need.
 - **Plan the parts** (Large feature) splits the spec into parts. Each part runs as
   its own Quick fix, one at a time, in the order of the plan, and shows on the
   board under the delivery.
+- **Lessons.** When Review the change passes a change it first sent back, the
+  reviewing bot may suggest a lesson: one line about your project that later
+  work should know. It waits for you; only the lessons you keep go to the bots of
+  later deliveries.
 - Each step's result starts with a few plain sentences that say where things
   stand.
 
@@ -82,7 +86,9 @@ code" and describe what you need.
 
 The project's **Overview** lists each delivery with its route, the step it has
 reached and anything it needs from you, such as "Ready for your approval" or
-"Verified: 5/5 requirements".
+"Verified: 5/5 requirements". A delivery's card shows the lessons its reviews
+suggested, to keep or discard. Under **Lessons** you see every lesson, whether
+it is sent, and can edit, retire or delete one, or add your own.
 
 ## Deliveries made with the earlier pack
 

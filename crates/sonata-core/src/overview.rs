@@ -2,7 +2,7 @@
 //! Development pack, and the tasks that wait for the user. Built from the database alone (`Engine::project_overview`).
 use serde::Serialize;
 
-use crate::model::{DeliveryPublication, RoundView, RunGlance, Verified};
+use crate::model::{DeliveryPublication, Lesson, RoundView, RunGlance, Verified};
 use crate::work_items::WorkItem;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -41,6 +41,9 @@ pub struct DeliveryGlance {
     pub publishable: bool,
     /// What Sonata's last attempt to open the delivery's draft pull request did; None when it never tried.
     pub publication: Option<DeliveryPublication>,
+    /// The lessons its reviews suggested that wait for the user to keep or discard: those of its own task and of its
+    /// parts, in the order the Lessons list shows them. Each is a bot's words, shown quoted under its handle.
+    pub lessons: Vec<Lesson>,
 }
 
 /// A step whose latest result passed while some of its checks fail as they did before the change: the step's name

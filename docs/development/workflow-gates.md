@@ -370,7 +370,13 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   recorded `proposed` in the `lessons` table, with its task, run, step, round
   and result message, in the transaction that records the result. Only the
   lessons the user keeps reach bots. The bot is told "Its lesson waits for the
-  user to keep it." A lesson in any other case is refused (§4.2).
+  user to keep it." A lesson in any other case is refused (§4.2). From round 2
+  on, the review step's finish line (in its visit, reminders and open-step line)
+  says so in the engine's words: "With a passed verdict, you may add
+  `--lesson "<one line>"` (at most 200 characters) for the user to keep for
+  later work. A good lesson is a fact about this project that the changes this
+  review asked for taught, not a summary of them." (`prompts::lesson_line`,
+  `Finish::Verdict.lessons`, compounding.md T23).
 - **Continue anyway** (only if Q1 is accepted) follows the `passed` arrow and
   records a `workflow_decisions` row (`kind='override'`, the user's note).
 - The review step's prompt says "This is review round 2 of 3." If it attaches a

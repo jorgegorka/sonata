@@ -626,6 +626,7 @@
     "reviews": "Prüft einen anderen Schritt",
     "reviewsNone": "—",
     "maxRounds": "Runden, bevor du gefragt wirst",
+    "keepsLessons": "Der Prüfer darf Lektionen für spätere Arbeit vorschlagen",
     "independentOf": "Muss ein anderes KI-Unternehmen nutzen als",
     "companyOf": "KI-Unternehmen: {{company}}",
     "companyUnknown": "KI-Unternehmen: unbekannt",
@@ -1306,5 +1307,27 @@
     "uncertain": "Sonata kann nicht sagen, ob der Pull Request geöffnet wurde. Prüfe es auf {{forge}} und versuche es dann erneut.",
     "tryAgain": "Erneut versuchen",
     "confirmCreate": "Sonata hat keinen Pull Request für diesen Branch gefunden. Jetzt einen öffnen?"
+  },
+  "lessons": {
+    "title": "Lektionen",
+    "intro": "Kurze Notizen für die Bots späterer Lieferungen. Nur die, die du behältst, werden gesendet.",
+    "suggested": "Vorgeschlagen von @{{bot}}",
+    "suggestedByBot": "Von einem Bot vorgeschlagen",
+    "byUser": "Von dir geschrieben",
+    "keep": "Behalten",
+    "discard": "Verwerfen",
+    "edit": "Bearbeiten",
+    "retire": "Zurückziehen",
+    "delete": "Löschen",
+    "add": "Lektion hinzufügen",
+    "new": "Neue Lektion",
+    "text": "Lektion",
+    "save": "Sichern",
+    "cancel": "Abbrechen",
+    "notSent": "Nicht gesendet: nur die {{count}} neuesten gehen an die Bots",
+    "retired": "Zurückgezogen",
+    "discarded": "Verworfen",
+    "empty": "Noch keine Lektionen. Ein Prüfer schlägt eine vor, wenn eine Änderung, um die er gebeten hat, etwas gezeigt hat.",
+    "deleteConfirm": "Diese Lektion löschen? Das lässt sich nicht rückgängig machen."
   }
 }

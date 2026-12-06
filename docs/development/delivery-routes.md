@@ -310,6 +310,10 @@ the engine sends
 `WorkItemsChanged` with the session's own project (`publish_session_statuses`, `engine.rs`), named from the session's
 row even by an engine of no project, and the Overview reads again.
 
+`UiEvent::LessonsChanged { project_id }` (`lessons_changed`, compounding.md T22) tells that a bot suggested a lesson or
+the user decided on one. The Overview reads again on it, since a delivery's card lists the lessons its reviews
+suggested (`DeliveryGlance.lessons`), and so does its Lessons list (`useLessons.ts`).
+
 ### 2.8 Formats and versions
 
 - **Definition format.** `required_format` (`workflow/gates.rs:484-490`) returns 2
@@ -370,14 +374,15 @@ written.
 
 All three are plain workflows shipped in the Development pack (§6). Every bot step
 names a role; none names a bot. "Loop" means a review loop with its maker and
-rounds. A verdict with no arrow stops the run for the PM, as in Phase 1.
+rounds; "keeps lessons" means its review step may suggest a lesson (compounding.md
+§2.1). A verdict with no arrow stops the run for the PM, as in Phase 1.
 
 **Dev: Quick fix**
 
 | id | Step | Who | Gates | Arrows |
 |---|---|---|---|---|
 | `change` | Make the change | writer | none | → `review` |
-| `review` | Review the change | reviewer | verdict, receipt; loop maker `change`, 3 rounds; independent of `change` | passed → Done; changes needed → `change` |
+| `review` | Review the change | reviewer | verdict, receipt; loop maker `change`, 3 rounds, keeps lessons; independent of `change` | passed → Done; changes needed → `change` |
 
 **Dev: Feature**
 
@@ -387,7 +392,7 @@ rounds. A verdict with no arrow stops the run for the PM, as in Phase 1.
 | `spec_review` | Review the spec | reviewer | verdict, receipt; loop maker `spec`, 3 rounds; independent of `spec` | passed → `approve`; changes needed → `spec` |
 | `approve` | Approve the spec | you | approval | approved → `change`; changes requested → `spec` |
 | `change` | Make the change | writer | none | → `review` |
-| `review` | Review the change | reviewer | verdict, receipt; loop maker `change`, 3 rounds; independent of `change` | passed → `check`; changes needed → `change` |
+| `review` | Review the change | reviewer | verdict, receipt; loop maker `change`, 3 rounds, keeps lessons; independent of `change` | passed → `check`; changes needed → `change` |
 | `check` | Check the requirements | qa | verdict, receipt, covers approved; loop maker `change`, 2 rounds; independent of `change` | passed → Done; changes needed → `change` |
 
 **Dev: Large feature**
@@ -435,6 +440,16 @@ Notes:
   `automatic_child_review` set, which today only Master gets
   (`engine.rs:1158-1161`).
 - No route has a Prepare PR step. Publication is Phase 4 (§8).
+- **Lessons** (compounding.md §2.1, T23). Review the change keeps lessons in Quick
+  fix, which a Large feature's parts run, and in Feature (`"lessons": true` on its
+  loop in `routes.json`). Review the spec and Check the requirements keep none: a
+  lesson is what a change the review asked for taught about the code. From round 2
+  on, the engine's finish line tells the reviewer it may add
+  `--lesson "<one line>"` with a passed verdict, and what makes one good
+  (`prompts::lesson_line`). `steps/review_change.md` and the skill add only judgment:
+  when a lesson is worth writing, in one or two sentences. A suggested lesson waits
+  for the PM, who keeps or discards it on the delivery's card or in the Overview's
+  Lessons list (§5.6); only kept lessons reach later bots.
 
 ### 3.2 Resolving roles
 
@@ -1372,7 +1387,11 @@ messages as text.
 The bot select of a bot step gets a "Delivery roles" group with the three roles.
 A role step shows "Now @dev-writer" or "No bot chosen in Delivery setup yet". A step
 with a receipt verdict gets a checkbox "Must check every requirement you approved"
-(`covers_approved`).
+(`covers_approved`). A review step gets "The reviewer may suggest lessons for later
+work" (`ReviewLoop.lessons`, compounding.md T23), so any workflow can keep lessons,
+not only the pack's. Changing the rounds or the reviewed step keeps every other
+setting of the loop; a loop whose lessons are turned off again is saved without the
+field, as before.
 
 ### 5.4 Delivery setup (`app/src/components/DeliverySetup.tsx`)
 
@@ -1448,6 +1467,10 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
     for each step whose latest result passed with such checks (§3.17);
   - "Removing the copy of the code" while an ended delivery's copy is still there;
   - its draft pull request (compounding.md §2.5, T21; `PublicationPanel.tsx`), below.
+  - the lessons its reviews, and its parts' reviews, suggested that wait for the PM
+    (`DeliveryGlance.lessons`, compounding.md T23), under "Lessons": each quoted as
+    the bot's words under "Suggested by @dev-reviewer", with **Keep** and
+    **Discard**. A lesson the PM decided on leaves the card at once;
   - **Open task**, and **View result** when finished.
 - **A finished delivery's draft pull request.** The PM opens it; Sonata never does on
   its own. The card offers **Open a draft pull request** when the engine says the
@@ -1493,6 +1516,23 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
   `get_delivery_publication` (`publishable` and the record, as the card has them) and
   again on its project's `WorkItemsChanged`. A task that is not publishable and has
   no record shows nothing of it.
+- **Lessons** (compounding.md §2.1, T23; `LessonsPanel.tsx`), below the deliveries:
+  "Short notes for the bots of later deliveries. Only the ones you keep are sent.",
+  then every lesson of the project in the engine's order (suggested first, then kept,
+  retired and discarded), read with `list_lessons` and again on `lessons_changed`.
+  Each shows who wrote it, "Suggested by @dev-reviewer" (or "Suggested by a bot" when
+  the bot is gone) or "Written by you", and its text in quotes. A kept lesson the
+  engine doesn't send reads "Not sent: only the 10 newest go to the bots" (its `sent`
+  flag); a retired one "Retired", a discarded one "Discarded". The actions: a
+  suggested lesson **Keep**, **Discard**, **Edit**, **Delete**; a kept one **Edit**,
+  **Retire**, **Delete**; a retired one **Keep**, **Edit**, **Delete**; a discarded
+  one **Keep**, **Delete**. **Edit** turns the text into a one-line field with
+  **Save** and **Cancel**; once saved the lesson reads "Written by you". **Delete**
+  asks first. A field at the end, with **Add a lesson**, adds one the user writes,
+  kept at once. Each change answers with the whole list, which shows at once; an
+  engine refusal (`lessonEmpty`, `lessonTooLong`, `lessonNotFound`) shows under the
+  field it concerns. With none: "No lessons yet. A reviewer suggests one when a
+  change it asked for taught something."
 - **Earlier deliveries:** a closed section listing old deliveries with their tasks;
   each opens its task. No actions.
 - **Side column:** Needs you (with inline pause blocks) and Waiting to start.
@@ -1612,6 +1652,17 @@ two gaps T11a left:
   the history of earlier deliveries. The preview says it is no longer used
   (`unused`, `builtinPack.unused`).
 
+**Lessons (Phase 4, compounding.md T23):** `routes.json` sets `"lessons": true` on
+Review the change's loop in Quick fix and Feature (§3.1);
+`tests/development_routes.rs` checks the installed loops, and that a quick fix's
+round 2 review is told about `--lesson` and its lesson waits for the PM.
+`steps/review_change.md` says when a lesson is worth writing: a reusable fact about
+the project that the changes taught, in one or two sentences, never a summary of the
+change. `SKILL.md` has the same in one bullet under Reviewing. `receipts.md` and
+`receipt-contract.md` name `--lesson` among the `sbot result` options that need
+bridge protocol 3. A project with the earlier pack sees Quick fix, Feature and the
+`dev-delivery` skill as changed in the pack's update preview.
+
 ## 7. Migration of existing users
 
 **Who.** Projects that installed the Development pack in 1.0.15 (manual import),
@@ -1663,7 +1714,9 @@ Overview; set up Delivery once per project.
 
 ## 8. Out of scope (Phase 4 and later)
 
-- A lessons store, plan-sync, risk-tiered review (0/1/3), a test-first defect route.
+- Plan-sync, risk-tiered review (0/1/3), a test-first defect route. The lessons store
+  is Phase 4: compounding.md §2.1, in the engine since T22 and in the app and the
+  pack since T23 (§3.1, §5.6).
 - Publication: pushing branches and opening draft pull requests. Delivery setup
   keeps the permission; Phase 4 acts on it, in the engine since compounding.md T20
   and with the PM's button since T21 (§5.6).

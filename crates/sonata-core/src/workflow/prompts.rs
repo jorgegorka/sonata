@@ -2,7 +2,7 @@ use bridge_proto::receipt::Verdict;
 
 use super::gates::{verdict_word, VERDICTS};
 use crate::envelope::{flat, inline_quoted, one_line, quoted, LINE_BREAKS};
-use crate::model::{DeliveryRole, DeliverySettings, Evidence, USER};
+use crate::model::{DeliveryRole, DeliverySettings, Evidence, LESSON_MAX, USER};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen<'a> {
@@ -25,8 +25,9 @@ pub enum Finish {
     /// With an outcome when the step has several arrows, else with a plain result.
     Outcomes(Vec<String>),
     /// With a verdict. `arrows` names the step each verdict leads to, None for Done; a verdict
-    /// left out stops the run for the user. A review step is in `round`.
-    Verdict { arrows: Vec<(Verdict, Option<String>)>, evidence: Evidence, round: Option<Round> },
+    /// left out stops the run for the user. A review step is in `round`. `lessons`: the step's review loop keeps
+    /// lessons (`ReviewLoop.lessons`), so from round 2 on a passed verdict may come with one.
+    Verdict { arrows: Vec<(Verdict, Option<String>)>, evidence: Evidence, round: Option<Round>, lessons: bool },
 }
 
 /// A review step's round, of the `max` it has.
@@ -62,7 +63,10 @@ pub fn finish_line(finish: impl Into<Finish>) -> String {
 fn send_line(finish: Finish) -> String {
     let outcomes = match finish {
         Finish::Outcomes(outcomes) => outcomes,
-        Finish::Verdict { arrows, evidence, round } => return verdict_line(&arrows, evidence, round),
+        Finish::Verdict { arrows, evidence, round, lessons } => {
+            let lesson = lessons && round.is_some_and(|r| r.round >= 2);
+            return verdict_line(&arrows, evidence, round, lesson);
+        }
     };
     if outcomes.is_empty() {
         return "When the step is done, send its result with `sbot result`.".to_string();
@@ -74,7 +78,23 @@ fn send_line(finish: Finish) -> String {
     )
 }
 
-fn verdict_line(arrows: &[(Verdict, Option<String>)], evidence: Evidence, round: Option<Round>) -> String {
+/// How a review round of a loop that keeps lessons may hand one in, and what makes one worth keeping. The rule is the
+/// engine's (`gates::lesson`): with passed, from round 2 on, one line of at most `LESSON_MAX` characters.
+fn lesson_line() -> String {
+    format!(
+        "With a passed verdict, you may add `--lesson \"<one line>\"` (at most {LESSON_MAX} characters) for the user to \
+         keep for later work. A good lesson is a fact about this project that the changes this review asked for taught, \
+         not a summary of them."
+    )
+}
+
+/// `lesson`: the step may hand in a lesson in this round (`lesson_line`).
+fn verdict_line(
+    arrows: &[(Verdict, Option<String>)],
+    evidence: Evidence,
+    round: Option<Round>,
+    lesson: bool,
+) -> String {
     let mut effects: Vec<String> = arrows.iter().map(|(verdict, to)| effect(*verdict, to.as_deref(), round)).collect();
     let stops: Vec<&str> =
         VERDICTS.iter().filter(|v| !arrows.iter().any(|(a, _)| a == *v)).map(|v| verdict_word(*v)).collect();
@@ -82,17 +102,18 @@ fn verdict_line(arrows: &[(Verdict, Option<String>)], evidence: Evidence, round:
         effects.push(format!("{} stops the run for the user", or_list(&stops)));
     }
     let effects = format!("The verdict decides what happens next: {}.", effects.join("; "));
+    let lesson = if lesson { format!(" {}", lesson_line()) } else { String::new() };
     match evidence {
         Evidence::None => format!(
             "When the step is done, send its result with `sbot result --verdict <verdict>`, where <verdict> is one of: \
-             passed, changes_needed, blocked, failed. {effects}"
+             passed, changes_needed, blocked, failed. {effects}{lesson}"
         ),
         Evidence::Receipt => {
             let alone =
                 if stops.is_empty() { "" } else { " A verdict that stops the run may come with `--verdict` alone." };
             format!(
                 "When the step is done, send its result with its evidence receipt: `sbot result --receipt <file> --file \
-                 <evidence>`; the receipt's verdict is the step's verdict. {effects}{alone}"
+                 <evidence>`; the receipt's verdict is the step's verdict. {effects}{alone}{lesson}"
             )
         }
     }
@@ -683,7 +704,7 @@ mod tests {
     fn review(evidence: Evidence) -> Finish {
         let arrows =
             vec![(Verdict::Passed, Some("Approve spec".into())), (Verdict::ChangesNeeded, Some("Write spec".into()))];
-        Finish::Verdict { arrows, evidence, round: None }
+        Finish::Verdict { arrows, evidence, round: None, lessons: false }
     }
 
     const REVIEW_EFFECTS: &str = "The verdict decides what happens next: passed moves on to Approve spec; \
@@ -703,6 +724,7 @@ mod tests {
             arrows: vec![(Verdict::Passed, None), (Verdict::Blocked, Some("Plan".into()))],
             evidence: Evidence::None,
             round: None,
+            lessons: false,
         };
         let line = finish_line(last);
         assert!(
@@ -720,6 +742,7 @@ mod tests {
             ],
             evidence: Evidence::None,
             round: None,
+            lessons: false,
         };
         assert!(
             finish_line(all).contains(
@@ -759,7 +782,7 @@ mod tests {
     fn reviewing(round: u32, max: u32) -> Finish {
         match review(Evidence::None) {
             Finish::Verdict { arrows, evidence, .. } => {
-                Finish::Verdict { arrows, evidence, round: Some(Round { round, max }) }
+                Finish::Verdict { arrows, evidence, round: Some(Round { round, max }), lessons: false }
             }
             Finish::Outcomes(_) => unreachable!(),
         }
@@ -793,6 +816,39 @@ mod tests {
         assert!(
             !visit_body(None, None, &[], &Settled::default(), "Review it.", review(Evidence::None)).contains("round")
         );
+    }
+
+    /// The engine's own words for a lesson: how to hand one in, then what makes one good.
+    const LESSON_LINE: &str = "With a passed verdict, you may add `--lesson \"<one line>\"` (at most 200 characters) \
+                               for the user to keep for later work. A good lesson is a fact about this project that \
+                               the changes this review asked for taught, not a summary of them.";
+
+    /// A review round of a loop that keeps lessons.
+    fn keeping(round: u32, max: u32, evidence: Evidence) -> Finish {
+        match review(evidence) {
+            Finish::Verdict { arrows, evidence, .. } => {
+                Finish::Verdict { arrows, evidence, round: Some(Round { round, max }), lessons: true }
+            }
+            Finish::Outcomes(_) => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_review_that_keeps_lessons_says_how_to_add_one_from_round_2_on() {
+        for evidence in [Evidence::None, Evidence::Receipt] {
+            for round in [2, 3] {
+                let line = finish_line(keeping(round, 3, evidence));
+                assert!(line.ends_with(&format!(" {LESSON_LINE} {DECISION}")), "{line}");
+                assert_eq!(line.matches("--lesson").count(), 1, "{line}");
+            }
+            let first = finish_line(keeping(1, 3, evidence));
+            assert!(!first.contains("--lesson"), "a lesson comes from round 2 on: {first}");
+        }
+        assert!(!finish_line(reviewing(2, 3)).contains("--lesson"), "a loop that keeps no lessons");
+        let body = visit_body(None, None, &[], &Settled::default(), "Review it.", keeping(2, 3, Evidence::Receipt));
+        assert!(body.contains("This is review round 2 of 3."), "{body}");
+        assert!(body.ends_with(&finish_line(keeping(2, 3, Evidence::Receipt))), "{body}");
+        assert!(reminder_body("Review", keeping(2, 3, Evidence::None)).contains(LESSON_LINE), "and when reminded");
     }
 
     const SPEC: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
@@ -967,7 +1023,8 @@ mod tests {
                 visit_body(None, None, &[], &Settled::default(), "Do it.", &outcomes),
             ];
             for round in [None, Some(Round { round: 1, max: 3 }), Some(Round { round: 3, max: 3 })] {
-                let finish = Finish::Verdict { arrows: arrows.clone(), evidence: Evidence::Receipt, round };
+                let finish =
+                    Finish::Verdict { arrows: arrows.clone(), evidence: Evidence::Receipt, round, lessons: true };
                 texts.push(reminder_body(name, finish.clone()));
                 texts.push(open_step_line(name, name, finish.clone()));
                 texts.push(visit_body(None, None, &[], &Settled::default(), "Do it.", finish));
@@ -989,12 +1046,14 @@ mod tests {
             arrows: vec![(Verdict::Passed, Some("Re\nview".into()))],
             evidence: Evidence::None,
             round: None,
+            lessons: false,
         };
         assert!(reminder_body("Wri\u{85}te", to_review).starts_with("Step \"Wri te\" is still open"));
         assert!(finish_line(Finish::Verdict {
             arrows: vec![(Verdict::Passed, Some("Re\nview".into()))],
             evidence: Evidence::None,
-            round: None
+            round: None,
+            lessons: false,
         })
         .contains("passed moves on to Re view;"));
     }

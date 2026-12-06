@@ -29,9 +29,9 @@ use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, Impor
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
-    ApprovalAnswer, Bot, BotView, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance, Message, NewSkill,
-    NewTask, NewWorkflow, Project, ProjectInput, Provider, PublicationView, RunView, SessionActivity, SessionView,
-    Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
+    ApprovalAnswer, Bot, BotView, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance, Lesson, Message,
+    NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider, PublicationView, RunView, SessionActivity,
+    SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -178,6 +178,64 @@ fn get_delivery_publication(
     task_id: String,
 ) -> Result<PublicationView, CommandError> {
     Ok(engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?.publication_view(&task_id)?)
+}
+
+/// The project's lessons, as the Overview's Lessons list shows them. Each change below answers with the whole list again,
+/// and tells the project's views with `lessons_changed`.
+#[tauri::command]
+fn list_lessons(engine: State<'_, Engine>, project_id: Option<String>) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[])?.lessons()?)
+}
+/// Adds a lesson the user wrote; it is kept at once.
+#[tauri::command]
+fn add_lesson(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    text: String,
+) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[])?.add_lesson(&text)?)
+}
+#[tauri::command]
+fn keep_lesson(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    lesson_id: String,
+) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("lessons", &lesson_id)])?.keep_lesson(&lesson_id)?)
+}
+#[tauri::command]
+fn discard_lesson(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    lesson_id: String,
+) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("lessons", &lesson_id)])?.discard_lesson(&lesson_id)?)
+}
+#[tauri::command]
+fn retire_lesson(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    lesson_id: String,
+) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("lessons", &lesson_id)])?.retire_lesson(&lesson_id)?)
+}
+/// Gives the lesson the user's `text`; from then on it is the user's.
+#[tauri::command]
+fn edit_lesson(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    lesson_id: String,
+    text: String,
+) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("lessons", &lesson_id)])?.edit_lesson(&lesson_id, &text)?)
+}
+#[tauri::command]
+fn delete_lesson(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    lesson_id: String,
+) -> Result<Vec<Lesson>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("lessons", &lesson_id)])?.delete_lesson(&lesson_id)?)
 }
 
 #[tauri::command]
@@ -1296,6 +1354,13 @@ fn main() {
             check_delivery_setup,
             publish_delivery,
             get_delivery_publication,
+            list_lessons,
+            add_lesson,
+            keep_lesson,
+            discard_lesson,
+            retire_lesson,
+            edit_lesson,
+            delete_lesson,
             list_work_items,
             create_work_item,
             start_work_item,

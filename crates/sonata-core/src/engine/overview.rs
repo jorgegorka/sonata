@@ -20,6 +20,30 @@ const STOPPED: [&str; 3] = ["failed", "blocked", "cancelled"];
 /// The most characters of a check's name the Overview shows; the bot names it.
 const CHECK_NAME_MAX: usize = 60;
 
+/// The lessons bots suggested that wait for the user, by the root task of the task whose review suggested them: a
+/// delivery's own, and its parts'. Each list keeps the Lessons list's order.
+fn suggested_lessons(lessons: Vec<Lesson>, items: &[WorkItem]) -> HashMap<String, Vec<Lesson>> {
+    let parents: HashMap<&str, Option<&str>> = items.iter().map(|w| (w.id.as_str(), w.parent_id.as_deref())).collect();
+    // A task's parents end at its root; the bound only guards against a loop in damaged data.
+    let root_of = |id: &str| {
+        let mut at = id;
+        for _ in 0..=items.len() {
+            match parents.get(at)? {
+                Some(parent) => at = parent,
+                None => return Some(at.to_string()),
+            }
+        }
+        None
+    };
+    let mut by_root: HashMap<String, Vec<Lesson>> = HashMap::new();
+    for lesson in lessons.into_iter().filter(|l| l.state == LessonState::Proposed) {
+        if let Some(root) = lesson.work_item_id.as_deref().and_then(root_of) {
+            by_root.entry(root).or_default().push(lesson);
+        }
+    }
+    by_root
+}
+
 /// The workflow a root task runs: as its run's snapshot keeps it once it started, else as the task keeps it.
 struct Route {
     workflow_id: Option<String>,
@@ -41,6 +65,7 @@ impl Engine {
             self.store.delivery_copy_rows()?.into_iter().map(|c| (c.work_item_id.clone(), c)).collect();
         let mut publications: HashMap<String, DeliveryPublication> =
             self.store.delivery_publications()?.into_iter().map(|p| (p.work_item_id.clone(), p)).collect();
+        let mut suggested = suggested_lessons(self.store.lessons()?, &items);
         let mut deliveries = Vec::new();
         let mut old = Vec::new();
         for (at, root) in items.iter().enumerate().filter(|(_, w)| w.parent_id.is_none()) {
@@ -53,6 +78,7 @@ impl Engine {
                 let mut delivery = self.delivery(root, route, &items, copy, &attention)?;
                 delivery.publishable = publishable;
                 delivery.publication = publications.remove(&root.id);
+                delivery.lessons = suggested.remove(&root.id).unwrap_or_default();
                 deliveries.push((at, delivery));
             } else if workflow_stage(&route.name).is_some() {
                 old.push(root);
@@ -134,6 +160,7 @@ impl Engine {
             failed_before,
             publishable: false,
             publication: None,
+            lessons: Vec::new(),
         })
     }
 

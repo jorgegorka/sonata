@@ -523,6 +523,62 @@ async fn a_large_feature_names_the_part_that_runs_with_its_step_and_round() {
     assert_eq!(running(&checking), None, "no part runs once both are done");
 }
 
+/// The reviewer passes the change in its second round and suggests `lesson`.
+async fn review_change_teaching(p: &Project, run: &str, copy: &Path, lesson: &str) {
+    let review = at(p, run, "review").await;
+    let notes = evidence(copy, "review.md", "Review: passed.");
+    let report = receipt("review_change", "passed", &[], &notes, &[]);
+    let BridgeCommand::Result { receipt, body, files, outcome, verdict, decision, .. } =
+        result("Review: passed.", &[&notes], Some(report), None)
+    else {
+        unreachable!()
+    };
+    let lesson = Some(lesson.to_string());
+    hand_in(p, &review, BridgeCommand::Result { receipt, body, files, outcome, verdict, decision, lesson }).await;
+}
+
+/// The change of `run` takes a second round, whose review suggests `lesson`.
+async fn fixed_after_a_lesson(p: &Project, run: &str, copy: &Path, place: &str, lesson: &str) {
+    make_change(p, run, copy, place, "// first try\n").await;
+    review_change(p, run, copy, "changes_needed").await;
+    make_change(p, run, copy, place, "// fixed\n").await;
+    review_change_teaching(p, run, copy, lesson).await;
+}
+
+fn lesson_texts(card: &DeliveryGlance) -> Vec<&str> {
+    card.lessons.iter().map(|l| l.text.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_deliverys_card_lists_the_lessons_its_reviews_and_its_parts_suggested_until_the_pm_decides() {
+    let p = project().await;
+    let fix = task(&p, "Dev: Quick fix", "Fix the export label", false).await;
+    let (run, copy) = (run_of(&p, &fix).await, copy_of(&p, &fix));
+    fixed_after_a_lesson(&p, &run, &copy, "src/export.js", "Labels come from the translation files.").await;
+    let (large, copy) = large_feature_with_parts(&p).await;
+    let button = part_run(&p, "button").await;
+    fixed_after_a_lesson(&p, &button, &copy, "src/button.js", "Buttons use the shared Button component.").await;
+    let waiting = task(&p, "Dev: Quick fix", "Rename the notes page", true).await;
+    p.h.engine.add_lesson("Write dates as 6 December 2026.").unwrap();
+
+    let suggested = card(&p, &fix).await;
+    assert_eq!(lesson_texts(&suggested), ["Labels come from the translation files."]);
+    let lesson = &suggested.lessons[0];
+    assert_eq!((lesson.state, lesson.author.as_str()), (LessonState::Proposed, "dev-reviewer"));
+    assert_eq!(
+        lesson_texts(&card(&p, &large).await),
+        ["Buttons use the shared Button component."],
+        "a part's lesson is its delivery's"
+    );
+    assert!(card(&p, &waiting).await.lessons.is_empty(), "the user's own lesson is on no card");
+
+    p.h.engine.keep_lesson(&lesson.id).unwrap();
+    assert!(card(&p, &fix).await.lessons.is_empty(), "a kept lesson leaves the card for the Lessons list");
+    let part_lesson = card(&p, &large).await.lessons[0].id.clone();
+    p.h.engine.discard_lesson(&part_lesson).unwrap();
+    assert!(card(&p, &large).await.lessons.is_empty(), "and so does a discarded one");
+}
+
 #[tokio::test]
 async fn a_part_whose_bot_asks_the_pm_makes_its_delivery_wait_for_the_answer_on_the_parts_task() {
     let p = project().await;

@@ -141,10 +141,10 @@ valid receipt.
 The engine, not the receipt, counts review rounds, from the run's history. A
 version 1 receipt's `review_round` is therefore any whole number from 1 and does
 not limit the rounds; an earlier batch's coordinator caps its own review loops
-(see "Earlier Deliver batches"). A result with `--verdict` or `--decision` uses bridge
-protocol 3, so an older app refuses it instead of routing it as a plain result. A
-result needs the newest protocol any of its parts needs: with a version 2 receipt,
-protocol 4.
+(see "Earlier Deliver batches"). A result with `--verdict`, `--decision` or
+`--lesson` uses bridge protocol 3, so an older app refuses it instead of routing it
+as a plain result. A result needs the newest protocol any of its parts needs: with a
+version 2 receipt, protocol 4.
 
 ## Snapshot and storage
 

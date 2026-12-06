@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ofOtherProject, type ProjectOverview, type UiEvent } from "../api";
 import { useProjectApi } from "../projectContext";
 
-/** The events that change what the Overview shows. Chat activity does not: the Overview shows no chat, only a delivery's
- * open question (`asksOrAnswers`). */
-const CHANGES = ["work_items_changed", "workflow_run_changed", "orchestration_changed"];
+/** The events that change what the Overview shows: a delivery's card also lists the lessons its reviews suggested. Chat
+ * activity does not: the Overview shows no chat, only a delivery's open question (`asksOrAnswers`). */
+const CHANGES = ["work_items_changed", "workflow_run_changed", "orchestration_changed", "lessons_changed"];
 /** A step that moves sends several of these at once; one read after the first is enough. */
 const SETTLE_MS = 300;
 
@@ -23,7 +23,8 @@ function asksOrAnswers(event: UiEvent, shown: ProjectOverview | null): boolean {
   });
 }
 
-/** The project's Overview, read again when its tasks, runs or parts change, or a delivery's bot asks or is answered. */
+/** The project's Overview, read again when its tasks, runs, parts or lessons change, or a delivery's bot asks or is
+ * answered. */
 export function useProjectOverview() {
   const api = useProjectApi();
   const [state, setState] = useState<{ api: typeof api; data: ProjectOverview | null; error: unknown }>({ api, data: null, error: null });

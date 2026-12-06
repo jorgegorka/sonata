@@ -17,7 +17,7 @@
         "role": "reviewer",
         "instructions_file": "steps/review_change.md",
         "verdict": {"evidence": "receipt"},
-        "review": {"maker": "change", "max_rounds": 3},
+        "review": {"maker": "change", "max_rounds": 3, "lessons": true},
         "independent_of": ["change"],
         "arrows": [{"to": "done", "outcome": "passed"}, {"to": "change", "outcome": "changes_needed"}]
       }
@@ -65,7 +65,7 @@
         "role": "reviewer",
         "instructions_file": "steps/review_change.md",
         "verdict": {"evidence": "receipt"},
-        "review": {"maker": "change", "max_rounds": 3},
+        "review": {"maker": "change", "max_rounds": 3, "lessons": true},
         "independent_of": ["change"],
         "arrows": [{"to": "check", "outcome": "passed"}, {"to": "change", "outcome": "changes_needed"}]
       },

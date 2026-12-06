@@ -710,7 +710,8 @@ export function applyReview(
         ...s,
         arrows,
         verdict: s.verdict ?? { evidence: "none" },
-        review: { maker, max_rounds },
+        // The loop keeps its other settings, such as `lessons`, when it moves to another step.
+        review: { ...s.review, maker, max_rounds },
         independent_of: others.includes(maker) ? others : [...others, maker],
       };
     }),

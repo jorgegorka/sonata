@@ -877,21 +877,21 @@ describe("gate editing", () => {
     expect(workflowProblems({ ...ticket(), def: next }, BOTS, [])).toEqual([]);
   });
 
-  it("applyReview moves the loop to another step and keeps the rounds, the evidence and the ticks", () => {
+  it("applyReview moves the loop to another step and keeps the rounds, the lessons, the evidence and the ticks", () => {
     const def = applyReview(write(), "review", "write");
     def.steps[1] = {
       ...def.steps[1],
       verdict: { evidence: "receipt" },
-      review: { maker: "write", max_rounds: 5 },
+      review: { maker: "write", max_rounds: 5, lessons: true },
     };
     def.steps.push(step("plan", "Plan", "b-feature", [arrow("write")]));
     const next = applyReview(def, "review", "plan");
     expect(next.steps[1]).toMatchObject({
       arrows: [arrow("done", "passed"), arrow("plan", "changes_needed")],
       verdict: { evidence: "receipt" },
-      review: { maker: "plan", max_rounds: 5 },
       independent_of: ["write", "plan"],
     });
+    expect(next.steps[1].review, "and its lessons").toStrictEqual({ maker: "plan", max_rounds: 5, lessons: true });
   });
 
   it("applyReview with no step stops the review and keeps the rest", () => {

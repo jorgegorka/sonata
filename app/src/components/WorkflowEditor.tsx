@@ -464,7 +464,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                   <select
                     value={String(step.review.max_rounds)}
                     onChange={(e) =>
-                      editStep(step.id, { review: { maker: step.review!.maker, max_rounds: Number(e.target.value) } })
+                      editStep(step.id, { review: { ...step.review!, max_rounds: Number(e.target.value) } })
                     }
                   >
                     {rounds.map((n) => (
@@ -473,6 +473,20 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                       </option>
                     ))}
                   </select>
+                </label>
+              )}
+              {step.review && (
+                <label className="work-check wf-nested">
+                  <input
+                    type="checkbox"
+                    checked={step.review.lessons ?? false}
+                    onChange={(e) => {
+                      // Off is saved without the field, as a loop without lessons was saved before.
+                      const { lessons: _, ...loop } = step.review!;
+                      editStep(step.id, { review: e.target.checked ? { ...loop, lessons: true } : loop });
+                    }}
+                  />
+                  {t("workflowEditor.keepsLessons")}
                 </label>
               )}
               {others.length > 0 && (

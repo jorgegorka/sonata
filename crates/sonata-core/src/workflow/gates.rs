@@ -693,7 +693,8 @@ pub fn finish(run: &WorkflowRun, visits: &[Visit], step: &Step) -> Finish {
     let def = &run.def;
     let name = |to: &str| (to != DONE).then(|| super::step(def, to).map_or_else(|| to.to_string(), name_of));
     let arrows = VERDICTS.into_iter().filter_map(|v| follow_verdict(step, v).map(|to| (v, name(to)))).collect();
-    Finish::Verdict { arrows, evidence: evidence(step), round: round(run, visits, step) }
+    let lessons = step.review.as_ref().is_some_and(|r| r.lessons);
+    Finish::Verdict { arrows, evidence: evidence(step), round: round(run, visits, step), lessons }
 }
 
 fn evidence(step: &Step) -> Evidence {
@@ -1322,12 +1323,18 @@ mod tests {
             Finish::Verdict {
                 arrows: vec![(Verdict::Passed, ship), (Verdict::ChangesNeeded, Some("Write".into()))],
                 evidence: Evidence::None,
-                round: None
+                round: None,
+                lessons: false,
             }
         );
         assert_eq!(
             finish_of("last"),
-            Finish::Verdict { arrows: vec![(Verdict::Passed, None)], evidence: Evidence::None, round: None }
+            Finish::Verdict {
+                arrows: vec![(Verdict::Passed, None)],
+                evidence: Evidence::None,
+                round: None,
+                lessons: false
+            }
         );
         assert_eq!(finish_of("write"), Finish::Outcomes(vec![]));
     }
@@ -1500,6 +1507,19 @@ mod tests {
             Finish::Verdict { round, .. } => round,
             Finish::Outcomes(_) => None,
         }
+    }
+
+    #[test]
+    fn a_review_steps_prompt_knows_whether_its_loop_keeps_lessons() {
+        let lessons_of = |run: &WorkflowRun, id: &str| match finish(run, &[], step(&run.def, id).unwrap()) {
+            Finish::Verdict { lessons, .. } => lessons,
+            Finish::Outcomes(_) => panic!("{id} reports a verdict"),
+        };
+        let mut run = loop_run();
+        assert!(!lessons_of(&run, "review"));
+        run.def.steps[1].review.as_mut().unwrap().lessons = true;
+        assert!(lessons_of(&run, "review"));
+        assert!(!lessons_of(&run, "last"), "a verdict step that reviews nothing keeps none");
     }
 
     #[test]

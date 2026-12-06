@@ -626,6 +626,7 @@
     "reviews": "Revisa otro paso",
     "reviewsNone": "—",
     "maxRounds": "Rondas antes de preguntarte",
+    "keepsLessons": "El revisor puede proponer lecciones para trabajos futuros",
     "independentOf": "Debe usar una empresa de IA distinta de la de",
     "companyOf": "Empresa de IA: {{company}}",
     "companyUnknown": "Empresa de IA: desconocida",
@@ -1306,5 +1307,27 @@
     "uncertain": "Sonata no sabe si la pull request se abrió. Compruébalo en {{forge}} y vuelve a intentarlo.",
     "tryAgain": "Volver a intentarlo",
     "confirmCreate": "Sonata no encontró ninguna pull request para esta rama. ¿Abrir una ahora?"
+  },
+  "lessons": {
+    "title": "Lecciones",
+    "intro": "Notas breves para los bots de entregas posteriores. Solo se envían las que conservas.",
+    "suggested": "Propuesta por @{{bot}}",
+    "suggestedByBot": "Propuesta por un bot",
+    "byUser": "Escrita por ti",
+    "keep": "Conservar",
+    "discard": "Descartar",
+    "edit": "Editar",
+    "retire": "Retirar",
+    "delete": "Eliminar",
+    "add": "Añadir una lección",
+    "new": "Nueva lección",
+    "text": "Lección",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "notSent": "No se envía: solo las {{count}} más recientes llegan a los bots",
+    "retired": "Retirada",
+    "discarded": "Descartada",
+    "empty": "Aún no hay lecciones. Un revisor propone una cuando un cambio que pidió enseñó algo.",
+    "deleteConfirm": "¿Eliminar esta lección? No se puede deshacer."
   }
 }

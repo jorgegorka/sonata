@@ -48,14 +48,18 @@ the same, with the PM in charge of what is kept.
   it hands in `passed` in round 2 or later of that loop (`gates::loop_round`, `workflow/gates.rs:408`), with
   `sbot result --lesson "<one line>"`. One lesson per hand-in, one line, at most 200 characters after
   `envelope::flat`. The bridge result gets an optional `lesson` field (protocol unreleased, no bump). The PM can also
-  add a lesson by hand from the Overview.
+  add a lesson by hand from the Overview. From round 2 on, the review step's finish line says so in the engine's
+  words (`prompts::lesson_line`, T23): "With a passed verdict, you may add `--lesson "<one line>"` (at most 200
+  characters) for the user to keep for later work. A good lesson is a fact about this project that the changes this
+  review asked for taught, not a summary of them."
 - **The rule.** In `bridge_result_inner` (`engine/asking.rs:144`), after the step's report and coverage
   (`:177`), `gates::lesson(step, round, report, text)` refuses a lesson outside a workflow step, at a step without
   `lessons`, with a verdict other than `passed`, in round 1, empty or too long. The refusal says to hand in again
   without `--lesson`. A refused result is not recorded, as today.
 - **Who keeps, edits, deletes.** A bot's lesson is recorded `proposed`. Only `kept` lessons reach bots. The PM keeps
   or discards it on the delivery card or in the Overview's Lessons list, edits it (the text is then the user's, and
-  is labelled so), retires it (kept out of prompts, still listed) or deletes it. No automatic keeping (§8, Q1).
+  is labelled so), retires it (kept out of prompts, still listed) or deletes it. No automatic keeping (§8, Q1). The
+  card lists the proposed lessons of the delivery's task and its parts (`DeliveryGlance.lessons`, T23).
 - **How they reach bots.** Every bot visit of a delivery (`visit_open`, `engine/workflows.rs:338-339`) and every
   part's brief (`task_brief`, `engine/orchestration.rs:155`) gets a section after the Code section, built by
   `prompts::lessons_section`. At most the 10 newest kept lessons (by when they were kept), each on its own line:
@@ -295,7 +299,10 @@ error and system codes. English values below.
   `lessons.byUser` = "Written by you"; `lessons.keep`, `lessons.discard`, `lessons.edit`, `lessons.retire`,
   `lessons.delete`, `lessons.add`; `lessons.notSent` = "Not sent: only the {{count}} newest go to the bots";
   `lessons.retired` = "Retired"; `lessons.empty` = "No lessons yet. A reviewer suggests one when a change it asked for
-  taught something.".
+  taught something."; and, added in T23, `lessons.suggestedByBot` = "Suggested by a bot" (its bot is gone),
+  `lessons.discarded` = "Discarded", `lessons.new` = "New lesson" and `lessons.text` = "Lesson" (field labels),
+  `lessons.save`, `lessons.cancel`, `lessons.deleteConfirm` = "Delete this lesson? This can't be undone.". The workflow
+  editor: `workflowEditor.keepsLessons` = "The reviewer may suggest lessons for later work".
 - **Publication** (delivery card, task): `publication.open` = "Open a draft pull request"; `publication.opening`;
   `publication.opened` = "Draft pull request opened"; `publication.found` = "A pull request was already open";
   `publication.behind` = "The open pull request doesn't have the reviewed changes yet." (under `found`, when the
@@ -421,7 +428,9 @@ inside its quotes; the setup check gets none. *Accept:* `cargo test -p sonata-co
 --test orchestration`, `cargo test -p sbot`. Pack: no. Locales: no.
 
 **T23. Lessons in the app and the pack.** *Goal:* §2.1, §4. *Depends:* T22. *Files:* Tauri commands, `api.ts`,
-`ProjectOverview.tsx` (Lessons section, card), `useProjectOverview.ts` (a `lessons_changed` event),
+`ProjectOverview.tsx` (Lessons section, card), `useProjectOverview.ts` (a `lessons_changed` event), `overview.rs` and
+`engine/overview.rs` (`DeliveryGlance.lessons`), `workflow/prompts.rs` and `workflow/gates.rs` (the lesson line),
+`WorkflowEditor.tsx` (the loop's lessons checkbox),
 `routes.json` (`lessons: true` on Review the change), `steps/review_change.md` (when a lesson is worth writing),
 `skills/dev-delivery/SKILL.md`. *Tests first:* vitest for keep, discard, edit (then "Written by you"), retire,
 delete, "Not sent"; Rust, the pack's loops carry `lessons`. *Accept:* `npm --prefix app test`, `cargo test -p

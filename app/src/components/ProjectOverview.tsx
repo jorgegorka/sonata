@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DeliveryGlance, DeliveryNow, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
+import type { DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
 import { hasRoutes } from "../delivery";
 import { errorMessage } from "../errors";
 import { opensPrograms } from "../files";
 import { useProject, useProjectApi } from "../projectContext";
 import type { Translate } from "../state";
 import { pauseText } from "../workflows";
+import { useLessons } from "./useLessons";
 import { useProjectOverview } from "./useProjectOverview";
 import { Button, Icon, PageHeader } from "./ui";
+import LessonsPanel, { SuggestedLessons } from "./LessonsPanel";
 import PublicationPanel from "./PublicationPanel";
 import ReceiptDetails from "./ReceiptDetails";
 import WorkflowPause from "./WorkflowPause";
@@ -113,6 +115,7 @@ function taskStatus(item: WorkItem, t: Translate): string {
 export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
   const { t } = useTranslation(); const project = useProject(); const api = useProjectApi();
   const { data, error, reload } = useProjectOverview();
+  const { lessons, answered: lessonsAnswered } = useLessons(onError);
   const setUp = useSetUp(onError);
   const [opened, setOpened] = useState<Opened | null>(null);
   const shown = opened?.api === api ? opened : null;
@@ -156,7 +159,8 @@ export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew
           {data.deliveries.length === 0
             ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p>{primary}</div>
             : <ul className="delivery-list">{data.deliveries.map(d =>
-              <DeliveryCard key={d.task.id} delivery={d} onOpenTask={onOpenTask} onResult={openResult} onError={onError} />)}</ul>}
+              <DeliveryCard key={d.task.id} delivery={d} lessons={lessons} onLessons={lessonsAnswered} onOpenTask={onOpenTask}
+                onResult={openResult} onError={onError} />)}</ul>}
           {data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
             <p className="muted">{t("overview.earlierHint")}</p>
             <ul className="overview-task-list">{data.earlier.map(earlier => {
@@ -182,13 +186,16 @@ export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew
         {shown.message !== undefined && <ReceiptDetails receipts={shown.receipts} messageId={shown.delivery.result?.message_id} onError={onError} />}
         <Button onClick={() => onOpenTask(shown.delivery.task)}>{t("overview.openConversation")}</Button>
       </section>}
+      <LessonsPanel lessons={lessons} onAnswer={lessonsAnswered} onError={onError} />
     </>}
   </section>;
 }
 
-/** A delivery: its route's steps, where it stands, and what it waits for the user to answer. */
-function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
-  delivery: DeliveryGlance; onOpenTask: (item: WorkItem) => void; onResult: (d: DeliveryGlance) => void; onError: (e: unknown) => void;
+/** A delivery: its route's steps, where it stands, and what it waits for the user to answer. `lessons` is the project's
+ * Lessons list, which says which of the lessons its reviews suggested still wait for the user. */
+function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onError }: {
+  delivery: DeliveryGlance; lessons: Lesson[] | null; onLessons: (lessons: Lesson[]) => void; onOpenTask: (item: WorkItem) => void;
+  onResult: (d: DeliveryGlance) => void; onError: (e: unknown) => void;
 }) {
   const { t } = useTranslation();
   const { task, now, parts, copy } = delivery;
@@ -228,6 +235,8 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
       {copy.error && <details><summary>{t("overview.copyFailedDetails")}</summary><p className="muted">{copy.error}</p></details>}
     </>}
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
+    {/* A lesson a review suggested is a bot's words: quoted under its handle, and sent to bots only once the PM keeps it. */}
+    <SuggestedLessons suggested={delivery.lessons} listed={lessons} onAnswer={onLessons} onError={onError} />
     {/* The PM opens a finished delivery's draft pull request, never Sonata on its own. */}
     <PublicationPanel key={task.id} taskId={task.id} publishable={delivery.publishable} publication={delivery.publication} onError={onError} />
     <div className="actions start">

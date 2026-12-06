@@ -278,7 +278,21 @@ export interface DeliveryGlance {
   publishable: boolean;
   /** What Sonata's last attempt to open its draft pull request did; null when it never tried. */
   publication: DeliveryPublication | null;
+  /** The lessons its reviews, and its parts' reviews, suggested that wait for the user to keep or discard. */
+  lessons: Lesson[];
 }
+/** What became of a lesson: a bot proposed it, and the user kept, discarded or retired it. Only kept lessons reach bots. */
+export type LessonState = "proposed" | "kept" | "discarded" | "retired";
+/** A short note for the bots of the project's later deliveries. `text` is the words of `author`: a bot's handle, or
+ * `USER` once the user wrote or edited it (`edited`). `sent`: it reaches bots now, being kept and among the newest
+ * `LESSONS_SENT` kept. The `work_item_id` to `result_message` fields say which review suggested it; null for the user's. */
+export interface Lesson {
+  id: string; project_id: string; text: string; author: string; state: LessonState; edited: boolean;
+  work_item_id: string | null; run_id: string | null; step_id: string | null; round: number | null;
+  result_message: string | null; created_at: string; decided_at: string | null; sent: boolean;
+}
+/** The most kept lessons that reach a delivery's bots, the newest (`LESSONS_SENT` in the engine's `model.rs`). */
+export const LESSONS_SENT = 10;
 /** Where Sonata's attempt to open a delivery's draft pull request stands. `pushing` and `creating`: an attempt is under
  * way. `created`: Sonata opened it. `found`: an open one was there already, and Sonata pushed nothing. `uncertain`: Sonata
  * can't tell whether it was opened. `failed`: the attempt stopped before it opened anything. */
@@ -367,6 +381,7 @@ export type UiEvent = { project_id?: string | null } & (
   | { type: "workflows_changed" }
   | { type: "work_items_changed"; project_id: string | null }
   | { type: "orchestration_changed"; project_id: string; run_id: string }
+  | { type: "lessons_changed"; project_id: string }
   | {
       type: "workflow_run_changed";
       project_id: string | null;
@@ -435,10 +450,12 @@ export interface VerdictRule {
   covers_approved?: boolean;
 }
 
-/** The step a review step checks, and the rounds before the run asks the user. */
+/** The step a review step checks, and the rounds before the run asks the user. `lessons`: from round 2 on, the review
+ * step may suggest a lesson with a passed verdict, for the user to keep; absent when it may not. */
 export interface ReviewLoop {
   maker: string;
   max_rounds: number;
+  lessons?: boolean;
 }
 
 /** The gate fields are absent on a step without gates; an approval step has `bot_id` "". A step with a `role` takes
@@ -912,6 +929,16 @@ export function projectApi(projectId?: string) {
   publishDelivery: (taskId: string, confirmCreate: boolean) =>
     invoke<DeliveryPublication>("publish_delivery", { taskId, confirmCreate }),
   getDeliveryPublication: (taskId: string) => invoke<PublicationView>("get_delivery_publication", { taskId }),
+  /** The project's lessons in the Lessons list's order. Each change answers with the whole list again. */
+  lessons: () => invoke<Lesson[]>("list_lessons"),
+  /** Adds a lesson the user wrote; it is kept at once. */
+  addLesson: (text: string) => invoke<Lesson[]>("add_lesson", { text }),
+  keepLesson: (lessonId: string) => invoke<Lesson[]>("keep_lesson", { lessonId }),
+  discardLesson: (lessonId: string) => invoke<Lesson[]>("discard_lesson", { lessonId }),
+  retireLesson: (lessonId: string) => invoke<Lesson[]>("retire_lesson", { lessonId }),
+  /** Gives lesson `lessonId` the user's `text`: from then on it is the user's. */
+  editLesson: (lessonId: string, text: string) => invoke<Lesson[]>("edit_lesson", { lessonId, text }),
+  deleteLesson: (lessonId: string) => invoke<Lesson[]>("delete_lesson", { lessonId }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),

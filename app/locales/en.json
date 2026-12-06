@@ -626,6 +626,7 @@
     "reviews": "Reviews another step",
     "reviewsNone": "—",
     "maxRounds": "Rounds before asking you",
+    "keepsLessons": "The reviewer may suggest lessons for later work",
     "independentOf": "Must use a different AI company than",
     "companyOf": "AI company: {{company}}",
     "companyUnknown": "AI company: unknown",
@@ -1306,5 +1307,27 @@
     "uncertain": "Sonata can't tell whether the pull request was opened. Check on {{forge}}, then try again.",
     "tryAgain": "Try again",
     "confirmCreate": "Sonata found no pull request for this branch. Open one now?"
+  },
+  "lessons": {
+    "title": "Lessons",
+    "intro": "Short notes for the bots of later deliveries. Only the ones you keep are sent.",
+    "suggested": "Suggested by @{{bot}}",
+    "suggestedByBot": "Suggested by a bot",
+    "byUser": "Written by you",
+    "keep": "Keep",
+    "discard": "Discard",
+    "edit": "Edit",
+    "retire": "Retire",
+    "delete": "Delete",
+    "add": "Add a lesson",
+    "new": "New lesson",
+    "text": "Lesson",
+    "save": "Save",
+    "cancel": "Cancel",
+    "notSent": "Not sent: only the {{count}} newest go to the bots",
+    "retired": "Retired",
+    "discarded": "Discarded",
+    "empty": "No lessons yet. A reviewer suggests one when a change it asked for taught something.",
+    "deleteConfirm": "Delete this lesson? This can't be undone."
   }
 }

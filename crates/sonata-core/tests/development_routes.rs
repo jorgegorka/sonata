@@ -234,6 +234,64 @@ async fn a_quick_fix_takes_one_correction_round_and_is_done_once_its_review_pass
     assert_eq!((checked.head_sha, checked.dirty), (fixed, false), "the review saw the fixed commit");
 }
 
+/// The review loops of `route` as installed: each review step's id, and whether its loop keeps lessons.
+fn loops(p: &Project, route: &str) -> Vec<(String, bool)> {
+    let flow = p.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == route).expect(route);
+    flow.def.steps.into_iter().filter_map(|s| s.review.map(|r| (s.id, r.lessons))).collect()
+}
+
+/// Review the change keeps lessons in Quick fix, which a Large feature's parts run, and in Feature. The spec review and
+/// the requirements check keep none: what a change taught is learned where code is reviewed.
+#[tokio::test]
+async fn the_change_reviews_keep_lessons_and_no_other_loop_does() {
+    let p = project().await;
+    let keeps = |route: &str| -> Vec<(String, bool)> { loops(&p, route) };
+    let own = |pairs: &[(&str, bool)]| pairs.iter().map(|(id, keeps)| (id.to_string(), *keeps)).collect::<Vec<_>>();
+    assert_eq!(keeps("Dev: Quick fix"), own(&[("review", true)]));
+    assert_eq!(keeps("Dev: Feature"), own(&[("spec_review", false), ("review", true), ("check", false)]));
+    assert_eq!(keeps("Dev: Large feature"), own(&[("spec_review", false), ("check", false)]));
+}
+
+/// The reviewer of a quick fix is told it may suggest a lesson only in the round after it asked for changes, and the
+/// lesson it hands in waits for the PM.
+#[tokio::test]
+async fn a_quick_fixs_second_review_may_suggest_a_lesson_that_waits_for_the_pm() {
+    let p = project().await;
+    let task = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+
+    make_change(&p, run, &copy, "src/export.js", "label = 'Exprot';\n").await;
+    let first = at(&p, run, "review", &p.reviewer).await;
+    assert!(!asked(&p, &first).contains("--lesson"), "round 1 suggests no lesson");
+    review_change(&p, run, &copy, "changes_needed").await;
+    make_change(&p, run, &copy, "src/export.js", "label = t('export');\n").await;
+    let second = at(&p, run, "review", &p.reviewer).await;
+    let message = asked(&p, &second);
+    assert!(message.contains("This is review round 2 of 3."), "{message}");
+    assert!(message.contains("With a passed verdict, you may add `--lesson \"<one line>\"`"), "{message}");
+
+    let notes = evidence(&copy, "review.md", "Review: passed.");
+    let report = receipt("review_change", "passed", &[], &notes, &[]);
+    let BridgeCommand::Result { receipt, body, files, outcome, verdict, decision, .. } =
+        result("Review: passed.", &[&notes], Some(report), None)
+    else {
+        unreachable!()
+    };
+    let lesson = Some("Labels come from the translation files; never write one in the code.".to_string());
+    let command = BridgeCommand::Result { receipt, body, files, outcome, verdict, decision, lesson };
+    let reviewed = hand_in(&p, &second, command).await;
+    assert!(reviewed.ok, "{reviewed:?}");
+    assert_done(&p, &task).await;
+
+    let [lesson] = &p.h.engine.lessons().unwrap()[..] else { panic!("one lesson") };
+    assert_eq!(lesson.text, "Labels come from the translation files; never write one in the code.");
+    assert_eq!((lesson.state, lesson.author.as_str(), lesson.sent), (LessonState::Proposed, "dev-reviewer", false));
+    assert_eq!(
+        (lesson.work_item_id.as_deref(), lesson.step_id.as_deref(), lesson.round),
+        (Some(task.id.as_str()), Some("review"), Some(2))
+    );
+}
+
 const SPEC: &str = "# Export notes as CSV\n\n## Goal & Context\n\nPMs want their notes in a spreadsheet.\n\n\
                     ## Acceptance Criteria\n\n- **R1:** The notes page has an Export CSV button.\n\
                     - **R2:** The file has one row per note.\n";

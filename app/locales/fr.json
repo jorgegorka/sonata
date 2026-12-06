@@ -626,6 +626,7 @@
     "reviews": "Revoit une autre étape",
     "reviewsNone": "—",
     "maxRounds": "Tours avant de vous demander",
+    "keepsLessons": "Le relecteur peut proposer des leçons pour les travaux suivants",
     "independentOf": "Doit utiliser une autre entreprise d'IA que",
     "companyOf": "Entreprise d'IA : {{company}}",
     "companyUnknown": "Entreprise d'IA : inconnue",
@@ -1306,5 +1307,27 @@
     "uncertain": "Sonata ne sait pas si la pull request a été ouverte. Vérifiez sur {{forge}}, puis réessayez.",
     "tryAgain": "Réessayer",
     "confirmCreate": "Sonata n'a trouvé aucune pull request pour cette branche. En ouvrir une maintenant ?"
+  },
+  "lessons": {
+    "title": "Leçons",
+    "intro": "De courtes notes pour les bots des livraisons suivantes. Seules celles que vous gardez sont envoyées.",
+    "suggested": "Proposée par @{{bot}}",
+    "suggestedByBot": "Proposée par un bot",
+    "byUser": "Écrite par vous",
+    "keep": "Garder",
+    "discard": "Écarter",
+    "edit": "Modifier",
+    "retire": "Retirer",
+    "delete": "Supprimer",
+    "add": "Ajouter une leçon",
+    "new": "Nouvelle leçon",
+    "text": "Leçon",
+    "save": "Enregistrer",
+    "cancel": "Annuler",
+    "notSent": "Non envoyée : seules les {{count}} plus récentes vont aux bots",
+    "retired": "Retirée",
+    "discarded": "Écartée",
+    "empty": "Aucune leçon pour l'instant. Un relecteur en propose une quand une modification qu'il a demandée a appris quelque chose.",
+    "deleteConfirm": "Supprimer cette leçon ? Cette action est irréversible."
   }
 }

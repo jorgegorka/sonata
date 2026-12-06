@@ -20,6 +20,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 - A part of a larger change is reviewed for what it builds: its own commits since the commit it started from, against the requirements its request names.
 - Read the code and run the tests yourself; don't trust a summary.
 - Name each problem with its file and line and what would fix it. Ask for changes only for what must change; mention the rest as suggestions.
+- Suggest a lesson only when the changes you asked for taught a fact about this project that later work should know, such as a helper to use or two places that must change together: one or two sentences that stand on their own, never a summary of the change.
 
 ## Sizing and ordering parts
 - A part is one change a reviewer can read in one sitting: one behaviour, a few files, its own tests.

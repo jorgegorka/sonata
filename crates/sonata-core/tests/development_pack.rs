@@ -44,8 +44,8 @@ struct Shape {
     who: &'static str,
     /// The verdict's evidence ("receipt" or "none"), then "covers approved" when it must cover the approved spec.
     gates: Vec<&'static str>,
-    /// The review loop's maker and rounds.
-    review: Option<(&'static str, u32)>,
+    /// The review loop's maker and rounds, and whether its review step may suggest lessons.
+    review: Option<(&'static str, u32, bool)>,
     independent_of: Vec<&'static str>,
     automatic_child_review: bool,
     arrows: Vec<(&'static str, &'static str)>,
@@ -75,7 +75,7 @@ fn shape_of(step: &FileStep) -> Shape {
         name: leak(&step.name),
         who,
         gates,
-        review: step.review.as_ref().map(|r| (leak(&r.maker), r.max_rounds)),
+        review: step.review.as_ref().map(|r| (leak(&r.maker), r.max_rounds, r.lessons)),
         independent_of: step.independent_of.iter().map(|s| leak(s)).collect(),
         automatic_child_review: step.automatic_child_review,
         arrows: step.arrows.iter().map(|a| (leak(a.outcome.as_deref().unwrap_or("")), leak(&a.to))).collect(),
@@ -108,7 +108,7 @@ fn reviews(
         name,
         who,
         gates: vec!["receipt"],
-        review: Some((maker, rounds)),
+        review: Some((maker, rounds, false)),
         independent_of: vec![maker],
         automatic_child_review: false,
         arrows: vec![("passed", passed), ("changes_needed", maker)],
@@ -140,6 +140,11 @@ fn routes() -> Vec<(&'static str, Vec<Shape>)> {
     let spec = || writes("spec", "Write the spec", "spec_review");
     let spec_review = || reviews("spec_review", "Review the spec", "reviewer", "spec", 3, "approve");
     let change = || writes("change", "Make the change", "review");
+    // Review the change suggests lessons; Quick fix is also what a Large feature's parts run.
+    let change_review = |passed| Shape {
+        review: Some(("change", 3, true)),
+        ..reviews("review", "Review the change", "reviewer", "change", 3, passed)
+    };
     let plan = Shape {
         id: "plan",
         name: "Plan the parts",
@@ -151,17 +156,10 @@ fn routes() -> Vec<(&'static str, Vec<Shape>)> {
         arrows: vec![("passed", "check")],
     };
     vec![
-        ("Dev: Quick fix", vec![change(), reviews("review", "Review the change", "reviewer", "change", 3, "done")]),
+        ("Dev: Quick fix", vec![change(), change_review("done")]),
         (
             "Dev: Feature",
-            vec![
-                spec(),
-                spec_review(),
-                approves("change"),
-                change(),
-                reviews("review", "Review the change", "reviewer", "change", 3, "check"),
-                checks("change"),
-            ],
+            vec![spec(), spec_review(), approves("change"), change(), change_review("check"), checks("change")],
         ),
         ("Dev: Large feature", vec![spec(), spec_review(), approves("plan"), plan, checks("plan")]),
     ]

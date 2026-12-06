@@ -492,6 +492,46 @@ describe("the workflow editor", () => {
     });
   });
 
+  /** Spec, whose review may suggest lessons. */
+  const keeping: Workflow = {
+    ...spec,
+    def: {
+      ...spec.def,
+      steps: spec.def.steps.map((s) => (s.id === "review" ? { ...s, review: { maker: "write", max_rounds: 3, lessons: true } } : s)),
+    },
+  };
+  const lessons = "The reviewer may suggest lessons for later work";
+
+  it("keeps a loop's lessons when its rounds change", async () => {
+    await mount(keeping);
+    await click(node("review")!);
+    await choose(field<HTMLSelectElement>("Rounds before asking you"), "5");
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1].review).toStrictEqual({ maker: "write", max_rounds: 5, lessons: true });
+  });
+
+  it("lets a review loop's reviewer suggest lessons", async () => {
+    await mount(plain);
+    await click(node("review")!);
+    expect(labelled(lessons)).toBeUndefined();
+    await choose(field<HTMLSelectElement>("Reviews another step"), "write");
+    expect(field<HTMLInputElement>(lessons).checked).toBe(false);
+    await click(field<HTMLInputElement>(lessons));
+    await choose(field<HTMLSelectElement>("Rounds before asking you"), "2");
+    await choose(field<HTMLSelectElement>("Bot"), "b-review");
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1].review).toStrictEqual({ maker: "write", max_rounds: 2, lessons: true });
+  });
+
+  it("saves a loop whose lessons are turned off again without the field, as before", async () => {
+    await mount(keeping);
+    await click(node("review")!);
+    expect(field<HTMLInputElement>(lessons).checked).toBe(true);
+    await click(field<HTMLInputElement>(lessons));
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1].review).toStrictEqual({ maker: "write", max_rounds: 3 });
+  });
+
   it("Reports a verdict can ask for test evidence", async () => {
     await mount(plain);
     await click(node("review")!);

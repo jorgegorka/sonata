@@ -276,6 +276,20 @@ describe("en.json", () => {
     });
   });
 
+  it("has the strings of the Lessons list and a delivery's suggested lessons", () => {
+    expect(en.lessons).toMatchObject({
+      title: "Lessons",
+      intro: "Short notes for the bots of later deliveries. Only the ones you keep are sent.",
+      suggested: "Suggested by @{{bot}}",
+      byUser: "Written by you",
+      notSent: "Not sent: only the {{count}} newest go to the bots",
+      retired: "Retired",
+      empty: "No lessons yet. A reviewer suggests one when a change it asked for taught something.",
+    });
+    for (const key of ["keep", "discard", "edit", "retire", "delete", "add"]) expect(en.lessons).toHaveProperty(key);
+    expect(en.workflowEditor.keepsLessons).toBe("The reviewer may suggest lessons for later work");
+  });
+
   it("has the strings of the Development pack's update", () => {
     expect(en.builtinPack.retired).toBe("No longer part of the pack, and removed: {{workflows}}");
     expect(en.builtinPack.oldBatches).toBe(

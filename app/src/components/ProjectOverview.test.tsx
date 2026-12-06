@@ -3,8 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  api, type DeliveryGlance, type DeliveryNow, type DeliveryPublication, type DeliveryView, type Message, type PartNow,
-  type ProjectOverview as OverviewData, type RunGlance, type SessionView, type UiEvent, type WorkItem, type Workflow,
+  api, type DeliveryGlance, type DeliveryNow, type DeliveryPublication, type DeliveryView, type Lesson, type Message,
+  type PartNow, type ProjectOverview as OverviewData, type RunGlance, type SessionView, type UiEvent, type WorkItem,
+  type Workflow,
 } from "../api";
 import { ProjectApiContext } from "../projectContext";
 import ProjectOverview from "./ProjectOverview";
@@ -28,7 +29,7 @@ const FEATURE = ["Write the spec", "Review the spec", "Approve the spec", "Make 
 const steps = (at: number, names = FEATURE) => names.map((name, i) => ({ name, state: i < at ? "done" as const : i === at ? "current" as const : "ahead" as const }));
 const delivery = (id: string, extra: Partial<DeliveryGlance> = {}): DeliveryGlance => ({ task: task(id, { title: `Delivery ${id}` }),
   route: "Dev: Feature", steps: steps(0), now: { kind: "working", step: "Write the spec", round: null }, parts: null,
-  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, ...extra });
+  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, lessons: [], ...extra });
 const routes = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((name, i): Workflow => ({ id: `w${i}`, project_id: "default",
   name, when_to_use: "", def: { version: 2, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" }));
 const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
@@ -50,9 +51,14 @@ const session = (id: string, waiting_question_id: string | null): SessionView =>
   last_activity_at: "t", archived_at: null, waiting_question_id, waiting_options: [], waiting_since: null, open_request_id: null,
   seen_at: null, status: "idle" });
 
-let root: Root, host: HTMLElement, data: OverviewData, workflows: Workflow[], listener: (event: UiEvent) => void;
-let scoped: typeof api;
+let root: Root, host: HTMLElement, data: OverviewData, workflows: Workflow[], listeners: ((event: UiEvent) => void)[];
+/** Sends `event` to every view of the page that listens. */
+const listener = (event: UiEvent) => { for (const fn of [...listeners]) fn(event); };
+let scoped: typeof api, lessons: Lesson[];
 const read = vi.fn(), settings = vi.fn(), approve = vi.fn(), messages = vi.fn(), publish = vi.fn();
+/** The lesson calls: each answers with the project's whole list, as the engine does. */
+const lessonCalls = { lessons: vi.fn(), keepLesson: vi.fn(), discardLesson: vi.fn(), retireLesson: vi.fn(), editLesson: vi.fn(),
+  deleteLesson: vi.fn(), addLesson: vi.fn() };
 const onOpen = vi.fn(), onNew = vi.fn(), onWorkflows = vi.fn(), onSetup = vi.fn(), onBoard = vi.fn();
 const buttons = (text: string, within: ParentNode = host) =>
   [...within.querySelectorAll("button")].filter(b => b.textContent?.trim() === text);
@@ -68,9 +74,11 @@ beforeEach(async () => {
   read.mockReset().mockImplementation(async () => data); settings.mockReset().mockResolvedValue(setUp);
   approve.mockReset().mockResolvedValue(undefined); messages.mockReset().mockResolvedValue([]); publish.mockReset();
   dialog.ask.mockReset().mockResolvedValue(true); dialog.openUrl.mockReset().mockResolvedValue(undefined);
+  lessons = []; listeners = [];
+  for (const fn of Object.values(lessonCalls)) fn.mockReset().mockImplementation(async () => lessons);
   scoped = { ...api, projectId: "default", projectOverview: read, getDeliverySettings: settings, answerApproval: approve,
-    getSessionMessages: messages, receiptRecords: async () => [], publishDelivery: publish,
-    onUiEvent: async fn => { listener = fn; return () => {}; } };
+    getSessionMessages: messages, receiptRecords: async () => [], publishDelivery: publish, ...lessonCalls,
+    onUiEvent: async fn => { listeners.push(fn); return () => { listeners = listeners.filter(other => other !== fn); }; } };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
@@ -561,6 +569,149 @@ describe("a finished delivery's draft pull request", () => {
     vi.useFakeTimers();
     await act(async () => { listener({ type: "work_items_changed", project_id: "default" }); await vi.advanceTimersByTimeAsync(300); });
     expect(panel()?.textContent).toBe("Draft pull request openedView it on GitHub");
+  });
+});
+
+describe("the project's lessons", () => {
+  const lesson = (id: string, extra: Partial<Lesson> = {}): Lesson => ({ id, project_id: "default", text: `Lesson ${id}.`,
+    author: "dev-reviewer", state: "kept", edited: false, work_item_id: "fix", run_id: "r-fix", step_id: "review", round: 2,
+    result_message: "m-review", created_at: "2026-12-06T10:00:00.000Z", decided_at: "2026-12-06T11:00:00.000Z", sent: true, ...extra });
+  const section = () => host.querySelector<HTMLElement>(".overview-lessons")!;
+  const rows = () => [...section().querySelectorAll<HTMLElement>(".lesson")];
+  const names = (row: HTMLElement) => [...row.querySelectorAll("button")].map(b => b.textContent?.trim());
+  const caption = (row: HTMLElement) => row.querySelector("figcaption")?.textContent;
+  const quoted = (row: HTMLElement) => row.querySelector("blockquote")?.textContent;
+  const type = (input: HTMLInputElement, text: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("lists each lesson under who wrote it, a bot's quoted as its words, and marks the kept ones not sent", async () => {
+    lessons = [
+      lesson("new", { state: "proposed", decided_at: null, sent: false, text: "Format money with formatCents." }),
+      lesson("mine", { author: "user", work_item_id: null, text: "The price page is also at /legacy." }),
+      lesson("old", { sent: false }),
+      lesson("gone", { state: "retired" }),
+      lesson("no", { state: "discarded", author: "" }),
+    ];
+    await render();
+    expect(section().querySelector("h2")?.textContent).toBe("Lessons");
+    expect(section().textContent).toContain("Short notes for the bots of later deliveries. Only the ones you keep are sent.");
+    const [proposed, mine, old, retired, discarded] = rows();
+    expect([caption(proposed), quoted(proposed)]).toEqual(["Suggested by @dev-reviewer", "Format money with formatCents."]);
+    expect([caption(mine), quoted(mine)]).toEqual(["Written by you", "The price page is also at /legacy."]);
+    expect(caption(discarded)).toBe("Suggested by a bot");
+    expect(old.textContent).toContain("Not sent: only the 10 newest go to the bots");
+    expect(mine.textContent).not.toContain("Not sent");
+    expect(retired.textContent).toContain("Retired");
+    expect(discarded.textContent).toContain("Discarded");
+    expect(rows().map(names)).toEqual([
+      ["Keep", "Discard", "Edit", "Delete"],
+      ["Edit", "Retire", "Delete"],
+      ["Edit", "Retire", "Delete"],
+      ["Keep", "Edit", "Delete"],
+      ["Keep", "Delete"],
+    ]);
+  });
+
+  it("keeps, discards, retires and deletes a lesson, and shows the list the engine answers each time", async () => {
+    lessons = [lesson("a", { state: "proposed", sent: false }), lesson("b")];
+    await render();
+    lessonCalls.keepLesson.mockResolvedValueOnce([lesson("a"), lesson("b", { sent: false })]);
+    await click(buttons("Keep", rows()[0])[0]);
+    expect(lessonCalls.keepLesson).toHaveBeenCalledWith("a");
+    expect(rows()[1].textContent).toContain("Not sent");
+
+    lessonCalls.retireLesson.mockResolvedValueOnce([lesson("a"), lesson("b", { state: "retired", sent: false })]);
+    await click(buttons("Retire", rows()[1])[0]);
+    expect(lessonCalls.retireLesson).toHaveBeenCalledWith("b");
+    expect(rows()[1].textContent).toContain("Retired");
+
+    lessonCalls.discardLesson.mockResolvedValueOnce([lesson("a", { state: "discarded" }), lesson("b", { state: "retired" })]);
+    lessons = [lesson("a", { state: "proposed" })];
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    await click(buttons("Discard", rows()[0])[0]);
+    expect(lessonCalls.discardLesson).toHaveBeenCalledWith("a");
+    expect(rows()[0].textContent).toContain("Discarded");
+
+    dialog.ask.mockResolvedValueOnce(false);
+    await click(buttons("Delete", rows()[0])[0]);
+    expect(dialog.ask.mock.calls[0][0]).toBe("Delete this lesson? This can't be undone.");
+    expect(lessonCalls.deleteLesson).not.toHaveBeenCalled();
+    lessonCalls.deleteLesson.mockResolvedValueOnce([lesson("b", { state: "retired" })]);
+    await click(buttons("Delete", rows()[0])[0]);
+    expect(lessonCalls.deleteLesson).toHaveBeenCalledWith("a");
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("edits a bot's lesson, which then reads as written by the user, and says why the engine refused an edit", async () => {
+    lessons = [lesson("a", { state: "proposed", text: "Use formatCents." })];
+    await render();
+    await click(buttons("Edit", rows()[0])[0]);
+    const input = rows()[0].querySelector<HTMLInputElement>("input")!;
+    expect(input.value).toBe("Use formatCents.");
+    expect(input.getAttribute("aria-label")).toBe("Lesson");
+    lessonCalls.editLesson.mockRejectedValueOnce({ code: "lessonTooLong", params: { max: "200" } });
+    await type(input, "x".repeat(201));
+    await click(buttons("Save", rows()[0])[0]);
+    expect(rows()[0].querySelector('[role="alert"]')?.textContent).toBe("Keep the lesson to one line of 200 characters at most.");
+
+    lessonCalls.editLesson.mockResolvedValueOnce([lesson("a", { state: "proposed", author: "user", edited: true, text: "Format money with formatCents." })]);
+    await type(rows()[0].querySelector<HTMLInputElement>("input")!, "Format money with formatCents.");
+    await click(buttons("Save", rows()[0])[0]);
+    expect(lessonCalls.editLesson).toHaveBeenLastCalledWith("a", "Format money with formatCents.");
+    expect(rows()[0].querySelector("input")).toBeNull();
+    expect([caption(rows()[0]), quoted(rows()[0])]).toEqual(["Written by you", "Format money with formatCents."]);
+    expect(section().textContent).not.toContain("Suggested by");
+
+    await click(buttons("Edit", rows()[0])[0]);
+    await click(buttons("Cancel", rows()[0])[0]);
+    expect(rows()[0].querySelector("input")).toBeNull();
+  });
+
+  it("adds a lesson the user writes, and says when there is none yet", async () => {
+    await render();
+    expect(section().textContent).toContain("No lessons yet. A reviewer suggests one when a change it asked for taught something.");
+    const add = buttons("Add a lesson", section())[0];
+    expect(add.disabled).toBe(true);
+    const input = section().querySelector<HTMLInputElement>('input[aria-label="New lesson"]')!;
+    await type(input, "Write dates as 6 December 2026.");
+    lessonCalls.addLesson.mockResolvedValueOnce([lesson("mine", { author: "user", work_item_id: null, text: "Write dates as 6 December 2026." })]);
+    await click(buttons("Add a lesson", section())[0]);
+    expect(lessonCalls.addLesson).toHaveBeenCalledWith("Write dates as 6 December 2026.");
+    expect([caption(rows()[0]), quoted(rows()[0])]).toEqual(["Written by you", "Write dates as 6 December 2026."]);
+    expect(input.value).toBe("");
+  });
+
+  it("shows a delivery's suggested lessons on its card, quoted under the bot's handle, to keep or discard there", async () => {
+    const suggested = lesson("s", { state: "proposed", sent: false, text: "Buttons use the shared Button component." });
+    lessons = [suggested];
+    data.deliveries = [delivery("fix", { lessons: [suggested] }), delivery("other")];
+    await render();
+    const [fix, other] = cards();
+    const block = fix.querySelector<HTMLElement>(".delivery-lessons")!;
+    expect(caption(block)).toBe("Suggested by @dev-reviewer");
+    expect(quoted(block)).toBe("Buttons use the shared Button component.");
+    expect(names(block)).toEqual(["Keep", "Discard"]);
+    expect(other.querySelector(".delivery-lessons")).toBeNull();
+    lessonCalls.keepLesson.mockResolvedValueOnce([lesson("s")]);
+    await click(buttons("Keep", block)[0]);
+    expect(lessonCalls.keepLesson).toHaveBeenCalledWith("s");
+    expect(cards()[0].querySelector(".delivery-lessons"), "kept, it leaves the card").toBeNull();
+    expect(names(rows()[0])).toEqual(["Edit", "Retire", "Delete"]);
+  });
+
+  it("reads the lessons and the overview again when its project's lessons change, and not for another project", async () => {
+    vi.useFakeTimers();
+    await render();
+    expect([lessonCalls.lessons.mock.calls.length, read.mock.calls.length]).toEqual([1, 1]);
+    lessons = [lesson("new", { state: "proposed" })];
+    await act(async () => { listener({ type: "lessons_changed", project_id: "other" }); await vi.advanceTimersByTimeAsync(1_000); });
+    expect([lessonCalls.lessons.mock.calls.length, read.mock.calls.length]).toEqual([1, 1]);
+    await act(async () => { listener({ type: "lessons_changed", project_id: "default" }); await vi.advanceTimersByTimeAsync(300); });
+    expect([lessonCalls.lessons.mock.calls.length, read.mock.calls.length]).toEqual([2, 2]);
+    expect(caption(rows()[0])).toBe("Suggested by @dev-reviewer");
   });
 });
 
