@@ -1895,6 +1895,13 @@ fn browser_word(body: &str) -> &'static str {
     }
 }
 
+/// What a step's request told its recipient about browser testing, as its handle and its `browser_word`, when the
+/// recipient is a bot of the project (`handle`). A request to no bot is left out: an approval step's request goes to
+/// the PM, and in the second live trial the Feature's two approvals failed `setup_browser_line` as a bot told nothing.
+fn told_bot(handle: Option<String>, body: &str) -> Option<(String, &'static str)> {
+    Some((handle?, browser_word(body)))
+}
+
 /// Whether the delivery steps' messages, `told` as each one's bot and its `browser_word`, said browser testing works
 /// to the QA bot only. The setup check proves a browser for its own bot (abaa5be): once it has (`proven`), the QA bot
 /// is told it works and every other bot that it was checked for the QA bot only. Passed only when the QA bot was
@@ -3056,9 +3063,12 @@ impl Ctx<'_> {
             let Some(view) = self.look(&task).await.ok().and_then(|s| s.run) else { continue };
             for visit in &view.visits {
                 let Some(message) = store.get_message(&visit.request_message).ok().flatten() else { continue };
-                let bot = store.get_bot(&message.recipient).ok().flatten();
-                let handle = bot.map_or_else(|| message.recipient.clone(), |b| b.handle);
-                let line = browser_word(&message.body);
+                let bot = store.get_bot(&message.recipient).ok().flatten().map(|b| b.handle);
+                let Some((handle, line)) = told_bot(bot, &message.body) else {
+                    seen.push(json!({"task": task, "step": visit.step_id, "visit": visit.n, "message": message.id,
+                                     "to": message.recipient, "left_out": "not a bot"}));
+                    continue;
+                };
                 seen.push(json!({"task": task, "step": visit.step_id, "visit": visit.n, "message": message.id,
                                  "bot": handle, "line": line}));
                 told.push((handle, line));
@@ -3611,6 +3621,31 @@ mod tests {
         assert_eq!(lines(&others, true), Status::NotObserved, "no step went to the QA bot");
         assert_eq!(lines(&[(WRITER, "none"), (QA, "none")], false), Status::NotObserved, "no browser proven");
         assert_eq!(lines(&[], true), Status::NotObserved);
+    }
+
+    #[test]
+    fn a_step_that_asks_the_pm_is_no_bot_told_about_a_browser() {
+        let only_for_qa = "Code:\nBrowser testing was checked only for @dev-qa. Do not open a browser.";
+        let works = "Code:\nBrowser testing works here (checked on 2026-12-06).";
+        // The Feature's requests in the second live trial, in order: an approval's request to the PM has no bot and
+        // an empty body.
+        let requests = [
+            (Some(WRITER), only_for_qa),
+            (Some(REVIEWER), only_for_qa),
+            (None, ""),
+            (Some(WRITER), only_for_qa),
+            (Some(REVIEWER), only_for_qa),
+            (None, ""),
+            (Some(WRITER), only_for_qa),
+            (Some(REVIEWER), only_for_qa),
+            (Some(QA), works),
+        ];
+        let told: Vec<(String, &str)> =
+            requests.iter().filter_map(|(bot, body)| told_bot(bot.map(str::to_string), body)).collect();
+        assert_eq!(told.len(), 7, "the two approvals are left out");
+        assert_eq!(told_bot(None, works), None, "a request to the PM, whatever it says");
+        assert_eq!(told_bot(Some(WRITER.into()), only_for_qa), Some((WRITER.to_string(), "only_for_qa")));
+        assert_eq!(browser_lines(&told, true).0, Status::Passed);
     }
 
     #[test]

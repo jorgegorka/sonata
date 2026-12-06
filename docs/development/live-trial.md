@@ -109,7 +109,8 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
   bot's own `tests` check `failed` (`setup_tests`); the browser item `passed` (`setup_browser`). After every
   scenario, `setup_browser_line` reads each delivery step's request as its bot got it: only `dev-qa`, which the setup
   check proved a browser for, is told "Browser testing works here", and every other bot that it was checked only for
-  `@dev-qa`. It is `not_observed` when no step went to `dev-qa` or the check proved no browser.
+  `@dev-qa`. A step that asks the PM, such as an approval, has no bot and is left out. It is `not_observed` when no
+  step went to `dev-qa` or the check proved no browser.
 - `quick-fix` and `feature`: the task, its copy, commits, review rounds and the finish, as above. `qf_copy_removed`
   and `ft_copy_removed` wait up to three minutes for the copy to go once the task finished, once the harness stopped
   it (its time ran out, or its bot waits for the PM's answer), or when it ended cancelled; a stopped task's copy goes
@@ -294,3 +295,201 @@ process names the trial folder or the session. The practice checkout is unchange
 added. The suggestion task's copy remains at
 `data/deliveries/default/01M95BVJV87E8ZXGP3QF7Y7E38/code`, registered as a worktree of the practice repository
 (finding 2). Both trial folders are kept as evidence.
+
+## Results, second run, 2026-12-06
+
+The second live run, on master at ab11654, with the same tools as the first: Herdr 0.9.3 (protocol 22), codex-cli
+0.174.0, Claude Code 2.1.337, Node.js v26.14.0. Times are local (CET); the database and `engine.log` use UTC, one hour
+earlier.
+
+- Dry run: `/private/tmp/sonata-flow-qa/dry-20261206-123827`. Every dry check passed (21 passed, 38 skipped (dry)).
+- Live run: `/private/tmp/sonata-flow-qa/live2-20261206-1238`. Every scenario in the default order, without
+  `--allow-pm-recovery`, 12:38:37 to 12:56:15 (17 min 38 s). 53 passed, 1 failed, 2 not observed, 3 skipped (live).
+- Rerun: `/private/tmp/sonata-flow-qa/live2-rerun-20261206-1257`, after a harness fix (`setup_browser_line`, below):
+  `--scenario setup --scenario feature`, without `--allow-pm-recovery`, 12:57:55 to 13:14:46 (16 min 51 s). 41 passed,
+  none failed or not observed, 3 skipped (live), 15 skipped (not selected).
+- `kept-evidence/<task>/` in the live folder holds copies of the delivery copies' evidence folders, taken once a minute
+  while the run went on, so each may miss what was written in its last minute. The Quick fix's copy holds only the
+  writer's two test logs, and the suggestion task's folder was never copied. The files the bots attached are in
+  `data/result-evidence/` either way.
+- No bot asked the PM a question and no run paused unplanned, in either run; the harness answered nothing.
+
+### Scenarios
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 16 s | check task `01M95JC7FQ5D4R519MJ5ESVNB2`; `qa_probe` receipt `01M95JEE7HB9TGG1XM42NMTZP2` (the bot's verdict `failed`: `tests` failed with the failing test named, `browser` passed in Playwright's own Chromium) |
+| quick-fix | Finished, succeeded | 2 min 20 s | task `01M95JEGYF8ECB4DVCE3WJY2VV`, run `01M95JEH0YXXDZ3PX96JM3K5D9`, branch `sonata/fix-prices-that-lose-a-zero-wjy2vv`, commit `17ecfe0c` (Codex; 7 tests pass). Change 1 min 12 s, review 1 min 6 s: round 1 `passed`, receipt `01M95JJR1472GPJKEGW8NN7J7A` (Claude; `tests` passed, exit 0). Copy removed at 11:42:12 UTC |
+| feature | Finished, succeeded | 13 min 18 s | task `01M95JJT2NRZ68BQ6DGZKPPSM1`, run `01M95JJT4MP2QCK514QWW04RQ9`, branch `sonata/show-the-total-on-the-price-list-kppsm1`: spec `c3d2922`, revised spec `834468a`, change `9a85378`. Spec reviews `01M95JTG8GCEB28WD2YNN81SEN` and `01M95JXY1WY1D7T4YZVJAXZE01`, both `passed` and both stamped round 1. Approvals: `01M95JTG9MJ3YX1TJYKDK59PJA` changes requested by `user` with the note, `01M95JXY2V5B87PXFSPTMVXDNZ` approved by `user`. Spec R1–R5, approved file sha256 `599926a4…`. Review `01M95K3HQ14QPN13S3870PQM07` round 1 `passed`; requirements check `01M95KB2E6KRM048YKFCPJNBCS` round 1 `passed`, R1–R5 covered `passed`; both with `tests` `failed_before`. Copy removed at 11:55:29 UTC |
+| suggestion | Card, task, Stop and copy removal as planned | 40 s | card `01M95KBYEJT3K9BSX1NH4DDXH8` after 26 s, suggests Dev: Quick fix; task `01M95KC2EW1E1V1MYKNZGTHV5K`, run `01M95KC2HE07PF237QBKJ44MT6`. `stop_run` accepted 20 ms after the copy was made, while the writer was starting; the writer was closed when its start finished, its request never delivered (`cancelled`); then the copy was removed |
+| rerun: setup | As in the live run | 1 min 51 s | `qa_probe` receipt `01M95KJWTEZJ3NA5ZNEH6YG28H` |
+| rerun: feature | Finished, succeeded, with a correction round | 14 min 57 s | task `01M95KJY13PCBETB8YZ90QBE4W`, run `01M95KJY4WQ41ZR810MYVS5053`, branch `sonata/show-the-total-on-the-price-list-0qbe4w`: spec `b1348cd`, `65bab93` after the review, `76df606` after the PM's note, change `2d1a879`. Spec reviews `01M95KTAC79W8EMA7ACV53F0N1` round 1 `changes_needed`, `01M95KYA0C4JW2MRP50RY0CVJZ` round 2 `passed`, `01M95M26AXM9DZ3V33XS795ZBN` round 1 `passed` (after the PM's request). Approvals `01M95KYA1BYRMG4CBH6A513822` changes requested by `user`, `01M95M26BWX711WCQG0X5BSJZY` approved by `user`. Spec R1–R5, approved sha256 `cab0ce8f…`. Review `01M95M9366W9V0VR5YY3QCRQAR` and requirements check `01M95ME9F6S5R5V5NMFS672DYP` both `passed` in round 1, R1–R5 `passed`, both with `tests` `failed_before`. Copy removed at 12:14:43 UTC |
+
+Feature, step by step: spec 1 min 57 s; spec review 2 min 15 s; the PM requested changes; spec revised in 1 min 0 s
+and reviewed again in 49 s; approved; change 1 min 52 s; review 1 min 10 s; requirements check 4 min 6 s.
+
+Rerun Feature: spec 2 min 13 s; spec review 1 min 49 s, `changes_needed` ("F1: R3 can't be checked": the page can
+only render today's items, so the example totals in R3 could not be tested); spec revised in 1 min 25 s; review 45 s,
+`passed` (round 2); the PM requested changes; revised in 1 min 13 s; reviewed in 51 s, `passed` (round 1 again: the
+PM's request starts the loop's rounds anew); approved; change 2 min 22 s; review 1 min 23 s; requirements check 2 min
+50 s.
+
+### Checks
+
+The live run's result, then the rerun's (— where the rerun did not run the scenario).
+
+| Check | Live | Rerun | Cause |
+|---|---|---|---|
+| isolation | passed | passed | fresh folders, no link out |
+| sbot | passed | passed | `target/debug/sbot` newer than its sources |
+| providers | passed | passed | the app's detection: Codex and Claude installed and signed in |
+| port_free_at_start | passed | passed | 4178 free |
+| fixture | passed | passed | 1 commit on main |
+| fixture_tests | passed | passed | 3 pass, 1 fails |
+| fixture_page | passed | passed | the page answered on 4178 |
+| herdr | passed | passed | 0.9.3, protocol 22 |
+| project | passed | passed | Master on Claude, the practice repository |
+| import | passed | passed | 1 skill, 3 bots, 3 routes |
+| bot_providers | passed | passed | dev-writer on Codex, dev-reviewer and dev-qa on Claude |
+| delivery_settings | passed | passed | 0 problems |
+| routes_exist | passed | passed | all three |
+| routes_resolve | passed | passed | each role step takes its role's bot |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | skipped (live) | dry-only checks |
+| baseline | passed | passed | checkout unchanged; 2 `sonata/` branches added (rerun: 1) |
+| runtime_stopped | passed | passed | Herdr sessions `sonata-c434fff5` and `sonata-aa593739` stopped |
+| no_process_left | passed | passed | 0 trial processes. The live run listed one observer and left it alone: the reporter's own wait loop on `trial.log` (`until grep … trial.log …; sleep 60`) |
+| port_free_at_end | passed | passed | nothing listens on 4178 |
+| setup_finished | passed | passed | status `passed` |
+| setup_engine_items | passed | passed | repository, copy, roles passed; publication skipped |
+| setup_qa_probe | passed | passed | receipts above, the bot's verdict `failed` |
+| setup_tests | passed | passed | the tests item `already_failing`; the bot's `tests` check `failed`, naming "keeps the zero in small cents" |
+| setup_browser | passed | passed | Playwright's own Chromium, a screenshot (the item has no detail text) |
+| setup_browser_line | **failed** | passed | **Harness**, fixed. In the live run every bot was told the right thing: `dev-qa` "Browser testing works here" in its one step, the 9 other bot steps "checked only for @dev-qa". The check also read the Feature's two approval requests, empty system messages to `user`, and failed: "@user was not told to keep off a browser (its line: none)". `browser_line` counted every visit's request. Rerun: "@dev-qa told it works in 1 step message(s); 8 to other bots keep them off a browser", the approvals listed as left out |
+| qf_started | passed | — | task and run above |
+| qf_copy | passed | — | under `data/deliveries`, on a `sonata/` branch |
+| qf_commits | passed | — | 1 commit, `17ecfe0c` |
+| qf_reviews | passed | — | 1 round, `passed` |
+| qf_correction_round | not observed | — | **Simply didn't happen.** The review passed in round 1 |
+| qf_finished | passed | — | finished, succeeded |
+| qf_copy_removed | passed | — | removed at 11:42:12 UTC, folder gone |
+| ft_started | passed | passed | task and run above |
+| ft_spec_review | passed | passed | live: 1 round, `passed`; rerun: 2 rounds, `changes_needed` then `passed` |
+| ft_first_approval | passed | passed | `.sonata/specs/price-list-total.md` |
+| ft_changes_requested | passed | passed | accepted |
+| ft_note_reached_writer | passed | passed | the next spec request carries the note |
+| ft_spec_back | passed | passed | sha256 `db93ad84…` became `599926a4…` (rerun: `2040e806…` became `cab0ce8f…`), reviewed again and `passed` |
+| ft_approved | passed | passed | accepted |
+| ft_approver | passed | passed | both answers `decided_by = user` |
+| ft_spec_kept | passed | passed | the branch's spec matches the approved file byte for byte |
+| ft_reviews | passed | passed | 1 round, `passed` |
+| ft_correction_round | not observed | passed | live: **simply didn't happen**, every round 1 passed. Rerun: the spec review's round 1 asked for changes and round 2 passed, the first correction round seen live |
+| ft_final_check | passed | passed | 1 round, `passed` |
+| ft_coverage | passed | passed | R1–R5 `passed` |
+| ft_failed_before | passed | passed | the review and the requirements check each called `tests` (`npm test`, exit 1) `failed_before`, naming "keeps the zero in small cents"; Sonata accepted all four receipts; the setup check had recorded `npm test` `failed` |
+| ft_note_in_code | passed | passed | `€` in the change |
+| ft_finished | passed | passed | finished, succeeded |
+| ft_copy_removed | passed | passed | removed at 11:55:29 UTC (rerun 12:14:43 UTC), folder gone |
+| sg_card | passed | — | card within 26 s |
+| sg_route, sg_route_quick_fix | passed | — | Dev: Quick fix |
+| sg_task_created | passed | — | as the board creates it |
+| sg_request_by | passed | — | `request_by` NULL |
+| sg_copy | passed | — | copy ready on its `sonata/` branch |
+| sg_stopped | passed | — | run `stopped`, task `cancelled` |
+| sg_copy_removed | passed | — | removed at 11:56:09 UTC, folder gone |
+
+### Findings
+
+1. **A known failing test no longer blocks a review (fixes 60e7dc0 and ab11654 hold live).** Every delivery step's
+   Code section said "The setup check saw these already failing: “The tests ran (node --test): 4 tests, 3 passed, 1
+   failed. Failing test: 'keeps the zero in small cents' …”". In both Feature runs the reviewer and the requirements
+   check handed in `passed` with `{"name": "tests", "command": "npm test", "exit_code": 1, "status":
+   "failed_before"}` and a reason such as "Only the known pre-existing failure remains: 'keeps the zero in small cents'
+   (test/price.test.js:17, expected '1.05', got '1.5'), which the setup check recorded and the request leaves alone.
+   11 tests, 10 passed". Sonata accepted all four; no bot asked the PM. The Quick fix fixed that test, so its review
+   ran `npm test` with exit 0 and needed no `failed_before`.
+2. **Stop while the bot starts now finishes (fix 20edeba holds live).** `engine.log`: 11:56:02.499 "the user stopped
+   the workflow run of a task; the task is cancelled", 11:56:09.173 "the session went away while its CLI started;
+   closing it" (dev-writer), 11:56:09.319 "removed the task's copy of the code". `stop_run` returned ok.
+3. **No bot reached for a browser it wasn't told it had, nor for the user's browser or desktop (fix abaa5be holds
+   live).** Neither evidence nor any bot message holds "cua", "computer" or "Chrome"; "computer" appears only in
+   Sonata's own line "Never use the user's own browser, screen or apps…". Every writer and reviewer result says no
+   browser was opened. Only `dev-qa` used one, through the Playwright MCP tools (its own Chromium, pages on
+   127.0.0.1). The bots' own transcripts agree, read for this trial only: the Codex writer's three sessions were
+   offered a computer-use tool but made only `exec` calls (shell commands and patches); the Claude reviewer used only
+   Bash and Write, Master Skill and Bash, and no Claude bot used a Chrome or computer-use tool.
+4. **The Codex writer reads the user's own Codex memories (provider).** In all three writer sessions (both runs), its
+   first call ran `rg -n 'dev-delivery|spec approval|Dev: Feature|sbot result' ~/.codex/memories/MEMORY.md`,
+   outside the trial. Codex's own instructions, which carry a summary of the user's memories, point it there; Sonata's
+   request does not. It only read, but notes from the user's other work came into the writer's context. A matter for
+   the launch guards to decide at the Phase 4 pause, with `--disable computer_use`. No Claude bot named a path outside
+   the trial.
+5. **`setup_browser_line` counted the approval steps as bots (harness, fixed).** The approval step's request is a
+   system message to the PM, so it carries no Code section. `told_bot` in `delivery_routes_trial.rs` now leaves out a
+   request to no bot, with the unit test `a_step_that_asks_the_pm_is_no_bot_told_about_a_browser`; the rerun passed.
+6. **Not exercised:** no bot asked the PM, so the Overview's question line (7561942) was not seen live. No review of
+   the code and no requirements check has sent work back live yet; the one correction round was the spec review's.
+
+### What the PM saw
+
+Delivery setup, from the recorded check in the app's words (the harness keeps no Delivery setup snapshot): "The setup
+passed its check." Code folder and branch, A separate copy of the code, Bots' AI companies: Passed. Where pull
+requests go: Skipped. Tests: Some already fail, "The tests run here; some already fail: “The tests ran (node --test): 4
+tests, 3 passed, 1 failed. Failing test: 'keeps the zero in small cents' (test/price.test.js:17) - expected '1.05', got
+'1.5'”. Deliveries will treat these as already failing." Browser testing: Passed.
+
+From the Overview snapshots (`overview/*.json`) and heartbeats:
+
+- Quick fix: "Make the change", then "Review the change · round 1 of 3", then "Done"; task "Finished".
+- Feature: "Write the spec", then "Review the spec · round 1 of 3", then "Ready for your approval" (task: "Needs your
+  approval: Approve the spec", under Needs you), twice. Then "Make the change", "Review the change · round 1 of 3",
+  "Check the requirements · round 1 of 2", and "Done" with "Verified: 5/5 requirements", every step "(done)". The
+  card's `failed_before` names "Review the change" and "Check the requirements", each with `tests`, which the app
+  words "Review the change passed. 1 check already failed before this change: tests".
+- Rerun Feature, besides: "Changes requested (round 2 of 3)" while the writer revised the spec, then "Review the spec
+  · round 2 of 3".
+- Suggestion: "Cancelled", task "Cancelled", copy removed, steps "Make the change (stopped), Review the change
+  (ahead)".
+
+What reads badly:
+
+- In the Quick fix both bots leave the PM a browser check that no step will do. Writer: "Browser verification still
+  needs @dev-qa to confirm the visible price list, including Pencil at 1.05." Reviewer: "One check is still open:
+  @dev-qa should look at the price list in a browser." Quick fix has no step for `dev-qa`; the bots take it from the
+  Code section's "Browser testing was checked only for @dev-qa. Do not open a browser; if the change needs one, say so
+  in your result." (`workflow/prompts.rs:316-319`).
+- The spec the PM approved in the live run puts Sonata's process into a requirement: "R1: … @dev-qa verifies its
+  visible placement in the permitted browser and records a screenshot." In the rerun the reviewer asked to move such
+  notes to Boundaries, and the writer did.
+- "Changes requested (round 2 of 3)" when round 1's review asked for the changes. It is the round the writer works
+  toward, as designed (`workflow/gates.rs:404-406`), but it can read as the second review asking.
+- The setup check task's result opens "QA probe: verdict **failed** (1 test fails; the browser works)", while Delivery
+  setup says "The setup passed its check."
+- Master's suggestion asks for "`npm test` still passes" (acceptance criterion 4) and tells the PM "`npm test` must
+  still pass", though one test already fails on `main`. The task was stopped before any bot read it.
+
+### Compared with the first run
+
+- Time: 17 min 38 s for every scenario, against 66 minutes, of which the Feature waited 46 on a question.
+- Results: 53 passed, 1 failed, 2 not observed, against 44, 2 and 8 (with two new checks, 59 against 57). The one
+  failure was the harness's own, and passed on the rerun.
+- Feature: blocked at the code review then (`passed` refused while a test failed, the bot asked the PM); finished now,
+  twice, with the known failing test recorded as `failed_before`.
+- Browser: then both Codex change steps tried the user's Chrome through computer-use, and the Claude reviewers tested
+  in a browser; now only `dev-qa` opened one.
+- Stop while starting: then refused with `SessionStarting`, the copy left behind; now accepted, the copy removed.
+- Delivery setup: "The check found problems." then; "The setup passed its check." with the already-failing notice now.
+  A cancelled delivery's step reads "(stopped)", no longer "(current)".
+- Correction round: first seen live, in the rerun's spec review loop.
+
+### Harness fix and rerun
+
+`setup_browser_line` read the approval step's request to the PM as a bot's. The fix is in
+`crates/sonata-core/examples/delivery_routes_trial.rs` only (`told_bot`, its use in `browser_line`, a unit test), with
+the matching line under "What it checks". The rerun ran the two scenarios the check needs: setup, which proves the
+browser, and feature, the route with approvals. `cargo test --workspace`: 1707 passed, 0 failed, 28 ignored.
+
+### Cleanup
+
+Herdr sessions `sonata-c434fff5` and `sonata-aa593739` stopped. No trial process is left, and nothing listens on 4178.
+Every copy was removed and no worktree is left; the practice checkouts are unchanged, with the delivered `sonata/`
+branches added. The harness's cleanup checks passed in both runs. All trial folders are kept as evidence.
