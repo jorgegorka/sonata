@@ -178,3 +178,51 @@ describe("a step's or a part's turn that ended without its result", () => {
     expect(shown.querySelector("details")).toBeNull();
   });
 });
+
+describe("the programs left running in a copy of the code", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  afterAll(() => i18n.changeLanguage("en"));
+
+  // The engine sends the count as a number, and the names already quoted as the bots' words.
+  const notice = (code: string, params: Record<string, unknown>): Message => ({
+    ...message(""), sender: "b1", recipient: "user", sender_session: "s1", kind: "system",
+    system_code: code, system_params: params as Record<string, string>,
+  });
+  const said = (m: Message) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(<MessageItem message={m} senderName="Writer" mine={false} onError={() => {}} />);
+    return host.querySelector(".system-message")?.textContent;
+  };
+
+  it("counts the programs Sonata stopped in the singular and the plural", () => {
+    expect(said(notice("copy_programs_stopped", { count: 1, names: "“npm start”" }))).toBe(
+      "Sonata stopped 1 program a bot left running in the copy: “npm start”",
+    );
+    expect(said(notice("copy_programs_stopped", { count: 2, names: "“npm start”, “vite”" }))).toBe(
+      "Sonata stopped 2 programs bots left running in the copy: “npm start”, “vite”",
+    );
+  });
+
+  it("names the programs it left running and those a bot left at the end of its step", () => {
+    expect(said(notice("copy_programs_left", { names: "“vim README.md”" }))).toBe(
+      "Still running in the copy, not started by a bot: “vim README.md”. Sonata left them running.",
+    );
+    expect(said(notice("bot_programs_running", { bot: "dev-writer", names: "“npm start”" }))).toBe(
+      "@dev-writer left programs running in the copy: “npm start”",
+    );
+  });
+
+  it("reads in every language, with no key left untranslated", async () => {
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language);
+      for (const count of [1, 3]) {
+        const text = said(notice("copy_programs_stopped", { count, names: "“npm start”" }));
+        expect(text).toBe(i18n.t("system.copy_programs_stopped", { count, names: "“npm start”" }));
+        expect(text).toContain(`${count} `);
+        expect(text).not.toMatch(/copy_programs/);
+      }
+      expect(said(notice("copy_programs_left", { names: "“vim”" }))).toContain("“vim”");
+      expect(said(notice("bot_programs_running", { bot: "dev-writer", names: "“x”" }))).toContain("@dev-writer");
+    }
+  });
+});

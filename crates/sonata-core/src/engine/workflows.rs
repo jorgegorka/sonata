@@ -10,7 +10,9 @@ use super::*;
 use crate::ids::now;
 use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
-use crate::workflow::prompts::{code_section, finished_body, latest_results, reminder_body, visit_body, Author, Seen};
+use crate::workflow::prompts::{
+    code_section, finished_body, latest_results, reminder_body, visit_body, Author, LeftRunning, Seen,
+};
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, run_step, with_role_bots};
 
@@ -483,7 +485,11 @@ impl Engine {
             Seen { step: &step_name, handle: &sender.handle, visit: visit.n, outcome: outcome.as_deref(), body: &body };
         let deliverables = gates::deliverables(&files, &receipts);
         let from = Gate::Result { step, report: &report, files: &deliverables };
-        let then = self.run_then(run, visit, from, seen, &files).inspect_err(|e| {
+        let left = self.programs_left(&run.id, session_id, &sender.handle).unwrap_or_else(|e| {
+            tracing::warn!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not look for the programs the step's bot left running in the copy");
+            None
+        });
+        let then = self.run_then(run, visit, from, seen, &files, left.as_ref()).inspect_err(|e| {
             tracing::error!(bot = %who.bot, session = who.session, workflow = %run.name, step = %step_name, error = %e, "could not prepare a workflow run's next move");
         })?;
 
@@ -550,6 +556,10 @@ impl Engine {
         if let Some(result) = moved.result.clone() {
             self.emit_message(result);
         }
+        if let Some(left) = &left {
+            let names = crate::engine::processes::quoted_names(&left.names);
+            self.notice(session_id, BOT_PROGRAMS_RUNNING, json!({"bot": left.handle, "names": names}));
+        }
         let picked = match (report.verdict, &outcome) {
             (Some(verdict), _) => format!(" (verdict \"{}\")", gates::verdict_word(verdict)),
             (None, Some(o)) => format!(" (outcome \"{o}\")"),
@@ -589,6 +599,8 @@ impl Engine {
         }
     }
 
+    /// What comes after `visit` ends, from `from`. The next step's Code section names the programs the visit's bot
+    /// left running in the copy, `left`.
     fn run_then(
         &self,
         run: &WorkflowRun,
@@ -596,8 +608,12 @@ impl Engine {
         from: Gate,
         seen: Seen,
         files: &[Attachment],
+        left: Option<&LeftRunning>,
     ) -> Result<RunThen> {
-        let ledger = self.ledger(&run.id)?;
+        let mut ledger = self.ledger(&run.id)?;
+        if let Some(brief) = ledger.workspace.as_mut() {
+            brief.left_running = left.cloned();
+        }
         let (verdict, snapshots) = match from {
             Gate::Result { report, files, .. } => (report.verdict, files),
             Gate::Fresh { .. } | Gate::Target(_) => (None, &[][..]),

@@ -4124,6 +4124,7 @@ dependencies = [
  "deunicode",
  "dirs 5.0.1",
  "herdr-client",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

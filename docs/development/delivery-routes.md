@@ -1210,6 +1210,14 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   message, its terminal text kept as the notice's body and folded under it in the
   chat as `message.showTerminalText` = "Show the terminal text". A plain chat's turn
   still posts `raw_fallback`, and a part's text to its planner's bot is unchanged.
+- **Programs left in a copy** ([delivery-settings.md](delivery-settings.md),
+  **Remove** step 1 and the Code section): `system.copy_programs_stopped_one` /
+  `_other` = "Sonata stopped {{count}} program a bot left running in the copy:
+  {{names}}" / "Sonata stopped {{count}} programs bots left running in the copy:
+  {{names}}"; `system.copy_programs_left` = "Still running in the copy, not started
+  by a bot: {{names}}. Sonata left them running."; `system.bot_programs_running` =
+  "@{{bot}} left programs running in the copy: {{names}}". The engine sends `count`
+  as a number and `names` already quoted (`processes::quoted_names`).
 - **Chat card:** `proposal.suggested` = "Suggested: {{workflow}}",
   `proposal.why` = "Why @{{bot}} suggests it" (the label that marks the why as the
   bot's), `proposal.open` = "Review and create".

@@ -47,6 +47,7 @@ mod master;
 mod messaging;
 mod orchestration;
 mod overview;
+pub mod processes;
 mod projects;
 mod proposals;
 mod receipt_view;
@@ -257,6 +258,10 @@ struct Inner {
     checking: std::sync::Mutex<HashSet<String>>,
     /// Where the user's own CLIs keep the MCP servers the setup check names. None: the check reads none.
     mcp_configs: std::sync::RwLock<Option<crate::user_mcp::McpConfigs>>,
+    /// The processes of the machine, as Sonata finds the programs running in a copy of the code (`processes`).
+    processes: std::sync::RwLock<Arc<dyn processes::ProcessTable>>,
+    /// The session each Herdr pane was opened for, as the CLIs start: a bot's programs carry its pane.
+    panes: std::sync::Mutex<HashMap<String, String>>,
 }
 
 #[derive(Clone)]
@@ -367,12 +372,24 @@ impl Engine {
                 kept_copies: std::sync::Mutex::new(Vec::new()),
                 checking: std::sync::Mutex::new(HashSet::new()),
                 mcp_configs: std::sync::RwLock::new(None),
+                processes: std::sync::RwLock::new(Arc::new(processes::SystemProcesses)),
+                panes: std::sync::Mutex::new(HashMap::new()),
             }),
         };
         if let Err(error) = engine.recover_onboarding_generations() {
             tracing::warn!(%error, "could not recover onboarding generation");
         }
         engine
+    }
+
+    /// The process table Sonata finds the programs running in a copy of the code with: the machine's, unless a test
+    /// gives another.
+    pub fn set_process_table(&self, table: Arc<dyn processes::ProcessTable>) {
+        *self.inner.processes.write().unwrap() = table;
+    }
+
+    fn process_table(&self) -> Arc<dyn processes::ProcessTable> {
+        self.inner.processes.read().unwrap().clone()
     }
 
     pub fn subscribe_ui(&self) -> broadcast::Receiver<UiEvent> {
@@ -841,6 +858,7 @@ impl Engine {
                         self.drop_live(&mut live, session_id);
                         Some(rt)
                     } else {
+                        self.inner.panes.lock().unwrap().insert(rt.pane_id.clone(), session_id.to_string());
                         let l = live.entry(session_id.to_string()).or_insert_with(|| Live::new(&bot.id));
                         l.rt = Some(rt);
                         l.status = BotStatus::Idle;

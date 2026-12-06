@@ -456,7 +456,11 @@
     "workflow_decision_answered": "{{question}} Respondiste: {{answer}}",
     "onboarding_ready": "Las sugerencias de flujos están listas para revisar en la configuración inicial.",
     "delivery_proposal": "Tarea sugerida: {{title}} ({{workflow}})",
-    "step_turn_no_result": "El turno de @{{bot}} terminó sin un resultado. Última línea en su pantalla: {{line}}"
+    "step_turn_no_result": "El turno de @{{bot}} terminó sin un resultado. Última línea en su pantalla: {{line}}",
+    "copy_programs_stopped_one": "Sonata detuvo {{count}} programa que un bot dejó en marcha en la copia: {{names}}",
+    "copy_programs_stopped_other": "Sonata detuvo {{count}} programas que los bots dejaron en marcha en la copia: {{names}}",
+    "copy_programs_left": "Siguen en marcha en la copia y no los inició un bot: {{names}}. Sonata los dejó en marcha.",
+    "bot_programs_running": "@{{bot}} dejó programas en marcha en la copia: {{names}}"
   },
   "about": {
     "logoAlt": "El logotipo de Sonata",

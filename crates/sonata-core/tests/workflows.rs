@@ -3,6 +3,7 @@ mod support;
 use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use serde_json::json;
 use sonata_core::attachments::AttachmentError;
+use sonata_core::engine::processes::{FakeProcess, FakeProcesses, Info};
 use sonata_core::engine::UiEvent;
 use sonata_core::model::*;
 use sonata_core::refusal::Refusal;
@@ -446,6 +447,32 @@ async fn a_run_starts_at_the_first_step_in_a_new_session() {
     assert_eq!((run.opener_session.as_deref(), run.root_session.as_deref()), (None, Some(session.id.as_str())));
     assert_eq!(store.run_session_of(&run.id, &plan.id).unwrap(), Some((session.id.clone(), 0)));
     assert_eq!(store.run_session_of(&run.id, &feature.id).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_step_that_ends_outside_a_delivery_looks_for_no_program() {
+    let h = harness_after(|_| {});
+    let (_, feature, wf) = plan_and_feature(&h);
+    let session = h.engine.start_workflow(&wf.id, "TASK-1 build the export", &[]).unwrap();
+    settle().await;
+    let table = FakeProcesses::new();
+    let info = Info {
+        argv: vec!["npm".into(), "start".into()],
+        executable: "npm".into(),
+        socket: Some(h.paths.bridge_socket().display().to_string()),
+        pane: Some(pane(&h, &session)),
+        ..Default::default()
+    };
+    table.add(4242, FakeProcess { folder: h.paths.data_dir.join("site"), info, ..Default::default() });
+    h.engine.set_process_table(table.clone());
+
+    assert!(hand_in(&h, &session, "The plan.", None).await.ok);
+
+    assert_eq!((table.scans(), table.signals()), (0, vec![]), "no copy, so no folder to look in");
+    let notices = h.engine.session_messages(&session.id).unwrap().into_iter();
+    assert!(notices.filter_map(|m| m.system_code).all(|code| code != BOT_PROGRAMS_RUNNING));
+    let next = only_session(&h, &feature);
+    assert!(!prompt_of(&h, &next).contains("left running"), "{}", prompt_of(&h, &next));
 }
 
 #[tokio::test]

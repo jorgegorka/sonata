@@ -44,6 +44,12 @@ needs nothing technical from you.
   kept if it has work on it. Uncommitted changes are saved in Git first, so nothing
   is lost. Evidence files that no task, chat or approval needs any more are removed
   the next time Sonata starts. Files that the history shows are never removed.
+- **Programs left running.** Before it removes a copy, Sonata stops the programs
+  the bots started in it, such as a server left on a port, and says so in the
+  task's chat. Programs in the copy that no bot started, such as your editor's
+  terminal or a server you started to look at the change, keep running, and the
+  chat names them. When a bot's step ends, the chat names the programs it left
+  running in the copy, and the next bot is told; nothing is stopped then.
 - **Bot editor warning.** If you change a bot so that a workflow's "different AI
   company" rule no longer holds, the bot editor tells you which workflow and steps
   are affected. You can still save. Affected runs stop at that step and ask you,
@@ -376,7 +382,7 @@ or, for a bot task, before the first message is written (`:376-391`):
 
 If any step fails, the engine removes the partly made folder (only inside the
 deliveries root), runs `git worktree remove --force <path>` if Git registered
-it, deletes the branch as in step 3 of **Remove** (`worktree add -b` makes it
+it, deletes the branch as in step 4 of **Remove** (`worktree add -b` makes it
 before it checks out), and sets the row to `failed` with the error. The start then fails with
 `deliveryCopyFailed`, and the task fails with that text through
 `fail_pending_work_item` (`engine/work_items.rs:132-136`).
@@ -411,8 +417,33 @@ Ok and changes nothing. For each row:
    `work_item_id`, `path` exactly `<canonical deliveries>/<project>/<id>/code`,
    and no link on the way to the task folder (`folder_inside`) or the copy. A row
    that fails this gets `error` and stays: it could name one of the user's
-   worktrees. A repository that is no longer there is an error too.
-1. If `git --no-optional-locks status --porcelain --untracked-files=all` shows
+   worktrees. A repository that is no longer there is an error too, and so is a
+   copy whose folder is there but that Git no longer lists (step 3).
+1. The engine stops the programs the bots left running in the task folder, the
+   copy and its evidence (`engine/processes.rs`, `stop_bot_programs`). It lists
+   the processes whose working folder is inside it (`lsof -n -P -w -d cwd -F pcn`
+   on macOS, `/proc/<pid>/cwd` on Linux), and reads each one's command line and
+   environment (`sysctl(KERN_PROCARGS2)` on macOS, `/proc/<pid>/{cmdline,environ}`
+   on Linux; only `SBOT_SOCKET` and `HERDR_PANE_ID` are kept). A process is a
+   bot's when it carries this app's `SBOT_SOCKET`, or when the nearest process
+   above it that carries a socket at all carries this app's: macOS hides the
+   environment of Apple's own programs, such as the `/bin/zsh` a bot's CLI runs a
+   command in. Herdr, a process up to two levels below it (a pane's shell, a
+   bot's CLI), a process working in the bots' folder, and Sonata itself are never
+   signalled. Each bot's program gets TERM, then KILL if it still runs after 5
+   seconds; before each signal the engine reads the process again and spares one
+   whose folder, socket, pane or start time changed, since its PID may now be
+   another program's. The others keep running. The task's chat (its first
+   conversation) gets `system.copy_programs_stopped` (`count`, `names`) and
+   `system.copy_programs_left` (`names`), the names quoted as the bots' words
+   (`envelope::inline_quoted`), cut to 60 characters, five at most. The copy is
+   removed after that, whatever still runs in it. The setup check's task has a copy
+   of its own and goes the same way: its bot, which proves browser testing, is the
+   likeliest to leave the app's server running. A `check-<ulid>` throwaway copy is
+   the engine's alone, made and removed in one call, so nothing is looked for in it.
+   Elsewhere than macOS and Linux the engine finds no process and says so once in
+   the log.
+2. If `git --no-optional-locks status --porcelain --untracked-files=all` shows
    anything, the engine saves the leftovers without touching the copy's index. It
    sets `GIT_INDEX_FILE=<task folder>/leftovers.index`, seeds it with
    `git read-tree HEAD` (so tracked files that match `.gitignore` are kept), runs
@@ -425,17 +456,17 @@ Ok and changes nothing. For each row:
    `GIT_CEILING_DIRECTORIES=<task folder>`, so Git never finds a repository around
    Sonata's folders. Ignored files such as `node_modules` and build output are not
    saved.
-2. `git worktree remove --force <path>` (120 s), then remove
+3. `git worktree remove --force <path>` (120 s), then remove
    `<data_dir>/deliveries/<project>/<id>`. A copy whose folder is gone while Git
    still lists it is logged and let go; Git's own clean-up drops the record. A copy
    whose folder is there but that Git no longer lists is an error: its work can't
    be saved, so it stays.
-3. If no leftovers were saved and the branch (under `sonata/`) still points at
+4. If no leftovers were saved and the branch (under `sonata/`) still points at
    `base_sha`, so nothing was committed on it, it is deleted with
    `git update-ref -d refs/heads/<branch> <base_sha>`, unless another worktree
    has it checked out (`git worktree list --porcelain`). Otherwise the branch is
    kept.
-4. The row becomes `removed`, with `removed_at`. On error the row stays `ready`,
+5. The row becomes `removed`, with `removed_at`. On error the row stays `ready`,
    `error` is set, the problem is logged, and the next pass retries. One row's
    error does not stop the others.
 
@@ -450,7 +481,7 @@ all.
 left in `creating` by an earlier run (created before this engine started, so a
 start racing the recovery keeps its claim) gets the same row check. Its worktree
 is unregistered only if Git lists it, its task folder is removed, its branch is
-deleted as in step 3, and the row is deleted. Its task is still pending, so the
+deleted as in step 4 of **Remove**, and the row is deleted. Its task is still pending, so the
 next start makes a new copy. A row that can't be undone becomes `failed`, so the
 task's next start fails with the reason instead of waiting forever. Then
 `reconcile_work_items` runs `tidy_copies`.
@@ -511,6 +542,7 @@ Code:
 Work in the copy of the code at `<path>`, on branch `<branch>` (from `<base_branch>`).
 Commit your changes there and do not push. Leave `<repository>` as it is: the user works in it.
 Put logs, screenshots and other evidence in `<evidence>`, never inside the copy.
+Programs @<handle> left running in the copy: “<program>”, “<program>”. Sonata stops them before it removes the copy.
 Tests: `<test command>`
 The setup check's bot, @<its handle>, reported these already failing: “<its reason, without its quote marks>”.
 <what the setup check found about browser testing, for this bot>
@@ -522,7 +554,12 @@ When separate copies are off, the first two lines become "The code is in
 `<repository>`. New work starts from branch `<base_branch>`." A part of a larger
 delivery in a copy names the commit it started from in place of `<base_branch>`,
 followed by a line saying it is one part of a larger change
-([delivery-routes.md](delivery-routes.md) §3.7). Lines whose value is
+([delivery-routes.md](delivery-routes.md) §3.7). The line on the programs left
+running is there only in a copy, when the bot of the step that just ended left
+programs running in it: the engine lists them as that step ends, by the bot's
+Herdr pane (`HERDR_PANE_ID`) and this app's `SBOT_SOCKET`, stops none, and tells
+that step's chat `system.bot_programs_running` (`bot`, `names`). The names are
+the bots' words, quoted as on removal. Lines whose value is
 empty are left out. The line on the tests that already fail follows the tests line
 only when the latest setup check, over and for the current settings, had its bot
 report `tests` as `failed` with a reason; every bot gets it

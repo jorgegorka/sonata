@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sonata_core::engine::git::{self, GitError};
+use sonata_core::engine::processes;
 use sonata_core::engine::Engine;
 use sonata_core::model::*;
 use sonata_core::store::Store;
@@ -1465,6 +1466,48 @@ async fn a_qa_probe_receipt_gives_the_tests_and_browser_results() {
     report(&s, &again, "passed", &files, json!([tests_passed(), browser_passed()])).await;
     let view = s.h.engine.delivery_settings().unwrap();
     assert_eq!((status(&view), view.check.task_id.as_deref()), ("passed".into(), Some(again.as_str())));
+}
+
+/// A program as the fake table lists it, working in `folder`: its command line, and the socket and pane it carries.
+fn fake_program(folder: &Path, argv: &[&str], socket: Option<&Path>, pane: &str) -> processes::FakeProcess {
+    let info = processes::Info {
+        argv: argv.iter().map(|arg| arg.to_string()).collect(),
+        executable: argv[0].into(),
+        started: Some(1),
+        socket: socket.map(|socket| socket.display().to_string()),
+        pane: Some(pane.into()),
+        ..Default::default()
+    };
+    processes::FakeProcess { folder: folder.into(), info, ..Default::default() }
+}
+
+/// The parameters of the notices with `code` in the chat `session`.
+fn notices(s: &Setup, session: &str, code: &str) -> Vec<Value> {
+    let messages = s.h.engine.session_messages(session).unwrap().into_iter();
+    messages.filter(|m| m.system_code.as_deref() == Some(code)).map(|m| m.system_params.unwrap_or_default()).collect()
+}
+
+#[tokio::test]
+async fn the_check_bots_server_is_stopped_before_its_copy_goes_and_the_users_program_is_named() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let chat = check_session(&s, &id).await;
+    let copy = evidence_folder(&s, &id).with_file_name("code");
+    let socket = s.h.paths.bridge_socket();
+    let table = processes::FakeProcesses::new();
+    table.add(4242, fake_program(&copy, &["npm", "start"], Some(&socket), &pane(&s.h, &chat)));
+    table.add(4243, fake_program(&copy, &["vim", "README.md"], None, "w9:p9"));
+    s.h.engine.set_process_table(table.clone());
+
+    let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
+    report(&s, &id, "passed", &files, json!([tests_passed(), browser_passed()])).await;
+
+    assert!(!task_folder_exists(&s, &id), "the copy is gone with its task");
+    assert_eq!(table.signals(), [(4242, processes::Signal::Term)], "the check bot's server, not the user's program");
+    assert!(table.running(4243));
+    assert_eq!(notices(&s, &chat.id, COPY_PROGRAMS_STOPPED), [json!({"count": 1, "names": "“npm start”"})]);
+    assert_eq!(notices(&s, &chat.id, COPY_PROGRAMS_LEFT), [json!({"names": "“vim README.md”"})]);
 }
 
 #[tokio::test]

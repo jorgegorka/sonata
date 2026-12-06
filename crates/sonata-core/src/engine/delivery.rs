@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::board::preview;
 use super::git::{self, GitError};
+use super::processes::{self, ProcessTable};
 use super::tasks::stamp;
 use super::*;
 use crate::envelope::flat;
@@ -20,7 +21,7 @@ use crate::store::RootTask;
 use crate::user_mcp::{user_mcp_servers, McpConfigs};
 use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{check_role_pairs, vendor, vendor_name, SetupRecord};
-use crate::workflow::prompts::{self, AlreadyFailing, BrowserCheck, CodeBrief, CodeCopy};
+use crate::workflow::prompts::{self, AlreadyFailing, BrowserCheck, CodeBrief, CodeCopy, LeftRunning};
 
 /// The oldest Git whose worktree commands the engine relies on.
 const OLDEST_GIT: (u32, u32) = (2, 17);
@@ -979,9 +980,9 @@ impl Engine {
         self.drop_empty_branch(repository, row, &folders.code)
     }
 
-    /// Saves the copy's uncommitted work, removes the copy and its task's folder, and deletes its branch if
-    /// nothing is on it. Nothing runs before the row is shown to name Sonata's own copy, and a copy whose work
-    /// can't be saved, because Git no longer knows it, stays.
+    /// Stops the programs the bots left running in the copy, saves the copy's uncommitted work, removes the copy and
+    /// its task's folder, and deletes its branch if nothing is on it. Nothing runs before the row is shown to name
+    /// Sonata's own copy, and a copy whose work can't be saved, because Git no longer knows it, stays.
     fn remove_copy(&self, row: &DeliveryWorkspace, title: &str) -> std::result::Result<(), String> {
         let folders = self.copy_folders(row)?;
         let repository = Path::new(&row.repository);
@@ -990,8 +991,13 @@ impl Engine {
         }
         let worktrees = self.worktrees(repository).map_err(|e| e.to_string())?;
         let listed = worktrees.iter().any(|(listed, _)| same_folder(listed, &folders.code));
+        let gone = missing(&folders.code);
+        if !listed && !gone {
+            return Err(format!("Git no longer lists {} as a worktree of {}", row.path, row.repository));
+        }
+        self.stop_programs(row, &folders.task);
         let mut leftovers = row.leftovers.clone();
-        match (listed, missing(&folders.code)) {
+        match (listed, gone) {
             (true, false) => {
                 leftovers = self.save_leftovers(row, &folders, title)?.or(leftovers);
                 self.unregister(repository, &row.path)?;
@@ -999,16 +1005,72 @@ impl Engine {
             (true, true) => {
                 tracing::warn!(copy = %row.path, "the copy's folder is gone; Git keeps its record until its own clean-up")
             }
-            (false, false) => {
-                return Err(format!("Git no longer lists {} as a worktree of {}", row.path, row.repository));
-            }
-            (false, true) => {}
+            (false, _) => {}
         }
         remove_folder(&folders.task)?;
         match leftovers {
             Some(_) => Ok(()),
             None => self.drop_empty_branch(repository, row, &folders.code),
         }
+    }
+
+    /// Stops the programs the bots left running in the task's folder, the copy and its evidence, before they go
+    /// (`processes`), and tells the task's chat which it stopped and which, not a bot's, it left running there.
+    fn stop_programs(&self, row: &DeliveryWorkspace, task: &Path) {
+        if missing(task) {
+            return;
+        }
+        let done = self
+            .with_processes(|table, sonata| processes::stop_bot_programs(table, task, sonata, processes::STOP_WAIT));
+        if done.stopped.is_empty() && done.left.is_empty() {
+            return;
+        }
+        tracing::info!(task = %row.work_item_id, stopped = ?done.stopped, left = ?done.left, "looked for the programs running in the task's copy before removing it");
+        let chat = self
+            .for_project(&row.project_id)
+            .and_then(|engine| Ok((engine.store.delivery_chat(&row.work_item_id)?, engine)));
+        let (chat, engine) = match chat {
+            Ok((Some(chat), engine)) => (chat, engine),
+            Ok((None, _)) => return,
+            Err(error) => {
+                tracing::warn!(task = %row.work_item_id, %error, "could not find the task's chat to tell it of the programs in its copy");
+                return;
+            }
+        };
+        if !done.stopped.is_empty() {
+            let names = processes::quoted_names(&done.stopped);
+            engine.notice(&chat, COPY_PROGRAMS_STOPPED, json!({"count": done.stopped.len(), "names": names}));
+        }
+        if !done.left.is_empty() {
+            engine.notice(&chat, COPY_PROGRAMS_LEFT, json!({"names": processes::quoted_names(&done.left)}));
+        }
+    }
+
+    /// The programs the bot of the chat `session`, whose handle is `handle`, left running in the copy of the run
+    /// `run_id`'s delivery as its step ends, by the panes its CLI ran in (`processes::bot_programs`). None is
+    /// signalled. None without a ready copy: with separate copies off the bots work in the user's own checkout, where
+    /// Sonata does not look.
+    pub(super) fn programs_left(&self, run_id: &str, session: &str, handle: &str) -> Result<Option<LeftRunning>> {
+        let panes: Vec<String> = {
+            let panes = self.inner.panes.lock().unwrap();
+            panes.iter().filter(|(_, of)| of.as_str() == session).map(|(pane, _)| pane.clone()).collect()
+        };
+        if panes.is_empty() {
+            return Ok(None);
+        }
+        let Some((_, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        let names = self.with_processes(|table, sonata| processes::bot_programs(table, &folders.task, sonata, &panes));
+        Ok((!names.is_empty()).then(|| LeftRunning { handle: handle.to_string(), names }))
+    }
+
+    /// Runs `look` on the process table, with who this app is to the processes (`processes::Sonata`): the socket its
+    /// bots' terminals carry, as `start` gives it, its own process, and its bots' folder.
+    fn with_processes<T>(&self, look: impl FnOnce(&dyn ProcessTable, &processes::Sonata) -> T) -> T {
+        let socket = self.inner.cfg.paths.bridge_socket().to_string_lossy().into_owned();
+        let bots = self.bots_root();
+        let bots = bots.canonicalize().unwrap_or(bots);
+        let sonata = processes::Sonata { socket: &socket, own: std::process::id(), bots_root: &bots };
+        look(self.process_table().as_ref(), &sonata)
     }
 
     /// The folders of the copy `row` names, if it is Sonata's own: plain project and task ids, and the exact
@@ -1499,6 +1561,7 @@ fn brief(
         browser,
         already_failing: failing,
         part_start: None,
+        left_running: None,
     }
 }
 

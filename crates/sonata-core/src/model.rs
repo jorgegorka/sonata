@@ -13,6 +13,12 @@ pub const USER: &str = "user";
 /// The system code of the notice that a workflow step's or a part's turn ended without its result. Its body keeps
 /// the bot's terminal text, which the chat folds under the notice.
 pub const NO_RESULT: &str = "step_turn_no_result";
+/// The system codes of the notices about the programs bots leave running in a copy of the code: those Sonata stopped
+/// before it removed the copy (`count`, `names`), those it left running there because no bot started them (`names`),
+/// and those a bot left running when its step ended (`bot`, `names`). The names come quoted, as a bot's words.
+pub const COPY_PROGRAMS_STOPPED: &str = "copy_programs_stopped";
+pub const COPY_PROGRAMS_LEFT: &str = "copy_programs_left";
+pub const BOT_PROGRAMS_RUNNING: &str = "bot_programs_running";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

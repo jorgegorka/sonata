@@ -456,7 +456,11 @@
     "workflow_decision_answered": "{{question}} Du hast geantwortet: {{answer}}",
     "onboarding_ready": "Ihre Workflow-Vorschläge sind zur Prüfung im Einrichtungsassistenten bereit.",
     "delivery_proposal": "Vorgeschlagene Aufgabe: {{title}} ({{workflow}})",
-    "step_turn_no_result": "Die Arbeit von @{{bot}} endete ohne Ergebnis. Letzte Zeile auf seinem Bildschirm: {{line}}"
+    "step_turn_no_result": "Die Arbeit von @{{bot}} endete ohne Ergebnis. Letzte Zeile auf seinem Bildschirm: {{line}}",
+    "copy_programs_stopped_one": "Sonata hat {{count}} Programm beendet, das ein Bot in der Kopie laufen ließ: {{names}}",
+    "copy_programs_stopped_other": "Sonata hat {{count}} Programme beendet, die Bots in der Kopie laufen ließen: {{names}}",
+    "copy_programs_left": "Laufen noch in der Kopie und wurden von keinem Bot gestartet: {{names}}. Sonata hat sie weiterlaufen lassen.",
+    "bot_programs_running": "@{{bot}} hat Programme in der Kopie laufen lassen: {{names}}"
   },
   "about": {
     "logoAlt": "Das Sonata-Logo",

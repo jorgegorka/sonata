@@ -456,7 +456,11 @@
     "workflow_decision_answered": "{{question}} Vous avez répondu : {{answer}}",
     "onboarding_ready": "Vos suggestions de workflows sont prêtes à être consultées dans l’assistant.",
     "delivery_proposal": "Tâche suggérée : {{title}} ({{workflow}})",
-    "step_turn_no_result": "Le tour de @{{bot}} s'est terminé sans résultat. Dernière ligne à son écran : {{line}}"
+    "step_turn_no_result": "Le tour de @{{bot}} s'est terminé sans résultat. Dernière ligne à son écran : {{line}}",
+    "copy_programs_stopped_one": "Sonata a arrêté {{count}} programme qu’un bot avait laissé tourner dans la copie : {{names}}",
+    "copy_programs_stopped_other": "Sonata a arrêté {{count}} programmes que des bots avaient laissés tourner dans la copie : {{names}}",
+    "copy_programs_left": "Toujours en cours dans la copie, sans avoir été lancés par un bot : {{names}}. Sonata les a laissés tourner.",
+    "bot_programs_running": "@{{bot}} a laissé des programmes tourner dans la copie : {{names}}"
   },
   "about": {
     "logoAlt": "Le logo de Sonata",

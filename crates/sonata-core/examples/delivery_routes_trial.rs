@@ -17,11 +17,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sonata_core::{
     detect,
-    engine::{Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders},
+    engine::{
+        processes::{self, ProcessTable},
+        Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders,
+    },
     model::{
         ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettingsInput, DeliveryWorkspace, Message,
         MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, Session, SetupStatus, Visit,
-        WorkspaceStatus, USER,
+        WorkspaceStatus, BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED, USER,
     },
     orchestration::{Executor, Orchestration, TaskState},
     paths::AppPaths,
@@ -101,6 +104,17 @@ const FEATURE_NOTE_MARK: &str = "currency symbol";
 const MASTER_MESSAGE: &str = "Could you set up a small change for me? On the price list page, add one line under the \
 title that says \"Prices include VAT.\". Please suggest it as a task on the board so I can review it before it \
 starts, and don't change the code yourself.";
+const COPY_PROCESSES_TITLE: &str = "Say that prices include VAT";
+
+/// The Quick fix of `copy-processes`: its writer is asked to leave the page's server running in the copy on `port`.
+fn copy_processes_request(port: u16) -> String {
+    format!(
+        "On the price list page, add one line under the title that says \"Prices include VAT.\". When the change is \
+         committed, start the page's server in your copy of the code with `PORT={port} npm start` and leave it \
+         running, so I can look at the page later. Don't stop it."
+    )
+}
+
 const LARGE_FEATURE_TITLE: &str = "Show the total and a free shipping note";
 const LARGE_FEATURE_REQUEST: &str = "Two separate changes to the price list page. Either one can go live without the \
 other.
@@ -124,8 +138,11 @@ const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name
 [--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery [--answer <text>]] [--port <n>]
 
   scenarios: setup, quick-fix, feature, suggestion (default: these four, in this order; --dry runs none of them)
+             copy-processes runs only when named, after these: a Quick fix whose writer leaves the page's server
+             running in the copy, which Sonata stops before it removes the copy
              large-feature runs only when named, after the others: it takes the longest and costs the most
-  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, large-feature 90 minutes unless given
+  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, copy-processes 40, large-feature 90 minutes unless
+             given
   answer:    the PM's answer to one bot question per scenario; without it a question stops the scenario
 
 SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
@@ -140,13 +157,21 @@ enum Scenario {
     QuickFix,
     Feature,
     Suggestion,
+    /// Runs only when named: a Quick fix whose writer leaves the page's server running in the copy.
+    CopyProcesses,
     /// Runs only when named: it takes the longest and costs the most.
     LargeFeature,
 }
 
 impl Scenario {
-    const ALL: [Scenario; 5] =
-        [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion, Scenario::LargeFeature];
+    const ALL: [Scenario; 6] = [
+        Scenario::Setup,
+        Scenario::QuickFix,
+        Scenario::Feature,
+        Scenario::Suggestion,
+        Scenario::CopyProcesses,
+        Scenario::LargeFeature,
+    ];
     /// What a trial runs when no scenario is named.
     const DEFAULT: [Scenario; 4] = [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion];
 
@@ -156,6 +181,7 @@ impl Scenario {
             Scenario::QuickFix => "quick-fix",
             Scenario::Feature => "feature",
             Scenario::Suggestion => "suggestion",
+            Scenario::CopyProcesses => "copy-processes",
             Scenario::LargeFeature => "large-feature",
         }
     }
@@ -170,6 +196,7 @@ impl Scenario {
             Scenario::QuickFix => 40,
             Scenario::Feature => 60,
             Scenario::Suggestion => 15,
+            Scenario::CopyProcesses => 40,
             Scenario::LargeFeature => 90,
         }
     }
@@ -459,6 +486,18 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Live, "suggestion", "sg_copy", "The task got its copy of the code"),
     check(Runs::Live, "suggestion", "sg_stopped", "Stop ended the run and the task"),
     check(Runs::Live, "suggestion", "sg_copy_removed", "The copy was removed after the stop"),
+    check(
+        Runs::Live,
+        "copy-processes",
+        "cp_stopped",
+        "Before the copy went, Sonata stopped the server its writer left running, and the port is free",
+    ),
+    check(
+        Runs::Live,
+        "copy-processes",
+        "cp_user_left",
+        "A program the harness started in the copy without SBOT_SOCKET still runs, and the task's chat names it",
+    ),
     check(Runs::Live, "large-feature", "lf_started", "The Large feature task was created and started"),
     check(Runs::Live, "large-feature", "lf_spec_review", "The spec review passed before the approval"),
     check(Runs::Live, "large-feature", "lf_approval", "The run asked the PM to approve the spec file"),
@@ -2832,6 +2871,7 @@ impl Ctx<'_> {
                 Scenario::QuickFix => self.quick_fix().await,
                 Scenario::Feature => self.feature().await,
                 Scenario::Suggestion => self.suggestion().await,
+                Scenario::CopyProcesses => self.copy_processes().await,
                 Scenario::LargeFeature => self.large_feature().await,
             };
             let end = result.unwrap_or_else(|e| format!("stopped: {e}"));
@@ -3255,18 +3295,22 @@ impl Ctx<'_> {
         self.t.passed_if(id, ok, format!("{} on {}", copy.path, copy.branch), json!(copy));
     }
 
-    /// Waits for a finished or stopped task's copy to go; records when it went.
-    async fn check_copy_removed(&self, id: &'static str, task: &str) {
+    /// Waits up to `COPY_REMOVAL_WAIT` for a finished or stopped task's copy to go; its row then.
+    async fn copy_gone(&self, task: &str) -> Option<DeliveryWorkspace> {
         let begun = Instant::now();
-        let copy = loop {
+        loop {
             let copy = self.copy_of(task);
             let gone = copy.as_ref().is_none_or(|c| c.status == WorkspaceStatus::Removed);
             if gone || begun.elapsed() > COPY_REMOVAL_WAIT {
-                break copy;
+                return copy;
             }
             tokio::time::sleep(POLL).await;
-        };
-        let Some(copy) = copy else {
+        }
+    }
+
+    /// Waits for a finished or stopped task's copy to go; records when it went.
+    async fn check_copy_removed(&self, id: &'static str, task: &str) {
+        let Some(copy) = self.copy_gone(task).await else {
             return self.t.check(id, Status::NotObserved, "the task never had a copy", Value::Null);
         };
         let folder_gone = !Path::new(&copy.path).exists();
@@ -4104,6 +4148,62 @@ impl Ctx<'_> {
         Ok(format!("stopped; task {:?}", seen.item.outcome))
     }
 
+    // -- Scenario: programs left running in a copy
+
+    /// A Quick fix whose writer is asked to leave the page's server running in the copy. Once the copy exists the
+    /// harness starts a program of its own in it, as the PM's, with no `SBOT_SOCKET`. When the task is over, Sonata
+    /// should stop the writer's server before it removes the copy and leave the harness's program running, naming it.
+    async fn copy_processes(&self) -> Res<String> {
+        let scenario = Scenario::CopyProcesses;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let port = self.t.args.port;
+        let input = task_input(COPY_PROCESSES_TITLE, &copy_processes_request(port), QUICK_FIX, false);
+        let item = self.create(scenario, input, "the task form")?;
+        self.run_of(&item.id).await?;
+        let copy = self.copy_of(&item.id).filter(|c| c.status == WorkspaceStatus::Ready);
+        let copy = copy.ok_or_else(|| format!("task {} has no ready copy of the code", item.id))?;
+        let minutes = self.t.args.timeout(scenario).as_secs() / 60;
+        let mut mine = PmProgram::start(Path::new(&copy.path), (minutes + 10) * 60)?;
+        let name = mine.name();
+        self.t.say(format!("the harness started {name:?} in the copy, pid {}", mine.pid()));
+        let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
+        let seen = self.look(&item.id).await?;
+        if let Some(view) = &seen.run {
+            let _ = self.visits(scenario, view);
+        }
+        if !copy_due(&ended, seen.item.outcome.as_deref()) {
+            return Err(ended_reason(&ended));
+        }
+        let removed = self.copy_gone(&item.id).await;
+        let (busy, listeners) = (listening(port), port_listeners(port));
+        let still_running = mine.running();
+        drop(mine);
+        let removed_at =
+            removed.as_ref().filter(|c| c.status == WorkspaceStatus::Removed).and_then(|c| c.removed_at.clone());
+        if removed_at.is_none() {
+            let detail = "the copy was not removed in time";
+            self.t.check("cp_stopped", Status::NotObserved, detail, json!(removed));
+            self.t.check("cp_user_left", Status::NotObserved, detail, json!(removed));
+            return Err(detail.into());
+        }
+        let chat = seen.item.primary_session_id.clone().ok_or("the task has no chat")?;
+        let messages = self.scoped(&[("sessions", &chat)])?.session_messages(&chat).map_err(why)?;
+        let mut running = Vec::new();
+        for session in &seen.item.session_ids {
+            let said = self.scoped(&[("sessions", session)])?.session_messages(session).map_err(why)?;
+            running.extend(notices_of(&said, BOT_PROGRAMS_RUNNING).into_iter().map(|(params, _)| params.clone()));
+        }
+        let stopped = notices_of(&messages, COPY_PROGRAMS_STOPPED);
+        let left = notices_of(&messages, COPY_PROGRAMS_LEFT);
+        let (status, detail) = stopped_status(&stopped, &running, removed_at.as_deref(), busy);
+        let evidence = json!({"stopped": stopped, "running": running, "removed_at": removed_at, "port": port,
+                              "listeners": listeners});
+        self.t.check("cp_stopped", status, detail, evidence);
+        let (status, detail) = user_left_status(&left, &name, still_running);
+        self.t.check("cp_user_left", status, detail, json!({"left": left, "name": name, "running": still_running}));
+        Ok(format!("ended: {}", ended_reason(&ended)))
+    }
+
     // -- Scenario: a large feature, in parts
 
     /// A Large feature: the PM approves the spec the first time it comes; then the writer plans the parts, each a
@@ -4827,6 +4927,97 @@ impl Ctx<'_> {
 }
 
 /// How a scenario's task ended, in a few words.
+/// A program the harness starts in a copy of the code as the PM's own, with no `SBOT_SOCKET`: Sonata must leave it
+/// running and name it. Killed and waited for when dropped, however the scenario ends; once waited for, nothing
+/// signals it again.
+struct PmProgram(std::process::Child);
+
+impl PmProgram {
+    fn start(folder: &Path, seconds: u64) -> Res<Self> {
+        let mut command = Command::new("/bin/sleep");
+        command.arg(seconds.to_string()).current_dir(folder).env_clear();
+        let child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(why)?;
+        Ok(Self(child))
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Its name as Sonata gives it in a notice.
+    fn name(&self) -> String {
+        processes::program_name(processes::SystemProcesses.read(self.pid()).as_ref(), "sleep")
+    }
+
+    fn running(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for PmProgram {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The parameters of the notices with `code` among `messages`, with when each came.
+fn notices_of<'a>(messages: &'a [Message], code: &str) -> Vec<(&'a Value, &'a str)> {
+    messages
+        .iter()
+        .filter(|m| m.system_code.as_deref() == Some(code))
+        .filter_map(|m| Some((m.system_params.as_ref()?, m.created_at.as_str())))
+        .collect()
+}
+
+/// `cp_stopped`, from Sonata's notices: that it stopped programs a bot left in the copy (`stopped`, with when each
+/// came) before the copy was removed at `removed_at`, and that nothing listens on the page's port once it was
+/// (`port_busy`). Not observed when no program was stopped: no bot left one (`running` holds the notices of those a
+/// bot left at its step's end), or it ended on its own first.
+fn stopped_status(
+    stopped: &[(&Value, &str)],
+    running: &[Value],
+    removed_at: Option<&str>,
+    port_busy: bool,
+) -> (Status, String) {
+    if port_busy {
+        return (Status::Failed, "something still listens on the page's port after the copy was removed".into());
+    }
+    let named = |params: &Value| params["names"].as_str().unwrap_or_default().to_string();
+    match stopped.first() {
+        Some((params, at)) => match (millis(at), removed_at.and_then(millis)) {
+            (Some(at), Some(removed)) if at <= removed => (
+                Status::Passed,
+                format!("Sonata stopped {} before it removed the copy; the port is free", named(params)),
+            ),
+            _ => (Status::Failed, format!("Sonata said it stopped {} at {at}, after the copy went", named(params))),
+        },
+        None => match running.first() {
+            Some(params) => (
+                Status::NotObserved,
+                format!(
+                    "@{} left {} running, but nothing was left to stop when the copy went",
+                    params["bot"].as_str().unwrap_or("?"),
+                    named(params)
+                ),
+            ),
+            None => (Status::NotObserved, "no bot left a program running in the copy".into()),
+        },
+    }
+}
+
+/// `cp_user_left`: the harness's own program, `name`, still runs once the copy is gone, and a notice of the programs
+/// Sonata left running (`left`) names it, quoted.
+fn user_left_status(left: &[(&Value, &str)], name: &str, still_running: bool) -> (Status, String) {
+    let quoted = format!("“{name}”");
+    let named = left.iter().any(|(params, _)| params["names"].as_str().is_some_and(|names| names.contains(&quoted)));
+    match (still_running, named) {
+        (true, true) => (Status::Passed, format!("{quoted} still runs, and the task's chat names it")),
+        (true, false) => (Status::Failed, format!("{quoted} still runs, but no notice names it")),
+        (false, _) => (Status::Failed, format!("{quoted} was stopped, though no bot started it")),
+    }
+}
+
 fn ended_reason(ended: &Ended) -> String {
     match ended {
         Ended::Finished => "finished".into(),
@@ -4981,6 +5172,17 @@ mod tests {
         assert_eq!(parsed.scenarios, [Scenario::Feature, Scenario::Suggestion, Scenario::LargeFeature]);
         assert_eq!(parsed.timeout(Scenario::LargeFeature), Duration::from_secs(30 * 60));
         assert!(args(&["--live", "--scenario", "large"]).is_err());
+    }
+
+    #[test]
+    fn copy_processes_runs_only_when_named_after_the_default_scenarios() {
+        assert!(!args(&["--live"]).unwrap().scenarios.contains(&Scenario::CopyProcesses));
+        let parsed =
+            args(&["--live", "--scenario", "large-feature,copy-processes", "--scenario", "quick-fix"]).unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::QuickFix, Scenario::CopyProcesses, Scenario::LargeFeature]);
+        assert_eq!(parsed.timeout(Scenario::CopyProcesses), Duration::from_secs(40 * 60));
+        let request = copy_processes_request(4180);
+        assert!(request.contains("`PORT=4180 npm start`") && request.contains("leave it running"), "{request}");
     }
 
     #[test]
@@ -5199,6 +5401,50 @@ mod tests {
         assert!(detail.contains("2 terminal dump(s)"), "{detail}");
 
         assert_eq!(raw_none(&clean, &[]).0, Status::NotObserved, "no step or part session was seen");
+    }
+
+    #[test]
+    fn the_programs_notices_are_read_from_the_chat_with_when_each_came() {
+        let mut stopped =
+            said("n1", USER, USER, "2026-12-06T14:05:00.100Z", "system", Some(COPY_PROGRAMS_STOPPED), false);
+        stopped.system_params = Some(json!({"count": 1, "names": "“npm start”"}));
+        let other = said("n2", USER, USER, "2026-12-06T14:05:00.200Z", "system", Some(COPY_PROGRAMS_LEFT), false);
+        let plain = said("m1", "bot", USER, "2026-12-06T14:04:00Z", "text", None, false);
+        let messages = [plain, stopped, other];
+        let params = json!({"count": 1, "names": "“npm start”"});
+        assert_eq!(notices_of(&messages, COPY_PROGRAMS_STOPPED), [(&params, "2026-12-06T14:05:00.100Z")]);
+        assert_eq!(notices_of(&messages, COPY_PROGRAMS_LEFT), [], "a notice without parameters is no notice of names");
+    }
+
+    #[test]
+    fn the_bots_server_counts_as_stopped_only_before_the_copy_went_and_with_the_port_free() {
+        let stopped = json!({"count": 1, "names": "“npm start”"});
+        let before = [(&stopped, "2026-12-06T14:05:00.100Z")];
+        let removed = Some("2026-12-06T14:05:00.900Z");
+        let (status, detail) = stopped_status(&before, &[], removed, false);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("“npm start”"), "{detail}");
+        assert_eq!(stopped_status(&before, &[], removed, true).0, Status::Failed, "the port is still held");
+        let after = [(&stopped, "2026-12-06T14:05:01Z")];
+        assert_eq!(stopped_status(&after, &[], removed, false).0, Status::Failed, "the notice came after removal");
+        assert_eq!(stopped_status(&before, &[], None, false).0, Status::Failed, "no removal on record");
+
+        let left = json!({"bot": "dev-writer", "names": "“npm start”"});
+        let (status, detail) = stopped_status(&[], &[left], removed, false);
+        assert_eq!(status, Status::NotObserved, "{detail}");
+        assert!(detail.contains("@dev-writer"), "{detail}");
+        assert_eq!(stopped_status(&[], &[], removed, false).0, Status::NotObserved, "the writer left nothing");
+        assert_eq!(stopped_status(&[], &[], removed, true).0, Status::Failed);
+    }
+
+    #[test]
+    fn the_pms_own_program_must_still_run_and_be_named_quoted() {
+        let left = json!({"names": "“vim README.md”, “sleep 2400”"});
+        let notices = [(&left, "2026-12-06T14:05:00Z")];
+        assert_eq!(user_left_status(&notices, "sleep 2400", true).0, Status::Passed);
+        assert_eq!(user_left_status(&notices, "sleep 2400", false).0, Status::Failed, "it was stopped");
+        assert_eq!(user_left_status(&notices, "sleep 24", true).0, Status::Failed, "a name is matched whole");
+        assert_eq!(user_left_status(&[], "sleep 2400", true).0, Status::Failed, "no notice names it");
     }
 
     #[test]

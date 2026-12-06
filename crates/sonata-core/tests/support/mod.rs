@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bridge_proto::{BridgeCommand, BridgeRequest};
 use sha2::Digest;
+use sonata_core::engine::processes::FakeProcesses;
 use sonata_core::engine::{Engine, EngineConfig, UiEvent};
 use sonata_core::model::*;
 use sonata_core::paths::{resolve_bots_root, AppPaths};
@@ -53,6 +54,7 @@ pub fn relaunch(previous: &Harness) -> Harness {
             turn_start_grace: None,
         },
     );
+    engine.set_process_table(FakeProcesses::new());
     Harness { engine, rt, paths, _tmp: tmp }
 }
 
@@ -66,6 +68,8 @@ fn build_harness(store: impl FnOnce(&AppPaths) -> Store, turn_start_grace: Optio
         rt.clone(),
         EngineConfig { paths: paths.clone(), sbot_dir: tmp.path().join("bin"), fallback_lines: 200, turn_start_grace },
     );
+    // No test looks at the machine's processes unless it says so.
+    engine.set_process_table(FakeProcesses::new());
     Harness { engine, rt, paths, _tmp: tmp }
 }
 

@@ -41,6 +41,10 @@ const SYSTEM_CODES = [
   "workflow_decision_answered",
   "delivery_proposal",
   "step_turn_no_result",
+  "copy_programs_stopped_one",
+  "copy_programs_stopped_other",
+  "copy_programs_left",
+  "bot_programs_running",
 ];
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",

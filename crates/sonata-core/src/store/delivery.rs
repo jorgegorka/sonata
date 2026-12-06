@@ -201,6 +201,17 @@ impl Store {
         Ok(())
     }
 
+    /// The chat of the task `work_item`, where the notices about its copy of the code go: its first conversation.
+    pub fn delivery_chat(&self, work_item: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let chat = conn
+            .query_row("SELECT primary_session_id FROM work_items WHERE id = ?1", [work_item], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?;
+        Ok(chat.flatten())
+    }
+
     /// The root task above the task `work_item`.
     pub fn root_task(&self, work_item: &str) -> Result<Option<RootTask>> {
         Ok(root_conn(&self.conn.lock().unwrap(), "?1", work_item)?)

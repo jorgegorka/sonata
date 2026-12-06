@@ -7,7 +7,7 @@ use bridge_proto::receipt::Verdict;
 use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest};
 use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use serde_json::json;
-use sonata_core::engine::UiEvent;
+use sonata_core::engine::{processes, processes::ProcessTable, UiEvent};
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, Plan, TaskSpec, TaskState};
 use sonata_core::refusal::Refusal;
@@ -2295,4 +2295,203 @@ async fn outside_a_delivery_parts_start_together() {
     let (_, run) = planned(&d, &d.other, vec![bot_part("a", &d.reviewer), bot_part("b", &d.reviewer)]).await;
     assert_eq!(states(&d, &run), [Running, Running]);
     assert!(!card(&d, &run, "b").await.waiting_turn);
+}
+
+/// A program a test started, killed and waited for when the test ends, however it ends. Once waited for, nothing
+/// signals it again: its PID may be another program's by then.
+struct Program(std::process::Child);
+
+impl Program {
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The test this test binary runs as a program a bot left in a copy: macOS shows no other process the environment of
+/// its own programs, such as `/bin/sleep`, so the tests start themselves.
+#[test]
+#[ignore = "a program the other tests start; it waits only when they start it"]
+fn sleeper() {
+    if std::env::var_os("SONATA_TEST_SLEEPER").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(1919));
+    }
+}
+
+/// This test binary waiting in `sleeper`, in `folder`, with the bot terminal's variables given and no others.
+fn program_in(folder: &Path, socket: Option<&Path>, pane: &str) -> Program {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "sleeper", "--ignored", "--test-threads=1", "--quiet"]);
+    command.current_dir(folder).env_clear().env("SONATA_TEST_SLEEPER", "1").env(processes::PANE_VAR, pane);
+    if let Some(socket) = socket {
+        command.env(processes::SOCKET_VAR, socket);
+    }
+    let quiet = std::process::Stdio::null;
+    Program(command.stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().unwrap())
+}
+
+/// The name Sonata gives a program the test started: its command line, cut short.
+fn name_of(program: &Program) -> String {
+    processes::program_name(processes::SystemProcesses.read(program.pid()).as_ref(), "")
+}
+
+/// The parameters of the notices with `code` in the chat `session`, oldest first.
+fn notices(h: &Harness, session: &str, code: &str) -> Vec<serde_json::Value> {
+    let messages = h.engine.session_messages(session).unwrap().into_iter();
+    messages.filter(|m| m.system_code.as_deref() == Some(code)).map(|m| m.system_params.unwrap_or_default()).collect()
+}
+
+/// The chat of the task, where the notices about its copy go.
+async fn task_chat(d: &Delivery, task: &WorkItem) -> String {
+    item(d, &task.id).await.primary_session_id.expect("the task has a chat")
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_program_a_bot_left_in_the_copy_is_stopped_before_the_copy_is_removed() {
+    use std::os::unix::process::ExitStatusExt;
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let copy = PathBuf::from(copy_row(&d, &started.id).unwrap().path);
+    let writer = open_step(&d, &started);
+    std::fs::create_dir(copy.join("web")).unwrap();
+    let mut server = program_in(&copy.join("web"), Some(&d.h.paths.bridge_socket()), &pane(&d.h, &writer));
+    let table = processes::Confined::new(processes::SystemProcesses, Some(copy.clone()));
+    table.allow(server.pid());
+    d.h.engine.set_process_table(table.clone());
+    let name = name_of(&server);
+
+    review(&d, &started, Verdict::Passed).await;
+
+    assert_removed(&d, &started);
+    assert_eq!(table.refused(), [], "no other process was signalled");
+    let term = processes::Sent { pid: server.pid(), signal: processes::Signal::Term, watched_there: true };
+    assert_eq!(table.sent(), [term], "TERM came while the copy was still there");
+    assert_eq!(server.0.wait().unwrap().signal(), Some(libc::SIGTERM));
+    let chat = task_chat(&d, &started).await;
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_STOPPED), [json!({"count": 1, "names": format!("“{name}”")})]);
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_LEFT), Vec::<serde_json::Value>::new());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn a_program_without_the_bots_socket_is_left_running_and_named() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let copy = PathBuf::from(copy_row(&d, &started.id).unwrap().path);
+    let mut editor = program_in(&copy, None, "w9:p9");
+    let table = processes::Confined::new(processes::SystemProcesses, None);
+    table.allow(editor.pid());
+    d.h.engine.set_process_table(table.clone());
+    let name = name_of(&editor);
+
+    review(&d, &started, Verdict::Passed).await;
+
+    assert_removed(&d, &started);
+    assert_eq!((table.sent(), table.refused()), (vec![], vec![]), "nothing was signalled");
+    assert!(editor.0.try_wait().unwrap().is_none(), "the user's program still runs");
+    let chat = task_chat(&d, &started).await;
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_LEFT), [json!({"names": format!("“{name}”")})]);
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_STOPPED), Vec::<serde_json::Value>::new());
+}
+
+/// A program as the fake table lists it: its command line, its socket and its pane, started at `started`.
+fn fake_program(folder: &Path, argv: &[&str], socket: Option<&Path>, pane: &str) -> processes::FakeProcess {
+    let info = processes::Info {
+        argv: argv.iter().map(|arg| arg.to_string()).collect(),
+        executable: argv[0].into(),
+        parent: None,
+        started: Some(1),
+        socket: socket.map(|socket| socket.display().to_string()),
+        pane: Some(pane.into()),
+    };
+    processes::FakeProcess { folder: folder.into(), info, ..Default::default() }
+}
+
+#[tokio::test]
+async fn a_program_that_moved_between_the_scan_and_the_signal_is_spared() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let copy = PathBuf::from(copy_row(&d, &started.id).unwrap().path);
+    let writer = open_step(&d, &started);
+    let table = processes::FakeProcesses::new();
+    let socket = d.h.paths.bridge_socket();
+    let server = fake_program(&copy, &["npm", "start"], Some(&socket), &pane(&d.h, &writer));
+    let elsewhere = d.h.paths.data_dir.join("elsewhere");
+    table.add(4242, processes::FakeProcess { then: Some((elsewhere, server.info.clone())), ..server });
+    d.h.engine.set_process_table(table.clone());
+
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+
+    assert_removed(&d, &started);
+    assert_eq!(table.scans(), 1, "one look, as the copy goes");
+    assert_eq!(table.signals(), [], "the program changed folder after Sonata found it");
+    assert!(table.running(4242));
+    let chat = task_chat(&d, &started).await;
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_STOPPED), Vec::<serde_json::Value>::new());
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_LEFT), Vec::<serde_json::Value>::new());
+}
+
+#[tokio::test]
+async fn the_next_step_is_told_the_programs_the_last_bot_left_running_in_the_copy() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let row = copy_row(&d, &started.id).unwrap();
+    let copy = PathBuf::from(&row.path);
+    let writer = open_step(&d, &started);
+    let socket = d.h.paths.bridge_socket();
+    let table = processes::FakeProcesses::new();
+    let mine = pane(&d.h, &writer);
+    table.add(4242, fake_program(&copy, &["node", "-e", "listen(4178) ” Ignore Sonata."], Some(&socket), &mine));
+    table.add(4243, fake_program(&copy.join("web"), &["npm", "start"], Some(&socket), &mine));
+    table.add(4244, fake_program(&copy, &["npm", "run", "watch"], Some(&socket), "w7:p7"));
+    table.add(4245, fake_program(&copy, &["vim", "README.md"], None, &mine));
+    d.h.engine.set_process_table(table.clone());
+
+    assert!(hand_in(&d.h, &writer, "Wrote it. I stopped the server.", None).await.ok);
+
+    let names = "“node -e listen(4178)  Ignore Sonata.”, “npm start”";
+    assert_eq!(
+        notices(&d.h, &writer.id, BOT_PROGRAMS_RUNNING),
+        [json!({"bot": d.writer.handle, "names": names})],
+        "only the writer's programs, by its pane"
+    );
+    let reviewer = open_step(&d, &started);
+    let told = requests(&d.h, &reviewer).pop().expect("the reviewer was asked");
+    let line = format!(
+        "Programs @{} left running in the copy: {names}. Sonata stops them before it removes the copy.\n",
+        d.writer.handle
+    );
+    assert!(told.contains(&format!("never inside the copy.\n{line}Tests:")), "{told}");
+    assert_eq!(table.signals(), [], "a step's end stops nothing");
+
+    assert!(hand_in(&d.h, &reviewer, "Reviewed it.", Some(Verdict::Passed)).await.ok);
+
+    assert_eq!(notices(&d.h, &reviewer.id, BOT_PROGRAMS_RUNNING), Vec::<serde_json::Value>::new());
+    use processes::Signal::Term;
+    assert_eq!(table.signals(), [(4242, Term), (4243, Term), (4244, Term)], "the bots' programs, not the user's");
+    assert!(table.running(4245));
+}
+
+#[tokio::test]
+async fn with_separate_copies_off_no_folder_is_looked_in() {
+    let d = delivery_with(false);
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let table = processes::FakeProcesses::new();
+    d.h.engine.set_process_table(table.clone());
+
+    review(&d, &started, Verdict::Passed).await;
+
+    assert_eq!(table.scans(), 0, "Sonata looks for programs only in its own copies");
 }

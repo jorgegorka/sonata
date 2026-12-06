@@ -36,6 +36,9 @@ Live mode runs the same setup, then the scenarios, in this order:
   spec that comes back; the change, its reviews and the requirements check follow.
 - `suggestion`: the PM asks Master for a small change; the task is created from Master's suggestion card as the
   board creates it, then stopped once it has its copy of the code.
+- `copy-processes`, **only when named**, after the four above: a Quick fix whose request asks the writer to start the
+  page's server in its copy (`PORT=<port> npm start`) and leave it running. Once the copy exists, the harness starts a
+  program of its own in it (`/bin/sleep`, with no `SBOT_SOCKET`), as the PM's, and kills it when the scenario ends.
 - `large-feature`, **only when named**: a Large feature task asking for two separate changes to the page (a total
   line and a free shipping note), with three acceptance points. The PM approves the spec the first time it comes.
   Then the writer plans the parts, each part runs Dev: Quick fix in turn in the delivery's one copy of the code, and
@@ -51,7 +54,8 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live [--scenario q
 ```
 
 Options: `--scenario <name>` (repeatable; default setup, quick-fix, feature and suggestion), `--timeout-minutes <n>`
-or `<scenario>=<n>` (defaults: setup 15, quick-fix 40, feature 60, suggestion 15, large-feature 90), `--port <n>`
+or `<scenario>=<n>` (defaults: setup 15, quick-fix 40, feature 60, suggestion 15, copy-processes 40, large-feature
+90), `--port <n>`
 (default 4178), `--allow-pm-recovery` and, only with it, `--answer "<text>"`: what the PM answers a bot's question,
 once per scenario. Give `--answer` once. `SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not
 `target/debug`.
@@ -134,6 +138,10 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
   the setup check's record (the same check, reported `failed`, with the same command), fails when one doesn't, and is
   `not_observed` when no bot used `failed_before`. A refused receipt is never recorded, so a refusal is not seen here.
 - `suggestion`: the card, the task created from it, its copy, the Stop and the copy's removal.
+- `copy-processes`: `cp_stopped` passes when the task's chat says Sonata stopped a program a bot left in the copy,
+  that notice came before the copy's removal, and nothing listens on the port once the copy is gone; it fails when
+  the port is still held, and is `not_observed` when no program was left to stop. `cp_user_left` passes when the
+  harness's own program still runs once the copy is gone and the task's chat names it, quoted, as left running.
 - `large-feature`: the spec review, the one approval and who gave it; the plan (`lf_plan`: two or more parts, each a
   task under the delivery's task running Dev: Quick fix, with `depends_on` naming parts of the plan), that the writer
   made it in Plan the parts (`lf_planner`: the visit open when the plan was made, as one writer chat serves the spec
