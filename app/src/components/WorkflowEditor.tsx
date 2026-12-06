@@ -13,18 +13,21 @@ import {
 } from "@xyflow/react";
 import {
   type BotView,
+  type DeliveryRoles,
   type NewWorkflow,
   type Workflow,
   type WorkflowDef,
   type WorkflowPos,
   type WorkflowStep,
 } from "../api";
+import { ROLES } from "../delivery";
 import { errorMessage } from "../errors";
 import {
   addStep,
   applyReview,
   arrowWord,
   arrowWords,
+  botOf,
   companyProblems,
   connect,
   isApproval,
@@ -34,12 +37,14 @@ import {
   removeArrow,
   removeStep,
   reportsVerdict,
+  ROLE_CHOICE,
   rosterOf,
   setOutcome,
   setWho,
   tidy,
   toFlow,
   vendorName,
+  withBot,
   withoutEmptyGates,
   workflowProblems,
 } from "../workflows";
@@ -150,13 +155,32 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
     [],
   );
 
+  // The bots the Delivery setup chose for each role, which role steps take. Until they are read, or if the read
+  // fails, the roles have no bot: their steps show none, and the engine checks them when the workflow is saved.
+  const [roles, setRoles] = useState<DeliveryRoles | null>(null);
+  useEffect(() => {
+    let live = true;
+    api
+      .getDeliverySettings()
+      .then((view) => {
+        if (live) setRoles(view.settings?.roles ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [api]);
+
   const botIds = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
   const roster = useMemo(() => rosterOf(bots), [bots]);
-  const problems = useMemo(() => workflowProblems(draft, roster, otherNames), [draft, roster, otherNames]);
-  const problemTexts = [...new Set(problems.map((p) => t(`errors.${p.code}`, p.params)))];
+  const problems = useMemo(
+    () => workflowProblems(draft, roster, otherNames, roles),
+    [draft, roster, otherNames, roles],
+  );
+  const problemTexts = [...new Set(problems.map((p) => errorMessage(t, p)))];
 
   const flow = useMemo(() => {
-    const { nodes, edges } = toFlow(def, bots, problems, t);
+    const { nodes, edges } = toFlow(def, bots, problems, t, roles);
     const noStart = problems.some((p) => p.code === "workflowNoStart");
     const bad = new Set(
       problems.flatMap((p) =>
@@ -190,7 +214,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
         };
       }),
     };
-  }, [def, bots, problems, selected, editDef, t]);
+  }, [def, bots, problems, selected, editDef, t, roles]);
   const nodes = useMemo(() => measured(flow.nodes), [measured, flow.nodes]);
   const labels = useMemo(() => flowLabels(t), [t]);
 
@@ -306,10 +330,9 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
     const others = listed(ticked);
     const rounds = Array.from({ length: LIMITS.reviewRounds }, (_, i) => i + 1);
     if (step.review && !rounds.includes(step.review.max_rounds)) rounds.push(step.review.max_rounds);
-    const warnings = [
-      ...new Set(companyProblems(def, roster, step).map((p) => t(`errors.${p.code}`, p.params))),
-    ];
-    const company = companyOf(step.bot_id);
+    const warnings = [...new Set(companyProblems(def, roster, step, roles).map((p) => errorMessage(t, p)))];
+    const company = companyOf(botOf(step, roles));
+    const roleBot = step.role ? roster.get(botOf(step, roles)) : undefined;
     return (
       <>
         <label>
@@ -342,14 +365,36 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
           <>
             <label>
               {t("workflowEditor.bot")}
-              <select value={step.bot_id} onChange={(e) => editStep(step.id, { bot_id: e.target.value })}>
-                {!botIds.has(step.bot_id) && <option value={step.bot_id}>{t("workflowEditor.noBot")}</option>}
+              <select
+                value={step.role ? `${ROLE_CHOICE}${step.role}` : step.bot_id}
+                onChange={(e) =>
+                  editDef((d) => ({
+                    ...d,
+                    steps: d.steps.map((s) => (s.id === step.id ? withBot(s, e.target.value) : s)),
+                  }))
+                }
+              >
+                {!step.role && !botIds.has(step.bot_id) && (
+                  <option value={step.bot_id}>{t("workflowEditor.noBot")}</option>
+                )}
                 {bots.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.display_name} (@{b.handle})
                   </option>
                 ))}
+                <optgroup label={t("workflowEditor.roles")}>
+                  {ROLES.map((role) => (
+                    <option key={role} value={`${ROLE_CHOICE}${role}`}>
+                      {t(`workflowEditor.role_${role}`)}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
+              {step.role && (
+                <span className="muted">
+                  {roleBot ? t("workflowEditor.roleNow", { bot: roleBot.handle }) : t("workflowEditor.roleUnset")}
+                </span>
+              )}
               {company && <span className="muted">{company}</span>}
             </label>
             <fieldset>
@@ -418,7 +463,8 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                 <fieldset>
                   <legend>{t("workflowEditor.independentOf")}</legend>
                   {others.map((id) => {
-                    const otherCompany = companyOf(def.steps.find((s) => s.id === id)?.bot_id ?? "");
+                    const other = def.steps.find((s) => s.id === id);
+                    const otherCompany = companyOf(other ? botOf(other, roles) : "");
                     return (
                       <label key={id} className="work-check">
                         <input

@@ -553,6 +553,82 @@ describe("workflowProblems with gates", () => {
   });
 });
 
+describe("role steps", () => {
+  /** The gated ticket whose Implement takes the bot that writes the code, and whose Review takes the bot that
+   * reviews it. */
+  const byRoles = () => {
+    const w = gatedTicket();
+    Object.assign(w.def.steps[1], { bot_id: "", role: "writer" });
+    Object.assign(review(w), { bot_id: "", role: "reviewer" });
+    return w;
+  };
+  const roles = (writer: string | null, reviewer: string | null = null): DeliveryRoles => ({
+    writer,
+    reviewer,
+    qa: null,
+  });
+
+  it("a role step needs no bot, and a pair whose role has no bot yet waits", () => {
+    expect(workflowProblems(byRoles(), BOTS, [])).toEqual([]);
+    expect(workflowProblems(byRoles(), BOTS, [], roles("b-plan"))).toEqual([]);
+    expect(
+      workflowProblems(byRoles(), BOTS, [], roles("gone", "b-plan")),
+      "a role whose bot left the project has none",
+    ).toEqual([]);
+  });
+
+  it("a pair with a role step is checked with the bot chosen for the role", () => {
+    const w = byRoles();
+    expect(workflowProblems(w, BOTS, [], roles("b-plan", "b-feature"))).toEqual([
+      {
+        code: "workflowSameVendor",
+        params: { step: "Review", other: "Implement", vendor: "Anthropic" },
+        stepId: "review",
+      },
+    ]);
+    expect(workflowProblems(w, BOTS, [], roles("b-plan", "b-review"))).toEqual([]);
+    expect(workflowProblems(w, BOTS, [], roles("b-cursor", "b-review"))).toEqual([
+      {
+        code: "workflowVendorUnknown",
+        params: { step: "Implement", bot: "cursor" },
+        stepId: "implement",
+      },
+    ]);
+  });
+
+  it("each role rule has the engine's refusal", () => {
+    const both = byRoles();
+    both.def.steps[1].bot_id = "b-plan";
+    expect(first(both)).toEqual({
+      code: "workflowStepRoleAndBot",
+      params: { step: "Implement" },
+    });
+    const approval = byRoles();
+    approve(approval).role = "qa";
+    expect(first(approval)).toEqual({ code: "workflowBadDefinition", params: {} });
+    const same = byRoles();
+    review(same).role = "writer";
+    expect(first(same)).toEqual({
+      code: "workflowSameRole",
+      params: { step: "Review", other: "Implement", role: "writer" },
+    });
+  });
+
+  it("setWho approval clears the role", () => {
+    const def = setWho(byRoles().def, "implement", "approval");
+    expect(def.steps[1]).not.toHaveProperty("role");
+  });
+
+  it("toFlow shows the bot chosen for a role, and the role of a step without one", () => {
+    const bots = [{ id: "b-plan", handle: "plan", color: "#123456" }] as BotView[];
+    const { nodes } = toFlow(byRoles().def, bots, [], undefined, roles("b-plan"));
+    const data = (id: string) => nodes.find((n) => n.id === id)!.data;
+    expect(data("implement")).toMatchObject({ handle: "plan", color: "#123456", role: "writer" });
+    expect(data("review")).toMatchObject({ handle: "", role: "reviewer" });
+    expect(data("plan")).toMatchObject({ role: null });
+  });
+});
+
 describe("AI companies", () => {
   it("vendorOf matches the engine on the shared cases", () => {
     expect(vendors.length).toBeGreaterThan(30);

@@ -18,8 +18,8 @@ use sonata_core::engine::{
     PlannedItem, WrittenItem,
 };
 use sonata_core::model::{
-    Arrow, Bot, Evidence, NewBot, NewSkill, NewWorkflow, Pos, Provider, ReviewLoop, Session, Skill, StepKind,
-    VerdictRule, Workflow, DONE,
+    Arrow, Bot, DeliveryRole, Evidence, NewBot, NewSkill, NewWorkflow, Pos, Provider, ReviewLoop, Session, Skill,
+    StepKind, VerdictRule, Workflow, DONE,
 };
 use sonata_core::{CoreError, Refusal};
 
@@ -418,6 +418,7 @@ fn one_step_workflow(name: &str, bot: Option<&str>) -> FileWorkflow {
         verdict: None,
         review: None,
         independent_of: vec![],
+        role: None,
     };
     FileWorkflow {
         name: name.into(),
@@ -645,6 +646,81 @@ async fn a_workflow_with_gates_travels_in_format_3_and_imports_with_them() {
     rewrite(&path, |f| f.workflows[0].definition.steps[2].bot = Some("writer".into()));
     let bad = b.engine.preview_config_import(&path).unwrap();
     assert_eq!(item(&bad.workflows, "Gated"), &planned("Gated", "", invalid("workflowBadDefinition", json!({}))));
+}
+
+/// The gated workflow, where Write takes the bot that writes the code from the project's Delivery setup.
+fn role_install() -> Harness {
+    let h = harness();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = h.engine.create_bot(codex_bot("Checker")).unwrap();
+    let mut by_role = gated_workflow(&writer, &checker);
+    (by_role.def.steps[0].bot_id, by_role.def.steps[0].role) = (String::new(), Some(DeliveryRole::Writer));
+    h.engine.create_workflow(by_role).unwrap();
+    h
+}
+
+#[tokio::test]
+async fn a_role_step_travels_in_format_3_and_imports_before_delivery_setup() {
+    let a = role_install();
+    let (_dir, path, _) = exported(&a);
+    let file = read(&path);
+    assert_eq!(file.version, 3);
+    let write = &file.workflows[0].definition.steps[0];
+    assert_eq!((write.bot.as_deref(), write.role), (None, Some(DeliveryRole::Writer)));
+    assert!(std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("      name: Write\n      bot: null\n      role: writer\n"));
+
+    let b = harness();
+    assert_eq!(status_of(&b.engine.preview_config_import(&path).unwrap().workflows, "Gated"), &ItemStatus::New);
+    assert_eq!(import(&b, &path, ImportMode::AddNew).error, None);
+    let installed = b.engine.list_workflows().unwrap().remove(0);
+    assert_eq!((installed.def.steps[0].bot_id.as_str(), installed.def.steps[0].role), ("", Some(DeliveryRole::Writer)));
+    let again = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(status_of(&again.workflows, "Gated"), &ItemStatus::Unchanged);
+
+    let bad = |code: &str, params| planned("Gated", "", invalid(code, params));
+    rewrite(&path, |f| f.workflows[0].definition.steps[0].bot = Some("writer".into()));
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(item(&preview.workflows, "Gated"), &bad("workflowStepRoleAndBot", json!({ "step": "Write" })));
+    // A role is the only gate of this one: only format 3 holds it.
+    rewrite(&path, |f| {
+        let mut solo = one_step_workflow("Solo", None);
+        solo.definition.steps[0].role = Some(DeliveryRole::Writer);
+        solo.definition.version = 2;
+        (f.workflows, f.version) = (vec![solo], 2);
+    });
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(item(&preview.workflows, "Solo"), &planned("Solo", "", invalid("workflowBadDefinition", json!({}))));
+    rewrite(&path, |f| f.version = 3);
+    assert_eq!(status_of(&b.engine.preview_config_import(&path).unwrap().workflows, "Solo"), &ItemStatus::New);
+}
+
+#[tokio::test]
+async fn an_import_checks_a_role_step_with_the_bot_delivery_setup_chose() {
+    let a = role_install();
+    let (_dir, path, _) = exported(&a);
+    let b = harness();
+    let coder = b.engine.create_bot(codex_bot("Coder")).unwrap();
+    let repo = git_repo();
+    let setup = |writer: Option<String>| sonata_core::model::DeliverySettingsInput {
+        repository: repo.path().display().to_string(),
+        base_branch: "main".into(),
+        separate_copies: true,
+        workflows: vec![],
+        test_command: String::new(),
+        test_environment: String::new(),
+        browser_qa: false,
+        roles: sonata_core::model::DeliveryRoles { writer, reviewer: None, qa: None },
+        publication: None,
+    };
+    b.engine.save_delivery_settings(setup(Some(coder.id.clone()))).unwrap();
+    let same = invalid("workflowSameVendor", json!({ "step": "Check", "other": "Write", "vendor": "OpenAI" }));
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(item(&preview.workflows, "Gated"), &planned("Gated", "", same));
+    b.engine.save_delivery_settings(setup(None)).unwrap();
+    let preview = b.engine.preview_config_import(&path).unwrap();
+    assert_eq!(status_of(&preview.workflows, "Gated"), &ItemStatus::New, "no bot writes the code yet");
 }
 
 #[tokio::test]

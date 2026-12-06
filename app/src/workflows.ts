@@ -2,6 +2,7 @@ import dagre from "@dagrejs/dagre";
 import type { Edge, Node } from "@xyflow/react";
 import type {
   BotView,
+  DeliveryRoles,
   DeliverySettings,
   NewWorkflow,
   Provider,
@@ -108,6 +109,27 @@ export function rosterOf(
 
 export const isApproval = (s: WorkflowStep) => s.kind === "approval";
 
+/** The value the bot select of a step gives a Delivery role: `role:writer`. */
+export const ROLE_CHOICE = "role:";
+
+/** The id of the bot that does step `s`: its own, or for a step that takes its bot from a Delivery role, the bot
+ * `roles` chose for that role; "" while it has none. */
+export function botOf(s: WorkflowStep, roles: DeliveryRoles | null): string {
+  if (!s.role || s.bot_id !== "") return s.bot_id;
+  return roles?.[s.role] ?? "";
+}
+
+/** A step of `def` takes its bot from a Delivery role. */
+export const usesRoles = (def: WorkflowDef) => def.steps.some((s) => s.role != null);
+
+/** Step `s` done by what the bot select chose: a bot id, or `role:<role>` for the bot the Delivery setup chose for
+ * that role. */
+export function withBot(s: WorkflowStep, choice: string): WorkflowStep {
+  const { role: _, ...rest } = s;
+  if (!choice.startsWith(ROLE_CHOICE)) return { ...rest, bot_id: choice };
+  return { ...rest, bot_id: "", role: choice.slice(ROLE_CHOICE.length) as Role };
+}
+
 /** A step reports a verdict when it says so or reviews another step. */
 export const reportsVerdict = (s: WorkflowStep) =>
   s.verdict != null || s.review != null;
@@ -183,10 +205,14 @@ export interface WorkflowProblem {
   arrowIndex?: number;
 }
 
+/** The problems the engine would refuse `input` for. `roles` are the bots the
+ * Delivery setup chose: a pair with a role step is checked with them, and
+ * waits while its role has no bot in `roster`. */
 export function workflowProblems(
   input: NewWorkflow,
   roster: Roster,
   otherNames: string[],
+  roles: DeliveryRoles | null = null,
 ): WorkflowProblem[] {
   const out: WorkflowProblem[] = [];
   const add = (
@@ -242,7 +268,10 @@ export function workflowProblems(
         add("workflowStepNameTaken", { name: n }, s.id);
       names.add(n.toLowerCase());
     }
-    if (!isApproval(s) && !roster.has(s.bot_id))
+    if (!isApproval(s) && s.role && s.bot_id !== "")
+      add("workflowStepRoleAndBot", { step: n }, s.id);
+    // A step that takes its bot from a Delivery role has none of its own.
+    else if (!isApproval(s) && !s.role && !roster.has(s.bot_id))
       add("workflowStepNoBot", { step: n }, s.id);
     if (!isApproval(s) && s.instructions.trim() === "")
       add("workflowStepInstructionsRequired", { step: n }, s.id);
@@ -299,7 +328,7 @@ export function workflowProblems(
     if (!seen.has(s.id))
       add("workflowUnreachable", { step: s.name.trim() }, s.id);
   }
-  for (const s of def.steps) out.push(...companyProblems(def, roster, s));
+  for (const s of def.steps) out.push(...companyProblems(def, roster, s, roles));
   return out;
 }
 
@@ -318,7 +347,7 @@ function gateProblems(def: WorkflowDef, s: WorkflowStep): WorkflowProblem[] {
     out.push(p);
   };
   if (isApproval(s)) {
-    if (s.bot_id !== "" || reportsVerdict(s) || s.independent_of?.length) {
+    if (s.bot_id !== "" || s.role || reportsVerdict(s) || s.independent_of?.length) {
       add("workflowBadDefinition", {});
       return out;
     }
@@ -360,23 +389,33 @@ function gateProblems(def: WorkflowDef, s: WorkflowStep): WorkflowProblem[] {
   }
   if ((s.independent_of ?? []).some((id) => !otherBotStep(def, s, id)))
     add("workflowIndependentTarget", { step });
+  else if (s.role) {
+    // Both would always get the one bot their role has.
+    const other = (s.independent_of ?? [])
+      .map((id) => def.steps.find((o) => o.id === id))
+      .find((o) => o?.role === s.role);
+    if (other)
+      add("workflowSameRole", { step, other: other.name.trim(), role: s.role });
+  }
   return out;
 }
 
 /** What the "different AI company" rule of `s` breaks, with the bots as
- * `roster` has them (`gates::check_pairs`). A pair whose step has a problem
- * of its own, a missing bot or a target that is not another bot step, is
- * left to that problem. */
+ * `roster` has them (`gates::check_pairs`), and a role step's bot as `roles`
+ * chose it. A pair whose step has a problem of its own, a missing bot or a
+ * target that is not another bot step, is left to that problem; a pair whose
+ * role has no bot yet waits. */
 export function companyProblems(
   def: WorkflowDef,
   roster: Roster,
   s: WorkflowStep,
+  roles: DeliveryRoles | null = null,
 ): WorkflowProblem[] {
-  const mine = roster.get(s.bot_id);
+  const mine = roster.get(botOf(s, roles));
   if (isApproval(s) || !mine) return [];
   const others = (s.independent_of ?? []).flatMap((id) => {
     const other = otherBotStep(def, s, id);
-    const member = other && roster.get(other.bot_id);
+    const member = other && roster.get(botOf(other, roles));
     return other && member ? [{ other, member }] : [];
   });
   if (others.length === 0) return [];
@@ -619,6 +658,7 @@ export function setWho(
     verdict: _v,
     review: _r,
     independent_of: _i,
+    role: _ro,
     ...rest
   } = s;
   const approval: WorkflowStep = {
@@ -925,6 +965,8 @@ export interface FlowNodeData extends Record<string, unknown> {
   color: string;
   problem: boolean;
   approval: boolean;
+  /** The Delivery role the step takes its bot from. */
+  role?: Role | null;
 }
 
 /** The words of an approval or verdict arrow in the user's language; any
@@ -940,6 +982,7 @@ export function toFlow(
   bots: BotView[],
   problems: WorkflowProblem[],
   t?: Translate,
+  roles: DeliveryRoles | null = null,
 ): { nodes: Node<FlowNodeData>[]; edges: Edge[] } {
   const bad = new Set(
     problems
@@ -958,7 +1001,8 @@ export function toFlow(
     end(DONE, def.done_pos),
   ];
   for (const s of def.steps) {
-    const bot = bots.find((b) => b.id === s.bot_id);
+    const id = botOf(s, roles);
+    const bot = id ? bots.find((b) => b.id === id) : undefined;
     nodes.push({
       id: s.id,
       type: "step",
@@ -969,6 +1013,7 @@ export function toFlow(
         color: bot?.color ?? "",
         problem: bad.has(s.id),
         approval: isApproval(s),
+        role: s.role ?? null,
       },
     });
   }

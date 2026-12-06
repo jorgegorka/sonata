@@ -6,7 +6,7 @@ import { ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetO
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
 import { toggleId } from "../skills";
-import { vendorName, vendorOf } from "../workflows";
+import { usesRoles, vendorName, vendorOf } from "../workflows";
 import { Button, EditorSection, Field, Icon, PageHeader } from "./ui";
 import { useFormGuard } from "./useFormGuard";
 
@@ -161,12 +161,15 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
         <p className="muted">{t(workflows.length > 0 ? "deliverySetup.workflowsHint" : "deliverySetup.workflowsNone")}</p>
         {workflows.length > 0 && <fieldset>
           <legend className="sr-only">{t("deliverySetup.workflows")}</legend>
-          <ul className="checkbox-list">{workflows.map((w) => <li key={w.id}>
+          {/* A workflow with role steps works on the code with the bots chosen below, whether ticked or not. */}
+          <ul className="checkbox-list">{workflows.map((w) => { const byRoles = usesRoles(w.def); return <li key={w.id}>
             <label className="check">
-              <input type="checkbox" checked={draft.workflows.includes(w.id)} onChange={() => edit({ workflows: toggleId(draft.workflows, w.id) })} />
+              <input type="checkbox" checked={byRoles || draft.workflows.includes(w.id)} disabled={byRoles}
+                onChange={() => edit({ workflows: toggleId(draft.workflows, w.id) })} />
               <span>{w.name}</span>
+              {byRoles && <span className="muted">{t("deliverySetup.usesRoles")}</span>}
             </label>
-          </li>)}</ul>
+          </li>; })}</ul>
         </fieldset>}
       </EditorSection>
       <EditorSection title={t("deliverySetup.tests")}>

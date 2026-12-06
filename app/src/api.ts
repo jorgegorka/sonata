@@ -238,6 +238,8 @@ export interface DeliveryProgress {
 }
 export interface ProjectOverview { items: WorkItem[]; tasks: DevelopmentTask[]; deliveries: DeliveryProgress[] }
 
+/** A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result. */
+export type DeliveryRole = "writer" | "reviewer" | "qa";
 /** How a project delivers code, set up once per project. Role values are bot ids of the project. */
 export interface DeliveryRoles { writer: string | null; reviewer: string | null; qa: string | null }
 export type Forge = "github" | "gitlab";
@@ -364,7 +366,8 @@ export interface ReviewLoop {
   max_rounds: number;
 }
 
-/** The gate fields are absent on a step without gates; an approval step has `bot_id` "". */
+/** The gate fields are absent on a step without gates; an approval step has `bot_id` "". A step with a `role` takes
+ * the bot the Delivery setup chose for it, and has `bot_id` "" in a saved workflow. */
 export interface WorkflowStep {
   automatic_child_review?: boolean;
   id: string;
@@ -377,6 +380,7 @@ export interface WorkflowStep {
   verdict?: VerdictRule | null;
   review?: ReviewLoop | null;
   independent_of?: string[];
+  role?: DeliveryRole;
 }
 
 export interface WorkflowDef {

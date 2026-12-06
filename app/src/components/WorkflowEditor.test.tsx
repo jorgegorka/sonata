@@ -2,15 +2,30 @@
 import { act, createElement, Fragment, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotView, NewWorkflow, Provider, Workflow, WorkflowStep } from "../api";
+import type { BotView, DeliveryRoles, NewWorkflow, Provider, Workflow, WorkflowStep } from "../api";
 import i18n from "../i18n";
 import WorkflowEditor from "./WorkflowEditor";
 import { nodeTypes } from "./WorkflowMap";
 
-const tauri = vi.hoisted(() => ({ invoked: [] as [string, unknown][] }));
+/** `roles`: the bots the project's Delivery setup chose, or null before it is set up. */
+const tauri = vi.hoisted(() => ({ invoked: [] as [string, unknown][], roles: null as DeliveryRoles | null }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string, args: { input?: NewWorkflow; workflowId?: string }) => {
     tauri.invoked.push([command, args]);
+    if (command === "get_delivery_settings") {
+      const settings = tauri.roles && {
+        repository: "/code/shop",
+        base_branch: "main",
+        separate_copies: true,
+        workflows: [],
+        test_command: "",
+        test_environment: "",
+        browser_qa: false,
+        roles: tauri.roles,
+      };
+      const check = { status: "not_checked", checked_at: null, items: [], task_id: null };
+      return Promise.resolve({ settings, problems: [], check, copies: 0 });
+    }
     const saved = { id: args.workflowId ?? "w-new", ...args.input, created_at: "t", updated_at: "t" };
     return Promise.resolve(saved);
   },
@@ -244,6 +259,7 @@ describe("the workflow editor", () => {
   beforeEach(() => {
     for (const handler of Object.values(handlers)) handler.mockReset();
     tauri.invoked = [];
+    tauri.roles = null;
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -293,7 +309,7 @@ describe("the workflow editor", () => {
     await click(button("Save"));
 
     const input = saved("update_workflow");
-    expect(tauri.invoked[0][1]).toMatchObject({ workflowId: "w1" });
+    expect(tauri.invoked.find(([name]) => name === "update_workflow")![1]).toMatchObject({ workflowId: "w1" });
     expect(input.def.steps[0]).toMatchObject({
       id: "plan",
       name: "Plan it",
@@ -329,7 +345,9 @@ describe("the workflow editor", () => {
     await type(field<HTMLTextAreaElement>("Instructions"), "Do the work.");
     await click(button("Save"));
 
-    expect(tauri.invoked.map(([name]) => name)).toEqual(["create_workflow"]);
+    expect(tauri.invoked.map(([name]) => name).filter((name) => name !== "get_delivery_settings")).toEqual([
+      "create_workflow",
+    ]);
     const input = saved("create_workflow");
     expect(input.name).toBe("Small job");
     expect(input.when_to_use).toBe("A quick change.");
@@ -594,6 +612,98 @@ describe("the workflow editor", () => {
       ["arrows", "bot_id", "id", "instructions", "name", "pos"],
       ["arrows", "bot_id", "id", "instructions", "name", "pos"],
     ]);
+  });
+
+  it("offers the Delivery roles, and a role step shows the bot chosen for it", async () => {
+    tauri.roles = { writer: "b-plan", reviewer: null, qa: null };
+    await mount(shipIt);
+    expect(tauri.invoked.map(([name]) => name)).toContain("get_delivery_settings");
+    await click(node("build")!);
+    const select = field<HTMLSelectElement>("Bot");
+    expect([...select.querySelectorAll("optgroup")].map((g) => g.label)).toEqual(["Delivery roles"]);
+    expect(options(select).slice(-3)).toEqual([
+      ["role:writer", "The bot that writes the code"],
+      ["role:reviewer", "The bot that reviews the code"],
+      ["role:qa", "The bot that tests the result"],
+    ]);
+
+    await choose(select, "role:writer");
+    expect(field<HTMLSelectElement>("Bot").value).toBe("role:writer");
+    expect(panel().textContent).toContain("Now @plan");
+    expect(panel().textContent).toContain("AI company: Anthropic");
+    await choose(field<HTMLSelectElement>("Bot"), "role:qa");
+    expect(panel().textContent).toContain("No bot chosen in Delivery setup yet");
+    expect(panel().textContent).not.toContain("Now @");
+    expect(host.textContent).not.toContain("has no bot");
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+
+    expect(saved("update_workflow").def.steps[1]).toEqual({
+      id: "build",
+      name: "Build",
+      bot_id: "",
+      role: "qa",
+      instructions: "Build it.",
+      arrows: [arrow("done")],
+      pos: expect.objectContaining({ x: expect.any(Number) }),
+    });
+  });
+
+  it("a role step goes back to a bot, or to your approval, without its role", async () => {
+    await mount(shipIt);
+    await click(node("plan")!);
+    await choose(field<HTMLSelectElement>("Bot"), "role:writer");
+    await choose(field<HTMLSelectElement>("Bot"), "b-feature");
+    await click(node("build")!);
+    await choose(field<HTMLSelectElement>("Bot"), "role:writer");
+    await click(field<HTMLInputElement>("You approve"));
+    await click(button("Save"));
+
+    const [plan, build] = saved("update_workflow").def.steps;
+    expect(plan).toMatchObject({ bot_id: "b-feature" });
+    expect(plan).not.toHaveProperty("role");
+    expect(build).toMatchObject({ bot_id: "", kind: "approval" });
+    expect(build).not.toHaveProperty("role");
+  });
+
+  it("checks a role step's AI company with the bot chosen for its role", async () => {
+    tauri.roles = { writer: "b-review", reviewer: null, qa: null };
+    await mount(spec);
+    await click(node("write")!);
+    await choose(field<HTMLSelectElement>("Bot"), "role:writer");
+    expect(panel().textContent).toContain("Now @review");
+    expect(host.textContent).toContain("Review and Write must use different AI companies, but both bots use OpenAI.");
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("checks no AI company for a role that has no bot yet", async () => {
+    await mount(spec);
+    await click(node("write")!);
+    await choose(field<HTMLSelectElement>("Bot"), "role:writer");
+    expect(panel().textContent).toContain("No bot chosen in Delivery setup yet");
+    expect(host.textContent).not.toContain("must use different AI companies");
+    expect(button("Save").disabled).toBe(false);
+  });
+
+  it("refuses two steps that must differ but take the bot of one role", async () => {
+    await mount(spec);
+    await click(node("write")!);
+    await choose(field<HTMLSelectElement>("Bot"), "role:writer");
+    await click(node("review")!);
+    await choose(field<HTMLSelectElement>("Bot"), "role:writer");
+    expect(host.textContent).toContain(
+      "Review must use a different AI company than Write, but both use the bot chosen for “Writes the code” in Delivery setup.",
+    );
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("the canvas names the role's bot, or says the role has none yet", async () => {
+    const step = nodeTypes.step as unknown as ComponentType<Props>;
+    const data = { name: "Write", handle: "", color: "", problem: false, approval: false, role: "writer" };
+    await act(async () => root.render(createElement(step, { data })));
+    expect(host.textContent).toBe("WriteNo bot chosen in Delivery setup yet");
+    await act(async () => root.render(createElement(step, { data: { ...data, handle: "plan" } })));
+    expect(host.textContent).toBe("Write@plan");
   });
 
   it("Delete or Backspace removes the selection, but not while typing", async () => {

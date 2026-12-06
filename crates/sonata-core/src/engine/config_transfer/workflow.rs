@@ -127,7 +127,8 @@ impl Engine {
         let mut handles = HashMap::new();
         let mut roster = Roster::new();
         let mut skills = BTreeMap::new();
-        for step in workflow.def.steps.iter().filter(|s| s.kind.is_bot()) {
+        // A role step names no bot: the project that imports it uses the bot its own Delivery setup chose.
+        for step in workflow.def.steps.iter().filter(|s| s.kind.is_bot() && s.role.is_none()) {
             if handles.contains_key(&step.bot_id) {
                 continue;
             }
@@ -149,6 +150,7 @@ impl Engine {
                 def: workflow.def.clone(),
             },
             &roster,
+            &DeliveryRoles::default(),
         )?;
         let mut size = 0;
         let mut files = Vec::new();
@@ -479,6 +481,10 @@ impl Engine {
             items.push(entry);
         }
 
+        let (roles, role_bots) = self.roles_by_handle()?;
+        for (handle, member) in role_bots {
+            roster.entry(handle).or_insert(member);
+        }
         let new = resolved_workflow(
             &root,
             |handle| {
@@ -489,6 +495,7 @@ impl Engine {
                     .unwrap_or_default())
             },
             &roster,
+            &roles,
         );
         let mut incoming_comparison = source.clone();
         incoming_comparison.name = incoming_comparison.name.trim().to_string();

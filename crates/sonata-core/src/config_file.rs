@@ -1,4 +1,4 @@
-use crate::model::{Arrow, Pos, ReviewLoop, StepKind, VerdictRule};
+use crate::model::{Arrow, DeliveryRole, Pos, ReviewLoop, StepKind, VerdictRule};
 use crate::skills::{is_valid_slug, parse_skill_md, SkillFile, MAX_SKILL_BYTES, SKILL_FILE};
 use crate::{CoreError, Refusal};
 use base64::engine::general_purpose::STANDARD;
@@ -11,7 +11,8 @@ use std::path::Path;
 
 pub const FORMAT: &str = "sonata-config";
 pub const VERSION: u32 = 3;
-/// The first format with workflow gates. Files without gates keep 1 or 2, which older Sonata versions read.
+/// The first format with workflow gates and Delivery roles. Files without them keep 1 or 2, which older Sonata
+/// versions read.
 pub const GATES_VERSION: u32 = 3;
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -96,6 +97,9 @@ pub struct FileStep {
     pub id: String,
     pub name: String,
     pub bot: Option<String>,
+    /// The Delivery role a bot step takes its bot from, with `bot` left empty: written right after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<DeliveryRole>,
     #[serde(default)]
     pub pos: Option<Pos>,
     #[serde(default)]
@@ -113,9 +117,14 @@ pub struct FileStep {
 }
 
 impl FileStep {
-    /// An approval step, or a bot step with a verdict, a review loop or another AI company to differ from.
+    /// An approval step, or a bot step with a verdict, a review loop, another AI company to differ from or a Delivery
+    /// role: what only format 3 holds.
     pub fn has_gates(&self) -> bool {
-        !self.kind.is_bot() || self.verdict.is_some() || self.review.is_some() || !self.independent_of.is_empty()
+        !self.kind.is_bot()
+            || self.verdict.is_some()
+            || self.review.is_some()
+            || !self.independent_of.is_empty()
+            || self.role.is_some()
     }
 }
 
@@ -436,6 +445,7 @@ mod tests {
             verdict: None,
             review: None,
             independent_of: Vec::new(),
+            role: None,
         }
     }
 
@@ -476,6 +486,19 @@ mod tests {
         assert!(yaml.contains("      name: Approve\n      bot: null\n"), "{yaml}");
         assert!(yaml.ends_with("      instructions: Plan it.\n      kind: approval\n"), "{yaml}");
         assert_eq!(from_yaml(&yaml).unwrap(), file);
+    }
+
+    #[test]
+    fn a_role_step_is_written_without_a_bot_and_with_its_role() {
+        let write = FileStep { bot: None, role: Some(DeliveryRole::Writer), ..plain_step() };
+        assert!(write.has_gates(), "older Sonata versions can't read a role");
+        assert!(!plain_step().has_gates());
+        let file = workflow(vec![write]);
+        let yaml = to_yaml(&file).unwrap();
+        assert!(yaml.contains("      name: Plan\n      bot: null\n      role: writer\n      pos: null\n"), "{yaml}");
+        assert_eq!(from_yaml(&yaml).unwrap(), file);
+        let plain = to_yaml(&workflow(vec![plain_step()])).unwrap();
+        assert!(!plain.contains("role"), "{plain}");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, Ru
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{code_section, finished_body, latest_results, reminder_body, visit_body, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
-use crate::workflow::{self, check_workflow, run_step};
+use crate::workflow::{self, check_workflow, run_step, with_role_bots};
 
 struct Earlier {
     step: String,
@@ -97,23 +97,72 @@ impl Engine {
         Ok(new)
     }
 
+    /// `new` is a workflow this project can save, with its role steps' pairs checked against the bots the Delivery
+    /// setup chose.
     pub(super) fn check_runnable(&self, new: &NewWorkflow) -> Result<()> {
-        check_workflow(new, &self.roster(&new.def)?)?;
+        let roles = self.delivery_roles()?;
+        check_workflow(new, &self.roster_by(&new.def, &roles)?, &roles)?;
         Ok(())
+    }
+
+    /// `new` is runnable, and the Delivery setup has a bot in this project for each role its steps take.
+    pub(super) fn check_startable(&self, new: &NewWorkflow) -> Result<()> {
+        self.check_runnable(new)?;
+        let roles = self.delivery_roles()?;
+        let taken = new.def.steps.iter().filter(|s| s.kind.is_bot() && s.bot_id.is_empty()).filter_map(|s| s.role);
+        for role in taken {
+            let Some(id) = roles.bot(role) else { return Err(Refusal::DeliveryRoleNotSet { role }.into()) };
+            if self.project_bot(id)?.is_none() {
+                return Err(Refusal::DeliveryRoleMissing { role }.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The bots the project's Delivery setup chose for each role: none before it is saved.
+    pub(super) fn delivery_roles(&self) -> Result<DeliveryRoles> {
+        Ok(self.store.delivery_settings()?.map(|settings| settings.roles).unwrap_or_default())
+    }
+
+    /// The Delivery roles whose bot is still in this project.
+    pub(super) fn roles_here(&self) -> Result<DeliveryRoles> {
+        let mut roles = self.delivery_roles()?;
+        for slot in [&mut roles.writer, &mut roles.reviewer, &mut roles.qa] {
+            if let Some(id) = slot.as_deref() {
+                if self.project_bot(id)?.is_none() {
+                    *slot = None;
+                }
+            }
+        }
+        Ok(roles)
     }
 
     /// The bots of this project that `def`'s steps name.
     pub(super) fn roster(&self, def: &WorkflowDef) -> Result<Roster> {
+        self.roster_by(def, &DeliveryRoles::default())
+    }
+
+    /// The bots of this project that `def`'s steps name, with the bots `roles` chose for its role steps.
+    pub(super) fn roster_by(&self, def: &WorkflowDef, roles: &DeliveryRoles) -> Result<Roster> {
         let mut roster = Roster::new();
         for step in &def.steps {
-            if step.bot_id.is_empty() || roster.contains_key(&step.bot_id) {
+            let id = match step.role {
+                Some(role) if step.bot_id.is_empty() => roles.bot(role).unwrap_or_default(),
+                _ => step.bot_id.as_str(),
+            };
+            if id.is_empty() || roster.contains_key(id) {
                 continue;
             }
-            if let Some(bot) = self.store.get_bot(&step.bot_id)?.filter(|b| b.project_id == self.store.project_key()) {
+            if let Some(bot) = self.project_bot(id)? {
                 roster.insert(bot.id.clone(), Member::of(&bot));
             }
         }
         Ok(roster)
+    }
+
+    /// The bot `id`, when it is one of this project's.
+    pub(super) fn project_bot(&self, id: &str) -> Result<Option<Bot>> {
+        Ok(self.store.get_bot(id)?.filter(|b| b.project_id == self.store.project_key()))
     }
 
     pub fn start_workflow(&self, workflow_id: &str, request: &str, files: &[String]) -> Result<Session> {
@@ -141,7 +190,7 @@ impl Engine {
             when_to_use: workflow.when_to_use.clone(),
             def: workflow.def.clone(),
         };
-        self.check_runnable(&snapshot)?;
+        self.check_startable(&snapshot)?;
         attachments::check(files, Path::new("/")).map_err(Refusal::Attachment)?;
         let first = snapshot.def.start.clone().ok_or(Refusal::WorkflowNoStart)?;
         let run = WorkflowRun {
@@ -1163,13 +1212,23 @@ impl Engine {
         }
         match self.list_workflows() {
             Ok(workflows) if workflows.is_empty() => BridgeResponse::output("No workflows yet."),
-            Ok(workflows) => BridgeResponse::output(
-                workflows
-                    .iter()
-                    .map(|w| list_entry(&w.name, &w.when_to_use, &w.def, |id| self.handle_of(id)))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
+            Ok(workflows) => {
+                let roles = match self.roles_here() {
+                    Ok(roles) => roles,
+                    Err(e) => return internal(e),
+                };
+                BridgeResponse::output(
+                    workflows
+                        .iter()
+                        .map(|w| {
+                            list_entry(&w.name, &w.when_to_use, &with_role_bots(&w.def, &roles), |id| {
+                                self.handle_of(id)
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            }
             Err(e) => internal(e),
         }
     }

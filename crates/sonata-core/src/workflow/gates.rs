@@ -7,8 +7,8 @@ use bridge_proto::DecisionRequest;
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
 use crate::model::{
-    Approval, ApprovalStatus, Arrow, Attachment, Bot, Evidence, IndependenceNow, PauseReason, Provider, ReviewLoop,
-    Step, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
+    Approval, ApprovalStatus, Arrow, Attachment, Bot, DeliveryRoles, Evidence, IndependenceNow, PauseReason, Provider,
+    ReviewLoop, Step, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
 };
 use crate::receipts::RecordedReceipt;
 use crate::Refusal;
@@ -476,8 +476,8 @@ pub fn reports_verdict(step: &Step) -> bool {
     step.verdict.is_some() || step.review.is_some()
 }
 
-/// The oldest definition format that holds `def`: 2 once a step has a gate, else 1, so
-/// workflows without gates stay readable by Sonata versions that predate them.
+/// The oldest definition format that holds `def`: 2 once a step has a gate or a Delivery role, else 1, so
+/// workflows without them stay readable by Sonata versions that predate them.
 pub fn required_format(def: &WorkflowDef) -> u32 {
     if def.steps.iter().any(|s| !s.kind.is_bot() || bot_gates(s)) {
         2
@@ -486,8 +486,9 @@ pub fn required_format(def: &WorkflowDef) -> u32 {
     }
 }
 
+/// What only a bot step has besides its bot: a gate, or the Delivery role it takes its bot from.
 fn bot_gates(s: &Step) -> bool {
-    s.verdict.is_some() || s.review.is_some() || !s.independent_of.is_empty()
+    s.verdict.is_some() || s.review.is_some() || !s.independent_of.is_empty() || s.role.is_some()
 }
 
 fn name_of(s: &Step) -> String {
@@ -507,6 +508,12 @@ pub(super) fn check_step(def: &WorkflowDef, s: &Step) -> Result<(), Refusal> {
     }
     if s.independent_of.iter().any(|id| other_bot_step(def, s, id).is_none()) {
         return Err(Refusal::WorkflowIndependentTarget { step: name_of(s) });
+    }
+    // Both would always get the one bot their role has.
+    if let Some(role) = s.role {
+        if let Some(other) = s.independent_of.iter().filter_map(|id| step(def, id)).find(|o| o.role == Some(role)) {
+            return Err(Refusal::WorkflowSameRole { step: name_of(s), other: name_of(other), role });
+        }
     }
     Ok(())
 }
@@ -556,27 +563,57 @@ fn other_bot_step<'a>(def: &'a WorkflowDef, s: &Step, id: &str) -> Option<&'a St
     step(def, id).filter(|other| other.id != s.id && other.kind.is_bot())
 }
 
-/// Each step's bot comes from a known AI company other than that of every step it must differ from.
-pub(super) fn check_independence(def: &WorkflowDef, roster: &Roster) -> Result<(), Refusal> {
-    def.steps.iter().try_for_each(|s| check_pairs(def, roster, s).map_err(|(_, refusal)| refusal))
+/// Each step's bot comes from a known AI company other than that of every step it must differ from, with the bots
+/// `roles` gives the steps that take theirs from a Delivery role. A pair with a role that has no bot yet waits.
+pub(super) fn check_independence(def: &WorkflowDef, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
+    pairs(def).try_for_each(|(s, other)| check_pair(s, other, roster, roles))
+}
+
+/// The rules of `def` that name a step taking its bot from a Delivery role, with the bots `roles` chose: what a
+/// Delivery setup can break. A pair with a bot no longer in `roster` is the workflow's to fix, so it waits. Err:
+/// the first one broken.
+pub fn check_role_pairs(def: &WorkflowDef, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
+    let here = |s: &Step| bot_of(s, roster, roles).is_some_and(|id| roster.contains_key(id));
+    pairs(def)
+        .filter(|(s, other)| (s.role.is_some() || other.role.is_some()) && here(s) && here(other))
+        .try_for_each(|(s, other)| check_pair(s, other, roster, roles))
+}
+
+/// Each step with each step it must use another AI company than.
+fn pairs(def: &WorkflowDef) -> impl Iterator<Item = (&Step, &Step)> {
+    def.steps
+        .iter()
+        .flat_map(move |s| s.independent_of.iter().filter_map(move |id| step(def, id)).map(move |other| (s, other)))
 }
 
 /// The bot of `s` comes from a known AI company other than that of each step `s` must differ from, with the
 /// bots as `roster` has them now. Err: the first step it does not differ from, and why.
 pub fn check_pairs<'a>(def: &'a WorkflowDef, roster: &Roster, s: &Step) -> Result<(), (&'a Step, Refusal)> {
     for other in s.independent_of.iter().filter_map(|id| step(def, id)) {
-        check_pair(s, other, roster).map_err(|refusal| (other, refusal))?;
+        check_pair(s, other, roster, &DeliveryRoles::default()).map_err(|refusal| (other, refusal))?;
     }
     Ok(())
 }
 
-fn check_pair(s: &Step, other: &Step, roster: &Roster) -> Result<(), Refusal> {
-    let vendor = known_vendor(s, roster)?;
-    if known_vendor(other, roster)? == vendor {
+fn check_pair(s: &Step, other: &Step, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
+    let (Some(mine), Some(theirs)) = (bot_of(s, roster, roles), bot_of(other, roster, roles)) else {
+        return Ok(());
+    };
+    let vendor = known_vendor(s, mine, roster)?;
+    if known_vendor(other, theirs, roster)? == vendor {
         let vendor = vendor_name(vendor).to_string();
         return Err(Refusal::WorkflowSameVendor { step: name_of(s), other: name_of(other), vendor });
     }
     Ok(())
+}
+
+/// The `roster` key of the bot `s` works with: its own, or for a step that takes its bot from a Delivery role, the
+/// bot `roles` chose for that role. None while the role has no bot in `roster`.
+fn bot_of<'a>(s: &'a Step, roster: &Roster, roles: &'a DeliveryRoles) -> Option<&'a str> {
+    match s.role {
+        Some(role) if s.bot_id.is_empty() => roles.bot(role).filter(|id| roster.contains_key(*id)),
+        _ => Some(&s.bot_id),
+    }
 }
 
 /// Where the bots of `s` and `other` stand on their AI companies, with the bots as `roster` has them now, in the
@@ -596,8 +633,8 @@ pub fn companies_now(roster: &Roster, s: &Step, other: &Step) -> IndependenceNow
     }
 }
 
-fn known_vendor(s: &Step, roster: &Roster) -> Result<&'static str, Refusal> {
-    let member = roster.get(&s.bot_id);
+fn known_vendor(s: &Step, bot: &str, roster: &Roster) -> Result<&'static str, Refusal> {
+    let member = roster.get(bot);
     member.and_then(|m| m.vendor).ok_or_else(|| Refusal::WorkflowVendorUnknown {
         step: name_of(s),
         bot: member.map_or_else(String::new, |m| m.handle.clone()),
@@ -708,6 +745,7 @@ mod tests {
                 ..Step::bot("review", "Review", "b")
             },
             Step { independent_of: vec!["write".into()], ..Step::bot("review", "Review", "b") },
+            Step { role: Some(crate::model::DeliveryRole::Reviewer), ..Step::bot("review", "Review", "") },
         ];
         for gate in gates {
             assert_eq!(required_format(&def(vec![plain.clone(), gate.clone()])), 2, "{gate:?}");

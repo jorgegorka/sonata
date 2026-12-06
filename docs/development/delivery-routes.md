@@ -425,7 +425,11 @@ the bots.
   step is checked with the new roles. A broken pair refuses with
   `deliveryRolesBreakWorkflow { workflow, step, other, vendor }`. The routes only
   pair the writer with the reviewer or the tester, so the existing rules already
-  cover them; the new rule protects custom workflows.
+  cover them; the new rule protects custom workflows. A pair whose bot's company
+  Sonata can't tell refuses with `deliveryRoleVendorUnknown { bot }`, as the role
+  pairs do. A pair whose fixed bot left the project is the workflow's own problem
+  and is skipped here. The same rule shows in the saved setup's problems and in
+  the setup check's "roles" item, since both read `role_rules`.
 - **Bot editor.** Phase 2's warning (`botForm.deliveryRoleBreaks`) already covers
   role bots. No change.
 - **Dispatch.** Unchanged. The resolved snapshot goes through `check_pairs` before
@@ -770,7 +774,7 @@ translates the `role` param before interpolation.
 
 | Code | When | en text |
 |---|---|---|
-| `deliveryRoleMissing { role }` (changed: adds `role`) | a role's bot left the project | The bot chosen for “{{role}}” is no longer in this project. Choose another. |
+| `deliveryRoleMissing { role }` (changed: adds `role`) | a role's bot left the project | The bot chosen for “{{role}}” is no longer in this project. Choose another in Delivery setup. |
 | `deliveryWorkflowGone` (new; replaces `workflowNotFound` here) | a ticked workflow was deleted | A workflow ticked here was deleted. Tick the workflows again. |
 | `deliveryRolesBreakWorkflow { workflow, step, other, vendor }` | §3.3 | In {{workflow}}, {{step}} must use a different AI company than {{other}}, but with these bots both use {{vendor}}. |
 | `deliveryWorkflowOwnCopy` (narrowed, §3.13) | a ticked workflow's fixed step bot has the old `dev-delivery` skill, the one with `scripts/coordinator.py` | (unchanged) |
@@ -1144,7 +1148,10 @@ steps), `workflow/text.rs`, `refusal.rs`, `app/src/api.ts`,
 - with roles set, a same-company pair is refused at save and at Delivery save;
 - files round-trip `role` as version 3, and a file with gates and roles imports;
 - text round-trips `Role: writer`;
-- the editor offers roles and shows the current bot.
+- the editor offers roles and shows the current bot;
+- starting a run, creating a task or starting orchestration with a role workflow
+  refuses `deliveryRoleNotSet` (or `deliveryRoleMissing`) while a role has no bot
+  (`check_startable`, `engine/workflows.rs`; T6 replaces it with `resolve_roles`).
 
 *Accept:* `cargo test -p sonata-core --test workflows --test gates --test delivery
 --test workflow_transfer --test config_transfer`, `npm --prefix app test --

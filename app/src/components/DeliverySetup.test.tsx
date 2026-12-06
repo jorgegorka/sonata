@@ -185,6 +185,20 @@ describe("the Delivery setup screen", () => {
     expect(host.textContent).toContain("This project has no workflows yet.");
   });
 
+  it("ticks the workflows that take their bots from the roles, and keeps them ticked", async () => {
+    const dev = workflow("dev", "Dev: Feature");
+    dev.def.steps = [{ id: "write", name: "Write", bot_id: "", role: "writer", instructions: "Write it.", arrows: [], pos: null }];
+    workflows = [workflow("build", "Build a feature"), dev];
+    await render();
+    const item = [...host.querySelectorAll("li")].find((li) => li.textContent?.startsWith("Dev: Feature"));
+    expect(item?.textContent).toBe("Dev: FeatureUses the bots chosen below");
+    const box = item!.querySelector("input")!;
+    expect([box.checked, box.disabled]).toEqual([true, true]);
+    expect([control("Build a feature").checked, control("Build a feature").disabled]).toEqual([true, false]);
+    await click(button("Save"));
+    expect(saves()[0].input.workflows, "a role workflow works on the code without being ticked").toEqual(["build"]);
+  });
+
   it("leaves a deleted workflow out of the save", async () => {
     current = view({ ...saved, workflows: ["gone", "build"] }, { problems: [{ code: "deliveryWorkflowGone", params: {} }] });
     await render();
@@ -238,7 +252,7 @@ describe("the Delivery setup screen", () => {
     current = view({ ...saved, roles: { writer: "deleted", reviewer: "critic", qa: null } }, { problems: [{ code: "deliveryRoleMissing", params: { role: "writer" } }] });
     await render();
     expect(select("Writes the code").value).toBe("");
-    expect(host.textContent).toContain("The bot chosen for “Writes the code” is no longer in this project. Choose another.");
+    expect(host.textContent).toContain("The bot chosen for “Writes the code” is no longer in this project. Choose another in Delivery setup.");
     await click(button("Save"));
     expect(saves()[0].input.roles).toEqual({ writer: null, reviewer: "critic", qa: null });
   });

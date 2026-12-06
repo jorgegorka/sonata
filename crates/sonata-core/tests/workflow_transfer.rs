@@ -166,6 +166,42 @@ async fn a_workflow_with_gates_exports_alone_and_imports_with_them() {
 }
 
 #[tokio::test]
+async fn a_role_step_exports_without_a_bot_and_imports_before_delivery_setup() {
+    use sonata_core::model::DeliveryRole;
+    let a = harness();
+    let writer = a.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = a.engine.create_bot(codex_bot("Checker")).unwrap();
+    let mut by_role = gated_workflow(&writer, &checker);
+    (by_role.def.steps[0].bot_id, by_role.def.steps[0].role) = (String::new(), Some(DeliveryRole::Writer));
+    let w = a.engine.create_workflow(by_role).unwrap();
+    let path = package(&a, &w);
+    let f = read(&path);
+    assert_eq!(f.version, 3);
+    assert_eq!(f.bots.iter().map(|b| b.handle.as_str()).collect::<Vec<_>>(), ["checker"], "the role brings no bot");
+    let write = &f.workflows[0].definition.steps[0];
+    assert_eq!((write.bot.as_deref(), write.role), (None, Some(DeliveryRole::Writer)));
+
+    let b = harness();
+    let r = request(&w.name);
+    assert_eq!(apply(&b, &path, &r).written.len(), 2);
+    let imported = b.engine.list_workflows().unwrap().remove(0);
+    assert_eq!((imported.def.steps[0].bot_id.as_str(), imported.def.steps[0].role), ("", Some(DeliveryRole::Writer)));
+    assert!(apply(&b, &path, &r).written.is_empty());
+
+    rewrite(&path, |f| f.workflows[0].definition.steps[0].bot = Some("checker".into()));
+    let c = harness();
+    let p = preview(&c, &path, &request(&w.name));
+    assert!(!p.can_import);
+    assert_eq!(
+        item(&p, ItemKind::Workflow, "Gated").item.status,
+        sonata_core::engine::ItemStatus::Invalid {
+            code: "workflowStepRoleAndBot".into(),
+            params: serde_json::json!({ "step": "Write" })
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_review_step_without_a_verdict_imports_once() {
     let a = harness();
     let writer = a.engine.create_bot(claude_bot("Writer")).unwrap();

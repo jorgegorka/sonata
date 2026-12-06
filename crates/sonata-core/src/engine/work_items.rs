@@ -264,7 +264,7 @@ impl Engine {
             },
             orch::Executor::Workflow { name } => {
                 let w = self.store.get_workflow_by_name(name)?.ok_or_else(|| invalid("Workflow not found."))?;
-                self.check_runnable(&NewWorkflow {
+                self.check_startable(&NewWorkflow {
                     name: w.name.clone(),
                     when_to_use: w.when_to_use.clone(),
                     def: w.def.clone(),

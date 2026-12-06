@@ -59,7 +59,7 @@ const ERROR_CODES = [
   "workflowOutcomeTaken", "workflowTooManyArrows", "workflowUnreachable", "workflowBadDefinition",
   "workflowApprovalStart", "workflowApprovalArrows", "workflowApprovalToDone", "workflowVerdictArrow",
   "workflowReviewTarget", "workflowReviewArrows", "workflowReviewRounds", "workflowIndependentTarget",
-  "workflowVendorUnknown", "workflowSameVendor",
+  "workflowVendorUnknown", "workflowSameVendor", "workflowStepRoleAndBot", "workflowSameRole",
   "workflowNotFound", "workflowRunNotFound", "workflowRunNotPaused", "workflowOwnVerdict", "workflowNoteRequired",
   "workflowNoApproval", "workflowCommentRequired", "workflowOutcomeUnknown", "workflowNoDecision",
   "workflowAnswerRequired",
@@ -71,6 +71,7 @@ const ERROR_CODES = [
   "deliveryWorkflowOwnCopy", "deliveryWorkflowGone", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
   "deliveryReviewerSameVendor", "deliveryTesterSameVendor", "deliveryRemoteUnknown", "deliveryRemoteUnsupported",
   "deliveryTargetRequired", "deliveryCopyFailed", "deliveryNotSet", "deliveryCheckRunning", "deliveryCheckNoBot",
+  "deliveryRolesBreakWorkflow", "deliveryRoleNotSet",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 
@@ -277,7 +278,9 @@ describe("the project folder hints", () => {
 
 describe("Delivery setup refusals", () => {
   it("name the role whose bot left the project, and say a ticked workflow was deleted", () => {
-    expect(en.errors.deliveryRoleMissing).toBe("The bot chosen for “{{role}}” is no longer in this project. Choose another.");
+    expect(en.errors.deliveryRoleMissing).toBe(
+      "The bot chosen for “{{role}}” is no longer in this project. Choose another in Delivery setup.",
+    );
     expect(en.errors.deliveryWorkflowGone).toBe("A workflow ticked here was deleted. Tick the workflows again.");
   });
 });
@@ -290,6 +293,14 @@ describe("the Delivery setup's name", () => {
       expect(file.errors.deliveryNotSet.toLocaleLowerCase(code)).toContain(name);
       expect(file.botForm.companyRuleUnknown.toLocaleLowerCase(code)).toContain(name);
       expect(file.botForm.deliveryRoleBreaks.toLocaleLowerCase(code)).toContain(name);
+      for (const text of [
+        file.errors.deliveryRoleMissing,
+        file.errors.deliveryRoleNotSet,
+        file.errors.workflowSameRole,
+        file.workflowEditor.roleUnset,
+      ]) {
+        expect(text.toLocaleLowerCase(code)).toContain(name);
+      }
     });
   }
 });

@@ -406,6 +406,97 @@ fn the_reviewer_and_the_tester_use_another_ai_company_than_the_writer() {
     assert!(s.h.engine.save_delivery_settings(valid(&s)).is_ok(), "the reviewer and the tester may share a company");
 }
 
+/// Write → Check → Approve, where Write takes the bot that writes the code from the Delivery setup and Check keeps
+/// `checker`, which must use another AI company.
+fn written_by_role(s: &Setup, name: &str, checker: &Bot) -> NewWorkflow {
+    let mut workflow = NewWorkflow { name: name.into(), ..gated_workflow(&s.writer, checker) };
+    (workflow.def.steps[0].bot_id, workflow.def.steps[0].role) = (String::new(), Some(DeliveryRole::Writer));
+    workflow
+}
+
+#[test]
+fn a_workflow_save_checks_a_role_step_with_the_bot_chosen_for_its_role() {
+    let s = setup();
+    let critic = s.h.engine.create_bot(claude_bot("Critic")).unwrap();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let Err(CoreError::Refused(refused)) = s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)) else {
+        panic!("the writer is at Anthropic too")
+    };
+    let same = sonata_core::Refusal::WorkflowSameVendor {
+        step: "Check".into(),
+        other: "Write".into(),
+        vendor: "Anthropic".into(),
+    };
+    assert_eq!(refused, same);
+    assert!(s.h.engine.create_workflow(written_by_role(&s, "Review", &s.reviewer)).is_ok());
+
+    let no_writer = DeliveryRoles { writer: None, ..valid(&s).roles };
+    s.h.engine.save_delivery_settings(DeliverySettingsInput { roles: no_writer, ..valid(&s) }).unwrap();
+    assert!(
+        s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)).is_ok(),
+        "no bot writes the code yet, so the pair is not checked"
+    );
+}
+
+#[test]
+fn a_save_is_refused_when_its_bots_break_a_workflows_role_step() {
+    let s = setup();
+    let critic = s.h.engine.create_bot(claude_bot("Critic")).unwrap();
+    let local = s
+        .h
+        .engine
+        .create_bot(NewBot { provider: Provider::Opencode, model: Some("ollama/llama3".into()), ..claude_bot("Local") })
+        .unwrap();
+    s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)).unwrap();
+    assert_eq!(
+        refused(s.h.engine.save_delivery_settings(valid(&s))),
+        refusal(
+            "deliveryRolesBreakWorkflow",
+            json!({ "workflow": "Critique", "step": "Check", "other": "Write", "vendor": "Anthropic" })
+        )
+    );
+    let no_writer = DeliveryRoles { writer: None, ..valid(&s).roles };
+    s.h.engine.save_delivery_settings(DeliverySettingsInput { roles: no_writer.clone(), ..valid(&s) }).unwrap();
+
+    let critique = s.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Critique").unwrap();
+    s.h.engine.delete_workflow(&critique.id).unwrap();
+    s.h.engine.create_workflow(written_by_role(&s, "Local check", &local)).unwrap();
+    assert_eq!(
+        refused(s.h.engine.save_delivery_settings(valid(&s))),
+        refusal("deliveryRoleVendorUnknown", json!({ "bot": local.handle }))
+    );
+}
+
+#[test]
+fn problems_name_a_role_step_a_later_bot_edit_broke() {
+    let s = setup();
+    let outside = s.h.engine.create_bot(codex_bot("Outside")).unwrap();
+    s.h.engine.create_workflow(written_by_role(&s, "Outside check", &outside)).unwrap();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    assert_eq!(problems(&s.h.engine), json!([]));
+    s.h.engine.update_bot(&outside.id, claude_bot("Outside")).unwrap();
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([{
+            "code": "deliveryRolesBreakWorkflow",
+            "params": { "workflow": "Outside check", "step": "Check", "other": "Write", "vendor": "Anthropic" }
+        }])
+    );
+}
+
+#[tokio::test]
+async fn a_role_workflow_does_not_start_once_the_bot_chosen_for_its_role_left() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let critique = s.h.engine.create_workflow(written_by_role(&s, "Critique", &s.reviewer)).unwrap();
+    s.h.engine.delete_workflow(&s.workflow.id).unwrap();
+    s.h.engine.delete_bot(&s.writer.id).await.unwrap();
+    let Err(CoreError::Refused(refused)) = s.h.engine.start_workflow(&critique.id, "Write it.", &[]) else {
+        panic!("the bot that writes the code left the project")
+    };
+    assert_eq!(refused, sonata_core::Refusal::DeliveryRoleMissing { role: DeliveryRole::Writer });
+}
+
 #[test]
 fn draft_pull_requests_need_a_remote_with_one_https_or_ssh_address() {
     let s = setup();

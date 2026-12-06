@@ -409,8 +409,8 @@ impl Engine {
             }
             if suggestion.workflow.definition.steps.iter().any(FileStep::has_gates) {
                 return Err(bad(
-                    "Onboarding workflows have bot steps only: leave out approval steps, verdicts, reviews and \
-                     different-company rules",
+                    "Onboarding workflows have bot steps only: leave out approval steps, verdicts, reviews, \
+                     different-company rules and Delivery roles",
                 ));
             }
             suggestion.workflow.name = unique_name(suggestion.workflow.name.trim(), &mut names);

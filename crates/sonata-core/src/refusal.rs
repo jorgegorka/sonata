@@ -149,6 +149,11 @@ pub enum Refusal {
     WorkflowVendorUnknown { step: String, bot: String },
     #[error("{step} and {other} must use different AI companies, but both use {vendor}")]
     WorkflowSameVendor { step: String, other: String, vendor: String },
+    #[error("step {step} names a bot and a Delivery role")]
+    WorkflowStepRoleAndBot { step: String },
+    /// No Delivery setup can give them bots of different AI companies.
+    #[error("{step} and {other} must use different AI companies, but both use the bot of the Delivery role {}", .role.as_str())]
+    WorkflowSameRole { step: String, other: String, role: DeliveryRole },
     #[error("workflow {0} not found")]
     WorkflowNotFound(String),
     #[error("workflow run {0} not found")]
@@ -242,6 +247,10 @@ pub enum Refusal {
     DeliveryReviewerSameVendor { vendor: String },
     #[error("the bots that write and test the code both use {vendor}")]
     DeliveryTesterSameVendor { vendor: String },
+    #[error("with these bots, {step} and {other} of {workflow} both use {vendor}")]
+    DeliveryRolesBreakWorkflow { workflow: String, step: String, other: String, vendor: String },
+    #[error("the Delivery setup has no bot for the role {}", .role.as_str())]
+    DeliveryRoleNotSet { role: DeliveryRole },
     #[error("the repository has no remote {remote}")]
     DeliveryRemoteUnknown { remote: String },
     #[error("remote {remote} has no single https or ssh push address")]
@@ -337,6 +346,8 @@ impl Refusal {
             Refusal::WorkflowIndependentTarget { .. } => "workflowIndependentTarget",
             Refusal::WorkflowVendorUnknown { .. } => "workflowVendorUnknown",
             Refusal::WorkflowSameVendor { .. } => "workflowSameVendor",
+            Refusal::WorkflowStepRoleAndBot { .. } => "workflowStepRoleAndBot",
+            Refusal::WorkflowSameRole { .. } => "workflowSameRole",
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
             Refusal::WorkflowRunNotFound(_) => "workflowRunNotFound",
             Refusal::WorkflowRunNotPaused => "workflowRunNotPaused",
@@ -383,6 +394,8 @@ impl Refusal {
             Refusal::DeliveryRoleVendorUnknown { .. } => "deliveryRoleVendorUnknown",
             Refusal::DeliveryReviewerSameVendor { .. } => "deliveryReviewerSameVendor",
             Refusal::DeliveryTesterSameVendor { .. } => "deliveryTesterSameVendor",
+            Refusal::DeliveryRolesBreakWorkflow { .. } => "deliveryRolesBreakWorkflow",
+            Refusal::DeliveryRoleNotSet { .. } => "deliveryRoleNotSet",
             Refusal::DeliveryRemoteUnknown { .. } => "deliveryRemoteUnknown",
             Refusal::DeliveryRemoteUnsupported { .. } => "deliveryRemoteUnsupported",
             Refusal::DeliveryTargetRequired => "deliveryTargetRequired",
@@ -440,7 +453,8 @@ impl Refusal {
             | Refusal::WorkflowApprovalArrows { step }
             | Refusal::WorkflowApprovalToDone { step }
             | Refusal::WorkflowReviewTarget { step }
-            | Refusal::WorkflowIndependentTarget { step } => json!({ "step": step }),
+            | Refusal::WorkflowIndependentTarget { step }
+            | Refusal::WorkflowStepRoleAndBot { step } => json!({ "step": step }),
             Refusal::WorkflowOutcomeTaken { step, outcome } | Refusal::WorkflowVerdictArrow { step, outcome } => {
                 json!({ "step": step, "outcome": outcome })
             }
@@ -449,6 +463,9 @@ impl Refusal {
             Refusal::WorkflowVendorUnknown { step, bot } => json!({ "step": step, "bot": bot }),
             Refusal::WorkflowSameVendor { step, other, vendor } => {
                 json!({ "step": step, "other": other, "vendor": vendor })
+            }
+            Refusal::WorkflowSameRole { step, other, role } => {
+                json!({ "step": step, "other": other, "role": role.as_str() })
             }
             Refusal::WorkflowOutcomeUnknown(outcome) => json!({ "outcome": outcome }),
             Refusal::ConfigFileTooLarge { mb } => json!({ "mb": mb.to_string() }),
@@ -475,10 +492,15 @@ impl Refusal {
             Refusal::DeliveryRepositoryNotGit { path } => json!({ "path": path }),
             Refusal::DeliveryBaseBranchUnknown { branch } => json!({ "branch": branch }),
             Refusal::DeliveryWorkflowOwnCopy { workflow } => json!({ "workflow": workflow }),
-            Refusal::DeliveryRoleMissing { role } => json!({ "role": role.as_str() }),
+            Refusal::DeliveryRoleMissing { role } | Refusal::DeliveryRoleNotSet { role } => {
+                json!({ "role": role.as_str() })
+            }
             Refusal::DeliveryRoleVendorUnknown { bot } => json!({ "bot": bot }),
             Refusal::DeliveryReviewerSameVendor { vendor } | Refusal::DeliveryTesterSameVendor { vendor } => {
                 json!({ "vendor": vendor })
+            }
+            Refusal::DeliveryRolesBreakWorkflow { workflow, step, other, vendor } => {
+                json!({ "workflow": workflow, "step": step, "other": other, "vendor": vendor })
             }
             Refusal::DeliveryRemoteUnknown { remote } | Refusal::DeliveryRemoteUnsupported { remote } => {
                 json!({ "remote": remote })
@@ -567,6 +589,8 @@ impl Refusal {
             Refusal::WorkflowIndependentTarget { step: "Review".into() },
             Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "reviewer".into() },
             Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() },
+            Refusal::WorkflowStepRoleAndBot { step: "Write".into() },
+            Refusal::WorkflowSameRole { step: "Review".into(), other: "Write".into(), role: DeliveryRole::Writer },
             Refusal::WorkflowNotFound("01JWORKFLOW".into()),
             Refusal::WorkflowRunNotFound("01JRUN".into()),
             Refusal::WorkflowRunNotPaused,
@@ -612,6 +636,13 @@ impl Refusal {
             Refusal::DeliveryRoleVendorUnknown { bot: "local".into() },
             Refusal::DeliveryReviewerSameVendor { vendor: "Anthropic".into() },
             Refusal::DeliveryTesterSameVendor { vendor: "Anthropic".into() },
+            Refusal::DeliveryRolesBreakWorkflow {
+                workflow: "Dev: Feature".into(),
+                step: "Review".into(),
+                other: "Write".into(),
+                vendor: "Anthropic".into(),
+            },
+            Refusal::DeliveryRoleNotSet { role: DeliveryRole::Writer },
             Refusal::DeliveryRemoteUnknown { remote: "upstream".into() },
             Refusal::DeliveryRemoteUnsupported { remote: "origin".into() },
             Refusal::DeliveryTargetRequired,
@@ -682,6 +713,38 @@ mod tests {
         ];
         for (refusal, params) in cases {
             assert_eq!(refusal.params(), params, "{}", refusal.code());
+        }
+    }
+
+    #[test]
+    fn a_role_refusal_names_the_role_by_its_word() {
+        let cases = [
+            (
+                Refusal::WorkflowStepRoleAndBot { step: "Write".into() },
+                "workflowStepRoleAndBot",
+                json!({ "step": "Write" }),
+            ),
+            (
+                Refusal::WorkflowSameRole { step: "Check".into(), other: "Write".into(), role: DeliveryRole::Writer },
+                "workflowSameRole",
+                json!({ "step": "Check", "other": "Write", "role": "writer" }),
+            ),
+            (
+                Refusal::DeliveryRolesBreakWorkflow {
+                    workflow: "Dev: Feature".into(),
+                    step: "Check".into(),
+                    other: "Write".into(),
+                    vendor: "Anthropic".into(),
+                },
+                "deliveryRolesBreakWorkflow",
+                json!({ "workflow": "Dev: Feature", "step": "Check", "other": "Write", "vendor": "Anthropic" }),
+            ),
+            (Refusal::DeliveryRoleNotSet { role: DeliveryRole::Qa }, "deliveryRoleNotSet", json!({ "role": "qa" })),
+        ];
+        let examples = Refusal::examples();
+        for (refusal, code, params) in cases {
+            assert_eq!((refusal.code(), refusal.params()), (code, params));
+            assert!(examples.iter().any(|e| e.code() == code), "{code} has no example for the locale check");
         }
     }
 

@@ -16,7 +16,7 @@ use crate::orchestration::Executor;
 use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
 use crate::work_items::{NewWorkItem, WorkItem};
-use crate::workflow::gates::{vendor, vendor_name};
+use crate::workflow::gates::{check_role_pairs, vendor, vendor_name};
 use crate::workflow::prompts::{self, CodeBrief, CodeCopy};
 
 /// The oldest Git whose worktree commands the engine relies on.
@@ -990,6 +990,30 @@ impl Engine {
             let tests = |vendor| Refusal::DeliveryTesterSameVendor { vendor };
             broken.extend(reviewer.and_then(|other| pair_rule(&writer, &other, reviews)));
             broken.extend(qa.and_then(|other| pair_rule(&writer, &other, tests)));
+        }
+        broken.extend(self.role_workflow_rules(roles)?);
+        Ok(broken)
+    }
+
+    /// For each workflow of the project with a step that takes its bot from a Delivery role, the first "different
+    /// AI company" rule that the bots `roles` chose break.
+    fn role_workflow_rules(&self, roles: &DeliveryRoles) -> Result<Vec<Refusal>> {
+        let mut broken = Vec::new();
+        for workflow in self.store.list_workflows()? {
+            if workflow.def.steps.iter().all(|s| s.role.is_none()) {
+                continue;
+            }
+            let roster = self.roster_by(&workflow.def, roles)?;
+            match check_role_pairs(&workflow.def, &roster, roles) {
+                Ok(()) => {}
+                Err(Refusal::WorkflowSameVendor { step, other, vendor }) => {
+                    broken.push(Refusal::DeliveryRolesBreakWorkflow { workflow: workflow.name, step, other, vendor })
+                }
+                Err(Refusal::WorkflowVendorUnknown { bot, .. }) => {
+                    broken.push(Refusal::DeliveryRoleVendorUnknown { bot })
+                }
+                Err(other) => broken.push(other),
+            }
         }
         Ok(broken)
     }

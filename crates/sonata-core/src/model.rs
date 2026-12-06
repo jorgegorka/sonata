@@ -563,6 +563,37 @@ mod tests {
     }
 
     #[test]
+    fn a_role_step_names_its_role_and_no_bot() {
+        let write = json!({
+            "automatic_child_review": false, "id": "write", "name": "Write", "bot_id": "", "instructions": "Write it.",
+            "arrows": [], "pos": null, "role": "writer"
+        });
+        let step: Step = serde_json::from_value(write.clone()).unwrap();
+        assert_eq!(
+            step,
+            Step {
+                instructions: "Write it.".into(),
+                role: Some(DeliveryRole::Writer),
+                ..Step::bot("write", "Write", "")
+            }
+        );
+        assert_eq!(serde_json::to_value(&step).unwrap(), write);
+        for (role, word) in
+            [(DeliveryRole::Writer, "writer"), (DeliveryRole::Reviewer, "reviewer"), (DeliveryRole::Qa, "qa")]
+        {
+            assert_eq!(serde_json::to_value(role).unwrap(), word);
+        }
+    }
+
+    #[test]
+    fn delivery_roles_name_the_bot_chosen_for_each_role() {
+        let roles = DeliveryRoles { writer: Some("b-writer".into()), reviewer: None, qa: Some("b-qa".into()) };
+        assert_eq!(roles.bot(DeliveryRole::Writer), Some("b-writer"));
+        assert_eq!(roles.bot(DeliveryRole::Reviewer), None);
+        assert_eq!(roles.bot(DeliveryRole::Qa), Some("b-qa"));
+    }
+
+    #[test]
     fn bot_view_serializes_flat_with_snake_case_status() {
         let view = BotView {
             bot: Bot {
@@ -785,10 +816,14 @@ pub struct Step {
     pub review: Option<ReviewLoop>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub independent_of: Vec<String>,
+    /// The Delivery role this step takes its bot from. Set only on bot steps, and only with an empty `bot_id` in a
+    /// saved workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<DeliveryRole>,
 }
 
 impl Step {
-    /// A bot step with no instructions, arrows or gates yet.
+    /// A bot step with no instructions, arrows, gates or role yet.
     pub fn bot(id: impl Into<String>, name: impl Into<String>, bot_id: impl Into<String>) -> Step {
         Step {
             automatic_child_review: false,
@@ -802,6 +837,7 @@ impl Step {
             verdict: None,
             review: None,
             independent_of: Vec::new(),
+            role: None,
         }
     }
 }
@@ -1219,7 +1255,19 @@ pub struct DeliveryRoles {
     pub qa: Option<String>,
 }
 
-/// A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result.
+impl DeliveryRoles {
+    /// The bot chosen for `role`, if any.
+    pub fn bot(&self, role: DeliveryRole) -> Option<&str> {
+        match role {
+            DeliveryRole::Writer => self.writer.as_deref(),
+            DeliveryRole::Reviewer => self.reviewer.as_deref(),
+            DeliveryRole::Qa => self.qa.as_deref(),
+        }
+    }
+}
+
+/// A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result. A
+/// workflow step can name one instead of a bot, and takes the bot the project's Delivery setup chose for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryRole {

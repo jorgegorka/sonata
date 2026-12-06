@@ -249,6 +249,87 @@ fn each_gate_rule_refuses_on_save() {
     assert!(h.engine.list_workflows().unwrap().is_empty());
 }
 
+/// Write → Review → Approve → Done, where Write takes the bot that writes the code and Review the one that reviews
+/// it from the project's Delivery setup. `any` only builds the steps.
+fn by_roles(any: &Bot) -> NewWorkflow {
+    let mut wf = reviewed(any, any);
+    wf.name = "By roles".into();
+    for (step, role) in wf.def.steps.iter_mut().zip([DeliveryRole::Writer, DeliveryRole::Reviewer]) {
+        (step.bot_id, step.role) = (String::new(), Some(role));
+    }
+    wf
+}
+
+#[test]
+fn a_role_workflow_saves_before_the_project_has_a_delivery_setup() {
+    let h = harness();
+    let any = h.engine.create_bot(claude_bot("Any")).unwrap();
+    let saved = h.engine.create_workflow(by_roles(&any)).unwrap();
+    assert_eq!(saved.def.version, 2);
+    let roles: Vec<_> = saved.def.steps.iter().map(|s| (s.bot_id.as_str(), s.role)).collect();
+    assert_eq!(roles, [("", Some(DeliveryRole::Writer)), ("", Some(DeliveryRole::Reviewer)), ("", None)]);
+    assert_eq!(h.engine.list_workflows().unwrap()[0].def, saved.def);
+}
+
+#[test]
+fn each_role_rule_refuses_on_save() {
+    let h = harness();
+    let any = h.engine.create_bot(claude_bot("Any")).unwrap();
+    type Change = Box<dyn Fn(&mut NewWorkflow)>;
+    let any_id = any.id.clone();
+    let cases: Vec<(Change, Refusal)> = vec![
+        (Box::new(|w| w.def.steps[2].role = Some(DeliveryRole::Qa)), Refusal::WorkflowBadDefinition),
+        (
+            Box::new(move |w| w.def.steps[0].bot_id = any_id.clone()),
+            Refusal::WorkflowStepRoleAndBot { step: "Write".into() },
+        ),
+        (
+            Box::new(|w| w.def.steps[1].role = Some(DeliveryRole::Writer)),
+            Refusal::WorkflowSameRole { step: "Review".into(), other: "Write".into(), role: DeliveryRole::Writer },
+        ),
+    ];
+    for (i, (change, expected)) in cases.into_iter().enumerate() {
+        let mut wf = by_roles(&any);
+        change(&mut wf);
+        assert_eq!(refusal(h.engine.create_workflow(wf).unwrap_err()), expected, "case {i}");
+    }
+    assert!(h.engine.list_workflows().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_role_workflow_does_not_start_while_a_role_has_no_bot() {
+    let h = harness();
+    let any = h.engine.create_bot(claude_bot("Any")).unwrap();
+    let first = h.engine.create_workflow(by_roles(&any)).unwrap();
+    let not_set = |role| Refusal::DeliveryRoleNotSet { role };
+    assert_eq!(
+        refusal(h.engine.start_workflow(&first.id, "Write the spec.", &[]).unwrap_err()),
+        not_set(DeliveryRole::Writer)
+    );
+    // A role step later in the run is refused before the run starts, not when the run gets there.
+    let mut later = by_roles(&any);
+    later.name = "Later".into();
+    (later.def.steps[0].bot_id, later.def.steps[0].role) = (any.id.clone(), None);
+    let later = h.engine.create_workflow(later).unwrap();
+    assert_eq!(
+        refusal(h.engine.start_workflow(&later.id, "Write the spec.", &[]).unwrap_err()),
+        not_set(DeliveryRole::Reviewer)
+    );
+    let task = sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: "Spec".into(),
+        instructions: "Write the spec.".into(),
+        executor: sonata_core::orchestration::Executor::Workflow { name: later.name.clone() },
+        manual_start: false,
+        depends_on: vec![],
+        files: vec![],
+    };
+    assert_eq!(refusal(h.engine.create_work_item(task).unwrap_err()), not_set(DeliveryRole::Reviewer));
+    assert!(h.engine.list_work_items().await.unwrap().is_empty());
+    assert!(h.engine.sessions_of(&any.id).unwrap().is_empty(), "no session is opened");
+    assert!(h.rt.state().prompts.is_empty());
+}
+
 #[test]
 fn workflows_survive_a_relaunch() {
     let mut bot_id = String::new();
@@ -2004,6 +2085,48 @@ async fn master_lists_and_shows_workflows() {
 
     let e = sbot(&h, &mp, workflow_show("Nope")).await.error.unwrap();
     assert_eq!((e.code, e.message.as_str()), (ErrorCode::BadRequest, NO_SUCH_WORKFLOW));
+}
+
+#[tokio::test]
+async fn master_sees_each_role_step_with_the_bot_chosen_for_its_role() {
+    let h = harness();
+    let (_, mp) = masters_turn(&h).await;
+    drop_seeded_workflow(&h);
+    let plan = bot_named(&h, "plan").await;
+    h.engine.create_workflow(by_roles(&plan)).unwrap();
+    let listed = |writer: &str| {
+        [
+            "By roles".to_string(),
+            format!("  Write (writer: {writer}): -> Review"),
+            "  Review (reviewer: no bot chosen in Delivery setup yet): passed -> Approve; changes_needed -> Write"
+                .into(),
+            "  Approve (approval by the user): approved -> Done; changes_requested -> Write".into(),
+        ]
+        .join("\n")
+    };
+    assert_eq!(output(sbot(&h, &mp, BridgeCommand::Workflows).await), listed("no bot chosen in Delivery setup yet"));
+    let shown = output(sbot(&h, &mp, workflow_show("By roles")).await);
+    assert!(shown.contains("\n## Write\nRole: writer\n-> Review\n"), "{shown}");
+    assert!(shown.contains("\n## Review\nRole: reviewer\nVerdict: required\n"), "{shown}");
+    let read = read_text(&h, &shown, None).await;
+    let roles: Vec<_> = read.def.steps.iter().map(|s| (s.bot_id.as_str(), s.role)).collect();
+    assert_eq!(roles, [("", Some(DeliveryRole::Writer)), ("", Some(DeliveryRole::Reviewer)), ("", None)]);
+
+    let repo = git_repo();
+    let setup = DeliverySettingsInput {
+        repository: repo.path().display().to_string(),
+        base_branch: "main".into(),
+        separate_copies: true,
+        workflows: vec![],
+        test_command: String::new(),
+        test_environment: String::new(),
+        browser_qa: false,
+        roles: DeliveryRoles { writer: Some(plan.id.clone()), reviewer: None, qa: None },
+        publication: None,
+    };
+    h.engine.save_delivery_settings(setup).unwrap();
+    assert_eq!(output(sbot(&h, &mp, BridgeCommand::Workflows).await), listed("@plan"));
+    assert_eq!(output(sbot(&h, &mp, workflow_show("By roles")).await), shown, "the text names the role, not its bot");
 }
 
 #[tokio::test]

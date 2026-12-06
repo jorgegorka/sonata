@@ -19,10 +19,10 @@ describe("errorMessage", () => {
   it("names the Delivery role a refusal is about as Delivery setup labels it", async () => {
     const t = await english();
     const missing = (role: string) => errorMessage(t, { code: "deliveryRoleMissing", params: { role } });
-    expect(missing("writer")).toBe("The bot chosen for “Writes the code” is no longer in this project. Choose another.");
-    expect(missing("reviewer")).toBe("The bot chosen for “Reviews the code” is no longer in this project. Choose another.");
-    expect(missing("qa")).toBe("The bot chosen for “Tests the result” is no longer in this project. Choose another.");
-    expect(missing("boss")).toBe("The bot chosen for “boss” is no longer in this project. Choose another.");
+    expect(missing("writer")).toBe("The bot chosen for “Writes the code” is no longer in this project. Choose another in Delivery setup.");
+    expect(missing("reviewer")).toBe("The bot chosen for “Reviews the code” is no longer in this project. Choose another in Delivery setup.");
+    expect(missing("qa")).toBe("The bot chosen for “Tests the result” is no longer in this project. Choose another in Delivery setup.");
+    expect(missing("boss")).toBe("The bot chosen for “boss” is no longer in this project. Choose another in Delivery setup.");
   });
 
   it("names the Delivery role in the user's language", async () => {
@@ -30,7 +30,7 @@ describe("errorMessage", () => {
       lng: "es", resources: { es: { translation: es } }, interpolation: { escapeValue: false },
     });
     expect(errorMessage(t, { code: "deliveryRoleMissing", params: { role: "qa" } })).toBe(
-      "El bot elegido para «Prueba el resultado» ya no está en este proyecto. Elige otro.",
+      "El bot elegido para «Prueba el resultado» ya no está en este proyecto. Elige otro en la configuración de entrega.",
     );
   });
 

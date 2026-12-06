@@ -3,6 +3,7 @@ import type {
   CheckItem,
   CheckItemName,
   DeliveryProblem,
+  DeliveryRole,
   DeliverySettings,
   DeliverySettingsInput,
   Forge,
@@ -12,7 +13,7 @@ import type {
 import { vendorName, vendorOf } from "./workflows";
 
 /** The Delivery bots: the one that writes the code, the one that reviews it and the one that tests the result. */
-export type Role = "writer" | "reviewer" | "qa";
+export type Role = DeliveryRole;
 export const ROLES: Role[] = ["writer", "reviewer", "qa"];
 
 /** The setup check's items, in the order the engine gives them. */

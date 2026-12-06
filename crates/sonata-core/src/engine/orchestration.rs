@@ -44,7 +44,7 @@ impl Engine {
                             when_to_use: workflow.when_to_use,
                             def: workflow.def.clone(),
                         };
-                        self.check_runnable(&input)?;
+                        self.check_startable(&input)?;
                         Assignment::Workflow { workflow_id: workflow.id, name: workflow.name, definition: workflow.def }
                     }
                 };

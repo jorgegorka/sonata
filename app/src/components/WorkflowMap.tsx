@@ -135,6 +135,8 @@ function StepNode({ data }: NodeProps<FlowNode>) {
           </>
         ) : data.handle ? (
           `@${data.handle}`
+        ) : data.role ? (
+          t("workflowEditor.roleUnset")
         ) : (
           t("workflowEditor.noBot")
         )}
