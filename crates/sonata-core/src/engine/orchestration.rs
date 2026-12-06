@@ -195,8 +195,13 @@ impl Engine {
         }
         let run = self.store.reconcile_work_item_dependencies(id)?;
         let context = self.store.work_item_dependency_context(&run)?;
+        let turns = self.delivery_of_session(&run.session_id)?;
         for task in run.tasks.iter().filter(|t| orch::ready(&context, t)) {
-            match self.dispatch_orchestration_task(&context, task) {
+            // Parts of one delivery share one copy of the code: one starts, in plan order, while none runs.
+            if self.waits_turn(&run, turns.as_deref())? {
+                break;
+            }
+            match self.dispatch_orchestration_task(&context, task, turns.as_deref()) {
                 Ok(Some(routed)) => {
                     self.emit_routed(&routed);
                     if let Some(item) = self.store.work_item_of_session(&routed.session.id)? {
@@ -214,7 +219,32 @@ impl Engine {
         self.wake_orchestration(&run)
     }
 
-    fn dispatch_orchestration_task(&self, run: &Orchestration, task: &orch::Task) -> Result<Option<Routed>> {
+    /// Whether the ready tasks of `run`, which plans parts of the delivery `turns` when it names one, wait for their
+    /// turn: another part of the delivery runs.
+    fn waits_turn(&self, run: &Orchestration, turns: Option<&str>) -> Result<bool> {
+        match turns {
+            Some(root) => self.store.part_running(root, &run.session_id),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the waiting task `task` of the orchestration `id` is ready but waits for its turn, as
+    /// `dispatch_orchestration` holds it back.
+    pub(super) fn task_waits_turn(&self, id: &str, task: &orch::Task) -> Result<bool> {
+        let run = self.store.get_orchestration(id)?;
+        if !orch::ready(&self.store.work_item_dependency_context(&run)?, task) {
+            return Ok(false);
+        }
+        self.waits_turn(&run, self.delivery_of_session(&run.session_id)?.as_deref())
+    }
+
+    /// Starts `task`; with `turns`, the delivery its parts take turns in, only while no other part of it runs.
+    fn dispatch_orchestration_task(
+        &self,
+        run: &Orchestration,
+        task: &orch::Task,
+        turns: Option<&str>,
+    ) -> Result<Option<Routed>> {
         let (body, files, receipts) = self.task_brief(run, task)?;
         // Required inputs are checked before the workflow helper's best-effort attachment copying.
         let checked = attachments::check(&files, Path::new("/")).map_err(Refusal::Attachment)?;
@@ -248,7 +278,7 @@ impl Engine {
                     hop: 1,
                     in_reply_to: None,
                 };
-                let result = self.store.dispatch_orchestration_bot(&run.id, task, &bot.id, &id, &message);
+                let result = self.store.dispatch_orchestration_bot(&run.id, task, &bot.id, &id, &message, turns);
                 if !matches!(result, Ok(Some(_))) {
                     remove_copies(&message);
                 }
@@ -286,7 +316,7 @@ impl Engine {
                     &[],
                 )?;
                 first.message.receipts = receipts;
-                let result = self.store.dispatch_orchestration_workflow(&run.id, task, &workflow, &first);
+                let result = self.store.dispatch_orchestration_workflow(&run.id, task, &workflow, &first, turns);
                 if !matches!(result, Ok(Some(_))) {
                     remove_copies(&first.message);
                 }
@@ -379,7 +409,25 @@ impl Engine {
         self.stop_cancelled_orchestration(&run, key).await?;
         self.emit_orchestration(&run);
         self.wake_orchestration(&run)?;
+        if run.status == Status::Active {
+            // A cancelled part frees its delivery's turn.
+            self.dispatch_orchestration(id)?;
+        }
         Ok(())
+    }
+
+    /// Once `run`, the workflow run of a task of a plan, is over, the next part of its delivery may take its turn.
+    /// A bot's result reaches `dispatch_orchestration` through `reconcile_work_items`; this is for the user's
+    /// actions that end a run.
+    pub(super) fn part_run_over(&self, run: &WorkflowRun) -> Result<()> {
+        if matches!(run.status, RunStatus::Running | RunStatus::Paused) {
+            return Ok(());
+        }
+        let Some(opener) = &run.opener_session else { return Ok(()) };
+        match self.store.orchestration_of_session(opener)? {
+            Some((plan, _)) if plan.status == Status::Active => self.dispatch_orchestration(&plan.id),
+            _ => Ok(()),
+        }
     }
 
     pub(super) async fn stop_cancelled_orchestration(&self, run: &Orchestration, key: Option<&str>) -> Result<()> {

@@ -153,7 +153,8 @@
     "workflowCheckAgain": "Erneut prüfen",
     "workflowContinueAnyway": "Trotzdem fortfahren",
     "workflowContinueNote": "Sag, warum die Arbeit weitergehen kann…",
-    "workflowRound": "Runde {{round}} von {{max}}"
+    "workflowRound": "Runde {{round}} von {{max}}",
+    "waitingTurn": "Wartet, bis dieser Teil an der Reihe ist: Die Teile einer Auslieferung laufen nacheinander, weil sie sich eine Kopie des Codes teilen."
   },
   "thread": {
     "readOnly": "Ein Gespräch zwischen zwei Bots. Du kannst es lesen, aber nicht hineinschreiben.",

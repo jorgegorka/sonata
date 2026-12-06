@@ -8,7 +8,7 @@ use bridge_proto::{BridgeCommand, BridgeRequest, BridgeResponse, DecisionRequest
 use chrono::{DateTime, Duration, SecondsFormat, SubsecRound, Utc};
 use serde_json::json;
 use sonata_core::model::*;
-use sonata_core::orchestration::Executor;
+use sonata_core::orchestration::{Executor, Orchestration, Plan, TaskSpec, TaskState};
 use sonata_core::refusal::Refusal;
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
@@ -391,6 +391,8 @@ async fn a_subtask_and_a_child_workflow_run_name_the_roots_copy_once_each() {
     assert!(brief.contains("Task: Write the tests"), "{brief}");
     assert!(brief.contains(&section), "{brief}");
     assert_eq!(brief.matches("Code:").count(), 1, "{brief}");
+    // Parts of one delivery take turns: the second starts once the first hands in its result.
+    assert!(hand_in(&d.h, &chat_of(&d, &tests.id).await, "Tests written.", None).await.ok);
     let request = request_of(&d, &wording.id).await;
     assert!(request.starts_with("Request:\nOverall goal:") && request.contains("Task: Check the wording"), "{request}");
     assert!(request.contains(&format!("\n\n{section}\n\nYour step:\nWrite the change.")), "{request}");
@@ -1818,4 +1820,173 @@ async fn a_chat_outside_a_delivery_cannot_plan_parts_that_run_a_role_workflow() 
     update.add = vec![sonata_core::orchestration::TaskSpec { key: "part-2".into(), ..part(&routed) }];
     let refused = d.h.engine.update_orchestration(&other.id, other.revision, "more", update, None).unwrap_err();
     assert_eq!(refused.to_string(), RUNS_ON_THE_BOARD);
+}
+
+/// Part `key` of a plan, done by `bot`, after no other part.
+fn bot_part(key: &str, bot: &Bot) -> TaskSpec {
+    TaskSpec {
+        key: key.into(),
+        title: format!("Part {key}"),
+        instructions: format!("Build part {key}."),
+        acceptance_criteria: vec!["It works.".into()],
+        executor: Executor::Bot { handle: bot.handle.clone() },
+        depends_on: vec![],
+        files: vec![],
+        manual_start: false,
+    }
+}
+
+/// A root task that runs `workflow`, whose first step, the writer's, plans `parts`.
+async fn planned(d: &Delivery, workflow: &Workflow, parts: Vec<TaskSpec>) -> (WorkItem, Orchestration) {
+    let root = task(d, workflow, "Add CSV export");
+    settle().await;
+    let planner = only_session(&d.h, &d.writer);
+    let asked = d.h.engine.session_messages(&planner.id).unwrap().remove(0);
+    let plan = Plan { title: "Parts".into(), goal: "Build it in parts.".into(), tasks: parts };
+    let run = d.h.engine.start_orchestration(&planner.id, &asked.id, "parts", plan).unwrap();
+    (root, run)
+}
+
+fn states(d: &Delivery, run: &Orchestration) -> Vec<TaskState> {
+    d.h.engine.orchestration_view(&run.id).unwrap().run.tasks.iter().map(|t| t.state).collect()
+}
+
+/// The board's card of the part `key`.
+async fn card(d: &Delivery, run: &Orchestration, key: &str) -> WorkItem {
+    let items = d.h.engine.list_work_items().await.unwrap();
+    let part = |w: &WorkItem| {
+        w.orchestration_id.as_deref() == Some(run.id.as_str())
+            && w.execution.as_ref().is_some_and(|t| t.spec.key == key)
+    };
+    items.into_iter().find(part).expect("the part's card")
+}
+
+/// The conversation of the started task `id`, ready for its result.
+async fn chat_of(d: &Delivery, id: &str) -> Session {
+    let session = item(d, id).await.execution.and_then(|task| task.session_id).expect("the task started");
+    let session = d.h.engine.find_session_view(&session).await.unwrap().session;
+    d.h.engine.pump_session(&session.id).await;
+    session
+}
+
+#[tokio::test]
+async fn parts_of_one_delivery_start_one_at_a_time_in_plan_order() {
+    use TaskState::{AwaitingReview, Cancelled, Running, Waiting};
+    let d = delivery();
+    let parts = ["a", "b", "c"].map(|key| bot_part(key, &d.reviewer)).to_vec();
+    let (_, run) = planned(&d, &d.code, parts).await;
+    assert_eq!(states(&d, &run), [Running, Waiting, Waiting], "the plan's own open step holds no part back");
+    let turns = [card(&d, &run, "a").await, card(&d, &run, "b").await, card(&d, &run, "c").await];
+    assert_eq!(turns.map(|w| w.waiting_turn), [false, true, true]);
+
+    let a = card(&d, &run, "a").await;
+    assert!(hand_in(&d.h, &chat_of(&d, &a.id).await, "Part a is built.", None).await.ok);
+    assert_eq!(states(&d, &run), [AwaitingReview, Running, Waiting], "the next part starts once one finishes");
+    assert!(card(&d, &run, "c").await.waiting_turn);
+
+    d.h.engine.cancel_orchestration(&run.id, Some("b")).await.unwrap();
+    assert_eq!(states(&d, &run), [AwaitingReview, Cancelled, Running], "and once one is cancelled");
+    assert!(!card(&d, &run, "c").await.waiting_turn);
+}
+
+#[tokio::test]
+async fn the_next_part_starts_once_the_user_stops_a_parts_run() {
+    use TaskState::{Cancelled, Running, Waiting};
+    let d = delivery();
+    let part = |key| TaskSpec { executor: run_by(&d.other), ..bot_part(key, &d.reviewer) };
+    let (_, run) = planned(&d, &d.code, vec![part("a"), part("b")]).await;
+    assert_eq!(states(&d, &run), [Running, Waiting]);
+    let a = card(&d, &run, "a").await;
+    d.h.engine.stop_run(a.workflow_run_id.as_deref().expect("part a runs a workflow")).await.unwrap();
+    assert_eq!(states(&d, &run), [Cancelled, Running]);
+}
+
+/// Write by `writer` → Approve by the user (approved → Done, changes requested → Write).
+fn write_then_approve(writer: &Bot) -> NewWorkflow {
+    let to = |to: &str, outcome: Option<&str>| Arrow { to: to.into(), outcome: outcome.map(Into::into) };
+    let write = Step {
+        instructions: "Write the part.".into(),
+        arrows: vec![to("approve", None)],
+        ..Step::bot("write", "Write", &writer.id)
+    };
+    let approve = Step {
+        kind: StepKind::Approval,
+        instructions: "Check the part.".into(),
+        arrows: vec![to(DONE, Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))],
+        ..Step::bot("approve", "Approve", "")
+    };
+    NewWorkflow {
+        name: "Approved part".into(),
+        when_to_use: String::new(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("write".into()),
+            steps: vec![write, approve],
+            start_pos: None,
+            done_pos: None,
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_part_waiting_for_the_user_holds_its_turn_and_the_next_starts_once_the_user_ends_its_run() {
+    use TaskState::{AwaitingReview, Running, Waiting};
+    let d = delivery();
+    let approved = d.h.engine.create_workflow(write_then_approve(&d.reviewer)).unwrap();
+    let part = |key| TaskSpec { executor: run_by(&approved), ..bot_part(key, &d.reviewer) };
+    let (_, run) = planned(&d, &d.code, vec![part("a"), part("b")]).await;
+    let a = card(&d, &run, "a").await;
+    assert!(hand_in(&d.h, &chat_of(&d, &a.id).await, "Wrote part a.", None).await.ok);
+
+    let paused = item(&d, &a.id).await;
+    assert_eq!(run_status(&d, &paused), RunStatus::Paused);
+    assert_eq!(states(&d, &run), [Running, Waiting], "a part whose run waits for the user still holds the turn");
+    assert!(card(&d, &run, "b").await.waiting_turn);
+
+    let asked = waiting_approval(&d, &paused).await.expect("part a asks the user");
+    approve(&d, &paused, &asked);
+    assert_eq!(run_status(&d, &paused), RunStatus::Finished);
+    assert_eq!(states(&d, &run), [AwaitingReview, Running], "the user's answer ended part a's run");
+}
+
+#[tokio::test]
+async fn a_part_added_from_the_board_under_a_delivery_waits_for_its_turn() {
+    let d = delivery();
+    let (root, run) = planned(&d, &d.code, vec![bot_part("a", &d.reviewer)]).await;
+    let docs = new_task("Write the docs", Executor::Bot { handle: d.reviewer.handle.clone() }, Some(&root), false);
+    let docs = d.h.engine.create_work_item(docs).unwrap();
+    settle().await;
+    let waiting = item(&d, &docs.id).await;
+    assert_eq!(waiting.orchestration_id.as_deref(), Some(run.id.as_str()), "it joins the delivery's plan");
+    assert_eq!((waiting.state.as_str(), waiting.waiting_turn), ("pending", true));
+
+    let a = card(&d, &run, "a").await;
+    assert!(hand_in(&d.h, &chat_of(&d, &a.id).await, "Part a is built.", None).await.ok);
+    let started = item(&d, &docs.id).await;
+    assert_eq!((started.state.as_str(), started.waiting_turn), ("working", false));
+}
+
+#[tokio::test]
+async fn a_part_that_plans_pieces_of_its_own_does_not_hold_them_back() {
+    use TaskState::{Running, Waiting};
+    let d = delivery();
+    let (_, run) = planned(&d, &d.code, vec![bot_part("a", &d.reviewer), bot_part("b", &d.reviewer)]).await;
+    let part = card(&d, &run, "a").await;
+    let a = chat_of(&d, &part.id).await;
+    let asked = part.execution.and_then(|task| task.request_message_id).expect("part a was asked");
+    let plan =
+        Plan { title: "Pieces".into(), goal: "Build part a in pieces.".into(), tasks: vec![bot_part("a1", &d.writer)] };
+    let pieces = d.h.engine.start_orchestration(&a.id, &asked, "pieces", plan).unwrap();
+    assert_eq!(states(&d, &pieces), [Running], "the part above it is not another part's turn");
+    assert_eq!(states(&d, &run), [Running, Waiting], "the next part still waits");
+    assert!(card(&d, &run, "b").await.waiting_turn);
+}
+
+#[tokio::test]
+async fn outside_a_delivery_parts_start_together() {
+    use TaskState::Running;
+    let d = delivery();
+    let (_, run) = planned(&d, &d.other, vec![bot_part("a", &d.reviewer), bot_part("b", &d.reviewer)]).await;
+    assert_eq!(states(&d, &run), [Running, Running]);
+    assert!(!card(&d, &run, "b").await.waiting_turn);
 }

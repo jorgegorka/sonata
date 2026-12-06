@@ -197,18 +197,42 @@ pub(super) fn result_conn(conn: &Connection, session: &str, result: &Message, ev
     Ok(true)
 }
 
+/// Whether the chat `session` runs a workflow step, still open, that accepts its subtasks' results without
+/// reviewing each: it coordinates parts.
+pub(super) fn automatic_review_conn(conn: &Connection, session: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT COALESCE(json_extract(r.definition, '$.steps[' || (SELECT key FROM json_each(r.definition, '$.steps') WHERE json_extract(value,'$.id')=v.step_id) || '].automatic_child_review'),0) FROM workflow_visits v JOIN workflow_runs r ON r.id=v.run_id WHERE v.session_id=?1 AND v.ended_at IS NULL ORDER BY v.ord DESC LIMIT 1", [session], |r|r.get(0)).optional()?.unwrap_or(false))
+}
+
+/// The blocked or failed verdict that `result`, the result of `task`, reports: the verdict its workflow run ended
+/// with, else the latest receipt one of the task's own chats handed in. Such a result never counts as succeeded.
+fn reported_failure(conn: &Connection, task: &orch::Task, result: Option<&Message>) -> Result<Option<&'static str>> {
+    use bridge_proto::receipt::Verdict;
+    let verdict = match result.and_then(|m| m.workflow_mark.as_ref()).and_then(|m| m.verdict) {
+        Some(verdict) => Some(verdict),
+        None => work_items::own_verdict(conn, task.session_id.as_deref().unwrap_or_default(), &task.receipts)?,
+    };
+    Ok(match verdict {
+        Some(Verdict::Blocked) => Some("blocked"),
+        Some(Verdict::Failed) => Some("failed"),
+        _ => None,
+    })
+}
+
+/// Records `result` for the running task `key`. A step that accepts its subtasks automatically accepts it only when
+/// it reports no blocked or failed verdict; otherwise, and without automatic acceptance, it waits for review.
 fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &[Attachment]) -> Result<()> {
     let mut run = read(conn, id)?;
+    let automatic = automatic_review_conn(conn, &run.session_id)?;
     let task = run.tasks.iter_mut().find(|t| t.spec.key == key).ok_or_else(|| invalid("Task not found."))?;
     if run.status != Status::Active || task.state != TaskState::Running {
         return Err(invalid("This task no longer accepts results."));
     }
-    let automatic: bool = conn.query_row("SELECT COALESCE(json_extract(r.definition, '$.steps[' || (SELECT key FROM json_each(r.definition, '$.steps') WHERE json_extract(value,'$.id')=v.step_id) || '].automatic_child_review'),0) FROM workflow_visits v JOIN workflow_runs r ON r.id=v.run_id WHERE v.session_id=?1 AND v.ended_at IS NULL ORDER BY v.ord DESC LIMIT 1", [&run.session_id], |r|r.get(0)).optional()?.unwrap_or(false);
-    task.state = if automatic { TaskState::Succeeded } else { TaskState::AwaitingReview };
     task.result_message_id = Some(result.id.clone());
     task.result = Some(result.body.clone());
     task.attachments = if evidence.is_empty() { result.attachments.clone() } else { evidence.to_vec() };
     task.receipts = result.receipts.clone();
+    let accepted = automatic && reported_failure(conn, task, Some(result))?.is_none();
+    task.state = if accepted { TaskState::Succeeded } else { TaskState::AwaitingReview };
     acknowledge(conn, task.request_message_id.as_deref(), &result.id)?;
     conn.execute(
         "UPDATE messages SET system_code = 'orchestration_event', system_params = ?2 WHERE id = ?1",
@@ -454,22 +478,8 @@ impl Store {
                 return Err(invalid("Review requires a completed execution and a nonempty explanation."));
             }
             if review.succeeded {
-                use bridge_proto::receipt::Verdict;
-                let session = task.session_id.as_deref().unwrap_or_default();
-                let finished = match &task.result_message_id {
-                    Some(id) => get_message_conn(&tx, id)?.and_then(|m| m.workflow_mark).and_then(|m| m.verdict),
-                    None => None,
-                };
-                let verdict = match finished {
-                    Some(verdict) => Some(verdict),
-                    None => work_items::own_verdict(&tx, session, &task.receipts)?,
-                };
-                let reported = match verdict {
-                    Some(Verdict::Blocked) => Some("blocked"),
-                    Some(Verdict::Failed) => Some("failed"),
-                    _ => None,
-                };
-                if let Some(verdict) = reported {
+                let result = task.result_message_id.as_deref().map(|id| get_message_conn(&tx, id)).transpose()?;
+                if let Some(verdict) = reported_failure(&tx, task, result.flatten().as_ref())? {
                     return Err(invalid(format!(
                         "This result reports a {verdict} verdict and cannot be accepted as succeeded. \
                          Reject it with an explanation, then schedule the work it needs."
@@ -489,6 +499,8 @@ impl Store {
         Ok((run, true))
     }
 
+    /// Starts the task `expected` with `bot`, while it is still ready and, with `turns`, the delivery whose parts take
+    /// turns, while no other part of that delivery runs.
     pub fn dispatch_orchestration_bot(
         &self,
         id: &str,
@@ -496,6 +508,7 @@ impl Store {
         bot: &str,
         message_id: &str,
         message: &NewMessage,
+        turns: Option<&str>,
     ) -> Result<Option<Routed>> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -503,7 +516,7 @@ impl Store {
         let mut run = read(&tx, id)?;
         let key = &expected.spec.key;
         let pos = run.tasks.iter().position(|t| t.spec.key == *key).ok_or_else(|| invalid("Task not found."))?;
-        if &run.tasks[pos] != expected || !orch::ready(&work_items::dependency_context(&tx, &run)?, &run.tasks[pos]) {
+        if !startable(&tx, &run, pos, expected, turns)? {
             return Ok(None);
         }
         let session = create_session_conn(&tx, bot, Some(&run.tasks[pos].spec.title), Some(&run.session_id))?;
@@ -525,12 +538,14 @@ impl Store {
         Ok(Some(Routed { session, message, created: true }))
     }
 
+    /// Starts the task `expected` with the workflow run `workflow`, as `dispatch_orchestration_bot` starts one.
     pub fn dispatch_orchestration_workflow(
         &self,
         id: &str,
         expected: &orch::Task,
         workflow: &WorkflowRun,
         first: &VisitOpen,
+        turns: Option<&str>,
     ) -> Result<Option<Routed>> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -538,7 +553,7 @@ impl Store {
         let mut run = read(&tx, id)?;
         let key = &expected.spec.key;
         let pos = run.tasks.iter().position(|t| t.spec.key == *key).ok_or_else(|| invalid("Task not found."))?;
-        if &run.tasks[pos] != expected || !orch::ready(&work_items::dependency_context(&tx, &run)?, &run.tasks[pos]) {
+        if !startable(&tx, &run, pos, expected, turns)? {
             return Ok(None);
         }
         open_session_conn(&tx, &run.session_id)?;
@@ -710,6 +725,13 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the chat `session` runs a workflow step, still open, that accepts its subtasks automatically: a step
+    /// that coordinates parts.
+    pub fn coordinates_parts(&self, session: &str) -> Result<bool> {
+        self.check_owner("sessions", session)?;
+        automatic_review_conn(&self.conn.lock().unwrap(), session)
+    }
+
     pub fn orchestration_of_session(&self, session: &str) -> Result<Option<(Orchestration, Option<String>)>> {
         self.check_owner("sessions", session)?;
         let conn = self.conn.lock().unwrap();
@@ -726,6 +748,24 @@ impl Store {
         let found: Option<(String, String)> = conn.query_row(
             "WITH RECURSIVE ancestors(id, opened_by) AS (SELECT id, opened_by FROM sessions WHERE id = ?1 UNION SELECT s.id, s.opened_by FROM sessions s JOIN ancestors a ON s.id = a.opened_by) SELECT e.run_id, e.task_key FROM orchestration_executions e WHERE e.session_id IN (SELECT id FROM ancestors) OR e.workflow_run_id IN (SELECT run_id FROM workflow_run_sessions WHERE session_id IN (SELECT id FROM ancestors)) LIMIT 1", [session], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         found.map(|(id, key)| Ok((read(&conn, &id)?, Some(key)))).transpose()
+    }
+}
+
+/// Whether task `pos` of `run` is still `expected`, ready, and, with `turns`, not waiting for its turn in that
+/// delivery (`delivery::part_running_conn`).
+fn startable(
+    conn: &Connection,
+    run: &Orchestration,
+    pos: usize,
+    expected: &orch::Task,
+    turns: Option<&str>,
+) -> Result<bool> {
+    if &run.tasks[pos] != expected || !orch::ready(&work_items::dependency_context(conn, run)?, &run.tasks[pos]) {
+        return Ok(false);
+    }
+    match turns {
+        Some(root) => Ok(!delivery::part_running_conn(conn, root, &run.session_id)?),
+        None => Ok(true),
     }
 }
 

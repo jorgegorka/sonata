@@ -171,6 +171,7 @@ impl Engine {
                 continue;
             }
             item.waiting = self.waiting_of(item)?;
+            item.waiting_turn = self.waiting_turn(item)?;
             if item.state == "working" && item.waiting.is_some() {
                 item.state = "needs_you".into();
             }
@@ -212,6 +213,14 @@ impl Engine {
         match self.store.get_run(run_id)? {
             Some(run) if run.status == RunStatus::Paused => self.run_glance(&run).map(Some),
             _ => Ok(None),
+        }
+    }
+
+    /// Whether the pending part `item` is ready but waits while another part of its delivery runs.
+    fn waiting_turn(&self, item: &WorkItem) -> Result<bool> {
+        match (&item.orchestration_id, &item.execution) {
+            (Some(run), Some(task)) if item.state == "pending" => self.task_waits_turn(run, task),
+            _ => Ok(false),
         }
     }
 

@@ -914,6 +914,9 @@ impl Engine {
         }
         self.deliver_left(moved.left.clone());
         self.emit_run(&moved.run);
+        if let Err(error) = self.part_run_over(&moved.run) {
+            tracing::error!(workflow = %moved.run.name, %error, "could not start the next part after the run ended");
+        }
     }
 
     pub fn pick_outcome(&self, run_id: &str, outcome: Option<String>) -> Result<()> {
@@ -1080,7 +1083,8 @@ impl Engine {
         let visits = self.store.run_visits(run_id)?;
         let cancelled = self.cancel_run_queue(&run, &visits).await?;
         tracing::info!(workflow = %run.name, cancelled, "the user stopped a workflow run");
-        self.stop_open_step(&visits).await
+        self.stop_open_step(&visits).await?;
+        self.part_run_over(&run)
     }
 
     async fn cancel_run_queue(&self, run: &WorkflowRun, visits: &[Visit]) -> Result<usize> {

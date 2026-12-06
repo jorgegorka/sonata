@@ -1,5 +1,6 @@
 mod support;
 
+use bridge_proto::receipt::Verdict;
 use bridge_proto::BridgeCommand;
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, Plan, Review, Status, TaskSpec, TaskState, Update};
@@ -893,6 +894,171 @@ async fn a_workflow_step_waits_for_children_then_automatically_follows_its_arrow
     assert_eq!(h.engine.sessions_of(&reviewer.id).unwrap().len(), 1);
     let items = h.engine.list_work_items().await.unwrap();
     assert_eq!(items.iter().find(|w| w.primary_session_id.as_deref() == Some(&session.id)).unwrap().state, "working");
+}
+
+/// A run of `planner`'s step, which accepts its parts automatically, then `reviewer`'s step: the planner's
+/// conversation and its request, delivered.
+async fn planning(h: &Harness, planner: &Bot, reviewer: &Bot) -> (Session, Message) {
+    let mut wf = workflow(h, "Parent flow", &[planner, reviewer]);
+    wf.def.steps[0].automatic_child_review = true;
+    h.engine
+        .update_workflow(
+            &wf.id,
+            NewWorkflow { name: wf.name.clone(), when_to_use: wf.when_to_use.clone(), def: wf.def },
+        )
+        .unwrap();
+    let session = h.engine.start_workflow(&wf.id, "Plan, implement, then review", &[]).unwrap();
+    h.engine.pump_session(&session.id).await;
+    let request = h
+        .engine
+        .session_messages(&session.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.workflow_mark.as_ref().is_some_and(|m| m.role == MarkRole::Request))
+        .unwrap();
+    (session, request)
+}
+
+fn plan_parts(h: &Harness, session: &Session, request: &Message, tasks: Vec<TaskSpec>) -> Orchestration {
+    let plan = Plan { title: "Parts".into(), goal: "Implement".into(), tasks };
+    h.engine.start_orchestration(&session.id, &request.id, "parts", plan).unwrap()
+}
+
+/// A workflow of one step by `bot` that reports a verdict: passed, blocked and failed all end the run.
+fn verdict_flow(h: &Harness, bot: &Bot) -> Workflow {
+    let done = |verdict: &str| Arrow { to: DONE.into(), outcome: Some(verdict.into()) };
+    let check = Step {
+        instructions: "Check the part.".into(),
+        arrows: vec![done("passed"), done("blocked"), done("failed")],
+        verdict: Some(VerdictRule { evidence: Evidence::None }),
+        ..Step::bot("check", "Check", &bot.id)
+    };
+    h.engine
+        .create_workflow(NewWorkflow {
+            name: "Check flow".into(),
+            when_to_use: String::new(),
+            def: WorkflowDef {
+                version: WORKFLOW_FORMAT,
+                start: Some("check".into()),
+                steps: vec![check],
+                start_pos: None,
+                done_pos: None,
+            },
+        })
+        .unwrap()
+}
+
+/// The conversation that runs task `key`, ready for its result.
+async fn part_session(h: &Harness, run: &Orchestration, key: &str) -> Session {
+    let task = current(h, run).tasks.into_iter().find(|t| t.spec.key == key).unwrap();
+    let session = h.engine.find_session_view(task.session_id.as_deref().unwrap()).await.unwrap().session;
+    h.engine.pump_session(&session.id).await;
+    session
+}
+
+fn with_verdict(pane: &str, body: &str, verdict: Verdict) -> bridge_proto::BridgeRequest {
+    request(
+        pane,
+        BridgeCommand::Result {
+            receipt: None,
+            body: body.into(),
+            files: vec![],
+            outcome: None,
+            verdict: Some(verdict),
+            decision: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn an_automatically_accepted_part_whose_run_ends_blocked_waits_for_review_and_the_step_cannot_pass() {
+    let h = harness();
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(
+        &h,
+        &session,
+        &request,
+        vec![spec("checked", Executor::Workflow { name: checked.name }, &[]), bot_spec("other", &worker, &[])],
+    );
+    let held = h.engine.handle_bridge(result(&pane(&h, &session), "Every part passed")).await;
+    assert_eq!(
+        held.output.as_deref(),
+        Some("Final result saved. Waiting for subtasks and required reviews. End your turn.")
+    );
+
+    let part = part_session(&h, &run, "checked").await;
+    let ended =
+        h.engine.handle_bridge(with_verdict(&pane(&h, &part), "Blocked: no test data.", Verdict::Blocked)).await;
+    assert!(ended.ok, "{ended:?}");
+    assert_eq!(current(&h, &run).tasks[0].state, TaskState::AwaitingReview, "not accepted automatically");
+    assert!(h.engine.sessions_of(&reviewer.id).unwrap().is_empty(), "the held result did not pass the step");
+
+    let accept = Update {
+        reviews: vec![Review { task: "checked".into(), succeeded: true, explanation: "Looks fine".into() }],
+        ..Update::default()
+    };
+    let refused = h.engine.update_orchestration(&run.id, current(&h, &run).revision, "accept", accept, None);
+    assert!(refused.unwrap_err().to_string().contains("blocked verdict"));
+    assert_eq!(review(&h, &run, "checked", false).tasks[0].state, TaskState::Failed);
+
+    let again = h.engine.handle_bridge(result(&pane(&h, &session), "Every part passed")).await;
+    let error = again.error.expect("refused while a part did not succeed");
+    assert!(error.message.starts_with("A child finished unsuccessfully."), "{}", error.message);
+    assert!(h.engine.sessions_of(&reviewer.id).unwrap().is_empty(), "the step did not pass");
+}
+
+#[tokio::test]
+async fn an_automatically_accepted_bot_part_whose_receipt_reports_failed_waits_for_review() {
+    let h = harness();
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let (session, asked) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(&h, &session, &asked, vec![bot_spec("part", &worker, &[])]);
+    let part = part_session(&h, &run, "part").await;
+    let log = h.paths.data_dir.join("tests.log");
+    std::fs::write(&log, "2 tests failed").unwrap();
+    let log = log.to_string_lossy().into_owned();
+    let receipt: bridge_proto::receipt::Receipt = serde_json::from_value(serde_json::json!({
+        "version": 1, "stage": "implement_change", "verdict": "failed",
+        "candidate": { "repository": "/repo", "worktree": "/repo/worktree", "branch": "feature",
+            "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+        "specs": [],
+        "checks": [{"name": "Tests", "command": "cargo test", "exit_code": 1, "status": "failed", "evidence": [log]}],
+        "coverage": []
+    }))
+    .unwrap();
+    let failed = BridgeCommand::Result {
+        receipt: Some(receipt),
+        body: "The tests fail.".into(),
+        files: vec![log],
+        outcome: None,
+        verdict: None,
+        decision: None,
+    };
+    let response = h.engine.handle_bridge(request(&pane(&h, &part), failed)).await;
+    assert!(response.ok, "{response:?}");
+    assert_eq!(current(&h, &run).tasks[0].state, TaskState::AwaitingReview, "not accepted automatically");
+}
+
+#[tokio::test]
+async fn an_automatically_accepted_part_whose_run_passes_is_accepted_without_review() {
+    let h = harness();
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(&h, &session, &request, vec![spec("checked", Executor::Workflow { name: checked.name }, &[])]);
+    let part = part_session(&h, &run, "checked").await;
+    let ended = h.engine.handle_bridge(with_verdict(&pane(&h, &part), "Checked: it works.", Verdict::Passed)).await;
+    assert!(ended.ok, "{ended:?}");
+    assert_eq!(current(&h, &run).tasks[0].state, TaskState::Succeeded);
 }
 
 #[tokio::test]

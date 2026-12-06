@@ -209,6 +209,11 @@ impl Store {
         Ok(root_conn(&self.conn.lock().unwrap(), start, run)?)
     }
 
+    /// Whether a part of the delivery `root` runs, other than one above the chat `session` (`part_running_conn`).
+    pub fn part_running(&self, root: &str, session: &str) -> Result<bool> {
+        Ok(part_running_conn(&self.conn.lock().unwrap(), root, session)?)
+    }
+
     /// What the last setup check recorded when it started.
     pub fn delivery_probe(&self) -> Result<Option<DeliveryProbe>> {
         let conn = self.conn.lock().unwrap();
@@ -303,6 +308,22 @@ fn root_conn(conn: &Connection, start: &str, arg: &str) -> rusqlite::Result<Opti
         Ok(RootTask { id: r.get(0)?, project_id: r.get(1)?, workflow_id: r.get(2)?, roles: r.get(3)? })
     })
     .optional()
+}
+
+/// Whether a part of the delivery `root` runs: a task of a plan (`orch::Task`), below the root, whose state is
+/// running. The root task, its workflow run and the chats that coordinate the parts are not parts. Neither is a part
+/// above the chat `session`, which plans pieces of its own and waits for them.
+pub(super) fn part_running_conn(conn: &Connection, root: &str, session: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "WITH RECURSIVE down(id) AS (SELECT ?1 UNION SELECT w.id FROM work_items w JOIN down ON w.parent_id = down.id), \
+         up(id) AS (SELECT work_item_id FROM work_item_sessions WHERE session_id = ?2 \
+           UNION SELECT w.parent_id FROM work_items w JOIN up ON w.id = up.id WHERE w.parent_id IS NOT NULL) \
+         SELECT EXISTS (SELECT 1 FROM down JOIN work_items w ON w.id = down.id \
+           WHERE w.orchestration_id IS NOT NULL AND json_extract(w.execution, '$.state') = 'running' \
+           AND w.id NOT IN (SELECT id FROM up))",
+        params![root, session],
+        |r| r.get(0),
+    )
 }
 
 /// `busy(root)`: the tasks with a ready copy that still need it. Walks down `parent_id` from each: a task below it,

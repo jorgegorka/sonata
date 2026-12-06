@@ -525,17 +525,23 @@ creates.
   (`orchestration.rs:171-243`). In Phase 3 the engine also runs only one part at a
   time (§3.7).
 - **Accepting parts.** The step has `automatic_child_review`, so finished parts are
-  accepted without the bot reviewing each one. Today that acceptance ignores the
-  part's own result: `collect` marks the part Succeeded whatever its verdict
-  (`store/orchestration.rs:206-207`). This changes. A part is accepted
-  automatically only when its run ended without a blocked or failed verdict, and a
-  bot part only when its result carries none. Otherwise the part waits for the
-  step's bot to review it, as without automatic acceptance.
+  accepted without the bot reviewing each one. Before T7 that acceptance ignored the
+  part's own result: `collect` marked the part Succeeded whatever its verdict. A
+  part is now accepted automatically only when its run ended without a blocked or
+  failed verdict, and a bot part only when its result carries none. Otherwise the
+  part waits for the step's bot to review it, as without automatic acceptance.
+  `collect` reads the verdict as the review check of `orchestration update` does
+  (`reported_failure`, `store/orchestration.rs`): the verdict the part's run ended
+  with, else the latest receipt one of the part's own chats handed in. A bot part
+  outside a step can't use `--verdict`, so for it only its receipt counts.
 - **The step's result.** A result handed in while parts run is held until they
-  finish, and refused after a part that did not succeed
-  (`store/work_items.rs:607-639`). The bot then hands in a fresh result: `passed`
-  when every part succeeded, else `blocked` with what went wrong, which stops the
-  run for the PM. `finish_step_graph` (`store/orchestration.rs:281-301`) closes the
+  finish. When a part does not succeed, a held result is dropped and the bot is told
+  to hand in a fresh one; one handed in while other parts still run is refused
+  (`stage_work_item_result`, `store/work_items.rs`). The bot then hands in a fresh
+  result: `passed` when every part succeeded, else `blocked` with what went wrong,
+  which stops the run for the PM. Once every part is resolved the engine doesn't
+  refuse a fresh `passed`, so that a fix part can stand in for a failed one; Check
+  the requirements is what catches work left undone. `finish_step_graph` (`store/orchestration.rs:281-301`) closes the
   parts with the step's result, as today.
 - **A part that needs the PM.** A part's run that pauses (rounds used up, a
   question) is a board task, so the board and the Overview show "Needs you" on it
@@ -558,20 +564,35 @@ Phase 3 recommends running one part at a time, enforced by the engine (§10, Q1 
 the options):
 
 - In `dispatch_orchestration`, when the orchestration's session belongs to a
-  delivery (`root_brief` is some, `engine/delivery.rs:463-473`), no task starts
-  while another task of any orchestration under the same root is Running. Then at
-  most one ready task starts, the first in plan order.
+  delivery (`root_brief` is some: `Engine::delivery_of_session`,
+  `engine/delivery.rs`), no task starts while another task of any orchestration
+  under the same root is Running. Then at most one ready task starts, the first in
+  plan order. The store's dispatch checks it again in the transaction that starts
+  the task, so two dispatches at once can't both start one.
 - "Running" counts only orchestration tasks (`orch::Task` with
-  `TaskState::Running`, `orchestration.rs:64-72`) under the same root: the parts.
-  It does not count the root task itself, its workflow run, or the session of the
-  Plan the parts step that coordinates them. So the plan step, which stays open
-  while its parts run, never blocks its own parts.
-- When a part finishes or is cancelled, the next dispatch starts the next part.
-  This goes through the existing wake after results.
+  `TaskState::Running`) under the same root: the parts (`part_running_conn`,
+  `store/delivery.rs`). It does not count the root task itself, its workflow run, or
+  the session of the Plan the parts step that coordinates them. So the plan step,
+  which stays open while its parts run, never blocks its own parts. Nor does it
+  count a part above the coordinating chat: a part that plans pieces of its own
+  stays Running while they run, and counting it would hold them back forever. Its
+  pieces still take turns among themselves and with every other part. A part
+  awaiting review is not Running, so the next part can start meanwhile.
+- When a part finishes or is cancelled, the next dispatch starts the next part. A
+  bot's result reaches it through the existing wake after results
+  (`reconcile_work_items`). T7 adds the dispatch where none ran: after a part is
+  cancelled (`cancel_orchestration`), after the user stops a part's run
+  (`stop_run`), and after a user's action ends one (`moved_by_user`: Continue
+  anyway, an answer, an approval).
 - A waiting part's card says "Waits for its turn: parts of one delivery run one at
-  a time because they share one copy of the code."
+  a time because they share one copy of the code." A waiting part has no chat yet,
+  so its card is the board's Pending card (`WorkBoard.tsx`), not a `TaskCard`. The
+  engine fills `WorkItem.waiting_turn` in `list_work_items` with the same rule
+  (`task_waits_turn`); it is not stored.
 - This covers parts added from the board under a delivery too, because they join
-  the same orchestration (`engine/work_items.rs:288-355`).
+  the same orchestration (`attach_pending_children`, `engine/work_items.rs`).
+- The orchestration guide, which coordinating steps now get (§3.1 notes), says that
+  parts of a delivery start one at a time, in plan order.
 - No new Git operation and no new storage.
 
 ### 3.8 Coverage of approved requirements
@@ -956,7 +977,7 @@ suggestion in the form, saved only with **Save**).
   `board.workflowPaused_bot_missing_role` and offers **Check again**
   (`retry_step` with no note, §3.2). On a step with its own bot it stays as today:
   no Check again. A refused Check again shows through the host's error display.
-- A part waiting for its turn shows `board.waitingTurn`.
+- A part waiting for its turn shows `board.waitingTurn` on its Pending card (§3.7).
 
 ### 5.6 Overview (`app/src/components/ProjectOverview.tsx`, rewritten)
 
@@ -1220,20 +1241,30 @@ WorkflowPause workflows WorkflowsView WorkBoard`. Pack: no. Locales: yes
 
 **T7. Parts: accept only what passed; one part at a time.**
 *Goal:* §3.6 (acceptance, orchestration guide for coordinating steps), §3.7.
-*Files:* `store/orchestration.rs` (`collect`), `engine/orchestration.rs`
-(`dispatch_orchestration`), `store/delivery.rs` (running parts under a root),
-`engine.rs` (guide for steps with `automatic_child_review`),
-`app/src/components/TaskCard.tsx`. *Tests first* (`tests/orchestration.rs`,
-`tests/delivery_copies.rs`):
-- a part whose run ends blocked waits for review, and the step's passed result is
-  refused;
-- two independent parts in a delivery start one after the other;
+*Files:* `store/orchestration.rs` (`collect`, `reported_failure`, dispatch),
+`engine/orchestration.rs` (`dispatch_orchestration`, `cancel_orchestration`,
+`part_run_over`), `engine/workflows.rs` (`stop_run`, `moved_by_user`),
+`store/delivery.rs` (running parts under a root), `engine/delivery.rs`
+(`delivery_of_session`), `engine.rs` (guide for steps with
+`automatic_child_review`), `bundled/master/orchestration.md`, `work_items.rs` and
+`engine/work_items.rs` (`WorkItem.waiting_turn`), `app/src/api.ts`,
+`app/src/components/WorkBoard.tsx` (the Pending card; §3.7). *Tests first*
+(`tests/orchestration.rs`, `tests/delivery_copies.rs`, `tests/workflows.rs`):
+- a part whose run ends blocked, or whose bot result carries a failed receipt,
+  waits for review, and the step's passed result is refused;
+- a part whose run passes is still accepted automatically;
+- two independent parts in a delivery start one after the other, the next once one
+  finishes, is cancelled, or has its run stopped;
 - a part added from the board waits too;
+- a part that plans pieces of its own does not hold them back;
 - outside a delivery, tasks still start in parallel;
-- a coordinating step's message carries the orchestration guide.
+- a coordinating step's message carries the orchestration guide, a plain step's
+  doesn't;
+- vitest: a held-back part's card says it waits for its turn.
 
 *Accept:* `cargo test -p sonata-core --test orchestration --test delivery_copies
---test workflows`. Pack: no. Locales: yes (`board.waitingTurn`).
+--test workflows`, `npm --prefix app test -- WorkBoard locales`. Pack: no. Locales: yes
+(`board.waitingTurn`).
 
 **T8. Verification gates: coverage of approved requirements; maker visits.**
 *Goal:* §2.2, §3.1 (maker cap), §3.8. *Files:* `model.rs`, new

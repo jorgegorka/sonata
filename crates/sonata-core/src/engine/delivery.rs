@@ -435,6 +435,14 @@ impl Engine {
         self.root_brief(self.store.root_task_of_session(session)?)
     }
 
+    /// The root task of the delivery the work a chat belongs to is part of, while its bots work on the delivery's
+    /// code (`root_brief`). The parts of a delivery share that code, so they run one at a time.
+    pub(super) fn delivery_of_session(&self, session: &str) -> Result<Option<String>> {
+        let root = self.store.root_task_of_session(session)?;
+        let id = root.as_ref().map(|root| root.id.clone());
+        Ok(self.root_brief(root)?.and(id))
+    }
+
     /// Where the bots of a run that is not stored yet work on the code: in the delivery of the chat that started it.
     pub(super) fn opener_brief(&self, run: &WorkflowRun) -> Result<Option<CodeBrief>> {
         run.opener_session.as_deref().map(|session| self.session_brief(session)).transpose().map(Option::flatten)

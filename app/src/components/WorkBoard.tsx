@@ -92,7 +92,7 @@ export default function WorkBoard(props: Props) {
     if (execution) return <TaskCard key={item.id} task={execution} bots={bots} sessions={sessions} activity={boardData.activity} glances={boardData.glances} now={now} onOpen={() => open(item)} onMarkDone={() => act(() => api.archiveWorkItem(item.id, true))} onError={onError}>{context(item)}</TaskCard>;
     return <article className={`task-card ${status(item)}`} key={item.id}>
       <div className="task-card-head"><button className="task-title" title={taskTitleTooltip(item.title, item.instructions)} onClick={() => open(item)}>{item.title}</button></div>
-      <span className="task-state">{item.state === "pending" ? t(`work.${pendingReason(item, items)}`) : t(columnLabels[status(item)])}</span>
+      <span className="task-state">{item.state !== "pending" ? t(columnLabels[status(item)]) : item.waiting_turn ? t("board.waitingTurn") : t(`work.${pendingReason(item, items)}`)}</span>
       {context(item)}
       {item.state === "finished" && <button disabled={busy} onClick={() => act(() => api.archiveWorkItem(item.id, true))}>{t("board.markDone")}</button>}
       {item.archived_at && <button disabled={busy} onClick={() => act(() => api.archiveWorkItem(item.id, false))}>{t("archive.restore")}</button>}

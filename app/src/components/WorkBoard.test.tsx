@@ -97,6 +97,17 @@ describe("unified tasks", () => {
     await act(async () => button("Start").click());
     expect(calls).toContainEqual(["start_work_item",{taskId:"child"}]);
   });
+  it("says a part held back by another part of its delivery waits for its turn", async () => {
+    const part = (id: string, extra: Partial<WorkItem>) =>
+      item(id, { parent_id: "delivery", state: "pending", primary_session_id: null, session_ids: [], orchestration_id: "plan", ...extra });
+    await mount([item("delivery"), part("held", { waiting_turn: true }), part("queued", {})]);
+    await act(async () => button("Show Pending (2)").click());
+    const cards = [...host.querySelectorAll('[data-column="pending"] article')].map((card) => card.textContent ?? "");
+    expect(cards.find((text) => text.startsWith("held"))).toContain(
+      "Waits for its turn: parts of one delivery run one at a time because they share one copy of the code.");
+    expect(cards.find((text) => text.startsWith("queued"))).toContain("Ready · queued for execution");
+    expect(cards.find((text) => text.startsWith("queued"))).not.toContain("Waits for its turn");
+  });
   it("renders parents and children as separate cards with the same status behavior", async () => {
     await mount([item("parent"),item("child",{parent_id:"parent",state:"finished",finished_at:"2026-11-27T10:30:00Z"})]);
     expect(host.querySelectorAll('[data-column="running"] article')).toHaveLength(1);

@@ -489,6 +489,25 @@ async fn the_requests_files_reach_the_first_bots_inbox() {
 }
 
 #[tokio::test]
+async fn a_step_that_accepts_its_parts_automatically_is_told_how_to_plan_them_and_a_plain_step_is_not() {
+    let h = harness_after(|_| {});
+    let (plan, feature, _) = plan_and_feature(&h);
+    let mut parts = flow(&[&plan, &feature]);
+    parts.name = "Parts".into();
+    parts.def.steps[0].automatic_child_review = true;
+    let parts = h.engine.create_workflow(parts).unwrap();
+    let guide = include_str!("../bundled/master/orchestration.md");
+
+    let root = h.engine.start_workflow(&parts.id, "Build the export in parts", &[]).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.ends_with(&format!("\n\n{guide}")), "{prompt}");
+    assert!(hand_in(&h, &root, "Planned and built.", None).await.ok);
+    let plain = prompt_of(&h, &only_session(&h, &feature));
+    assert!(!plain.contains(guide.lines().next().unwrap()), "{plain}");
+}
+
+#[tokio::test]
 async fn a_run_is_refused_when_a_steps_bot_is_gone() {
     let h = harness();
     let (plan, feature, wf) = plan_and_feature(&h);

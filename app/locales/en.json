@@ -153,7 +153,8 @@
     "workflowCheckAgain": "Check again",
     "workflowContinueAnyway": "Continue anyway",
     "workflowContinueNote": "Say why the work can go on…",
-    "workflowRound": "round {{round}} of {{max}}"
+    "workflowRound": "round {{round}} of {{max}}",
+    "waitingTurn": "Waits for its turn: parts of one delivery run one at a time because they share one copy of the code."
   },
   "thread": {
     "readOnly": "A conversation between two bots. You can read it but not write in it.",

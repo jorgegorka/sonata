@@ -153,7 +153,8 @@
     "workflowCheckAgain": "Vérifier à nouveau",
     "workflowContinueAnyway": "Continuer quand même",
     "workflowContinueNote": "Dites pourquoi le travail peut continuer…",
-    "workflowRound": "tour {{round}} sur {{max}}"
+    "workflowRound": "tour {{round}} sur {{max}}",
+    "waitingTurn": "Attend son tour : les parties d'une livraison s'exécutent une à une, car elles partagent une copie du code."
   },
   "thread": {
     "readOnly": "Une conversation entre deux bots. Vous pouvez la lire, mais pas y écrire.",

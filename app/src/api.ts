@@ -218,6 +218,8 @@ export interface WorkItem {
   result_message_id: string | null; depends_on: string[];
   /** What the task's workflow run waits for, while it is paused. */
   waiting?: RunGlance;
+  /** A part of a delivery, ready to start, that waits while another part of the delivery runs. */
+  waiting_turn?: boolean;
 }
 export interface NewWorkItem {
   parent_id: string | null; title?: string; instructions: string;

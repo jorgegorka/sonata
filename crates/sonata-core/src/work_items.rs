@@ -33,6 +33,10 @@ pub struct WorkItem {
     /// `Engine::list_work_items`, never stored or read back.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<RunGlance>,
+    /// A part of a delivery that is ready to start but waits while another part of the delivery runs: parts share
+    /// one copy of the code, so they run one at a time. Filled for the UI by `Engine::list_work_items`, never stored.
+    #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting_turn: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
