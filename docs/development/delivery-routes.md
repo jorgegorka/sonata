@@ -381,10 +381,13 @@ Notes:
   Large feature and every workflow whose makers have one loop keep their caps. The
   rule is generic.
 - Plan the parts runs the parts with `sbot orchestration start`, one task per part,
-  each with executor `{"workflow": "Dev: Quick fix"}` and `depends_on` for order
-  (§3.6). Its step instructions give the command, and the engine appends the
-  orchestration guide to a step with `automatic_child_review` set, which today
-  only Master gets (`engine.rs:1158-1161`).
+  each with executor `{"kind": "workflow", "name": "Dev: Quick fix"}` (the
+  `Executor` shape in `orchestration.rs`), the spec's path in `files`, and
+  `depends_on` for order (§3.6). It hands in with `sbot result --verdict`, which
+  Sonata holds until the parts finish. Its step instructions give the command,
+  and the engine appends the orchestration guide to a step with
+  `automatic_child_review` set, which today only Master gets
+  (`engine.rs:1158-1161`).
 - No route has a Prepare PR step. Publication is Phase 4 (§8).
 
 ### 3.2 Resolving roles
@@ -1063,7 +1066,11 @@ suggestion in the form, saved only with **Save**).
 - `tests/test_coordinator.py`. `tests/spec_requirements.json` moves to
   `crates/sonata-core/tests/fixtures/`, where the Rust test reads it
   (`crates/sonata-core/tests/project_overview.rs:343`). The `tests/` folder goes,
-  and so does the CI step at `.github/workflows/checks.yml:35`.
+  and so does the CI step at `.github/workflows/checks.yml:35`;
+- `development_helper_bootstraps_context_before_dispatch_and_resumes_the_same_child`
+  in `crates/sbot/tests/cli.rs`, which runs `coordinator.py` through the CLI. The
+  CLI's receipt path keeps its own tests there, and the engine's refusal to accept
+  a blocked part has T7's.
 
 **New:**
 
@@ -1073,7 +1080,13 @@ suggestion in the form, saved only with **Save**).
   `review_change`, `plan_parts`, `check_requirements`). Each says what to hand in
   (files, receipt stage, verdict) in a few lines. Each step's result starts with two
   or three sentences for the PM; those are the "summaries for the PM" the roadmap
-  gives the coordinator.
+  gives the coordinator. Bots chosen in Delivery setup may lack the skill, so each
+  file stands alone: the receipt steps carry a version 2 example receipt, and
+  Plan the parts an example plan (`tests/development_pack.rs` checks that Sonata
+  accepts them). Specs go in the copy at `.sonata/specs/<name>.md`; their ID is
+  the file name without `.md`. Approve the spec has no file: its text for the
+  user ("Read the spec. Approve it if it describes what you want built…") is in
+  `routes.json`.
 
 **Rewritten:**
 
@@ -1101,7 +1114,17 @@ suggestion in the form, saved only with **Save**).
 `tests/development_pack.rs:27-33` fails until it is rebuilt, and asserts version 3
 instead of 2. `tests/builtin_pack.rs:217-236`
 (`the_pack_plans_every_item_new_and_installs_without_gates`) becomes a test that the
-pack installs with gates and roles before Delivery setup exists.
+pack installs with gates and roles before Delivery setup exists. Until T11b:
+
+- the preview's `workflow_id` (the **Start** button, `builtin.rs:212-213`) is
+  `None` even after a complete install, since it looks up "Dev: Deliver batch", so
+  the installer reports "Some components still need attention". T11a's
+  `builtin_pack.rs` checks completeness through the items' statuses instead.
+- `builtin_file` finds a helper that the installer renamed around Master's handle
+  only through installed workflow steps that name it (`builtin.rs:47-70`). Role
+  steps name none, so a reinstall adds another `dev-writer`.
+  `a_master_handle_collision_keeps_its_identity_and_reuses_the_mapped_helper` is
+  ignored until T11b finds the helper another way.
 
 **Upgrade** goes through the built-in update preview
 (`engine/config_transfer/builtin.rs`):
@@ -1376,7 +1399,8 @@ listed in §6, `development.sonata.yaml`,
 `skills/dev-delivery/references/receipts.md` and
 `docs/development/receipt-contract.md` (kept identical),
 `crates/sonata-core/tests/fixtures/spec_requirements.json` (moved),
-`tests/development_pack.rs`. *Tests first:*
+`tests/development_pack.rs`, new `tests/development_routes.rs` (the route runs),
+`tests/builtin_pack.rs` (counts and names only; see §6). *Tests first:*
 - the bundle builds and equals the checked-in file;
 - version 3, three routes with role steps, and no `coordinator.py`, `stages/` or
   `state.json` mention in any pack file;
@@ -1404,7 +1428,11 @@ route id for **Start**, `:212-213`; unfinished old batch tasks in the preview),
   the shared skill;
 - the update removes only those 8 names, and a task that ran one keeps its snapshot;
 - `dev-coordinator` is not deleted;
-- **Start** opens Dev: Feature;
+- **Start** opens Dev: Feature, and a complete install has a `workflow_id` again
+  (`builtin_pack.rs`'s `install` helper checks it);
+- with Master holding the handle `dev-writer`, reinstalling reuses the renamed
+  helper (un-ignore `a_master_handle_collision_keeps_its_identity_and_reuses_the_mapped_helper`);
+- `builtinPack.requirements` no longer says the coordinator checks browser tools;
 - a workflow whose fixed step bot has the old `dev-delivery` skill (with
   `scripts/coordinator.py` in its library folder) is still refused with
   `deliveryWorkflowOwnCopy`;

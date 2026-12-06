@@ -1,53 +1,290 @@
 mod support;
-use bridge_proto::{receipt::Receipt, BridgeCommand};
 use sonata_core::{
-    config_file,
+    config_file::{self, ConfigFile, FileStep},
     engine::{ImportMode, ImportOutcome, ImportProvider, ImportProviders},
     model::*,
-    store::Store,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use support::*;
 
-#[tokio::test]
-async fn development_stages_import_with_complete_skills_and_report_blockers_without_outcomes() {
-    let h = harness_after(|_| {});
-    h.engine.finish_setup(None).unwrap();
-    let master = h.engine.master_id().unwrap().unwrap();
-    let before = h.engine.list_bots().await.unwrap().into_iter().find(|b| b.bot.id == master).unwrap().bot;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bundle = h.paths.data_dir.join("development.yaml");
+const BUNDLE: &str = include_str!("../../../workflow-packs/development/development.sonata.yaml");
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn bundle() -> ConfigFile {
+    config_file::from_yaml(BUNDLE).unwrap()
+}
+
+#[test]
+fn the_bundle_is_built_from_the_pack_sources() {
+    let out = tempfile::tempdir().unwrap();
+    let built = out.path().join("development.sonata.yaml");
     let generated = std::process::Command::new("python3")
-        .arg(root.join("workflow-packs/development/build.py"))
+        .arg(root().join("workflow-packs/development/build.py"))
         .arg("--output")
-        .arg(&bundle)
+        .arg(&built)
         .output()
         .expect("Python 3 is required to build the portable development pack");
     assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
     assert_eq!(
-        std::fs::read(&bundle).unwrap(),
-        include_bytes!("../../../workflow-packs/development/development.sonata.yaml"),
+        std::fs::read_to_string(&built).unwrap(),
+        BUNDLE,
         "regenerate the bundled development pack after changing its source files"
     );
-    let file = config_file::read_file(&bundle).unwrap().0;
-    assert_eq!(file.version, 2);
-    for skill in &file.skills {
-        config_file::decode_skill(skill).unwrap();
+}
+
+/// One step of a route, as §3.1 of docs/development/delivery-routes.md gives it: who does it, its gates and arrows.
+#[derive(Debug, PartialEq)]
+struct Shape {
+    id: &'static str,
+    name: &'static str,
+    /// The Delivery role, or "you" for the user's approval.
+    who: &'static str,
+    /// The verdict's evidence ("receipt" or "none"), then "covers approved" when it must cover the approved spec.
+    gates: Vec<&'static str>,
+    /// The review loop's maker and rounds.
+    review: Option<(&'static str, u32)>,
+    independent_of: Vec<&'static str>,
+    automatic_child_review: bool,
+    arrows: Vec<(&'static str, &'static str)>,
+}
+
+fn shape_of(step: &FileStep) -> Shape {
+    let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+    let who = match (step.kind, step.role) {
+        (StepKind::Approval, None) => "you",
+        (StepKind::Bot, Some(DeliveryRole::Writer)) => "writer",
+        (StepKind::Bot, Some(DeliveryRole::Reviewer)) => "reviewer",
+        (StepKind::Bot, Some(DeliveryRole::Qa)) => "qa",
+        other => panic!("{}: {other:?}", step.name),
+    };
+    let mut gates = Vec::new();
+    if let Some(rule) = &step.verdict {
+        gates.push(match rule.evidence {
+            Evidence::Receipt => "receipt",
+            Evidence::None => "none",
+        });
+        if rule.covers_approved {
+            gates.push("covers approved");
+        }
     }
-    let providers: ImportProviders = file
-        .bots
-        .iter()
-        .map(|b| {
-            assert!(!b.master && b.handle.starts_with("dev-") && b.provider.is_none());
-            (
-                b.handle.clone(),
-                ImportProvider {
-                    provider: if b.handle == "dev-writer" { Provider::Codex } else { Provider::Claude },
-                    model: None,
-                },
-            )
-        })
-        .collect();
+    Shape {
+        id: leak(&step.id),
+        name: leak(&step.name),
+        who,
+        gates,
+        review: step.review.as_ref().map(|r| (leak(&r.maker), r.max_rounds)),
+        independent_of: step.independent_of.iter().map(|s| leak(s)).collect(),
+        automatic_child_review: step.automatic_child_review,
+        arrows: step.arrows.iter().map(|a| (leak(a.outcome.as_deref().unwrap_or("")), leak(&a.to))).collect(),
+    }
+}
+
+fn writes(id: &'static str, name: &'static str, to: &'static str) -> Shape {
+    Shape {
+        id,
+        name,
+        who: "writer",
+        gates: vec![],
+        review: None,
+        independent_of: vec![],
+        automatic_child_review: false,
+        arrows: vec![("", to)],
+    }
+}
+
+fn reviews(
+    id: &'static str,
+    name: &'static str,
+    who: &'static str,
+    maker: &'static str,
+    rounds: u32,
+    passed: &'static str,
+) -> Shape {
+    Shape {
+        id,
+        name,
+        who,
+        gates: vec!["receipt"],
+        review: Some((maker, rounds)),
+        independent_of: vec![maker],
+        automatic_child_review: false,
+        arrows: vec![("passed", passed), ("changes_needed", maker)],
+    }
+}
+
+fn checks(maker: &'static str) -> Shape {
+    Shape {
+        gates: vec!["receipt", "covers approved"],
+        ..reviews("check", "Check the requirements", "qa", maker, 2, "done")
+    }
+}
+
+fn approves(approved: &'static str) -> Shape {
+    Shape {
+        id: "approve",
+        name: "Approve the spec",
+        who: "you",
+        gates: vec![],
+        review: None,
+        independent_of: vec![],
+        automatic_child_review: false,
+        arrows: vec![("approved", approved), ("changes_requested", "spec")],
+    }
+}
+
+/// The three routes of §3.1.
+fn routes() -> Vec<(&'static str, Vec<Shape>)> {
+    let spec = || writes("spec", "Write the spec", "spec_review");
+    let spec_review = || reviews("spec_review", "Review the spec", "reviewer", "spec", 3, "approve");
+    let change = || writes("change", "Make the change", "review");
+    let plan = Shape {
+        id: "plan",
+        name: "Plan the parts",
+        who: "writer",
+        gates: vec!["none"],
+        review: None,
+        independent_of: vec![],
+        automatic_child_review: true,
+        arrows: vec![("passed", "check")],
+    };
+    vec![
+        ("Dev: Quick fix", vec![change(), reviews("review", "Review the change", "reviewer", "change", 3, "done")]),
+        (
+            "Dev: Feature",
+            vec![
+                spec(),
+                spec_review(),
+                approves("change"),
+                change(),
+                reviews("review", "Review the change", "reviewer", "change", 3, "check"),
+                checks("change"),
+            ],
+        ),
+        ("Dev: Large feature", vec![spec(), spec_review(), approves("plan"), plan, checks("plan")]),
+    ]
+}
+
+#[test]
+fn the_bundle_holds_the_three_routes_whose_bot_steps_take_their_bots_from_delivery_roles() {
+    let file = bundle();
+    assert_eq!(file.version, 3, "roles and gates need config version 3");
+    let handles: Vec<&str> = file.bots.iter().map(|b| b.handle.as_str()).collect();
+    assert_eq!(handles, ["dev-writer", "dev-reviewer", "dev-qa"]);
+    for bot in &file.bots {
+        assert!(!bot.master && bot.provider.is_none() && bot.model.is_none(), "{}", bot.handle);
+        assert_eq!(bot.skills, ["dev-delivery"]);
+        assert!(!bot.instructions.contains("SKILL.md"), "{}: the skill reaches the bot without a path", bot.handle);
+    }
+    for (workflow, (name, steps)) in file.workflows.iter().zip(routes()) {
+        assert_eq!(workflow.name, name);
+        assert!(!workflow.when_to_use.trim().is_empty(), "{name}");
+        assert_eq!(workflow.definition.version, WORKFLOW_FORMAT, "{name}");
+        assert_eq!(workflow.definition.start.as_deref(), Some(steps[0].id), "{name}");
+        let shapes: Vec<Shape> = workflow.definition.steps.iter().map(shape_of).collect();
+        assert_eq!(shapes, steps, "{name}");
+        for step in &workflow.definition.steps {
+            assert_eq!(step.bot, None, "{name}: {} names no bot", step.name);
+            assert!(!step.instructions.trim().is_empty(), "{name}: {}", step.name);
+        }
+    }
+    assert_eq!(file.workflows.len(), 3);
+}
+
+#[test]
+fn nothing_in_the_bundle_mentions_the_retired_coordinator() {
+    let file = bundle();
+    let [skill] = &file.skills[..] else { panic!("one skill") };
+    assert_eq!(skill.slug, "dev-delivery");
+    let decoded = config_file::decode_skill(skill).unwrap();
+    let paths: Vec<&str> = decoded.blobs.iter().map(|b| b.path.as_str()).collect();
+    assert_eq!(paths, ["FLOW-NEXT-LICENSE", "NOTICE", "SKILL.md", "assets/spec.md", "references/receipts.md"]);
+    let mut texts: Vec<(String, String)> =
+        decoded.blobs.iter().map(|b| (b.path.clone(), String::from_utf8(b.bytes.clone()).unwrap())).collect();
+    texts.extend(file.bots.iter().map(|b| (b.handle.clone(), b.instructions.clone())));
+    for workflow in &file.workflows {
+        texts.push((workflow.name.clone(), workflow.when_to_use.clone()));
+        texts.extend(workflow.definition.steps.iter().map(|s| (s.name.clone(), s.instructions.clone())));
+    }
+    for (place, text) in texts {
+        for retired in ["coordinator.py", "stages/", "state.json", "orchestration track", "publication.py"] {
+            assert!(!text.contains(retired), "{place} mentions {retired}");
+        }
+    }
+    // Sonata makes the copy of the code, runs the rounds and leaves publication for later: no step asks for them.
+    for step in file.workflows.iter().flat_map(|w| &w.definition.steps) {
+        let text = step.instructions.to_lowercase();
+        for word in ["coordinator", "batch", "worktree", "publish", "track"] {
+            assert!(!text.contains(word), "{} mentions {word}", step.name);
+        }
+    }
+}
+
+/// The JSON examples in a step's instructions: the lines that start with `{`.
+fn examples(instructions: &str) -> Vec<serde_json::Value> {
+    let lines = instructions.lines().filter(|line| line.starts_with('{'));
+    lines.map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"))).collect()
+}
+
+#[test]
+fn the_examples_in_the_step_instructions_are_what_sonata_accepts() {
+    let file = bundle();
+    let steps = || file.workflows.iter().flat_map(|w| &w.definition.steps);
+    let mut stages = Vec::new();
+    for step in steps().filter(|s| s.verdict.as_ref().is_some_and(|v| v.evidence == Evidence::Receipt)) {
+        let [example] = &examples(&step.instructions)[..] else { panic!("{}: one example receipt", step.name) };
+        let receipt: bridge_proto::receipt::Receipt = serde_json::from_value(example.clone()).unwrap();
+        assert_eq!(receipt.validate(), Ok(()), "{}", step.name);
+        assert_eq!((receipt.version, &receipt.candidate, &receipt.scope_key), (2, &None, &None), "{}", step.name);
+        stages.push((step.name.as_str(), serde_json::to_value(receipt.stage).unwrap()));
+    }
+    let stage = |name: &str| serde_json::json!(name);
+    assert_eq!(
+        stages,
+        [
+            ("Review the change", stage("review_change")),
+            ("Review the spec", stage("review_spec")),
+            ("Review the change", stage("review_change")),
+            ("Check the requirements", stage("verify_completion")),
+            ("Review the spec", stage("review_spec")),
+            ("Check the requirements", stage("verify_completion")),
+        ]
+    );
+    let plan = steps().find(|s| s.automatic_child_review).expect("the step that plans the parts");
+    let [example] = &examples(&plan.instructions)[..] else { panic!("one example plan") };
+    let parts: sonata_core::orchestration::Plan = serde_json::from_value(example.clone()).unwrap();
+    assert!(parts.tasks.len() > 1);
+    for part in &parts.tasks {
+        assert_eq!(part.executor, sonata_core::orchestration::Executor::Workflow { name: "Dev: Quick fix".into() });
+        assert!(!part.files.is_empty(), "{}: the spec goes with each part", part.key);
+    }
+    assert!(parts.tasks.iter().any(|t| !t.depends_on.is_empty()), "the example orders its parts");
+}
+
+#[test]
+fn the_skill_carries_the_receipt_contract_of_the_docs() {
+    let docs = std::fs::read_to_string(root().join("docs/development/receipt-contract.md")).unwrap();
+    let pack = root().join("workflow-packs/development/skills/dev-delivery/references/receipts.md");
+    assert_eq!(std::fs::read_to_string(pack).unwrap(), docs);
+    let file = bundle();
+    let bundled = file.skills[0].files.iter().find(|f| f.path == "references/receipts.md").unwrap();
+    assert_eq!(bundled.text.as_deref(), Some(docs.as_str()));
+}
+
+#[tokio::test]
+async fn the_pack_imports_into_a_project_before_its_delivery_setup_exists() {
+    let h = harness_after(|_| {});
+    h.engine.finish_setup(None).unwrap();
+    assert!(h.engine.delivery_settings().unwrap().settings.is_none(), "no Delivery setup yet");
+    let bundle = h.paths.data_dir.join("development.sonata.yaml");
+    std::fs::write(&bundle, BUNDLE).unwrap();
+    let providers: ImportProviders =
+        [("dev-writer", Provider::Codex), ("dev-reviewer", Provider::Claude), ("dev-qa", Provider::Claude)]
+            .into_iter()
+            .map(|(handle, provider)| (handle.to_string(), ImportProvider { provider, model: None }))
+            .collect();
     let preview = h.engine.preview_config_import_with_providers(&bundle, &providers).unwrap();
     assert!(preview.can_add_new, "{preview:?}");
     let ImportOutcome::Done { report } =
@@ -56,106 +293,24 @@ async fn development_stages_import_with_complete_skills_and_report_blockers_with
         panic!("changed")
     };
     assert!(report.error.is_none(), "{report:?}");
-    assert_eq!(h.engine.list_bots().await.unwrap().into_iter().find(|b| b.bot.id == master).unwrap().bot, before);
-    let concrete = h.engine.export_config().unwrap();
-    assert_eq!(concrete.version, 1);
-    assert!(concrete.bots.iter().all(|b| b.provider.is_some()));
-    assert_eq!(concrete.workflows.len(), 8);
-    let store = Store::open(&h.paths.db_path()).unwrap();
+
     let flows = h.engine.list_workflows().unwrap();
-    assert_eq!(flows.len(), 8);
-    let names = flows.iter().map(|f| f.name.as_str()).collect::<std::collections::BTreeSet<_>>();
+    let names: Vec<&str> = flows.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(
-        names,
-        [
-            "Dev: Define spec",
-            "Dev: Review spec",
-            "Dev: Break down spec",
-            "Dev: Implement change",
-            "Dev: Review change",
-            "Dev: Verify completion",
-            "Dev: Prepare PR",
-            "Dev: Deliver batch"
-        ]
-        .into_iter()
-        .collect()
+        sorted(names.iter().map(|n| n.to_string()).collect()),
+        ["Dev: Feature", "Dev: Large feature", "Dev: Quick fix"]
     );
-    for flow in flows {
-        assert_eq!(flow.def.steps.len(), 1);
-        let step = &flow.def.steps[0];
-        assert!(!step.automatic_child_review);
-        let original = file.workflows.iter().find(|f| f.name == flow.name).unwrap();
-        assert_eq!(step.instructions, original.definition.steps[0].instructions);
-        let imported_bot =
-            h.engine.list_bots().await.unwrap().into_iter().find(|b| b.bot.id == step.bot_id).unwrap().bot;
-        assert_eq!(Some(&imported_bot.handle), original.definition.steps[0].bot.as_ref());
-        let source_bot = file.bots.iter().find(|b| b.handle == imported_bot.handle).unwrap();
-        assert!(imported_bot.instructions.contains(&source_bot.instructions));
-        let skill_ids = h
-            .engine
-            .list_skills()
-            .unwrap()
-            .into_iter()
-            .filter(|s| s.skill.slug == "dev-delivery")
-            .map(|s| s.skill.id)
-            .collect::<Vec<_>>();
-        assert_eq!(imported_bot.skill_ids, skill_ids);
-        assert_eq!(step.arrows, vec![Arrow { to: DONE.into(), outcome: None }]);
-        let session = h
-            .engine
-            .start_workflow(&flow.id, "Synthetic engine fixture: report an unavailable capability as blocked", &[])
-            .unwrap();
-        h.engine.pump_session(&session.id).await;
-        let stage: bridge_proto::receipt::Stage = serde_json::from_value(serde_json::json!(step.id)).unwrap();
-        let report:Receipt=serde_json::from_value(serde_json::json!({"version":1,"stage":stage,"verdict":"blocked", "candidate":{"repository":"/repo","worktree":"/repo/worktree","branch":"feature","base_sha":"a".repeat(40),"head_sha":"b".repeat(40),"dirty":false},"specs":[],"checks":[{"name":"Required capability","status":"blocked","reason":"Synthetic unavailable tool","evidence":[]}],"coverage":[],"scope_key": if stage.is_review(){Some("test:scope")}else{None},"review_round": if stage.is_review(){Some(1)}else{None}})).unwrap();
-        let response = h
-            .engine
-            .handle_bridge(request(
-                &pane(&h, &session),
-                BridgeCommand::Result {
-                    body: "Blocked: unavailable tool".into(),
-                    files: vec![],
-                    outcome: None,
-                    verdict: None,
-                    decision: None,
-                    receipt: Some(report),
-                },
-            ))
-            .await;
-        assert!(response.ok, "{response:?}");
-        let item = h
-            .engine
-            .list_work_items()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|w| w.primary_session_id.as_deref() == Some(&session.id))
-            .unwrap();
-        let final_message = store.get_message(item.result_message_id.as_deref().unwrap()).unwrap().unwrap();
-        assert_eq!(final_message.receipts.len(), 1);
-        assert_eq!(final_message.receipts[0].report.verdict, bridge_proto::receipt::Verdict::Blocked);
-        assert_eq!(item.outcome.as_deref(), Some("blocked"), "{}", flow.name);
-        assert_eq!(
-            h.engine.get_workflow_run(item.workflow_run_id.as_deref().unwrap()).unwrap().run.status,
-            RunStatus::Finished
-        );
+    for flow in &flows {
+        for step in &flow.def.steps {
+            assert!(step.bot_id.is_empty(), "{}: {} takes its bot from Delivery setup", flow.name, step.name);
+            assert_eq!(step.role.is_some(), step.kind.is_bot(), "{}: {}", flow.name, step.name);
+        }
     }
     let skill = h.paths.skills_dir().join("dev-delivery");
-    assert_eq!(
-        std::fs::read_to_string(skill.join("references/receipts.md")).unwrap(),
-        std::fs::read_to_string(root.join("docs/development/receipt-contract.md")).unwrap()
-    );
-    for name in [
-        "SKILL.md",
-        "references/stages.md",
-        "references/coordinator.md",
-        "references/context.md",
-        "assets/spec.md",
-        "scripts/coordinator.py",
-        "scripts/publication.py",
-        "NOTICE",
-        "FLOW-NEXT-LICENSE",
-    ] {
+    for name in ["SKILL.md", "assets/spec.md", "references/receipts.md", "NOTICE", "FLOW-NEXT-LICENSE"] {
         assert!(skill.join(name).is_file(), "missing skill resource: {name}");
+    }
+    for gone in ["scripts", "references/coordinator.md", "references/context.md", "references/stages.md"] {
+        assert!(!skill.join(gone).exists(), "retired skill resource: {gone}");
     }
 }

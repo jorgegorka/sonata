@@ -1,0 +1,134 @@
+[
+  {
+    "name": "Dev: Quick fix",
+    "when_to_use": "A small, clear change with nothing new to agree on, such as a bug fix or a wording change. A bot makes the change and another bot reviews it. There is no spec to approve.",
+    "start": "change",
+    "steps": [
+      {
+        "id": "change",
+        "name": "Make the change",
+        "role": "writer",
+        "instructions_file": "steps/make_change.md",
+        "arrows": [{"to": "review"}]
+      },
+      {
+        "id": "review",
+        "name": "Review the change",
+        "role": "reviewer",
+        "instructions_file": "steps/review_change.md",
+        "verdict": {"evidence": "receipt"},
+        "review": {"maker": "change", "max_rounds": 3},
+        "independent_of": ["change"],
+        "arrows": [{"to": "done", "outcome": "passed"}, {"to": "change", "outcome": "changes_needed"}]
+      }
+    ]
+  },
+  {
+    "name": "Dev: Feature",
+    "when_to_use": "A change you want to agree on before any code is written. A bot writes a spec, another bot reviews it and you approve it. Then a bot builds it, another reviews the code, and a third checks every requirement you approved.",
+    "start": "spec",
+    "steps": [
+      {
+        "id": "spec",
+        "name": "Write the spec",
+        "role": "writer",
+        "instructions_file": "steps/write_spec.md",
+        "arrows": [{"to": "spec_review"}]
+      },
+      {
+        "id": "spec_review",
+        "name": "Review the spec",
+        "role": "reviewer",
+        "instructions_file": "steps/review_spec.md",
+        "verdict": {"evidence": "receipt"},
+        "review": {"maker": "spec", "max_rounds": 3},
+        "independent_of": ["spec"],
+        "arrows": [{"to": "approve", "outcome": "passed"}, {"to": "spec", "outcome": "changes_needed"}]
+      },
+      {
+        "id": "approve",
+        "name": "Approve the spec",
+        "kind": "approval",
+        "instructions": "Read the spec. Approve it if it describes what you want built. If not, request changes and say what should change.",
+        "arrows": [{"to": "change", "outcome": "approved"}, {"to": "spec", "outcome": "changes_requested"}]
+      },
+      {
+        "id": "change",
+        "name": "Make the change",
+        "role": "writer",
+        "instructions_file": "steps/make_change.md",
+        "arrows": [{"to": "review"}]
+      },
+      {
+        "id": "review",
+        "name": "Review the change",
+        "role": "reviewer",
+        "instructions_file": "steps/review_change.md",
+        "verdict": {"evidence": "receipt"},
+        "review": {"maker": "change", "max_rounds": 3},
+        "independent_of": ["change"],
+        "arrows": [{"to": "check", "outcome": "passed"}, {"to": "change", "outcome": "changes_needed"}]
+      },
+      {
+        "id": "check",
+        "name": "Check the requirements",
+        "role": "qa",
+        "instructions_file": "steps/check_requirements.md",
+        "verdict": {"evidence": "receipt", "covers_approved": true},
+        "review": {"maker": "change", "max_rounds": 2},
+        "independent_of": ["change"],
+        "arrows": [{"to": "done", "outcome": "passed"}, {"to": "change", "outcome": "changes_needed"}]
+      }
+    ]
+  },
+  {
+    "name": "Dev: Large feature",
+    "when_to_use": "A feature too big to build in one go. Like Feature, but after you approve the spec a bot splits the work into parts, and each part is built and reviewed in turn. At the end a bot checks every requirement you approved.",
+    "start": "spec",
+    "steps": [
+      {
+        "id": "spec",
+        "name": "Write the spec",
+        "role": "writer",
+        "instructions_file": "steps/write_spec.md",
+        "arrows": [{"to": "spec_review"}]
+      },
+      {
+        "id": "spec_review",
+        "name": "Review the spec",
+        "role": "reviewer",
+        "instructions_file": "steps/review_spec.md",
+        "verdict": {"evidence": "receipt"},
+        "review": {"maker": "spec", "max_rounds": 3},
+        "independent_of": ["spec"],
+        "arrows": [{"to": "approve", "outcome": "passed"}, {"to": "spec", "outcome": "changes_needed"}]
+      },
+      {
+        "id": "approve",
+        "name": "Approve the spec",
+        "kind": "approval",
+        "instructions": "Read the spec. Approve it if it describes what you want built. If not, request changes and say what should change.",
+        "arrows": [{"to": "plan", "outcome": "approved"}, {"to": "spec", "outcome": "changes_requested"}]
+      },
+      {
+        "id": "plan",
+        "name": "Plan the parts",
+        "role": "writer",
+        "automatic_child_review": true,
+        "instructions_file": "steps/plan_parts.md",
+        "verdict": {"evidence": "none"},
+        "arrows": [{"to": "check", "outcome": "passed"}]
+      },
+      {
+        "id": "check",
+        "name": "Check the requirements",
+        "role": "qa",
+        "instructions_file": "steps/check_requirements.md",
+        "verdict": {"evidence": "receipt", "covers_approved": true},
+        "review": {"maker": "plan", "max_rounds": 2},
+        "independent_of": ["plan"],
+        "arrows": [{"to": "done", "outcome": "passed"}, {"to": "plan", "outcome": "changes_needed"}]
+      }
+    ]
+  }
+]

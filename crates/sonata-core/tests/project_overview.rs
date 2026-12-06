@@ -340,9 +340,8 @@ async fn nested_deliveries_keep_their_own_tasks_without_double_counting_the_pare
 }
 
 #[test]
-fn spec_requirements_follow_the_rules_shared_with_the_coordinator() {
-    let cases: Vec<serde_json::Value> =
-        serde_json::from_str(include_str!("../../../workflow-packs/development/tests/spec_requirements.json")).unwrap();
+fn spec_requirements_follow_the_shared_samples() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("fixtures/spec_requirements.json")).unwrap();
     assert!(!cases.is_empty());
     for case in cases {
         let name = case["name"].as_str().unwrap();

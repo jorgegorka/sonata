@@ -13,11 +13,10 @@ own receipt is `blocked` or `failed` finishes with that outcome instead of succe
 
 `sbot result --receipt receipt.json --file evidence.txt` reads the human report
 from stdin. `sbot orchestration finish` accepts the same optional receipt.
-Existing callers without receipts remain supported. The development bundle
-requires them for acceptance and leaves automatic child review disabled. If
-identity cannot be truthfully established, a coordinated child may return a
-receipt-less blocked explanation; its parent must resolve the missing context
-before accepting evidence.
+Existing callers without receipts remain supported. The Development pack's review
+and check steps move on only with a receipt (see "Workflow verdict steps"). A
+step that cannot produce honest evidence hands in `blocked` with `--verdict`
+alone and says why; the run then stops for the user.
 
 A receipt has `version: 2`, a `stage`, a `verdict`, `specs`, `checks`,
 `coverage`, an optional `candidate`, and optional `limitations` (defaults to an
@@ -34,9 +33,9 @@ the reviewed code was accepted.
 Version 1 is still accepted, with its own rules. A version 1 receipt must give its
 `candidate`. Review stages also require `scope_key` and `review_round` (1 or
 more); only `review_spec`, `review_change`, and `verify_completion` accept a
-`review_round`, and other stages must omit it. The Development pack's coordinator
-(`Dev: Deliver batch`) checks a child's candidate, scope and round itself, so bots
-working for it keep sending version 1.
+`review_round`, and other stages must omit it. Batches started with the earlier
+Development pack (`Dev: Deliver batch`) keep sending version 1: their coordinator
+checks a child's candidate, scope and round itself.
 
 Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
@@ -112,8 +111,8 @@ valid receipt.
 
 The engine, not the receipt, counts review rounds, from the run's history. A
 version 1 receipt's `review_round` is therefore any whole number from 1 and does
-not limit the rounds; the development coordinator still caps its own review loops
-(see "Coordinator policy"). A result with `--verdict` or `--decision` uses bridge
+not limit the rounds; an earlier batch's coordinator caps its own review loops
+(see "Earlier Deliver batches"). A result with `--verdict` or `--decision` uses bridge
 protocol 3, so an older app refuses it instead of routing it as a plain result. A
 result needs the newest protocol any of its parts needs: with a version 2 receipt,
 protocol 4.
@@ -143,32 +142,23 @@ The migration also removes legacy held results left behind by completed or
 cancelled owners with no active batch. This repair runs once, independently of
 wall-clock timestamps; active batches retain their evidence.
 
-## Coordinator policy
+## Development routes
 
-Commit specs at `.sonata/specs/<id>.md` on the feature branch and attach their
-approved snapshots to every relevant child. Stable R-IDs map task criteria to
-spec requirements. A changed spec hash invalidates earlier approval.
+The Development pack's routes, `Dev: Quick fix`, `Dev: Feature` and
+`Dev: Large feature`, are plain workflows. Their steps take their bots from the
+project's Delivery setup, and Sonata enforces their rules: review rounds, a
+reviewer and a tester at another AI company than the writer, the user's approval
+of the spec, and at Check the requirements a passed receipt that covers every
+requirement the user approved. A spec is a file a receipt lists in `specs`; the
+approval step asks the user about the spec the review named. Writers commit in
+the delivery's copy of the code and never push; reviewers and testers change no
+files in it.
 
-Create a batch worktree and branch before dispatch. Persist original repository,
-canonical worktree, branch, base SHA, approved spec hashes, and publication
-permission. Every child (including review, correction and capability probes)
-receives that context. Explicit task worktree guidance overrides the default
-project folder. This is routing and acceptance policy, not a filesystem sandbox.
-The main checkout is not part of the batch. The user may commit, switch branch or
-edit files there while the batch runs; the batch works only in its worktree and
-never changes the user's checkout.
+## Earlier Deliver batches
 
-Only the coordinator schedules review loops. Design scope is batch + spec,
-implementation scope is batch + original task key, final scope is batch + final.
-Corrections preserve scope. Count all persisted Review children, including
-failed/cancelled rounds. Use `review_<sha256(scope_key)>_r<N>` child keys, current
-orchestration revision and operation idempotency. Resume an unfinished round;
-refuse creation of round 4. No chat counter or workflow arrow implements the cap.
-
-Before batch start and review dispatch, verify required workflow names and
-writer/reviewer model-family independence. A real QA probe verifies tool
-capability; it reports blocked if the needed browser/tool is unavailable.
-All stage workflows have one unconditional completion; only receipt verdicts
-control coordinator decisions. One code writer runs at a time. Publication
-requires complete final coverage and standing authorization; merge always remains
-a separate action. GitHub/GitLab commands must be resumable and idempotent.
+Batches started with `Dev: Deliver batch` from the Development pack of Sonata
+1.0.15 to 1.0.17 follow their coordinator's own rules. It makes its own worktree
+and branch, schedules review loops with its own scope keys and at most three
+rounds, checks that the writer and the reviewer use different model families,
+and requires complete final coverage before it reports success. Their receipts
+read as before.

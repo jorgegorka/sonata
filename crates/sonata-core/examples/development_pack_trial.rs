@@ -1,5 +1,7 @@
 //! Opt-in local pack trial with real providers and isolated Sonata state.
 //! Requires already authorized source review; never grants publication authority.
+//! It drives `Dev: Deliver batch` and its coordinator, which the Development pack no longer ships; Phase 4 rewrites
+//! the live trial for the Dev routes. Until then it compiles but does not run against the current bundle.
 use bridge_proto::receipt::{Stage, Verdict};
 use sonata_core::{
     engine::{Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders},

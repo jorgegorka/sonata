@@ -96,10 +96,9 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_shared_with_the_coordinator_hold() {
+    fn the_shared_requirement_samples_hold() {
         let cases: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("../../../../workflow-packs/development/tests/spec_requirements.json"))
-                .unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/spec_requirements.json")).unwrap();
         assert!(!cases.is_empty());
         for case in cases {
             let name = case["name"].as_str().unwrap();
