@@ -36,6 +36,11 @@ Live mode runs the same setup, then the scenarios, in this order:
   spec that comes back; the change, its reviews and the requirements check follow.
 - `suggestion`: the PM asks Master for a small change; the task is created from Master's suggestion card as the
   board creates it, then stopped once it has its copy of the code.
+- `large-feature`, **only when named**: a Large feature task asking for two separate changes to the page (a total
+  line and a free shipping note), with three acceptance points. The PM approves the spec the first time it comes.
+  Then the writer plans the parts, each part runs Dev: Quick fix in turn in the delivery's one copy of the code, and
+  the requirements check covers every approved requirement. It runs after the others, and with `setup` before it so
+  that a known failing test can be accepted as failed before the change.
 
 ```sh
 T=live-$(date +%Y%m%d-%H%M%S)
@@ -45,10 +50,15 @@ SONATA_HERDR_BIN=/path/to/herdr \
 cargo run -p sonata-core --example delivery_routes_trial -- --live [--scenario quick-fix]...
 ```
 
-Options: `--scenario <name>` (repeatable; default all), `--timeout-minutes <n>` or `<scenario>=<n>` (defaults:
-setup 15, quick-fix 40, feature 60, suggestion 15), `--port <n>` (default 4178), `--allow-pm-recovery` and, only
-with it, `--answer "<text>"`: what the PM answers a bot's question, once per scenario. Give `--answer` once.
-`SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not `target/debug`.
+Options: `--scenario <name>` (repeatable; default setup, quick-fix, feature and suggestion), `--timeout-minutes <n>`
+or `<scenario>=<n>` (defaults: setup 15, quick-fix 40, feature 60, suggestion 15, large-feature 90), `--port <n>`
+(default 4178), `--allow-pm-recovery` and, only with it, `--answer "<text>"`: what the PM answers a bot's question,
+once per scenario. Give `--answer` once. `SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not
+`target/debug`.
+
+```sh
+cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario setup --scenario large-feature
+```
 
 ```sh
 cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario feature \
@@ -56,7 +66,9 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario fe
 ```
 
 **Costs.** Live mode starts real provider sessions: Codex writes, Claude reviews and tests, and Master runs on
-Claude. Every scenario spends tokens; with the default timeouts a full run may take up to two hours.
+Claude. Every scenario spends tokens; with the default timeouts a full run may take up to two hours. The
+`large-feature` scenario costs the most: a spec, its review, a plan, a change and a review for every part, and the
+requirements check, for up to 90 minutes. That is why it runs only when named.
 
 Live mode needs Herdr, a current `sbot`, Codex and Claude installed and signed in, Node.js, Git, and the page's
 port free. It checks them before Sonata starts and refuses to start without them. The leftover check at the end
@@ -122,6 +134,25 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
   the setup check's record (the same check, reported `failed`, with the same command), fails when one doesn't, and is
   `not_observed` when no bot used `failed_before`. A refused receipt is never recorded, so a refusal is not seen here.
 - `suggestion`: the card, the task created from it, its copy, the Stop and the copy's removal.
+- `large-feature`: the spec review, the one approval and who gave it; the plan (`lf_plan`: two or more parts, each a
+  task under the delivery's task running Dev: Quick fix, with `depends_on` naming parts of the plan), that the writer
+  made it in Plan the parts (`lf_planner`: the visit open when the plan was made, as one writer chat serves the spec
+  and the plan), and that every approved requirement is in a part's acceptance criteria (`lf_plan_covers`). `lf_one_at_a_time` reads every part's state on every poll (5 s) and fails when a poll saw two
+  parts running, or when the parts' runs, by the times the engine recorded, overlapped at all; it records the longest
+  overlap either way. `lf_turns` looks for a ready part that waited for its turn (`waiting_turn`) while another ran,
+  and the Overview's words for it; it is `not_observed` when the plan's `depends_on` put every part after another.
+  For each part: no copy of its own and reviews that read the delivery's branch and folder (`lf_one_copy`), at least
+  one commit made while its run was on (`lf_part_commits`), its review rounds with the last one `passed`
+  (`lf_part_reviews`), and its acceptance no earlier than that review (`lf_parts_accepted`). Then the requirements
+  check and its coverage, `failed_before` in any of the delivery's or its parts' receipts (each receipt once, though
+  the plan's result carries its parts' again), the approved spec on the
+  branch, both changes in the code outside `.sonata/`, and the Overview at the approval, while a part ran (with the
+  parts line), and at the end (`lf_overview`). Any scenario snapshots the Overview as `<scenario>-needs-you` when
+  its task needs the PM with no pause and no question, as when a bot waits on a dialog in its terminal; the harness
+  answers no dialog. A part's pause or its bot's question is handled as the delivery's own;
+  when the PM won't answer a part's bot, the whole delivery is stopped. `large-feature.json` in the trial folder
+  holds the plan, each part's run, steps, times, commits and results, every poll's count of running and waiting
+  parts, and the texts the PM read on the Overview.
 
 ## Results, 2026-12-06
 
@@ -530,3 +561,173 @@ only:
 
 Herdr session `sonata-ab9a3a70` stopped; no trial process is left, nothing listens on 4178, and the practice
 checkout is unchanged with its `sonata/` branch added.
+
+## Results, Large feature, 2026-12-06
+
+The first live run of Dev: Large feature, on master at 2476b80 with the `large-feature` scenario not yet committed.
+Herdr 0.9.3 (protocol 22), codex-cli 0.174.0, Claude Code 2.1.337, Node.js v26.14.0. Times are local (CET); the
+database and `engine.log` use UTC, one hour earlier.
+
+- Dry run: `/private/tmp/sonata-flow-qa/dry-20261206-153748`, with the final harness: 21 passed, 61 skipped (dry).
+- Live run: `/private/tmp/sonata-flow-qa/live4-20261206-1435`, `--scenario setup --scenario large-feature`, without
+  `--allow-pm-recovery`, 14:35:48 to 15:02:45 (26 min 57 s). 46 passed, 1 failed (`lf_planner`), 0 not observed, 3
+  skipped (live), 32 skipped (not selected).
+- Rerun: `/private/tmp/sonata-flow-qa/live4-rerun-20261206-1508`, the same scenarios after a harness fix (below),
+  15:08:50 to 15:36:35 (27 min 45 s). 47 passed, none failed or not observed, 3 skipped (live), 32 skipped (not
+  selected).
+- In both runs no bot asked the PM and no run paused except at the planned approval; the harness approved the spec at
+  the first approval and did nothing else as the PM.
+
+### Scenarios
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 55 s | `qa_probe` receipt `01M95S69EY7A20Q3TR0PZJV17Y` (the bot's verdict `failed`, "keeps the zero in small cents") |
+| large-feature | Finished, succeeded | 24 min 55 s | task `01M95S69S757103C5DDN2ACXEM`, run `01M95S69WEPXZNWFPGX7G1CVPB`, branch `sonata/show-the-total-and-a-free-shipping-note-2acxem`. Spec `.sonata/specs/price-list-additions.md`, R1–R2, approved sha256 `327f9c88…` (approval `01M95SHSFB3ZE66BAQQKC91KY5`, `user`). Plan `01M95SKS5J6B3VJ5R2KEXWYY04` with 2 parts. Requirements check `01M95TKW4B25149TA0NPRCFX1K` round 1 `passed`, R1 R2 `passed`. Copy removed at 14:02:38 UTC |
+| rerun: setup | As in the live run | 2 min 33 s | `qa_probe` receipt `01M95V3YEFGG8VTD5RBCAJMGE9` |
+| rerun: large-feature | Finished, succeeded, with a code review correction round | 25 min 5 s | task `01M95V40M757TWMCTJ5EZP05RB`, run `01M95V40P9AE7VFB34J469TDP5`, branch `sonata/show-the-total-and-a-free-shipping-note-zp05rb`. Spec `.sonata/specs/price-list-extras.md`, R1–R4, approved sha256 `b125d4cf…` (approval `01M95VEPC2HPKTP0QEVNVF2KCJ`, `user`). Plan `01M95VGG7ZJZXS3XZ7289XK6AE` with 2 parts. Requirements check `01M95WHVKPB8WWX1GAT13CJMFR` round 1 `passed`, R1–R4 `passed`. Copy removed at 14:36:29 UTC |
+
+The plan, both runs: two parts below the delivery's task, each a Dev: Quick fix with the approved spec in `files`,
+both with `depends_on: []`, started by `dev-writer` (Codex) in Plan the parts in the chat that wrote the spec.
+
+| | Live | Rerun |
+|---|---|---|
+| Part 1 | `total` "Add the calculated total below the price list", criteria `price-list-additions:R1` | `total` "Add the calculated total and its tests", criteria `price-list-extras:R1`, `R3` |
+| Part 2 | `shipping-note` "Add the free shipping note below the title", criteria `price-list-additions:R2` | `free-shipping-note` "Add the free shipping note and its test", criteria `price-list-extras:R2`, `R4` |
+
+Step by step (live, then rerun):
+
+- Spec 2 min 3 s / 1 min 48 s; spec review 2 min 28 s / 2 min 11 s, `changes_needed` in both (live: say that the
+  Pencil's `1.5` makes the total look 45 cents wrong until the price fix ships; rerun: the two requested tests were
+  only a constraint, not acceptance criteria); spec revised in 1 min 10 s / 1 min 15 s; reviewed again in 35 s /
+  36 s, `passed` (round 2); approved 4.6 s / 1.0 s after the request.
+- Plan the parts: 13 min 40 s / 15 min 38 s, of which writing the plan 1 min 1 s / 58 s, the rest the parts.
+- Part 1, live: 7 min 38 s (13:45:06 to 13:52:44 UTC): change 3 min 38 s, commit `4233daf4`; review 4 min 0 s,
+  round 1 `passed`, receipt `01M95T1RNYYECT0G27MEY1P1W0`. Rerun: 8 min 38 s: change 2 min 58 s, commit `25472b91`;
+  review 2 min 44 s, round 1 `changes_needed` (receipt `01M95VTY461X2X1R93EHQYT1HF`: a new test pinned the Pencil's
+  wrong `1.5`, so it would break when the price fix ships); change 1 min 45 s, commit `bb4b97e6`; review 1 min 11 s,
+  round 2 `passed` (`01M95W09K58J3NBSK9SVNABE97`).
+- Part 2, live: 5 min 1 s (13:52:44.783 to 13:57:45.709 UTC): change 2 min 20 s, commit `d0525382`; review 2 min 41 s,
+  round 1 `passed` (`01M95TAYJAXJHCKYYWSGYWABPH`). Rerun: 6 min 2 s: change 3 min 28 s, commit `f5f1c1b0`; review 2
+  min 34 s, round 1 `passed` (`01M95WBAW8F18CVQZMGMSS8K91`).
+- Part 2 started 12 ms (rerun 13 ms) after part 1 ended; each part was accepted 2–3 ms after its review passed.
+- Check the requirements: 4 min 52 s / 3 min 34 s, round 1 `passed`.
+- Commits outside the parts are the spec's two, in both runs. No part had a copy of its own; every part review's
+  receipt names the delivery's branch and folder, `dirty: false`. After the run only the practice checkout's own
+  worktree is left.
+
+### Checks
+
+The live run's result, then the rerun's. Checks outside `large-feature` passed in both runs as in the earlier runs
+(isolation, sbot, providers, fixture, herdr, project, import, bot providers, delivery settings, routes, baseline: 1
+`sonata/` branch added) and are not repeated here; `setup_*` all passed.
+
+| Check | Live | Rerun | Cause |
+|---|---|---|---|
+| lf_started | passed | passed | task and run above |
+| lf_spec_review | passed | passed | 2 rounds each |
+| lf_approval | passed | passed | the approval named the spec file |
+| lf_approved | passed | passed | accepted |
+| lf_approver | passed | passed | 1 approval, answered `approved` by `user` |
+| lf_plan | passed | passed | 2 parts, Dev: Quick fix, `depends_on: []` |
+| lf_planner | **failed** | passed | **Harness**, fixed. Live it said "@dev-writer at spec visit 1": the plan's chat also wrote the spec, and the harness took the first visit in that chat. Rerun: "@dev-writer at plan visit 1" |
+| lf_plan_covers | passed | passed | live R1, R2; rerun R1–R4. The live detail read `"total": ["R1", "R2"]` because the total's instructions mention R2 ("no shipping note or R2 test"); the check now reads acceptance criteria only (after the rerun; the criteria give R1 / R2 live and R1, R3 / R2, R4 in the rerun, so both still pass) |
+| lf_one_at_a_time | passed | passed | 209 / 218 polls while parts existed, at most 1 running, 0 polls with two; the runs' recorded times overlap by 0 ms |
+| lf_turns | passed | passed | part 2 `waiting_turn` in 91 / 103 polls; the Overview's waiting list said "Waits for its turn: parts of one delivery run one at a time because they share one copy of the code." |
+| lf_one_copy | passed | passed | no part copy; 2 / 3 reviews read the delivery's branch at `data/deliveries/default/<task>/code` |
+| lf_part_commits | passed | passed | live 1 + 1, rerun 2 + 1, each made while its part ran |
+| lf_part_reviews | passed | passed | live 1 round each; rerun total 2 rounds, note 1, last `passed` |
+| lf_parts_accepted | passed | passed | each accepted after its review passed |
+| lf_correction_round | passed | passed | live: the spec review; rerun: the spec review and the total's code review, the first code review correction seen live |
+| lf_final_check | passed | passed | 1 round, `passed` |
+| lf_coverage | passed | passed | R1 R2 / R1–R4 `passed` |
+| lf_failed_before | passed | passed | `tests` (`npm test`) `failed_before` in every part review and the requirements check, all accepted; the setup check recorded the same command `failed`. The live detail listed the part receipts twice (the plan's result carries them again): harness display, fixed before the rerun |
+| lf_spec_kept | passed | passed | the branch's spec matches the approved file |
+| lf_in_code | passed | passed | "Total", a euro sign and "free shipping" in added lines outside `.sonata` |
+| lf_overview | passed | passed | approval, a part running with the parts line, and the end |
+| lf_finished | passed | passed | finished, succeeded |
+| lf_copy_removed | passed | passed | removed, folder gone |
+| runtime_stopped, no_process_left, port_free_at_end | passed | passed | live: two processes were left in the removed copy and the harness stopped them first (finding 3) |
+
+### Findings
+
+1. **One part at a time holds live.** Part 2 waited with `waiting_turn` until part 1 finished and started 12 ms
+   later; no poll saw two parts running. Both parts worked in the one copy, on the one branch, and Sonata accepted
+   each only after its review passed (`automatic_child_review`).
+2. **Each part's result wakes the planner while its result is held (engine, with the pack).** A part's final report
+   goes to the chat that started the part, the writer's plan chat (`collect`, `store/orchestration.rs:221-244`
+   marks it `orchestration_event`), so Codex takes a turn on each. Live, after part 1 it tried to accept the part
+   ("Review requires a completed execution and a nonempty explanation", refused, already accepted) and handed in its
+   plan result again at 13:54:23 UTC, which replaced the one it gave at the start (`store/work_items.rs:651`, latest
+   wins). That mid-run text is the plan step's result the PM reads. After part 2 it tried `--verdict` with the step
+   closed, then `sbot reply`, a loose message to the PM. The rerun kept its first result but wrote to the PM after
+   each part (14:28:27 and 14:34:10 UTC). The plan step says "You may hand it in right after starting the parts:
+   Sonata keeps it until every part is done" and nothing about the parts' reports that will arrive. Smallest repro:
+   a Large feature with two parts, the writer hands in right after `sbot orchestration start`; when part 1 ends its
+   report reaches the writer, whose second `sbot result` replaces the held one.
+3. **A bot's server outlived the delivery (bot; engine gap).** Live, the spec reviewer (Claude) ran `PORT=4178 npm
+   start` in the copy at 13:41:01 UTC, then `pkill -f "node server.js"; lsof -nP -iTCP:4178 -sTCP:LISTEN || echo
+   "server stopped"`, which printed "server stopped", and told the PM "I fetched the running page with curl and then
+   stopped the server." PID 81937 kept 4178 to the end: the part 2 writer's HTTP check failed with `EADDRINUSE`, the
+   part 1 reviewer used 4188 and `dev-qa` 4198; the part 2 reviewer told the PM "The PORT=4178 check couldn't
+   run because of the leftover server." Why `pkill` missed it is not known. Sonata removed the copy at 14:02:38 UTC
+   (`engine/delivery.rs:656`) with the server still running in it; the harness found `npm start` (81893) and `node
+   server.js` (81937) with their folder in the removed copy and sent TERM, so its cleanup checks passed. Not seen in
+   the rerun. The "Stop the server when you are done." line is the trial's own test environment setting.
+4. **A Claude Code dialog held the requirements check for 2 minutes (provider).** Live, `dev-qa` ran a command with
+   `rm -rf $d` (a shell variable) at 13:58:35 UTC; Claude Code's own safety check showed a dialog, Sonata posted
+   `bot_blocked` ("The bot is waiting on a dialog in its terminal.", `engine.rs:1290`) and the task read Needs you
+   for two heartbeats while the Overview's line stayed "Check the requirements · round 1 of 2". At 14:00:35 Claude Code
+   denied the command itself ("denied by a built-in Claude Code safety check, not by the user") and the bot went on
+   without it. The harness took no Overview snapshot then; it now snapshots `<scenario>-needs-you` (not exercised in
+   the rerun, which had no such state).
+5. **A dropped API connection, recovered (provider).** Live, the part 1 reviewer's Claude Code stopped with "API
+   Error: Connection lost mid-response"; Sonata posted the terminal's text to the PM as a `raw_fallback` message at
+   13:51:01 UTC, reminded the bot, and the review passed 1 min 43 s later.
+6. **Small frictions (bots).** Codex tried `sbot workflows` (both runs) and `sbot workflow show` (rerun), refused:
+   "Only @master can use …". Playwright refused to save `dev-qa`'s screenshot in the delivery's evidence folder
+   ("outside allowed roots"); it saved in its own folder and copied.
+7. **Harness bugs, fixed in `delivery_routes_trial.rs` only:** `lf_planner` (`planning_visit`, the visit open when the
+   plan was made; unit test `the_planner_is_the_visit_that_was_open_when_the_plan_was_made`), receipts counted once
+   in `failed_before`, `lf_plan_covers` on acceptance criteria (unit test
+   `every_approved_requirement_is_in_a_parts_acceptance_criteria_as_a_word_of_its_own`), and the `needs-you` snapshot.
+
+### What the PM saw
+
+From the Overview snapshots (`overview/*.json`), the same in both runs except the counts:
+
+- "Ready for your approval", task "Needs your approval: Approve the spec" under Needs you; steps "Write the spec
+  (done), Review the spec (done), Approve the spec (current), Plan the parts (ahead), Check the requirements (ahead)".
+- "Plan the parts", "Parts: 0 of 2 done", task "In progress", and under waiting: "Add the free shipping note below the
+  title - Waits for its turn: parts of one delivery run one at a time because they share one copy of the code."
+- "Plan the parts", "Parts: 1 of 2 done".
+- "Check the requirements · round 1 of 2", "Parts: 2 of 2 done".
+- "Done", "Verified: 2/2 requirements" (rerun 4/4), task "Finished", every step "(done)".
+- The check's result, live: "Both changes work. I checked both requirements in a browser, and each one works
+  without the other. … I didn't check other browsers or phone sizes." Rerun: "… I tested the page in a browser at
+  desktop and phone widths."
+
+What reads badly:
+
+- For 12–15 minutes, while the parts are built and reviewed, the card says only "Plan the parts" and "Parts: 0 of 2
+  done" or "1 of 2 done". Nothing says which part runs, at which step or round, or which bot works on it; the running
+  part is in no Overview list, only the waiting one is.
+- The plan step's result is from before the parts finished. Live: "The total is implemented and verified; the
+  shipping-note part is now running … R2: Still running. Its result has not yet been verified, so this is not a
+  completion claim for the whole feature." Rerun: "This completes planning; implementation and review results are
+  still pending." Both are shown after both parts passed.
+- The writer's loose messages next to it (finding 2), such as "Sonata already records the total task as succeeded,
+  so it rejected a duplicate review update." (rerun) and, live, a second summary after the step had closed.
+- Live, two minutes of Needs you with no question and no pause, and a terminal dump with "API Error: Connection lost
+  mid-response" in the PM's messages (findings 4 and 5).
+- Live, the spec reviewer's "I … stopped the server" was not true, and three later results tell the PM about a
+  leftover server on 4178 (finding 3).
+- Live, the note part's reviewer: "This commit builds on the total commit's move of the page code into
+  `src/page.js`, so it can't be shipped alone as-is", though the request says either change can go live without the
+  other and the plan gave both parts `depends_on: []`. Parts share one branch, so each builds on the one before.
+
+### Cleanup
+
+Herdr sessions `sonata-763e43e8` and `sonata-f32937ac` stopped. No trial process is left, nothing listens on 4178,
+both copies were removed and no worktree is left; the practice checkouts are unchanged, each with its `sonata/` branch
+added. The harness's cleanup checks passed in both runs. All trial folders are kept as evidence.

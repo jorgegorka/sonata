@@ -1,10 +1,10 @@
-//! Opt-in trial of the Development routes (Dev: Quick fix, Dev: Feature and the Large feature's setup) against a
-//! small practice repository, with Sonata's engine in throwaway folders.
+//! Opt-in trial of the Development routes (Dev: Quick fix, Dev: Feature and, only when named, Dev: Large feature)
+//! against a small practice repository, with Sonata's engine in throwaway folders.
 //!
 //! `--dry` checks the harness itself and starts no AI provider: it builds the practice repository, imports the
 //! Development bundle, saves the Delivery setup, checks the routes and creates a Quick fix task without starting
 //! it. Its runtime refuses every bot start, so no Herdr pane opens. `--live` runs the scenarios with real Codex and
-//! Claude sessions, which costs real tokens; see docs/development/live-trial.md.
+//! Claude sessions, which costs real tokens; the Large feature costs the most. See docs/development/live-trial.md.
 //!
 //! It refuses to run unless SONATA_DATA_DIR and SONATA_BOTS_ROOT are fresh folders of one trial folder under
 //! /private/tmp/sonata-flow-qa/, so the user's own Sonata data and projects are never touched. The harness acts
@@ -20,7 +20,7 @@ use sonata_core::{
     engine::{Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders},
     model::{
         ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettingsInput, DeliveryWorkspace, Message,
-        MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, SetupStatus, WorkspaceStatus, USER,
+        MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, SetupStatus, Visit, WorkspaceStatus, USER,
     },
     orchestration::Executor,
     paths::AppPaths,
@@ -100,12 +100,31 @@ const FEATURE_NOTE_MARK: &str = "currency symbol";
 const MASTER_MESSAGE: &str = "Could you set up a small change for me? On the price list page, add one line under the \
 title that says \"Prices include VAT.\". Please suggest it as a task on the board so I can review it before it \
 starts, and don't change the code yourself.";
+const LARGE_FEATURE_TITLE: &str = "Show the total and a free shipping note";
+const LARGE_FEATURE_REQUEST: &str = "Two separate changes to the price list page. Either one can go live without the \
+other.
+
+1. A total: below the list, a line with the sum of all the item prices, with two decimals and the euro sign.
+2. A free shipping note: under the title, the line \"Free shipping on orders over €50.\"
+
+What I need:
+- Below the list, the line \"Total: €53.54\" for the items in the shop today.
+- Under the title and above the list, the line \"Free shipping on orders over €50.\"
+- A test for the total and a test for the note.
+
+One existing test fails because of a known rounding bug in small prices. Another task fixes it, so please leave it as \
+it is.";
+/// What each of the two changes puts on the page, to find them in the delivered code: the total's word and the euro
+/// sign, and the note's words in any case.
+const LARGE_FEATURE_TOTAL: &str = "Total";
+const LARGE_FEATURE_NOTE: &str = "free shipping";
 
 const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name>]... \
 [--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery [--answer <text>]] [--port <n>]
 
-  scenarios: setup, quick-fix, feature, suggestion (default: all, in this order; --dry runs none of them)
-  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15 minutes unless given
+  scenarios: setup, quick-fix, feature, suggestion (default: these four, in this order; --dry runs none of them)
+             large-feature runs only when named, after the others: it takes the longest and costs the most
+  timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, large-feature 90 minutes unless given
   answer:    the PM's answer to one bot question per scenario; without it a question stops the scenario
 
 SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
@@ -120,10 +139,15 @@ enum Scenario {
     QuickFix,
     Feature,
     Suggestion,
+    /// Runs only when named: it takes the longest and costs the most.
+    LargeFeature,
 }
 
 impl Scenario {
-    const ALL: [Scenario; 4] = [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion];
+    const ALL: [Scenario; 5] =
+        [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion, Scenario::LargeFeature];
+    /// What a trial runs when no scenario is named.
+    const DEFAULT: [Scenario; 4] = [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion];
 
     fn name(self) -> &'static str {
         match self {
@@ -131,6 +155,7 @@ impl Scenario {
             Scenario::QuickFix => "quick-fix",
             Scenario::Feature => "feature",
             Scenario::Suggestion => "suggestion",
+            Scenario::LargeFeature => "large-feature",
         }
     }
 
@@ -144,6 +169,7 @@ impl Scenario {
             Scenario::QuickFix => 40,
             Scenario::Feature => 60,
             Scenario::Suggestion => 15,
+            Scenario::LargeFeature => 90,
         }
     }
 }
@@ -229,7 +255,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
         return Err("--answer needs --allow-pm-recovery".into());
     }
     if scenarios.is_empty() {
-        scenarios = Scenario::ALL.to_vec();
+        scenarios = Scenario::DEFAULT.to_vec();
     }
     // Always in the planned order: later scenarios read the Overview the earlier ones leave.
     scenarios.sort();
@@ -426,6 +452,79 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Live, "suggestion", "sg_copy", "The task got its copy of the code"),
     check(Runs::Live, "suggestion", "sg_stopped", "Stop ended the run and the task"),
     check(Runs::Live, "suggestion", "sg_copy_removed", "The copy was removed after the stop"),
+    check(Runs::Live, "large-feature", "lf_started", "The Large feature task was created and started"),
+    check(Runs::Live, "large-feature", "lf_spec_review", "The spec review passed before the approval"),
+    check(Runs::Live, "large-feature", "lf_approval", "The run asked the PM to approve the spec file"),
+    check(Runs::Live, "large-feature", "lf_approved", "Approve was accepted at the first approval"),
+    check(Runs::Live, "large-feature", "lf_approver", "The answer is recorded as the user's, with no other answer"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_plan",
+        "Two or more parts, each a task under the delivery's task running Dev: Quick fix, ordered by depends_on",
+    ),
+    check(Runs::Live, "large-feature", "lf_planner", "The writer planned the parts, in the Plan the parts step"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_plan_covers",
+        "Every approved requirement is in a part's acceptance criteria",
+    ),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_one_at_a_time",
+        "No two parts ran at once: no poll saw it, and the parts' runs never overlapped",
+    ),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_turns",
+        "A ready part waited for its turn while another part ran, and the task said so",
+    ),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_one_copy",
+        "Every part worked in the delivery's one copy: no copy of its own, its reviews read the delivery's branch",
+    ),
+    check(Runs::Live, "large-feature", "lf_part_commits", "Each part committed its change on the delivery's branch"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_part_reviews",
+        "Every part's review handed in verdicts; the last one passed",
+    ),
+    check(Runs::Live, "large-feature", "lf_parts_accepted", "Each part was accepted only after its review passed"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_correction_round",
+        "A review or check asked for changes and a later round passed",
+    ),
+    check(Runs::Live, "large-feature", "lf_final_check", "The requirements check passed"),
+    check(Runs::Live, "large-feature", "lf_coverage", "Every requirement of the approved spec is covered and passed"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_failed_before",
+        "A review or requirements receipt calling a check failed before was accepted on the setup check's record",
+    ),
+    check(Runs::Live, "large-feature", "lf_spec_kept", "The spec on the delivered branch is the file the PM approved"),
+    check(Runs::Live, "large-feature", "lf_in_code", "The total and the free shipping note are both in the change"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_overview",
+        "The Overview was snapshotted at the approval, while a part ran (showing the parts) and at the end",
+    ),
+    check(Runs::Live, "large-feature", "lf_finished", "The task finished and succeeded"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_copy_removed",
+        "The copy was removed after the task finished or was stopped",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -927,9 +1026,12 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
                 .map(|v| w.t("overview.now.verified", &[("passed", text(&v["passed"])), ("total", text(&v["total"]))]));
             let parts = present(&d["parts"])
                 .map(|p| w.t("overview.parts", &[("done", text(&p["done"])), ("total", text(&p["total"]))]));
+            // A part whose run waits for the PM shows its pause under the parts line.
+            let part_waits = present(&d["parts"]["waiting"]).map(|g| pause_text(g, w));
             json!({
                 "task": d["task"]["title"], "route": d["route"], "now": now_text(&d["now"], w), "verified": verified,
-                "steps": steps, "parts": parts, "copy": d["copy"]["kind"], "task_status": task_status(&d["task"], w),
+                "steps": steps, "parts": parts, "part_waits": part_waits, "copy": d["copy"]["kind"],
+                "task_status": task_status(&d["task"], w),
             })
         })
         .collect();
@@ -1803,6 +1905,22 @@ async fn interrupted() -> &'static str {
 struct Seen {
     item: WorkItem,
     run: Option<RunView>,
+    /// Every task of the project, as the board lists them: the task's parts among them.
+    items: Vec<WorkItem>,
+}
+
+/// What a look at a delivery's parts found.
+enum PartsSeen {
+    /// Nothing that waits for the PM.
+    Going,
+    /// The PM answered a part's pause or its bot's question; the delivery goes on.
+    Answered,
+    /// The scenario ends here: a part paused and the PM won't answer it, for the reason given; the task stays as it
+    /// is (`Ended::GaveUp`).
+    GaveUp(String),
+    /// The scenario ends here: a part's bot waits for an answer the PM won't give, so the harness stopped the task
+    /// (`Ended::Stopped`).
+    Stopped,
 }
 
 enum Ended {
@@ -1970,6 +2088,303 @@ fn failed_before_status(used: &[(String, Check)], setup: Option<&[Check]>) -> (S
     }
     let shown: Vec<String> = used.iter().map(|(r, c)| format!("`{}` (`{}`) in {r}", c.name, command(c))).collect();
     (Status::Passed, format!("accepted: {}; the setup check saw the same command fail", shown.join(", ")))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The parts of a Large feature
+
+/// A time the engine recorded, in milliseconds.
+fn millis(at: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(at).ok().map(|t| t.timestamp_millis())
+}
+
+/// Seconds from `from` to `to`, both as the engine records times; none when either is missing.
+fn seconds(from: Option<&str>, to: Option<&str>) -> Option<f64> {
+    Some((millis(to?)? - millis(from?)?) as f64 / 1000.0)
+}
+
+/// The tasks below `root`, at any depth, in the board's order.
+fn below<'a>(items: &'a [WorkItem], root: &str) -> Vec<&'a WorkItem> {
+    let mut within = BTreeSet::from([root.to_string()]);
+    loop {
+        let before = within.len();
+        for item in items {
+            if item.parent_id.as_ref().is_some_and(|parent| within.contains(parent)) {
+                within.insert(item.id.clone());
+            }
+        }
+        if within.len() == before {
+            break;
+        }
+    }
+    items.iter().filter(|w| w.id != root && within.contains(&w.id)).collect()
+}
+
+/// A part of a delivery as the board lists it: a task below the delivery's task that a plan started.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct PartState {
+    id: String,
+    key: String,
+    title: String,
+    /// The plan's state for it: waiting, running, awaiting_review, succeeded, failed, blocked or cancelled.
+    state: String,
+    /// The board's: pending, working, needs_you or finished.
+    board: String,
+    waiting_turn: bool,
+    run: Option<String>,
+    orchestration: String,
+}
+
+/// The parts below the delivery's task `root`, with the state the plan and the board give each.
+fn parts_of(items: &[WorkItem], root: &str) -> Vec<PartState> {
+    below(items, root)
+        .into_iter()
+        .filter_map(|w| {
+            let task = w.execution.as_ref()?;
+            Some(PartState {
+                id: w.id.clone(),
+                key: task.spec.key.clone(),
+                title: w.title.clone(),
+                state: word(&task.state),
+                board: w.state.clone(),
+                waiting_turn: w.waiting_turn,
+                run: w.workflow_run_id.clone(),
+                orchestration: w.orchestration_id.clone()?,
+            })
+        })
+        .collect()
+}
+
+/// The parts on one line, for the log: each part's key and what it does.
+fn parts_line(parts: &[PartState]) -> String {
+    let what = |p: &PartState| if p.waiting_turn { "waits for its turn".to_string() } else { p.state.clone() };
+    parts.iter().map(|p| format!("{} {}", p.key, what(p))).collect::<Vec<_>>().join(", ")
+}
+
+/// What the harness saw of a delivery's parts, one look per poll.
+#[derive(Debug, Default)]
+struct PartWatch {
+    first: Option<Instant>,
+    /// Each look once the delivery had parts: seconds since the first such look, parts running, parts waiting for
+    /// their turn.
+    polls: Vec<(f64, usize, usize)>,
+    /// The parts each time they changed, with when.
+    changes: Vec<Value>,
+    /// How many looks saw a ready part wait for its turn while another part ran, and the first of them.
+    turn_looks: usize,
+    first_turn: Option<Value>,
+}
+
+impl PartWatch {
+    /// Records a look at the parts at `at`; returns whether they changed since the last look.
+    fn look(&mut self, parts: &[PartState], at: Instant, stamp: &str) -> bool {
+        if parts.is_empty() {
+            return false;
+        }
+        let first = *self.first.get_or_insert(at);
+        let secs = at.duration_since(first).as_secs_f64();
+        let keys = |keep: fn(&PartState) -> bool| -> Vec<String> {
+            parts.iter().filter(|p| keep(p)).map(|p| p.key.clone()).collect()
+        };
+        let running = keys(|p| p.state == "running");
+        let waiting = keys(|p| p.waiting_turn);
+        self.polls.push((secs, running.len(), waiting.len()));
+        if !running.is_empty() && !waiting.is_empty() {
+            self.turn_looks += 1;
+            if self.first_turn.is_none() {
+                self.first_turn = Some(json!({"at": stamp, "running": running, "waiting_turn": waiting}));
+            }
+        }
+        let now: Vec<Value> = parts
+            .iter()
+            .map(|p| json!({"key": p.key, "state": p.state, "board": p.board, "waiting_turn": p.waiting_turn}))
+            .collect();
+        let changed = self.changes.last().is_none_or(|last| last["parts"] != json!(now));
+        if changed {
+            self.changes.push(json!({"at": stamp, "secs": secs, "parts": now}));
+        }
+        changed
+    }
+
+    /// The polls as (seconds, parts running).
+    fn running(&self) -> Vec<(f64, usize)> {
+        self.polls.iter().map(|&(secs, running, _)| (secs, running)).collect()
+    }
+}
+
+/// From the polls' (seconds since the first, parts running): the most parts seen running at once, how many polls saw
+/// more than one, and the longest stretch that did, from its first poll to the next poll that saw at most one (or to
+/// the last poll). Polls come every few seconds, so a shorter overlap between two polls is not seen here.
+fn overlap(polls: &[(f64, usize)]) -> (usize, usize, f64) {
+    let most = polls.iter().map(|p| p.1).max().unwrap_or(0);
+    let seen = polls.iter().filter(|p| p.1 > 1).count();
+    let (mut longest, mut began) = (0.0_f64, None);
+    for &(secs, running) in polls {
+        match (running > 1, began) {
+            (true, None) => began = Some(secs),
+            (false, Some(start)) => {
+                longest = longest.max(secs - start);
+                began = None;
+            }
+            _ => {}
+        }
+    }
+    if let (Some(start), Some(&(last, _))) = (began, polls.last()) {
+        longest = longest.max(last - start);
+    }
+    (most, seen, longest)
+}
+
+/// The longest time two of the `runs`, each (part, start, end) in milliseconds as the engine recorded them, were on
+/// at once, and which two; a run still on lasts until `now`.
+fn longest_shared(runs: &[(String, i64, Option<i64>)], now: i64) -> (i64, Option<(String, String)>) {
+    let mut found = (0, None);
+    for (i, (a, a_start, a_end)) in runs.iter().enumerate() {
+        for (b, b_start, b_end) in &runs[i + 1..] {
+            let shared = a_end.unwrap_or(now).min(b_end.unwrap_or(now)) - a_start.max(b_start);
+            if shared > found.0 {
+                found = (shared, Some((a.clone(), b.clone())));
+            }
+        }
+    }
+    found
+}
+
+/// The visit that started a plan: of the run's `visits` in the plan's chat `session`, the one that was open when the
+/// plan was `made`. One writer chat serves every visit of its role in a run (the spec's and the plan's), so the first
+/// visit in that chat is not the planner's.
+fn planning_visit<'a>(visits: &'a [Visit], session: &str, made: &str) -> Option<&'a Visit> {
+    let made = millis(made)?;
+    visits.iter().rev().find(|v| {
+        v.session_id.as_deref() == Some(session)
+            && millis(&v.started_at).is_some_and(|start| start <= made)
+            && v.ended_at.as_deref().is_none_or(|end| millis(end).is_some_and(|end| made <= end))
+    })
+}
+
+/// Which part made each commit, by its time: a commit belongs to the part whose run was on when it was made
+/// (`windows` as (part, start, end) in milliseconds; a commit's time has whole seconds, so a second's slack either
+/// side). The rest were made outside every part's run, such as the spec's.
+fn attribute(
+    commits: &[(String, i64)],
+    windows: &[(String, i64, i64)],
+) -> (BTreeMap<String, Vec<String>>, Vec<String>) {
+    let mut found: BTreeMap<String, Vec<String>> = windows.iter().map(|(part, ..)| (part.clone(), vec![])).collect();
+    let mut outside = Vec::new();
+    for (sha, secs) in commits {
+        let at = secs * 1000;
+        match windows.iter().find(|(_, start, end)| at >= start - 1000 && at <= end + 1000) {
+            Some((part, ..)) => found.entry(part.clone()).or_default().push(sha.clone()),
+            None => outside.push(sha.clone()),
+        }
+    }
+    (found, outside)
+}
+
+/// How a part was accepted.
+#[derive(Debug, PartialEq)]
+enum Acceptance {
+    NotAccepted,
+    AfterPass,
+    /// Accepted though its review had not passed, for the reason given.
+    Wrong(String),
+}
+
+/// Whether a part with `outcome`, accepted (finished) at `accepted`, was accepted only after its review passed:
+/// `review` is its last review's verdict and when that review ended, in milliseconds.
+fn acceptance(outcome: Option<&str>, review: Option<(&str, Option<i64>)>, accepted: Option<i64>) -> Acceptance {
+    if outcome != Some("succeeded") {
+        return Acceptance::NotAccepted;
+    }
+    match review {
+        None => Acceptance::Wrong("accepted with no review verdict".into()),
+        Some((verdict, _)) if verdict != "passed" => Acceptance::Wrong(format!("accepted after a {verdict} review")),
+        Some((_, None)) => Acceptance::Wrong("accepted while its review was still open".into()),
+        Some((_, Some(ended))) if accepted.is_some_and(|at| at < ended) => {
+            Acceptance::Wrong("accepted before its review ended".into())
+        }
+        Some(_) => Acceptance::AfterPass,
+    }
+}
+
+/// A part as the writer planned it, and the board task it became.
+#[derive(Debug, Clone, Serialize)]
+struct PlannedPart {
+    key: String,
+    title: String,
+    depends_on: Vec<String>,
+    route: String,
+    files: Vec<String>,
+    acceptance_criteria: Vec<String>,
+    instructions: String,
+    task: Option<String>,
+    parent: Option<String>,
+}
+
+/// What is wrong with a plan of the delivery `root` for this trial: fewer than two parts, a part that is no task under
+/// the delivery's task or doesn't run Dev: Quick fix, or an order that names no part of the plan.
+fn plan_problems(parts: &[PlannedPart], root: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if parts.len() < 2 {
+        problems.push(format!("the plan has {} part(s), not two or more", parts.len()));
+    }
+    let keys: BTreeSet<&str> = parts.iter().map(|p| p.key.as_str()).collect();
+    for part in parts {
+        match (&part.task, part.parent.as_deref()) {
+            (None, _) => problems.push(format!("part {} is no task on the board", part.key)),
+            (Some(_), parent) if parent != Some(root) => {
+                problems.push(format!("part {} is not under the delivery's task", part.key))
+            }
+            _ => {}
+        }
+        if part.route != QUICK_FIX {
+            problems.push(format!("part {} runs {}, not {QUICK_FIX}", part.key, part.route));
+        }
+        for key in part.depends_on.iter().filter(|key| !keys.contains(key.as_str())) {
+            problems.push(format!("part {} waits for {key}, which the plan lacks", part.key));
+        }
+    }
+    problems
+}
+
+/// Whether `text` names the requirement `id` (such as R1, or csv-export:R1) as a word of its own: R1 is not R10.
+fn names_requirement(text: &str, id: &str) -> bool {
+    !id.is_empty()
+        && text.match_indices(id).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + id.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+}
+
+/// The approved requirements `ids` that no part names in its acceptance criteria, where the plan step says a part
+/// names the requirements it builds. Instructions also name the ones a part must leave alone ("no R2 test").
+fn unplanned(ids: &[String], parts: &[PlannedPart]) -> Vec<String> {
+    ids.iter()
+        .filter(|id| !parts.iter().any(|p| p.acceptance_criteria.iter().any(|c| names_requirement(c, id))))
+        .cloned()
+        .collect()
+}
+
+/// Whether `depends_on` orders every two parts of the plan, one after the other: then no part is ready while another
+/// runs, so none ever waits for its turn.
+fn in_one_line(parts: &[PlannedPart]) -> bool {
+    let after = |key: &str| {
+        let mut found: BTreeSet<String> = BTreeSet::new();
+        let mut next = vec![key.to_string()];
+        while let Some(at) = next.pop() {
+            for dep in parts.iter().filter(|p| p.key == at).flat_map(|p| &p.depends_on) {
+                if found.insert(dep.clone()) {
+                    next.push(dep.clone());
+                }
+            }
+        }
+        found
+    };
+    parts
+        .iter()
+        .enumerate()
+        .all(|(i, a)| parts[i + 1..].iter().all(|b| after(&a.key).contains(&b.key) || after(&b.key).contains(&a.key)))
 }
 
 struct Ctx<'t> {
@@ -2213,6 +2628,7 @@ impl Ctx<'_> {
                 Scenario::QuickFix => self.quick_fix().await,
                 Scenario::Feature => self.feature().await,
                 Scenario::Suggestion => self.suggestion().await,
+                Scenario::LargeFeature => self.large_feature().await,
             };
             let end = result.unwrap_or_else(|e| format!("stopped: {e}"));
             self.t.say(format!("== scenario {scenario}: {end} =="));
@@ -2229,12 +2645,12 @@ impl Ctx<'_> {
     async fn look(&self, task: &str) -> Res<Seen> {
         let engine = self.scoped(&[("work_items", task)])?;
         let items = engine.list_work_items().await.map_err(why)?;
-        let item = items.into_iter().find(|w| w.id == task).ok_or_else(|| format!("task {task} is gone"))?;
+        let item = items.iter().find(|w| w.id == task).cloned().ok_or_else(|| format!("task {task} is gone"))?;
         let run = match item.workflow_run_id.as_deref() {
             Some(id) => Some(engine.get_workflow_run(id).map_err(why)?),
             None => None,
         };
-        Ok(Seen { item, run })
+        Ok(Seen { item, run, items })
     }
 
     /// The task's delivery card on the Overview, as the app gets it.
@@ -2255,8 +2671,10 @@ impl Ctx<'_> {
             let open = r.visits.iter().rev().find(|v| v.ended_at.is_none())?;
             Some(format!("{} (visit {})", step_name(r, &open.step_id), open.n))
         });
+        let parts = parts_of(&seen.items, &seen.item.id);
+        let parts = if parts.is_empty() { String::new() } else { format!(", parts: {}", parts_line(&parts)) };
         self.t.say(format!(
-            "[{scenario}] {} min: task {}, run {run}, step {}, Overview: \"{}\"",
+            "[{scenario}] {} min: task {}, run {run}, step {}{parts}, Overview: \"{}\"",
             since.elapsed().as_secs() / 60,
             seen.item.state,
             step.unwrap_or_else(|| "-".into()),
@@ -2266,9 +2684,17 @@ impl Ctx<'_> {
 
     /// Waits for the task to finish or pause, with a heartbeat each minute. A pause in `expect` comes back to the
     /// scenario; any other is logged and stops the scenario, unless --allow-pm-recovery lets the PM answer it. A bot's
-    /// question stops the task and the scenario, unless the PM answers it (`question`).
-    async fn drive(&self, scenario: Scenario, task: &str, deadline: Instant, expect: &[&str]) -> Ended {
-        let (since, mut beat, mut errors) = (Instant::now(), Instant::now(), 0);
+    /// question stops the task and the scenario, unless the PM answers it (`question`). With `parts`, the task's
+    /// parts are looked at on every poll as well (`look_at_parts`).
+    async fn drive(
+        &self,
+        scenario: Scenario,
+        task: &str,
+        deadline: Instant,
+        expect: &[&str],
+        parts: Option<&Mutex<PartWatch>>,
+    ) -> Ended {
+        let (since, mut beat, mut errors, mut state) = (Instant::now(), Instant::now(), 0, String::new());
         loop {
             let seen = match self.look(task).await {
                 Ok(seen) => seen,
@@ -2307,6 +2733,26 @@ impl Ctx<'_> {
                 tokio::time::sleep(POLL).await;
                 continue;
             }
+            // Needing the PM with no pause and no question: a bot waits on a dialog in its terminal. The harness
+            // answers no dialog; it records what the PM sees.
+            if seen.item.state != state {
+                state = seen.item.state.clone();
+                if state == "needs_you" {
+                    self.t.say(format!("[{scenario}] the task needs the PM, with no pause and no question"));
+                    self.snapshot(&format!("{scenario}-needs-you")).await;
+                }
+            }
+            if let Some(watch) = parts {
+                match self.look_at_parts(scenario, &seen, watch).await {
+                    PartsSeen::Going => {}
+                    PartsSeen::Answered => {
+                        tokio::time::sleep(POLL).await;
+                        continue;
+                    }
+                    PartsSeen::GaveUp(reason) => return Ended::GaveUp(reason),
+                    PartsSeen::Stopped => return Ended::Stopped(WAITING_FOR_ANSWER.into()),
+                }
+            }
             if Instant::now() >= deadline {
                 self.safety_stop(scenario, &seen.item, "the scenario's time ran out").await;
                 return Ended::Stopped(format!("timed out after {} minutes", since.elapsed().as_secs() / 60));
@@ -2317,6 +2763,45 @@ impl Ctx<'_> {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    /// Looks at the parts of the delivery `seen`: records them for the one-at-a-time check and snapshots the Overview
+    /// when they changed. A part is a task of its own, so its pause or its bot's question waits for the PM as the
+    /// delivery's would: no part pauses as planned, and when the PM won't answer a part's bot, the whole delivery is
+    /// stopped, which cancels its parts.
+    async fn look_at_parts(&self, scenario: Scenario, seen: &Seen, watch: &Mutex<PartWatch>) -> PartsSeen {
+        let parts = parts_of(&seen.items, &seen.item.id);
+        let changed = watch.lock().unwrap().look(&parts, Instant::now(), &now_stamp());
+        if changed {
+            self.t.say(format!("[{scenario}] parts: {}", parts_line(&parts)));
+            let running = parts.iter().any(|p| p.state == "running");
+            self.snapshot(&format!("{scenario}-parts{}", if running { "-running" } else { "" })).await;
+        }
+        for part in parts.iter().filter(|p| p.board != "finished") {
+            let Some(item) = seen.items.iter().find(|w| w.id == part.id) else { continue };
+            if let Some(glance) = item.waiting.clone().filter(|g| g.pause.is_some()) {
+                let raw = serde_json::to_value(&glance).unwrap_or_default();
+                self.t.say(format!("[{scenario}] part {} ({}) paused", part.key, part.title));
+                self.snapshot(&format!("{scenario}-part-pause-{}", text(&raw["pause"]["kind"]))).await;
+                if !self.unexpected_pause(scenario, &glance, &raw).await {
+                    let words = pause_text(&raw, &self.t.words);
+                    return PartsSeen::GaveUp(format!("part {} paused: {words}", part.key));
+                }
+                return PartsSeen::Answered;
+            }
+            let run = item.workflow_run_id.as_deref().and_then(|id| {
+                self.scoped(&[("workflow_runs", id)]).ok().and_then(|engine| engine.get_workflow_run(id).ok())
+            });
+            let part_seen = Seen { item: item.clone(), run, items: vec![] };
+            if let Some(asked) = self.open_question(scenario, &part_seen) {
+                self.t.say(format!("[{scenario}] the question comes from part {} ({})", part.key, part.title));
+                if !self.question(scenario, &seen.item, &asked).await {
+                    return PartsSeen::Stopped;
+                }
+                return PartsSeen::Answered;
+            }
+        }
+        PartsSeen::Going
     }
 
     /// Logs a pause the scenario did not plan for. Returns whether the PM answered it (--allow-pm-recovery) and
@@ -2507,18 +2992,27 @@ impl Ctx<'_> {
 
     /// The run's visits, each with its receipts, which are kept in the trial folder.
     fn visits(&self, scenario: Scenario, view: &RunView) -> Vec<Value> {
+        self.visits_as(scenario.name(), view)
+    }
+
+    /// `visits`, with the receipts kept under `label`.
+    fn visits_as(&self, label: &str, view: &RunView) -> Vec<Value> {
         view.visits
             .iter()
             .map(|v| {
                 let receipts = v.result_message.as_deref().map(|m| self.receipts(m)).unwrap_or_default();
-                self.keep_receipts(&format!("{scenario}-{}-{}", v.step_id, v.n), &receipts);
+                self.keep_receipts(&format!("{label}-{}-{}", v.step_id, v.n), &receipts);
                 let briefs: Vec<Value> = receipts
                     .iter()
                     .map(|r| {
                         let stamp = r.stamp.as_ref();
+                        let candidate = stamp.and_then(|s| s.candidate.as_ref());
                         json!({"id": r.id, "stage": r.report.stage, "verdict": r.report.verdict,
                                "round": stamp.and_then(|s| s.review_round),
-                               "head_sha": stamp.and_then(|s| s.candidate.as_ref()).map(|c| c.head_sha.clone())})
+                               "head_sha": candidate.map(|c| c.head_sha.clone()),
+                               "branch": candidate.map(|c| c.branch.clone()),
+                               "worktree": candidate.map(|c| c.worktree.clone()),
+                               "dirty": candidate.map(|c| c.dirty)})
                     })
                     .collect();
                 json!({"step": v.step_id, "name": step_name(view, &v.step_id), "n": v.n, "verdict": v.verdict,
@@ -2734,7 +3228,7 @@ impl Ctx<'_> {
             format!("task {}, run {run}", item.id),
             json!({"task": item.id, "run": run}),
         );
-        let ended = self.drive(scenario, &item.id, deadline, &[]).await;
+        let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
         let seen = self.look(&item.id).await?;
         let visits = seen.run.as_ref().map(|view| self.visits(scenario, view)).unwrap_or_default();
         let copy = self.copy_of(&item.id);
@@ -2838,7 +3332,7 @@ impl Ctx<'_> {
         let engine = self.scoped(&[("workflow_runs", &run)])?;
 
         // The first approval: request changes with a concrete note.
-        let first = match self.drive(scenario, &item.id, deadline, &["approval"]).await {
+        let first = match self.drive(scenario, &item.id, deadline, &["approval"], None).await {
             Ended::Paused(glance) => glance,
             other => return self.feature_cut_short(scenario, &item, other, "before the first approval").await,
         };
@@ -2869,7 +3363,7 @@ impl Ctx<'_> {
         answered?;
 
         // The spec comes back, changed, with the note in the writer's request.
-        let second = match self.drive(scenario, &item.id, deadline, &["approval"]).await {
+        let second = match self.drive(scenario, &item.id, deadline, &["approval"], None).await {
             Ended::Paused(glance) => glance,
             other => return self.feature_cut_short(scenario, &item, other, "before the spec came back").await,
         };
@@ -2914,7 +3408,7 @@ impl Ctx<'_> {
         answered?;
 
         // The change, its review loop and the requirements check.
-        let ended = self.drive(scenario, &item.id, deadline, &[]).await;
+        let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
         let seen = self.look(&item.id).await?;
         let finished = matches!(ended, Ended::Finished);
         let view = seen.run.as_ref().ok_or("the task lost its run")?;
@@ -2956,8 +3450,8 @@ impl Ctx<'_> {
             );
         }
         if let (Some(copy), Some(file)) = (&copy, &second_file) {
-            self.spec_kept(copy, &item.id, file);
-            self.coverage(&visits, file, &item.id);
+            self.spec_kept("ft_spec_kept", copy, &item.id, file);
+            self.coverage("ft_coverage", &visits, file, &item.id);
             match git(&self.t.layout.fixture(), &["diff", &format!("{}..refs/heads/{}", copy.base_sha, copy.branch)]) {
                 Ok(diff) => {
                     let symbol = ["€", "&euro;", "\\u20ac", "\\u20AC", "EUR"].into_iter().find(|s| diff.contains(s));
@@ -2972,7 +3466,7 @@ impl Ctx<'_> {
                 Err(_) => {}
             }
         }
-        self.failed_before(view, &item.id).await;
+        self.failed_before("ft_failed_before", &[view], &item.id).await;
         let removed = copy_due(&ended, seen.item.outcome.as_deref());
         match ended {
             Ended::Finished => {
@@ -3017,20 +3511,27 @@ impl Ctx<'_> {
         Err(format!("{reason} ({when})"))
     }
 
-    /// Records whether a review or requirements receipt that called a check failed before the change was accepted,
-    /// and on the setup check's record. A refused receipt is never recorded, so only accepted ones can be seen.
-    async fn failed_before(&self, view: &RunView, task: &str) {
-        let (mut used, mut shown) = (Vec::new(), Vec::new());
-        for visit in &view.visits {
-            let Some(message) = visit.result_message.as_deref() else { continue };
-            for receipt in self.receipts(message) {
-                if !matches!(receipt.report.stage, Stage::ReviewChange | Stage::VerifyCompletion) {
-                    continue;
-                }
-                for check in receipt.report.checks.iter().filter(|c| c.status == CheckStatus::FailedBefore) {
-                    shown.push(json!({"step": visit.step_id, "visit": visit.n, "receipt": receipt.id,
-                                      "stage": receipt.report.stage, "verdict": receipt.report.verdict, "check": check}));
-                    used.push((receipt.id.clone(), check.clone()));
+    /// Records as `id` whether a review or requirements receipt of the `views`, the delivery's run and its parts' runs,
+    /// that called a check failed before the change was accepted, and on the setup check's record. A refused receipt
+    /// is never recorded, so only accepted ones can be seen.
+    async fn failed_before(&self, id: &'static str, views: &[&RunView], task: &str) {
+        let (mut used, mut shown, mut counted) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for view in views {
+            for visit in &view.visits {
+                let Some(message) = visit.result_message.as_deref() else { continue };
+                for receipt in self.receipts(message) {
+                    // A plan's result carries its parts' receipts again: each receipt counts once.
+                    if !matches!(receipt.report.stage, Stage::ReviewChange | Stage::VerifyCompletion)
+                        || !counted.insert(receipt.id.clone())
+                    {
+                        continue;
+                    }
+                    for check in receipt.report.checks.iter().filter(|c| c.status == CheckStatus::FailedBefore) {
+                        shown.push(json!({"run": view.run.id, "step": visit.step_id, "visit": visit.n,
+                                          "receipt": receipt.id, "stage": receipt.report.stage,
+                                          "verdict": receipt.report.verdict, "check": check}));
+                        used.push((receipt.id.clone(), check.clone()));
+                    }
                 }
             }
         }
@@ -3039,7 +3540,7 @@ impl Ctx<'_> {
         let tests = setup.iter().flatten().rev().find(|c| c.name.trim().eq_ignore_ascii_case("tests"));
         let card = self.card(task).await.map(|card| card["failed_before"].clone());
         let evidence = json!({"used": shown, "setup_tests": tests, "overview_failed_before": card});
-        self.t.check("ft_failed_before", status, detail, evidence);
+        self.t.check(id, status, detail, evidence);
     }
 
     /// The checks the setup check's bot handed in, from its `qa_probe` receipt, when the check is over and for the
@@ -3062,7 +3563,15 @@ impl Ctx<'_> {
             matches!(view.check.status, SetupStatus::Passed | SetupStatus::Problems)
                 && view.check.items.iter().any(|i| i.name == "browser" && word(&i.result) == "passed")
         });
-        let tasks = self.tasks.lock().unwrap().clone();
+        // The tasks the scenarios created, each followed by its parts: a part's steps go to bots too.
+        let items = match self.scoped(&[]) {
+            Ok(engine) => engine.list_work_items().await.unwrap_or_default(),
+            Err(_) => vec![],
+        };
+        let created = self.tasks.lock().unwrap().clone();
+        let tasks = created.iter().flat_map(|task| {
+            std::iter::once(task.clone()).chain(below(&items, task).into_iter().map(|w| w.id.clone()))
+        });
         let (store, mut told, mut seen) = (self.store(), Vec::new(), Vec::new());
         for task in tasks {
             let Some(view) = self.look(&task).await.ok().and_then(|s| s.run) else { continue };
@@ -3129,14 +3638,9 @@ impl Ctx<'_> {
 
     /// The spec on the delivered branch, or in the copy's leftovers when it was never committed, is byte for byte
     /// the file the PM approved.
-    fn spec_kept(&self, copy: &DeliveryWorkspace, task: &str, file: &Value) {
+    fn spec_kept(&self, id: &'static str, copy: &DeliveryWorkspace, task: &str, file: &Value) {
         let Some(repo_path) = file["repo_path"].as_str() else {
-            return self.t.check(
-                "ft_spec_kept",
-                Status::NotObserved,
-                "the approved file has no place in the copy",
-                json!(file),
-            );
+            return self.t.check(id, Status::NotObserved, "the approved file has no place in the copy", json!(file));
         };
         let fixture = self.t.layout.fixture();
         let places = [format!("refs/heads/{}", copy.branch), format!("refs/sonata/leftovers/{task}")];
@@ -3153,25 +3657,20 @@ impl Ctx<'_> {
         });
         match found {
             Some((place, sha)) => self.t.passed_if(
-                "ft_spec_kept",
+                id,
                 Some(sha.as_str()) == file["sha256"].as_str(),
                 format!("{repo_path} at {place}: {sha}"),
                 json!({"place": place, "sha256": sha, "approved": file["sha256"]}),
             ),
-            None => self.t.check(
-                "ft_spec_kept",
-                Status::NotObserved,
-                format!("{repo_path} is not on {places:?}"),
-                Value::Null,
-            ),
+            None => self.t.check(id, Status::NotObserved, format!("{repo_path} is not on {places:?}"), Value::Null),
         }
     }
 
     /// The last requirements check's coverage of each requirement in the approved spec.
-    fn coverage(&self, visits: &[Value], file: &Value, task: &str) {
+    fn coverage(&self, id: &'static str, visits: &[Value], file: &Value, task: &str) {
         let Some(ids) = file["requirements"].as_array() else {
             return self.t.check(
-                "ft_coverage",
+                id,
                 Status::Failed,
                 format!("the approved spec gives no requirement ids: {}", file["requirements_error"]),
                 Value::Null,
@@ -3184,7 +3683,7 @@ impl Ctx<'_> {
         let receipts = self.receipts(&message);
         let Some(receipt) = receipts.iter().rev().find(|r| r.report.stage == Stage::VerifyCompletion) else {
             return self.t.check(
-                "ft_coverage",
+                id,
                 Status::Failed,
                 "the check handed in no verify_completion receipt",
                 json!({"message": message}),
@@ -3202,7 +3701,7 @@ impl Ctx<'_> {
         let shown: Vec<String> =
             statuses.iter().map(|(id, s)| format!("{id} {}", s.as_deref().unwrap_or("not covered"))).collect();
         self.t.passed_if(
-            "ft_coverage",
+            id,
             ok,
             shown.join(", "),
             json!({
@@ -3351,6 +3850,601 @@ impl Ctx<'_> {
         self.check_copy_removed("sg_copy_removed", &item.id).await;
         Ok(format!("stopped; task {:?}", seen.item.outcome))
     }
+
+    // -- Scenario: a large feature, in parts
+
+    /// A Large feature: the PM approves the spec the first time it comes; then the writer plans the parts, each a
+    /// Quick fix run in turn in the delivery's one copy, and the requirements check covers everything approved.
+    /// Writes what it saw to `large-feature.json` in the trial folder.
+    async fn large_feature(&self) -> Res<String> {
+        let scenario = Scenario::LargeFeature;
+        let (begun, deadline) = (Instant::now(), Instant::now() + self.t.args.timeout(scenario));
+        let input = task_input(LARGE_FEATURE_TITLE, LARGE_FEATURE_REQUEST, LARGE_FEATURE, false);
+        let item = self.create(scenario, input, "the task form")?;
+        let run = self.run_of(&item.id).await?;
+        self.t.check(
+            "lf_started",
+            Status::Passed,
+            format!("task {}, run {run}", item.id),
+            json!({"task": item.id, "run": run}),
+        );
+        let engine = self.scoped(&[("workflow_runs", &run)])?;
+        let watch = Mutex::new(PartWatch::default());
+
+        // The spec, approved the first time it comes; then the plan, its parts in turn and the requirements check.
+        let (ended, file) = match self.drive(scenario, &item.id, deadline, &["approval"], Some(&watch)).await {
+            Ended::Paused(asked) => {
+                let view = engine.get_workflow_run(&run).map_err(why)?;
+                let spec_rounds = review_rounds(&self.visits(scenario, &view), "spec_review");
+                let passed = last_verdict(&spec_rounds).as_deref() == Some("passed");
+                let detail = format!("{} round(s)", spec_rounds.len());
+                self.t.passed_if("lf_spec_review", passed, detail, json!(spec_rounds));
+                let file = self.approved_file(&run, &asked)?;
+                self.t.passed_if(
+                    "lf_approval",
+                    file.is_some(),
+                    format!("approve {}", file.as_ref().map_or("nothing".into(), |f| text(&f["repo_path"]))),
+                    json!({"approval": asked.approval, "file": file}),
+                );
+                let approval = asked
+                    .approval
+                    .as_ref()
+                    .map(|a| a.approval_id.clone())
+                    .ok_or("the approval pause shows nothing to approve")?;
+                let answer = engine.answer_approval(&run, &approval, ApprovalAnswer::Approved, None).map_err(why);
+                let detail = json!({"run": run, "approval": approval, "answer": "approved"});
+                let answered = self.pm(scenario, "answer_approval", Plan::Planned, detail, answer);
+                let shown = answered.as_ref().map_or_else(Clone::clone, |()| "accepted".into());
+                self.t.passed_if("lf_approved", answered.is_ok(), shown, json!({"approval": approval}));
+                let ended = match answered {
+                    Ok(()) => self.drive(scenario, &item.id, deadline, &[], Some(&watch)).await,
+                    Err(e) => Ended::GaveUp(format!("the approval was refused: {e}")),
+                };
+                (ended, file)
+            }
+            Ended::Finished => {
+                let detail = "the task finished without asking for the spec's approval";
+                self.t.check("lf_approval", Status::Failed, detail, json!({"task": item.id}));
+                (Ended::Finished, None)
+            }
+            other => (other, None),
+        };
+        self.snapshot(&format!("{scenario}-over")).await;
+        let seen = self.look(&item.id).await?;
+        let mut summary = self.large_feature_report(scenario, &seen, &run, &ended, file.as_ref(), &watch).await?;
+        let removed = copy_due(&ended, seen.item.outcome.as_deref());
+        let outcome = match &ended {
+            Ended::Finished => {
+                self.check_finished("lf_finished", &seen.item);
+                self.check_copy_removed("lf_copy_removed", &item.id).await;
+                Ok(format!("finished: {:?}", seen.item.outcome))
+            }
+            other => {
+                let reason = ended_reason(other);
+                let detail = format!("did not finish: {reason}");
+                self.t.check("lf_finished", Status::Failed, detail, json!({"task": item.id}));
+                if removed {
+                    self.check_copy_removed("lf_copy_removed", &item.id).await;
+                }
+                Err(reason)
+            }
+        };
+        let worktrees = git(&self.t.layout.fixture(), &["worktree", "list", "--porcelain"]).unwrap_or_default();
+        let worktrees: Vec<&str> = worktrees.lines().filter_map(|l| l.strip_prefix("worktree ")).collect();
+        summary.insert("seconds".into(), json!(begun.elapsed().as_secs()));
+        summary.insert("ended".into(), json!(ended_reason(&ended)));
+        summary.insert("copy".into(), json!(self.copy_of(&item.id)));
+        summary.insert("worktrees_after".into(), json!(worktrees));
+        let path = self.t.layout.root.join("large-feature.json");
+        if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&summary).unwrap_or_default()) {
+            self.t.say(format!("could not write {}: {e}", path.display()));
+        }
+        outcome
+    }
+
+    /// Records what the Large feature `seen` did, from what Sonata recorded: the approval's answer, the plan, each
+    /// part's run, commits and reviews, whether parts ran one at a time, the requirements check and the Overview.
+    /// Returns it all for `large-feature.json`.
+    async fn large_feature_report(
+        &self,
+        scenario: Scenario,
+        seen: &Seen,
+        run: &str,
+        ended: &Ended,
+        file: Option<&Value>,
+        watch: &Mutex<PartWatch>,
+    ) -> Res<serde_json::Map<String, Value>> {
+        let task = seen.item.id.as_str();
+        let finished = matches!(ended, Ended::Finished);
+        let view = seen.run.as_ref().ok_or("the task lost its run")?;
+        let visits = self.visits(scenario, view);
+        let now = chrono::Utc::now().timestamp_millis();
+        let store = self.store();
+        let mut summary = serde_json::Map::new();
+        summary.insert("task".into(), json!(task));
+        summary.insert("run".into(), json!(run));
+        summary.insert("request".into(), json!(LARGE_FEATURE_REQUEST));
+        summary.insert("approved_spec".into(), json!(file));
+        let steps: Vec<Value> = visits
+            .iter()
+            .map(|v| {
+                let took = seconds(v["started_at"].as_str(), v["ended_at"].as_str());
+                json!({"step": v["name"], "n": v["n"], "verdict": v["verdict"], "started_at": v["started_at"],
+                       "ended_at": v["ended_at"], "seconds": took, "receipts": v["receipts"]})
+            })
+            .collect();
+        summary.insert("steps".into(), json!(steps));
+
+        if file.is_some() {
+            let decided = self.decided(run)?;
+            let answered: Vec<&Value> =
+                decided.iter().filter(|d| d["status"] == "approved" || d["status"] == "changes_requested").collect();
+            let ok = answered.len() == 1 && answered[0]["status"] == "approved" && answered[0]["decided_by"] == USER;
+            let detail = format!("{} approval(s), {} answered", decided.len(), answered.len());
+            self.t.passed_if("lf_approver", ok, detail, json!(decided));
+        }
+
+        // The plan: the parts below the delivery's task, as the plans that started them list them.
+        let parts = parts_of(&seen.items, task);
+        let plans: BTreeSet<&str> = parts.iter().map(|p| p.orchestration.as_str()).collect();
+        let (mut planned, mut planners) = (Vec::new(), Vec::new());
+        for plan in plans {
+            let orch = self.scoped(&[("orchestrations", plan)])?.orchestration_view(plan).map_err(why)?.run;
+            let visit = planning_visit(&view.visits, &orch.session_id, &orch.created_at);
+            let session = store.get_session(&orch.session_id).ok().flatten();
+            let bot = session.and_then(|s| store.get_bot(&s.bot_id).ok().flatten()).map(|b| b.handle);
+            planners.push(json!({
+                "plan": orch.id, "title": orch.title, "goal": orch.goal, "status": orch.status,
+                "session": orch.session_id, "step": visit.map(|v| &v.step_id), "visit": visit.map(|v| v.n),
+                "bot": bot, "created_at": orch.created_at, "ended_at": orch.ended_at,
+            }));
+            for spec in orch.tasks.iter().map(|t| &t.spec) {
+                let board = seen.items.iter().find(|w| {
+                    w.orchestration_id.as_deref() == Some(plan)
+                        && w.execution.as_ref().is_some_and(|e| e.spec.key == spec.key)
+                });
+                planned.push(PlannedPart {
+                    key: spec.key.clone(),
+                    title: spec.title.clone(),
+                    depends_on: spec.depends_on.clone(),
+                    route: match &spec.executor {
+                        Executor::Workflow { name } => name.clone(),
+                        Executor::Bot { handle } => format!("@{handle}"),
+                    },
+                    files: spec.files.clone(),
+                    acceptance_criteria: spec.acceptance_criteria.clone(),
+                    instructions: spec.instructions.clone(),
+                    task: board.map(|w| w.id.clone()),
+                    parent: board.and_then(|w| w.parent_id.clone()),
+                });
+            }
+        }
+        if !planned.is_empty() || finished {
+            let problems = plan_problems(&planned, task);
+            let shown: Vec<String> =
+                planned.iter().map(|p| format!("{} \"{}\" after {:?}", p.key, p.title, p.depends_on)).collect();
+            let detail = if problems.is_empty() {
+                format!("{} part(s): {}", planned.len(), shown.join("; "))
+            } else {
+                problems.join("; ")
+            };
+            self.t.passed_if("lf_plan", problems.is_empty(), detail, json!({"plans": planners, "parts": planned}));
+            let ok = !planners.is_empty() && planners.iter().all(|p| p["step"] == "plan" && p["bot"] == WRITER);
+            let by: Vec<String> = planners
+                .iter()
+                .map(|p| format!("@{} at {} visit {}", text(&p["bot"]), text(&p["step"]), p["visit"]))
+                .collect();
+            let detail = if by.is_empty() { "no plan".to_string() } else { by.join("; ") };
+            self.t.passed_if("lf_planner", ok, detail, json!(planners));
+        }
+        if let (Some(ids), false) = (file.and_then(|f| f["requirements"].as_array()), planned.is_empty()) {
+            let ids: Vec<String> = ids.iter().map(text).collect();
+            let missing = unplanned(&ids, &planned);
+            let by_part: BTreeMap<&str, Vec<&String>> = planned
+                .iter()
+                .map(|p| {
+                    let named = ids
+                        .iter()
+                        .filter(|id| unplanned(std::slice::from_ref(*id), std::slice::from_ref(p)).is_empty());
+                    (p.key.as_str(), named.collect())
+                })
+                .collect();
+            let detail = if missing.is_empty() {
+                format!("{} requirement(s), each in a part's acceptance criteria: {by_part:?}", ids.len())
+            } else {
+                format!("no part's acceptance criteria name {}", missing.join(", "))
+            };
+            let evidence = json!({"requirements": ids, "by_part": by_part, "unplanned": missing});
+            self.t.passed_if("lf_plan_covers", missing.is_empty(), detail, evidence);
+        }
+        summary.insert("plans".into(), json!(planners));
+        summary.insert("planned".into(), json!(planned));
+
+        // Each part's run, reviews, acceptance and the delivery's copy as its reviews read it.
+        let copy = self.copy_of(task);
+        let (mut details, mut runs, mut windows, mut part_views) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut loops: Vec<(String, Vec<Value>)> = vec![("spec_review".into(), review_rounds(&visits, "spec_review"))];
+        let (mut wrong, mut accepted, mut elsewhere, mut reviewed) = (Vec::new(), 0, Vec::new(), 0);
+        let mut last_reviews = Vec::new();
+        for part in &parts {
+            let board = seen.items.iter().find(|w| w.id == part.id);
+            let own = self.copy_of(&part.id);
+            if let Some(own) = &own {
+                elsewhere.push(format!("part {} has a copy of its own at {}", part.key, own.path));
+            }
+            let mut detail = serde_json::Map::new();
+            detail.insert("part".into(), json!(part));
+            detail.insert("outcome".into(), json!(board.and_then(|w| w.outcome.clone())));
+            detail.insert("accepted_at".into(), json!(board.and_then(|w| w.finished_at.clone())));
+            detail.insert("own_copy".into(), json!(own));
+            let Some(part_run) = &part.run else {
+                details.push(detail);
+                continue;
+            };
+            let part_view = self.scoped(&[("workflow_runs", part_run)])?.get_workflow_run(part_run).map_err(why)?;
+            let part_visits = self.visits_as(&format!("{scenario}-{}", part.key), &part_view);
+            let rounds = review_rounds(&part_visits, "review");
+            let start = millis(&part_view.run.created_at).unwrap_or(now);
+            let end = part_view.run.ended_at.as_deref().and_then(millis);
+            runs.push((part.key.clone(), start, end));
+            windows.push((part.key.clone(), start, end.unwrap_or(now)));
+            let last = part_visits.iter().rev().find(|v| v["step"] == "review" && present(&v["verdict"]).is_some());
+            let review = last.map(|v| (text(&v["verdict"]), v["ended_at"].as_str().and_then(millis)));
+            let at = board.and_then(|w| w.finished_at.as_deref()).and_then(millis);
+            let outcome = board.and_then(|w| w.outcome.as_deref());
+            match acceptance(outcome, review.as_ref().map(|(verdict, ended)| (verdict.as_str(), *ended)), at) {
+                Acceptance::AfterPass => accepted += 1,
+                Acceptance::Wrong(why) => wrong.push(format!("part {}: {why}", part.key)),
+                Acceptance::NotAccepted => {}
+            }
+            for receipt in part_visits
+                .iter()
+                .filter(|v| v["step"] == "review")
+                .flat_map(|v| v["receipts"].as_array().cloned().unwrap_or_default())
+            {
+                let (Some(copy), Some(branch)) = (&copy, receipt["branch"].as_str()) else { continue };
+                reviewed += 1;
+                let worktree = text(&receipt["worktree"]);
+                if branch != copy.branch || !same_folder(&worktree, &copy.path) {
+                    elsewhere.push(format!(
+                        "part {}'s review {} read {branch} at {worktree}",
+                        part.key,
+                        text(&receipt["id"])
+                    ));
+                }
+            }
+            let steps: Vec<Value> = part_visits
+                .iter()
+                .map(|v| {
+                    let took = seconds(v["started_at"].as_str(), v["ended_at"].as_str());
+                    json!({"step": v["name"], "n": v["n"], "verdict": v["verdict"], "started_at": v["started_at"],
+                           "ended_at": v["ended_at"], "seconds": took, "receipts": v["receipts"]})
+                })
+                .collect();
+            let took = seconds(Some(&part_view.run.created_at), part_view.run.ended_at.as_deref());
+            detail.insert("run_status".into(), json!(part_view.run.status));
+            detail.insert("started_at".into(), json!(part_view.run.created_at));
+            detail.insert("ended_at".into(), json!(part_view.run.ended_at));
+            detail.insert("seconds".into(), json!(took));
+            detail.insert("steps".into(), json!(steps));
+            detail.insert("rounds".into(), json!(rounds));
+            detail.insert("change_result".into(), json!(self.result_words(&part_view.visits, "change", 400)));
+            detail.insert("review_result".into(), json!(self.result_words(&part_view.visits, "review", 400)));
+            last_reviews.push((part.key.clone(), rounds.len(), last_verdict(&rounds)));
+            loops.push((format!("{} review", part.key), rounds));
+            part_views.push(part_view);
+            details.push(detail);
+        }
+
+        // The commits on the delivery's branch, each given to the part whose run was on when it was made.
+        let commits = match &copy {
+            Some(copy) => self.timed_commits(copy)?,
+            None => vec![],
+        };
+        let times: Vec<(String, i64)> = commits.iter().map(|(sha, at, _)| (sha.clone(), *at)).collect();
+        let (by_part, outside) = attribute(&times, &windows);
+        let shown = |shas: &[String]| -> Vec<Value> {
+            shas.iter()
+                .filter_map(|sha| commits.iter().find(|(s, ..)| s == sha))
+                .map(|(sha, at, subject)| json!({"sha": sha, "time": at, "subject": subject}))
+                .collect()
+        };
+        for detail in &mut details {
+            let key = text(&detail["part"]["key"]);
+            detail.insert("commits".into(), json!(shown(by_part.get(&key).map_or(&[][..], Vec::as_slice))));
+        }
+        summary.insert("parts".into(), json!(details));
+        summary.insert("commits_outside_parts".into(), json!(shown(&outside)));
+        summary.insert("branch".into(), json!(copy.as_ref().map(|c| &c.branch)));
+
+        if let (Some(copy), false) = (&copy, parts.is_empty()) {
+            if !Path::new(&copy.path).starts_with(self.t.layout.data.join("deliveries"))
+                || !copy.branch.starts_with("sonata/")
+            {
+                elsewhere.push(format!("the delivery's copy is at {} on {}", copy.path, copy.branch));
+            }
+            let (status, detail) = if !elsewhere.is_empty() {
+                (Status::Failed, elsewhere.join("; "))
+            } else if reviewed == 0 {
+                (Status::NotObserved, "no part's review recorded the code it read".to_string())
+            } else {
+                let detail = format!(
+                    "{} part(s), none with a copy of its own; {reviewed} review(s) read {} at {}",
+                    parts.len(),
+                    copy.branch,
+                    copy.path
+                );
+                (Status::Passed, detail)
+            };
+            self.t.check("lf_one_copy", status, detail, json!({"copy": copy, "problems": elsewhere}));
+
+            let counts: Vec<String> =
+                parts.iter().map(|p| format!("{} {}", p.key, by_part.get(&p.key).map_or(0, Vec::len))).collect();
+            let lacking: Vec<&PartState> =
+                parts.iter().filter(|p| by_part.get(&p.key).is_none_or(Vec::is_empty)).collect();
+            let status = match lacking.is_empty() {
+                true => Status::Passed,
+                false if finished || lacking.iter().any(|p| p.state == "succeeded") => Status::Failed,
+                false => Status::NotObserved,
+            };
+            let detail = format!(
+                "commits by part: {} on {}; {} made outside every part's run",
+                counts.join(", "),
+                copy.branch,
+                outside.len()
+            );
+            let evidence = json!({"branch": copy.branch, "by_part": by_part, "outside": outside, "commits": commits});
+            self.t.check("lf_part_commits", status, detail, evidence);
+        }
+        if !parts.is_empty() {
+            let shown: Vec<String> = last_reviews
+                .iter()
+                .map(|(key, n, last)| format!("{key}: {n} round(s), last {}", last.as_deref().unwrap_or("none")))
+                .collect();
+            let all_passed = last_reviews.len() == parts.len()
+                && last_reviews.iter().all(|(_, _, last)| last.as_deref() == Some("passed"));
+            let status = match (all_passed, finished) {
+                (true, _) => Status::Passed,
+                (false, true) => Status::Failed,
+                (false, false) => Status::NotObserved,
+            };
+            let evidence =
+                json!(loops.iter().skip(1).map(|(name, r)| json!({"loop": name, "rounds": r})).collect::<Vec<_>>());
+            self.t.check("lf_part_reviews", status, shown.join("; "), evidence);
+
+            let (status, detail) = match (wrong.is_empty(), accepted) {
+                (false, _) => (Status::Failed, wrong.join("; ")),
+                (true, 0) => (Status::NotObserved, "no part was accepted".to_string()),
+                (true, n) => {
+                    (Status::Passed, format!("{n} of {} part(s) accepted, each after its review passed", parts.len()))
+                }
+            };
+            self.t.check("lf_parts_accepted", status, detail, json!({"accepted": accepted, "wrong": wrong}));
+        }
+
+        // One part at a time: what every poll saw, and the parts' runs as the engine recorded them.
+        let pm_turn = self.t.words.t("board.waitingTurn", &[]);
+        let snapshots: Vec<Value> = {
+            let prefix = format!("{scenario}-");
+            let results = self.t.results.lock().unwrap();
+            results.snapshots.iter().filter(|s| text(&s["label"]).starts_with(&prefix)).cloned().collect()
+        };
+        {
+            let watch = watch.lock().unwrap();
+            let (most, overlapping, longest) = overlap(&watch.running());
+            let (shared, pair) = longest_shared(&runs, now);
+            let runs_json: Vec<Value> =
+                runs.iter().map(|(key, start, end)| json!({"part": key, "start_ms": start, "end_ms": end})).collect();
+            let evidence = json!({
+                "polls": watch.polls.len(), "most_running": most, "polls_overlapping": overlapping,
+                "longest_overlap_seconds": longest, "recorded_overlap_ms": shared, "recorded_pair": pair,
+                "runs": runs_json, "changes": watch.changes,
+                "polls_seconds_running_waiting": watch.polls,
+            });
+            summary.insert("one_at_a_time".into(), evidence.clone());
+            if !parts.is_empty() {
+                let pair = pair.map_or(String::new(), |(a, b)| format!(", {a} and {b}"));
+                let detail = format!(
+                    "{} poll(s) while parts existed, at most {most} running at once, {overlapping} poll(s) with two or \
+                     more (longest {longest:.0} s); the runs' recorded times overlap by {shared} ms at most{pair}",
+                    watch.polls.len()
+                );
+                let status = if overlapping > 0 || shared > 0 {
+                    Status::Failed
+                } else if runs.len() < 2 {
+                    Status::NotObserved
+                } else {
+                    Status::Passed
+                };
+                self.t.check("lf_one_at_a_time", status, detail, evidence);
+
+                let said = snapshots.iter().any(|s| {
+                    s["texts"]["waiting"].as_array().is_some_and(|w| w.iter().any(|t| t["status"] == pm_turn.as_str()))
+                });
+                let (status, detail) = match (watch.turn_looks, said) {
+                    (0, _) if in_one_line(&planned) => (
+                        Status::NotObserved,
+                        "the plan ordered every part after another (depends_on), so no part was ready while another ran"
+                            .to_string(),
+                    ),
+                    (0, _) => (Status::NotObserved, "no poll saw a ready part wait for its turn".to_string()),
+                    (n, true) => (Status::Passed, format!("{n} poll(s) saw it; the Overview said \"{pm_turn}\"")),
+                    (n, false) => (Status::NotObserved, format!("{n} poll(s) saw it, but no snapshot shows the words")),
+                };
+                let evidence = json!({"looks": watch.turn_looks, "first": watch.first_turn, "words": pm_turn});
+                self.t.check("lf_turns", status, detail, evidence);
+            }
+        }
+
+        // The requirements check, its coverage, and the delivered code.
+        let check = review_rounds(&visits, "check");
+        if let Some(last) = last_verdict(&check) {
+            let detail = format!("{} round(s), last {last}", check.len());
+            self.t.passed_if("lf_final_check", last == "passed", detail, json!(check));
+        } else if finished {
+            let detail = "the task finished without a requirements check";
+            self.t.check("lf_final_check", Status::Failed, detail, Value::Null);
+        }
+        loops.push(("check".into(), check));
+        let corrected: Vec<&str> =
+            loops.iter().filter(|(_, rounds)| correction_round(rounds)).map(|(name, _)| name.as_str()).collect();
+        let all: BTreeMap<&str, &Vec<Value>> = loops.iter().map(|(name, rounds)| (name.as_str(), rounds)).collect();
+        match corrected.is_empty() {
+            true => {
+                let detail = "no review asked for changes that a later round passed";
+                self.t.check("lf_correction_round", Status::NotObserved, detail, json!(all));
+            }
+            false => {
+                self.t.check("lf_correction_round", Status::Passed, format!("corrected at {corrected:?}"), json!(all))
+            }
+        }
+        if let (Some(copy), Some(file)) = (&copy, file) {
+            self.spec_kept("lf_spec_kept", copy, task, file);
+            self.coverage("lf_coverage", &visits, file, task);
+            let range = format!("{}..refs/heads/{}", copy.base_sha, copy.branch);
+            match git(&self.t.layout.fixture(), &["diff", &range, "--", ".", ":(exclude).sonata"]) {
+                Ok(diff) => {
+                    let added: Vec<&str> =
+                        diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).collect();
+                    let has = |find: &dyn Fn(&str) -> bool| added.iter().any(|l| find(l));
+                    let total = has(&|l| l.contains(LARGE_FEATURE_TOTAL));
+                    let euro = has(&|l| ["€", "&euro;", "\\u20ac", "\\u20AC"].iter().any(|s| l.contains(s)));
+                    let note = has(&|l| l.to_lowercase().contains(LARGE_FEATURE_NOTE));
+                    let status = match (total && euro && note, finished) {
+                        (true, _) => Status::Passed,
+                        (false, true) => Status::Failed,
+                        (false, false) => Status::NotObserved,
+                    };
+                    let detail = format!(
+                        "added lines outside .sonata: \"{LARGE_FEATURE_TOTAL}\" {total}, euro sign {euro}, \
+                         \"{LARGE_FEATURE_NOTE}\" {note}"
+                    );
+                    self.t.check(
+                        "lf_in_code",
+                        status,
+                        detail,
+                        json!({"branch": copy.branch, "added_lines": added.len()}),
+                    );
+                }
+                Err(e) if finished => self.t.check("lf_in_code", Status::Failed, e, Value::Null),
+                Err(_) => {}
+            }
+        }
+        let mut views: Vec<&RunView> = vec![view];
+        views.extend(part_views.iter());
+        self.failed_before("lf_failed_before", &views, task).await;
+
+        // The Overview: at the approval, while a part ran, and at the end; and every text the PM read there.
+        let ours = |s: &Value| {
+            s["texts"]["deliveries"]
+                .as_array()
+                .and_then(|d| d.iter().find(|d| d["task"] == LARGE_FEATURE_TITLE).cloned())
+        };
+        let labelled = |label: &str| -> Vec<&Value> {
+            let label = format!("{scenario}-{label}");
+            snapshots.iter().filter(|s| s["label"] == label.as_str()).collect()
+        };
+        let approval = !labelled("pause-approval").is_empty();
+        let while_parts =
+            labelled("parts-running").into_iter().filter_map(ours).any(|d| present(&d["parts"]).is_some());
+        let over = !labelled("over").is_empty();
+        let missing: Vec<&str> =
+            [("the approval", approval), ("a part running, with the parts line", while_parts), ("the end", over)]
+                .into_iter()
+                .filter(|(_, ok)| !ok)
+                .map(|(what, _)| what)
+                .collect();
+        let status = if missing.is_empty() {
+            Status::Passed
+        } else if (file.is_some() && !approval) || (!runs.is_empty() && !while_parts) || !over {
+            Status::Failed
+        } else {
+            Status::NotObserved
+        };
+        let taken: Vec<Value> = snapshots
+            .iter()
+            .map(|s| {
+                json!({"file": s["file"], "label": s["label"], "delivery": ours(s),
+                            "waiting": s["texts"]["waiting"], "needs_you": s["texts"]["needs_you"]})
+            })
+            .collect();
+        let detail = match missing.is_empty() {
+            true => format!("{} snapshot(s)", snapshots.len()),
+            false => format!("{} snapshot(s); none at {}", snapshots.len(), missing.join(", ")),
+        };
+        self.t.check("lf_overview", status, detail, json!(taken));
+        let mut said: Vec<String> = Vec::new();
+        for s in &snapshots {
+            let mut lines: Vec<String> = Vec::new();
+            if let Some(d) = ours(s) {
+                for key in ["now", "verified", "parts", "part_waits", "task_status"] {
+                    if let Some(line) = d[key].as_str() {
+                        lines.push(format!("{key}: {line}"));
+                    }
+                }
+                lines.push(format!("steps: {}", d["steps"]));
+            }
+            for list in ["needs_you", "waiting"] {
+                for t in s["texts"][list].as_array().into_iter().flatten() {
+                    lines.push(format!("{list}: {} - {}", text(&t["task"]), text(&t["status"])));
+                }
+            }
+            for line in lines {
+                if !said.contains(&line) {
+                    said.push(line);
+                }
+            }
+        }
+        summary.insert("pm_texts".into(), json!(said));
+        summary.insert("snapshots".into(), json!(taken));
+        let results = json!({
+            "plan": self.result_words(&view.visits, "plan", 800),
+            "check": self.result_words(&view.visits, "check", 800),
+        });
+        summary.insert("results".into(), results);
+        Ok(summary)
+    }
+
+    /// The words of the last result the step `step` handed in, on one line and cut at `max` characters: what the PM
+    /// reads when they open it.
+    fn result_words(&self, visits: &[Visit], step: &str, max: usize) -> Option<String> {
+        let message = visits.iter().rev().filter(|v| v.step_id == step).find_map(|v| v.result_message.clone())?;
+        let body = self.store().get_message(&message).ok().flatten()?.body;
+        Some(one_line(&body, max))
+    }
+
+    /// `commits`, with each commit's time in seconds, read in the practice repository.
+    fn timed_commits(&self, copy: &DeliveryWorkspace) -> Res<Vec<(String, i64, String)>> {
+        if copy.branch.is_empty() || copy.base_sha.is_empty() {
+            return Ok(vec![]);
+        }
+        let range = format!("{}..refs/heads/{}", copy.base_sha, copy.branch);
+        let log = git(&self.t.layout.fixture(), &["log", "--reverse", "--format=%H%x09%ct%x09%s", &range])?;
+        Ok(log
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let (sha, at) = (parts.next()?.to_string(), parts.next()?.parse().ok()?);
+                Some((sha, at, parts.next().unwrap_or_default().to_string()))
+            })
+            .collect())
+    }
+}
+
+/// How a scenario's task ended, in a few words.
+fn ended_reason(ended: &Ended) -> String {
+    match ended {
+        Ended::Finished => "finished".into(),
+        Ended::Paused(_) => "paused".into(),
+        Ended::Stopped(reason) | Ended::GaveUp(reason) => reason.clone(),
+    }
+}
+
+/// Whether two folders Sonata names are the same, also when one is named through /private (/tmp is /private/tmp on
+/// macOS).
+fn same_folder(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    a == b || a.strip_prefix("/private") == Some(b) || b.strip_prefix("/private") == Some(a)
 }
 
 fn step_name(view: &RunView, step: &str) -> String {
@@ -3459,10 +4553,12 @@ mod tests {
     #[test]
     fn arguments_default_to_every_scenario_in_order_with_their_own_timeouts() {
         let parsed = args(&["--live"]).unwrap();
-        assert_eq!(parsed.scenarios, Scenario::ALL);
+        assert_eq!(parsed.scenarios, Scenario::DEFAULT);
+        assert!(!parsed.scenarios.contains(&Scenario::LargeFeature), "it runs only when named");
         assert_eq!(parsed.timeout(Scenario::QuickFix), Duration::from_secs(40 * 60));
         assert_eq!(parsed.timeout(Scenario::Feature), Duration::from_secs(60 * 60));
         assert_eq!(parsed.timeout(Scenario::Suggestion), Duration::from_secs(15 * 60));
+        assert_eq!(parsed.timeout(Scenario::LargeFeature), Duration::from_secs(90 * 60));
         assert!(!parsed.allow_pm_recovery);
         assert_eq!(parsed.port, DEFAULT_PORT);
 
@@ -3475,6 +4571,21 @@ mod tests {
                 .unwrap();
         assert_eq!((parsed.minutes[&Scenario::QuickFix], parsed.minutes[&Scenario::Feature]), (5, 90));
         assert!(parsed.allow_pm_recovery);
+    }
+
+    #[test]
+    fn the_large_feature_runs_only_when_named_after_the_others_with_its_own_timeout() {
+        let parsed = args(&["--live", "--scenario", "large-feature", "--scenario", "setup"]).unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::Setup, Scenario::LargeFeature], "setup first, for failed_before");
+        assert_eq!(parsed.timeout(Scenario::LargeFeature), Duration::from_secs(90 * 60));
+        let parsed =
+            args(&["--live", "--scenario", "large-feature", "--timeout-minutes", "large-feature=120"]).unwrap();
+        assert_eq!(parsed.timeout(Scenario::LargeFeature), Duration::from_secs(120 * 60));
+        let parsed =
+            args(&["--live", "--scenario", "suggestion,large-feature,feature", "--timeout-minutes", "30"]).unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::Feature, Scenario::Suggestion, Scenario::LargeFeature]);
+        assert_eq!(parsed.timeout(Scenario::LargeFeature), Duration::from_secs(30 * 60));
+        assert!(args(&["--live", "--scenario", "large"]).is_err());
     }
 
     #[test]
@@ -3805,6 +4916,7 @@ mod tests {
         assert_eq!(status("baseline"), "passed");
         assert_eq!(status("qf_commits"), "not_observed");
         assert_eq!(status("ft_finished"), "skipped (not selected)");
+        assert_eq!(status("lf_one_at_a_time"), "skipped (not selected)");
         assert_eq!(status("no_bot_started"), "skipped (live)");
         assert_eq!(json["summary"]["failed"], 1);
         assert_eq!(results.failed(), ["qf_finished"]);
@@ -3948,5 +5060,298 @@ mod tests {
         let asked = json!({"kind": "question", "step": "Review the change", "round": {"step": "Review the change", "round": 1, "max": 3},
                            "handle": "dev-reviewer", "question": "Keep the known failing test?"});
         assert_eq!(now_text(&asked, &Words::english()), "Waiting for your answer · Review the change · round 1 of 3");
+    }
+
+    #[test]
+    fn overview_texts_show_a_large_features_parts_and_the_part_that_waits_for_its_turn() {
+        let rounds = json!({"run_id": "r", "step": "Review the change", "pause": {"kind": "review_rounds", "step_id": "review", "rounds": 3},
+                            "round": {"step": "Review the change", "round": 3, "max": 3}});
+        let view = json!({
+            "deliveries": [{"task": {"id": "t", "title": "Show the total", "state": "working", "waiting": null}, "route": LARGE_FEATURE,
+                            "steps": [{"name": "Plan the parts", "state": "current"}],
+                            "now": {"kind": "working", "step": "Plan the parts", "round": null},
+                            "parts": {"done": 1, "total": 3, "waiting": rounds}, "copy": {"kind": "ready"}, "result": null}],
+            "earlier": [], "needs_you": [],
+            "waiting": [{"title": "Add the note", "state": "pending", "waiting_turn": true},
+                        {"title": "Add a test", "state": "pending"}],
+        });
+        let w = Words::english();
+        let texts = overview_texts(&view, &w);
+        assert_eq!(texts["deliveries"][0]["now"], "Plan the parts");
+        assert_eq!(texts["deliveries"][0]["parts"], "Parts: 1 of 3 done");
+        assert_eq!(texts["deliveries"][0]["part_waits"], pause_text(&rounds, &w).as_str());
+        assert_eq!(texts["waiting"][0]["status"], w.t("board.waitingTurn", &[]).as_str());
+        assert!(text(&texts["waiting"][0]["status"]).starts_with("Waits for its turn"));
+        assert_eq!(texts["waiting"][1]["status"], "Pending");
+    }
+
+    fn item(id: &str, parent: Option<&str>, part: Option<(&str, &str, &str)>) -> WorkItem {
+        use sonata_core::orchestration::{Assignment, Task, TaskSpec, TaskState};
+        let execution = part.map(|(key, _, state)| {
+            let spec = TaskSpec {
+                key: key.into(),
+                title: format!("Part {key}"),
+                instructions: "Build it.".into(),
+                acceptance_criteria: vec!["R1".into()],
+                executor: Executor::Workflow { name: QUICK_FIX.into() },
+                depends_on: vec![],
+                files: vec![],
+                manual_start: false,
+            };
+            let mut task = Task::new(spec, Assignment::Bot { bot_id: "b".into() });
+            task.state = serde_json::from_value::<TaskState>(json!(state)).unwrap();
+            task
+        });
+        WorkItem {
+            id: id.into(),
+            project_id: "p".into(),
+            parent_id: parent.map(str::to_string),
+            title: format!("Task {id}"),
+            instructions: String::new(),
+            state: "working".into(),
+            outcome: None,
+            primary_session_id: None,
+            session_ids: vec![],
+            workflow_run_id: part.map(|(key, ..)| format!("run-{key}")),
+            orchestration_id: part.map(|(_, plan, _)| plan.to_string()),
+            execution,
+            manual_start: false,
+            created_at: String::new(),
+            finished_at: None,
+            archived_at: None,
+            result_message_id: None,
+            depends_on: vec![],
+            waiting: None,
+            waiting_turn: false,
+        }
+    }
+
+    #[test]
+    fn a_deliverys_parts_are_the_tasks_a_plan_started_below_it() {
+        let mut waiting = item("p2", Some("root"), Some(("note", "plan1", "waiting")));
+        waiting.waiting_turn = true;
+        let items = vec![
+            item("root", None, None),
+            item("other", None, None),
+            item("p1", Some("root"), Some(("total", "plan1", "running"))),
+            waiting,
+            item("added", Some("root"), None),
+            item("piece", Some("p1"), Some(("piece", "plan2", "succeeded"))),
+            item("elsewhere", Some("other"), Some(("x", "plan3", "running"))),
+        ];
+        let below_root: Vec<&str> = below(&items, "root").iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(below_root, ["p1", "p2", "added", "piece"], "at any depth, in the board's order");
+        let parts = parts_of(&items, "root");
+        let keys: Vec<(&str, &str)> = parts.iter().map(|p| (p.key.as_str(), p.state.as_str())).collect();
+        assert_eq!(
+            keys,
+            [("total", "running"), ("note", "waiting"), ("piece", "succeeded")],
+            "no task a plan didn't start"
+        );
+        assert_eq!(parts[0].run.as_deref(), Some("run-total"));
+        assert_eq!(parts[1].orchestration, "plan1");
+        assert_eq!(parts_line(&parts), "total running, note waits for its turn, piece succeeded");
+        assert!(parts_of(&items, "other").iter().all(|p| p.key == "x"));
+    }
+
+    fn part(key: &str, state: &str, waiting_turn: bool) -> PartState {
+        PartState {
+            id: format!("w-{key}"),
+            key: key.into(),
+            title: key.into(),
+            state: state.into(),
+            board: if state == "running" { "working".into() } else { "pending".into() },
+            waiting_turn,
+            run: None,
+            orchestration: "plan".into(),
+        }
+    }
+
+    #[test]
+    fn the_watch_counts_running_parts_notes_turns_and_changes_on_every_look() {
+        let mut watch = PartWatch::default();
+        let begun = Instant::now();
+        assert!(!watch.look(&[], begun, "t0"), "no parts yet: nothing recorded");
+        assert!(watch.polls.is_empty() && watch.first.is_none());
+        let first = [part("total", "running", false), part("note", "waiting", true)];
+        assert!(watch.look(&first, begun + Duration::from_secs(5), "t1"));
+        assert!(!watch.look(&first, begun + Duration::from_secs(10), "t2"), "unchanged");
+        let second = [part("total", "succeeded", false), part("note", "running", false)];
+        assert!(watch.look(&second, begun + Duration::from_secs(15), "t3"));
+        assert_eq!(watch.polls.len(), 3);
+        assert_eq!(watch.polls[0], (0.0, 1, 1), "seconds from the first look with parts");
+        assert_eq!(watch.polls[2], (10.0, 1, 0));
+        assert_eq!((watch.turn_looks, watch.changes.len()), (2, 2));
+        assert_eq!(watch.first_turn.as_ref().unwrap()["waiting_turn"], json!(["note"]));
+        assert_eq!(watch.running(), [(0.0, 1), (5.0, 1), (10.0, 1)]);
+        assert_eq!(overlap(&watch.running()), (1, 0, 0.0));
+    }
+
+    #[test]
+    fn overlap_is_the_longest_stretch_of_polls_that_saw_two_parts_running() {
+        assert_eq!(overlap(&[]), (0, 0, 0.0));
+        assert_eq!(overlap(&[(0.0, 1), (5.0, 0), (10.0, 1)]), (1, 0, 0.0), "one at a time");
+        assert_eq!(overlap(&[(0.0, 1), (5.0, 2), (10.0, 1)]), (2, 1, 5.0), "one poll: until the next poll");
+        let polls = [(0.0, 2), (5.0, 2), (10.0, 1), (15.0, 3), (20.0, 2), (25.0, 2), (30.0, 0)];
+        assert_eq!(overlap(&polls), (3, 5, 15.0), "the longer of two stretches");
+        assert_eq!(overlap(&[(0.0, 1), (5.0, 2), (12.0, 2)]), (2, 2, 7.0), "still overlapping at the last poll");
+    }
+
+    #[test]
+    fn the_runs_recorded_times_show_any_overlap_between_two_parts() {
+        let run = |key: &str, start: i64, end: Option<i64>| (key.to_string(), start, end);
+        assert_eq!(longest_shared(&[], 0), (0, None));
+        let in_turn = [run("a", 0, Some(1000)), run("b", 1000, Some(5000)), run("c", 5200, None)];
+        assert_eq!(longest_shared(&in_turn, 9000), (0, None), "a run that starts as the last ends shares nothing");
+        let shared = [run("a", 0, Some(3000)), run("b", 2500, Some(5000)), run("c", 4000, None)];
+        assert_eq!(longest_shared(&shared, 9000), (1000, Some(("b".into(), "c".into()))));
+        assert_eq!(
+            longest_shared(&[run("a", 0, None), run("b", 100, None)], 600),
+            (500, Some(("a".into(), "b".into())))
+        );
+    }
+
+    #[test]
+    fn a_commit_belongs_to_the_part_whose_run_was_on_when_it_was_made() {
+        let commits = [("spec".to_string(), 100), ("total".into(), 205), ("fix".into(), 260), ("note".into(), 400)];
+        let windows =
+            [("p1".to_string(), 200_000, 300_400), ("p2".into(), 399_500, 500_000), ("p3".into(), 600_000, 700_000)];
+        let (by_part, outside) = attribute(&commits, &windows);
+        assert_eq!(by_part["p1"], ["total", "fix"]);
+        assert_eq!(by_part["p2"], ["note"], "a second's slack: commit times have whole seconds");
+        assert!(by_part["p3"].is_empty(), "every part is listed, with or without commits");
+        assert_eq!(outside, ["spec"]);
+    }
+
+    #[test]
+    fn a_part_is_accepted_only_after_its_review_passed() {
+        assert_eq!(acceptance(Some("succeeded"), Some(("passed", Some(1000))), Some(1200)), Acceptance::AfterPass);
+        assert_eq!(acceptance(Some("succeeded"), Some(("passed", Some(1000))), None), Acceptance::AfterPass);
+        assert_eq!(acceptance(None, None, None), Acceptance::NotAccepted, "still running");
+        assert_eq!(acceptance(Some("blocked"), Some(("changes_needed", Some(1))), Some(2)), Acceptance::NotAccepted);
+        for (review, accepted) in [
+            (None, Some(5)),
+            (Some(("changes_needed", Some(1000))), Some(1200)),
+            (Some(("blocked", Some(1000))), Some(1200)),
+            (Some(("passed", None)), Some(1200)),
+            (Some(("passed", Some(1000))), Some(900)),
+        ] {
+            assert!(matches!(acceptance(Some("succeeded"), review, accepted), Acceptance::Wrong(_)), "{review:?}");
+        }
+    }
+
+    fn planned(key: &str, depends_on: &[&str], criteria: &[&str]) -> PlannedPart {
+        PlannedPart {
+            key: key.into(),
+            title: format!("Build {key}"),
+            depends_on: depends_on.iter().map(|d| d.to_string()).collect(),
+            route: QUICK_FIX.into(),
+            files: vec!["/copy/.sonata/specs/price-list.md".into()],
+            acceptance_criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            instructions: "Build it.".into(),
+            task: Some(format!("w-{key}")),
+            parent: Some("root".into()),
+        }
+    }
+
+    #[test]
+    fn a_plan_needs_two_parts_under_the_delivery_each_a_quick_fix_ordered_within_the_plan() {
+        let plan = [planned("total", &[], &["price-list:R1"]), planned("note", &["total"], &["price-list:R2"])];
+        assert!(plan_problems(&plan, "root").is_empty());
+        assert_eq!(plan_problems(&plan[..1], "root").len(), 1, "one part is no plan of parts");
+        let mut odd = plan.clone();
+        odd[0].parent = Some("elsewhere".into());
+        odd[1].route = FEATURE.into();
+        odd[1].depends_on = vec!["tests".into()];
+        assert_eq!(plan_problems(&odd, "root").len(), 3, "{:?}", plan_problems(&odd, "root"));
+        odd[0].task = None;
+        assert!(plan_problems(&odd, "root")[0].contains("no task on the board"));
+    }
+
+    #[test]
+    fn every_approved_requirement_is_in_a_parts_acceptance_criteria_as_a_word_of_its_own() {
+        assert!(names_requirement("Build price-list:R1 of the spec.", "R1"));
+        assert!(names_requirement("R2", "R2"));
+        assert!(names_requirement("covers (R3).", "R3"));
+        assert!(!names_requirement("Build R10 and R1a.", "R1"), "R1 is not R10 nor R1a");
+        assert!(!names_requirement("BR1", "R1"));
+        assert!(!names_requirement("anything", ""));
+        let plan = [planned("total", &[], &["price-list:R1", "R3"]), planned("note", &[], &["price-list:R2"])];
+        let ids: Vec<String> = ["R1", "R2", "R3", "R4"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(unplanned(&ids, &plan), ["R4"]);
+        // The 2026-12-06 trial's total part: "R1 works independently; no shipping note or R2 test was added."
+        let mut named = plan.clone();
+        named[0].instructions = "Build R1 only; leave R4 to another part.".into();
+        named[0].title = "Not R4".into();
+        assert_eq!(unplanned(&ids, &named), ["R4"], "a part's instructions also name what it leaves alone");
+        named[1].acceptance_criteria.push("price-list:R4".into());
+        assert!(unplanned(&ids, &named).is_empty());
+    }
+
+    #[test]
+    fn a_plan_in_one_line_never_has_a_part_wait_for_its_turn() {
+        assert!(in_one_line(&[planned("a", &[], &[]), planned("b", &["a"], &[]), planned("c", &["b"], &[])]));
+        assert!(in_one_line(&[planned("a", &[], &[])]));
+        assert!(!in_one_line(&[planned("a", &[], &[]), planned("b", &[], &[])]), "both ready at once");
+        assert!(
+            !in_one_line(&[planned("a", &[], &[]), planned("b", &["a"], &[]), planned("c", &["a"], &[])]),
+            "b and c both wait only for a"
+        );
+    }
+
+    #[test]
+    fn times_and_folders_read_as_the_engine_writes_them() {
+        assert_eq!(millis("2026-12-06T10:00:01.250Z"), Some(1_796_551_201_250));
+        assert_eq!(seconds(Some("2026-12-06T10:00:00.000Z"), Some("2026-12-06T10:01:30.500Z")), Some(90.5));
+        assert_eq!(seconds(Some("2026-12-06T10:00:00.000Z"), None), None);
+        assert_eq!(millis("yesterday"), None);
+        assert!(same_folder(
+            "/private/tmp/sonata-flow-qa/t/data/deliveries/p/t/code",
+            "/tmp/sonata-flow-qa/t/data/deliveries/p/t/code"
+        ));
+        assert!(same_folder("/a/b/", "/a/b"));
+        assert!(!same_folder("/a/b", "/a/c"));
+        assert_eq!(ended_reason(&Ended::Stopped(WAITING_FOR_ANSWER.into())), WAITING_FOR_ANSWER);
+        assert_eq!(ended_reason(&Ended::Finished), "finished");
+    }
+
+    fn visit(step: &str, n: u32, session: &str, started: &str, ended: Option<&str>) -> Visit {
+        Visit {
+            id: format!("{step}-{n}"),
+            run_id: "run".into(),
+            ord: 0,
+            step_id: step.into(),
+            n,
+            session_id: Some(session.into()),
+            request_message: "request".into(),
+            result_message: None,
+            outcome: None,
+            verdict: None,
+            reminded: false,
+            started_at: started.into(),
+            ended_at: ended.map(Into::into),
+        }
+    }
+
+    // The 2026-12-06 trial: one writer chat wrote the spec twice and then planned; the first visit in that chat is
+    // the spec's, not the planner's.
+    #[test]
+    fn the_planner_is_the_visit_that_was_open_when_the_plan_was_made() {
+        let visits = vec![
+            visit("spec", 1, "writer", "2026-12-06T13:37:44.800Z", Some("2026-12-06T13:39:48.100Z")),
+            visit("spec_review", 1, "reviewer", "2026-12-06T13:39:48.100Z", Some("2026-12-06T13:42:15.600Z")),
+            visit("spec", 2, "writer", "2026-12-06T13:42:15.600Z", Some("2026-12-06T13:43:26.100Z")),
+            visit("plan", 1, "writer", "2026-12-06T13:44:05.800Z", Some("2026-12-06T13:57:45.700Z")),
+            visit("check", 1, "qa", "2026-12-06T13:57:45.700Z", None),
+        ];
+        let made = "2026-12-06T13:45:06.500Z";
+        let found = planning_visit(&visits, "writer", made).map(|v| (v.step_id.as_str(), v.n));
+        assert_eq!(found, Some(("plan", 1)));
+        assert_eq!(planning_visit(&visits[..4], "reviewer", made).map(|v| v.step_id.as_str()), None);
+        // A plan step still open is the planner too.
+        let open = [visit("plan", 2, "writer", "2026-12-06T14:10:00.000Z", None)];
+        assert_eq!(planning_visit(&open, "writer", "2026-12-06T14:11:00.000Z").map(|v| v.n), Some(2));
+        assert!(planning_visit(&open, "writer", "2026-12-06T14:09:00.000Z").is_none());
+        assert!(planning_visit(&open, "writer", "not a time").is_none());
     }
 }
