@@ -26,7 +26,7 @@ const FEATURE = ["Write the spec", "Review the spec", "Approve the spec", "Make 
 const steps = (at: number, names = FEATURE) => names.map((name, i) => ({ name, state: i < at ? "done" as const : i === at ? "current" as const : "ahead" as const }));
 const delivery = (id: string, extra: Partial<DeliveryGlance> = {}): DeliveryGlance => ({ task: task(id, { title: `Delivery ${id}` }),
   route: "Dev: Feature", steps: steps(0), now: { kind: "working", step: "Write the spec", round: null }, parts: null,
-  copy: { kind: "ready" }, result: null, ...extra });
+  copy: { kind: "ready" }, result: null, failed_before: [], ...extra });
 const routes = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((name, i): Workflow => ({ id: `w${i}`, project_id: "default",
   name, when_to_use: "", def: { version: 2, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" }));
 const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
@@ -161,6 +161,28 @@ describe("the overview's deliveries", () => {
     expect(buttons("Open task", review)).toHaveLength(0);
     await click(buttons("Answer on the task board", review)[0]);
     expect(onOpen).toHaveBeenCalledWith(data.deliveries[0].task);
+  });
+
+  it("says plainly when a review or check passed with checks that already failed before the change", async () => {
+    data.deliveries = [
+      delivery("quick", { route: "Dev: Quick fix", steps: steps(2, ["Make the change", "Review the change"]), now: { kind: "done", verified: null },
+        failed_before: [{ step: "Review the change", checks: ["tests"] }] }),
+      delivery("feature", { steps: steps(5), now: { kind: "working", step: "Check the requirements", round: { step: "Check the requirements", round: 1, max: 2 } },
+        failed_before: [{ step: "Review the change", checks: ["tests", "lint"] }] }),
+      delivery("clean", { steps: steps(6), now: { kind: "done", verified: { passed: 2, total: 2 } } }),
+    ];
+    await render();
+    const [quick, feature, clean] = cards();
+    const said = (card: HTMLElement) => [...card.querySelectorAll(".delivery-failed-before")].map(p => p.textContent);
+    expect(said(quick)).toEqual(["Review the change passed. 1 check already failed before this change: tests"]);
+    expect(quick.querySelector(".delivery-now")?.textContent).toBe("Done");
+    expect(said(feature)).toEqual(["Review the change passed. 2 checks already failed before this change: tests, lint"]);
+    expect(said(clean)).toEqual([]);
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      expect(said(cards()[0])).toEqual([i18n.t("overview.failedBefore", { step: "Review the change", count: 1, checks: "tests" })]);
+      expect(host.textContent).not.toContain("overview.");
+    }
   });
 
   it("marks where a cancelled delivery stopped and no step as current", async () => {

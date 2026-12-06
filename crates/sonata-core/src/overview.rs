@@ -33,6 +33,16 @@ pub struct DeliveryGlance {
     /// Where the result of a finished or stopped delivery is: the last result one of its steps handed in. The UI
     /// loads it from that chat when the user asks; the Overview carries no result text.
     pub result: Option<ResultRef>,
+    /// The steps whose latest result passed with checks that already failed before the change, in step order.
+    pub failed_before: Vec<FailedBefore>,
+}
+
+/// A step whose latest result passed while some of its checks fail as they did before the change: the step's name
+/// and the names of those checks, as the bot gave them, on one line each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FailedBefore {
+    pub step: String,
+    pub checks: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

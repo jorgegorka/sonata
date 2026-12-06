@@ -356,13 +356,21 @@ pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
         ),
     };
     let example = checks.first().map(|(_, start)| start.as_str()).unwrap_or_default();
+    // Delivery setup shows tests that run and fail as a notice, which later deliveries rely on, and tests that can't
+    // run as a problem: the bot tells the two apart.
+    let tests = if command.is_empty() {
+        ""
+    } else {
+        " When the tests ran and some failed, `tests` is `failed` and its reason names the failing tests; when they \
+         could not run, it is `blocked`."
+    };
     format!(
         "Check that this project's code can be tested here, so that later tasks can rely on it. Change no code and \
          commit nothing.\n{}\nKeep the files in {place}.\n\n\
          Then write a receipt with stage `qa_probe` and {names}. Give each check its status (`passed`, `failed`, or \
          `blocked` when a tool or access is missing), the command it ran and its exit code, the full paths of the \
-         files that show it as evidence, and a reason when it did not pass. The receipt's verdict is `passed` when \
-         every check passed, `blocked` when a tool or access is missing, and `failed` otherwise. For example:\n\
+         files that show it as evidence, and a reason when it did not pass.{tests} The receipt's verdict is `passed` \
+         when every check passed, `blocked` when a tool or access is missing, and `failed` otherwise. For example:\n\
          {{\"version\": 2, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"specs\": [], \"checks\": \
          [{example}\"status\": \"passed\", \"evidence\": [\"<full path of the file>\"]}}], \"coverage\": [], \
          \"limitations\": []}}\n\n\
@@ -1318,9 +1326,10 @@ mod tests {
              Keep the files in the evidence folder named below.\n\n\
              Then write a receipt with stage `qa_probe` and the checks `tests` and `browser`. Give each check its \
              status (`passed`, `failed`, or `blocked` when a tool or access is missing), the command it ran and its \
-             exit code, the full paths of the files that show it as evidence, and a reason when it did not pass. The \
-             receipt's verdict is `passed` when every check passed, `blocked` when a tool or access is missing, and \
-             `failed` otherwise. For example:\n\
+             exit code, the full paths of the files that show it as evidence, and a reason when it did not pass. When \
+             the tests ran and some failed, `tests` is `failed` and its reason names the failing tests; when they \
+             could not run, it is `blocked`. The receipt's verdict is `passed` when every check passed, `blocked` \
+             when a tool or access is missing, and `failed` otherwise. For example:\n\
              {\"version\": 2, \"stage\": \"qa_probe\", \"verdict\": \"passed\", \"specs\": [], \"checks\": [{\"name\": \
              \"tests\", \"command\": \"npm test\", \"exit_code\": 0, \"status\": \"passed\", \"evidence\": [\"<full path \
              of the file>\"]}], \"coverage\": [], \"limitations\": []}\n\n\
@@ -1342,7 +1351,7 @@ mod tests {
         assert!(
             browser.contains("\n1. Start the app if it needs starting") && browser.contains("the check `browser`.")
         );
-        assert!(!browser.contains("`tests`"), "{browser}");
+        assert!(!browser.contains("`tests`") && !browser.contains("failing tests"), "{browser}");
         let check = &example(&browser).checks[0];
         assert_eq!((check.name.as_str(), check.command.as_deref(), check.exit_code), ("browser", None, None));
     }

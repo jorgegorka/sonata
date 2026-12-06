@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use bridge_proto::receipt::{Receipt, Verdict};
 use bridge_proto::{BridgeCommand, BridgeResponse};
-use serde_json::json;
+use serde_json::{json, Value};
 use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProviders};
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, TaskState};
+use sonata_core::overview::FailedBefore;
 use sonata_core::receipts::RecordedReceipt;
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
@@ -359,10 +360,9 @@ async fn a_large_feature_runs_its_planned_parts_as_quick_fixes_in_order_then_che
     assert_eq!(path(&p, run), ["spec", "spec_review", "approve", "plan", "check"]);
 }
 
-/// With browser testing on, the setup check runs and its bot, the tester, hands in that the tests and a page in its
-/// browser work. Returns the day of the check, as the bots are told it.
-async fn browser_checked(p: &Project) -> String {
-    p.h.engine.save_delivery_settings(DeliverySettingsInput { browser_qa: true, ..settings(p) }).unwrap();
+/// The setup check of `input` starts, and its bot, the tester, is ready to hand in its checks.
+async fn setup_check_started(p: &Project, input: DeliverySettingsInput) -> (WorkItem, Session) {
+    p.h.engine.save_delivery_settings(input).unwrap();
     let id = p.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
     settle().await;
     let task = item(p, &id).await;
@@ -370,21 +370,200 @@ async fn browser_checked(p: &Project) -> String {
     let session = p.h.engine.find_session_view(session).await.unwrap().session;
     assert_eq!(session.bot_id, p.qa.id, "the tester runs the check");
     p.h.engine.pump_session(&session.id).await;
+    (task, session)
+}
+
+/// The tester of the setup check `started` hands in `checks` with `verdict`, each check with a file of its own as
+/// its evidence. Returns what Delivery setup then shows.
+async fn setup_check_done(
+    p: &Project,
+    started: (WorkItem, Session),
+    verdict: &str,
+    checks: Vec<Value>,
+) -> DeliveryView {
+    let (task, session) = started;
     let copy = copy_of(p, &task);
-    let (tests, page) = (evidence(&copy, "tests.log", "3 passing"), evidence(&copy, "page.png", "the price list"));
+    let mut files = Vec::new();
+    let checks: Vec<Value> = checks
+        .into_iter()
+        .map(|mut check| {
+            let name = check["name"].as_str().unwrap().to_string();
+            let file = evidence(&copy, &format!("setup-{name}.log"), &format!("What the {name} check saw."));
+            check["evidence"] = json!([file]);
+            files.push(file);
+            check
+        })
+        .collect();
     let receipt = serde_json::from_value(json!({
-        "version": 2, "stage": "qa_probe", "verdict": "passed", "specs": [],
-        "checks": [{"name": "tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": [tests]},
-                   {"name": "browser", "status": "passed", "evidence": [page]}],
-        "coverage": [], "limitations": [],
+        "version": 2, "stage": "qa_probe", "verdict": verdict, "specs": [], "checks": checks, "coverage": [],
+        "limitations": [],
     }))
     .unwrap();
-    let handed = result("The tests and the browser work.", &[&tests, &page], Some(receipt), None);
-    assert!(hand_in(p, &session, handed).await.ok);
-    let view = p.h.engine.delivery_settings().unwrap();
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let handed = hand_in(p, &session, result("Checked the setup.", &files, Some(receipt), None)).await;
+    assert!(handed.ok, "{handed:?}");
+    p.h.engine.delivery_settings().unwrap()
+}
+
+/// The setup check of `input` runs, and the tester hands in `checks` with `verdict`.
+async fn setup_checked(p: &Project, input: DeliverySettingsInput, verdict: &str, checks: Vec<Value>) -> DeliveryView {
+    let started = setup_check_started(p, input).await;
+    setup_check_done(p, started, verdict, checks).await
+}
+
+/// With browser testing on, the setup check runs and its bot, the tester, hands in that the tests and a page in its
+/// browser work. Returns the day of the check, as the bots are told it.
+async fn browser_checked(p: &Project) -> String {
+    let input = DeliverySettingsInput { browser_qa: true, ..settings(p) };
+    let checks = vec![tests_check("npm test", "passed"), json!({"name": "browser", "status": "passed"})];
+    let view = setup_checked(p, input, "passed", checks).await;
     assert_eq!(view.check.status, SetupStatus::Passed, "{view:?}");
     let at = chrono::DateTime::parse_from_rfc3339(view.check.checked_at.as_deref().unwrap()).unwrap();
     at.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
+}
+
+/// The setup check's `tests` check: `command` ran, and passed or failed.
+fn tests_check(command: &str, status: &str) -> Value {
+    match status {
+        "passed" => json!({"name": "tests", "command": command, "exit_code": 0, "status": "passed"}),
+        _ => json!({"name": "tests", "command": command, "exit_code": 1, "status": status, "reason": KNOWN_FAILURE}),
+    }
+}
+
+/// What the setup check's tester and later the reviewer say about the test that fails before any change.
+const KNOWN_FAILURE: &str = "1 of 4 tests fails: 'keeps the zero in small cents' (test/price.test.js:17).";
+
+/// A passed receipt at `stage` whose `tests` check ran `command` and failed as it did before the change, beside a
+/// passed check shown by a file of its own. With the files it cites.
+fn passed_with_a_known_failure(copy: &Path, stage: &str, command: &str) -> (Receipt, Vec<PathBuf>) {
+    let tests = evidence(copy, &format!("{stage}-tests.log"), "3 passing, 1 failing: keeps the zero in small cents");
+    let shown = evidence(copy, &format!("{stage}.md"), "Nothing must change.");
+    let mut report = receipt(stage, "passed", &[], &shown, &[]);
+    report.checks.insert(
+        0,
+        serde_json::from_value(json!({"name": "tests", "command": command, "exit_code": 1, "status": "failed_before",
+                                      "reason": KNOWN_FAILURE, "evidence": [tests]}))
+        .unwrap(),
+    );
+    (report, vec![tests, shown])
+}
+
+/// The review's result: the change is ready, and the one test that failed before still fails.
+fn review_with_a_known_failure(copy: &Path, command: &str) -> BridgeCommand {
+    let (report, files) = passed_with_a_known_failure(copy, "review_change", command);
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    result("The change is ready. One test fails as it did before.", &files, Some(report), None)
+}
+
+/// What Sonata tells a bot that calls a check failed before the change without the setup check's record.
+fn no_record(command: &str, why: &str) -> Option<String> {
+    Some(format!(
+        "Sonata has no record that `{command}` failed before this change: {why}. Record the check as failed and hand \
+         in changes_needed if the change broke it, or blocked if you can't tell, and say why."
+    ))
+}
+
+#[tokio::test]
+async fn a_review_passes_with_a_test_the_setup_check_saw_failing_and_the_pm_sees_it_plainly() {
+    let p = project().await;
+    let view = setup_checked(&p, settings(&p), "failed", vec![tests_check("npm test", "failed")]).await;
+    assert_eq!(view.check.status, SetupStatus::Passed, "tests that run and already fail are a notice: {view:?}");
+    let tests = view.check.items.iter().find(|item| item.name == "tests").expect("the tests item");
+    assert_eq!((tests.result, tests.detail.as_deref()), (CheckResult::AlreadyFailing, Some(KNOWN_FAILURE)));
+
+    let task = start(&p, "Dev: Quick fix", "Show the total on the price list").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    make_change(&p, run, &copy, "src/total.js", "export const total = (prices) => prices.length;\n").await;
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let reviewed = hand_in(&p, &review, review_with_a_known_failure(&copy, "npm test")).await;
+    assert!(reviewed.ok, "{reviewed:?}");
+
+    assert_done(&p, &task).await;
+    assert_eq!(path(&p, run), ["change", "review"], "the review passed and the run went on as passed");
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    assert_eq!(card.failed_before, [FailedBefore { step: "Review the change".into(), checks: vec!["tests".into()] }]);
+}
+
+#[tokio::test]
+async fn a_review_cannot_call_a_test_failed_before_unless_the_setup_check_saw_that_command_fail() {
+    let p = project().await;
+    let task = start(&p, "Dev: Quick fix", "Show the total on the price list").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    make_change(&p, run, &copy, "src/total.js", "export const total = (prices) => prices.length;\n").await;
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let refused = |response: BridgeResponse| response.error.map(|e| e.message);
+    let known = || review_with_a_known_failure(&copy, "npm test");
+
+    let unchecked = submit(&p, &review, known()).await;
+    assert_eq!(refused(unchecked), no_record("npm test", "no setup check has run for the current Delivery setup"));
+    let started = setup_check_started(&p, settings(&p)).await;
+    let checking = submit(&p, &review, known()).await;
+    assert_eq!(refused(checking), no_record("npm test", "the setup check is still running"));
+    setup_check_done(&p, started, "passed", vec![tests_check("npm test", "passed")]).await;
+    let passed = submit(&p, &review, known()).await;
+    assert_eq!(refused(passed), no_record("npm test", "the setup check recorded `tests` as passed"));
+    let view = setup_checked(&p, settings(&p), "blocked", vec![tests_check("npm test", "blocked")]).await;
+    let tests = view.check.items.iter().find(|item| item.name == "tests").expect("the tests item");
+    assert_eq!((view.check.status, tests.result), (SetupStatus::Problems, CheckResult::Failed), "tests that can't run");
+    let blocked = submit(&p, &review, known()).await;
+    assert_eq!(refused(blocked), no_record("npm test", "the setup check recorded `tests` as blocked"));
+    setup_checked(&p, settings(&p), "failed", vec![tests_check("npm run test:all", "failed")]).await;
+    let other = submit(&p, &review, known()).await;
+    assert_eq!(refused(other), no_record("npm test", "the setup check ran `npm run test:all` for `tests`"));
+    setup_checked(&p, settings(&p), "failed", vec![tests_check("npm test", "failed")]).await;
+    let changed = DeliverySettingsInput { test_environment: "Start the price service first.".into(), ..settings(&p) };
+    assert_eq!(p.h.engine.save_delivery_settings(changed).unwrap().check.status, SetupStatus::Outdated);
+    let changed = submit(&p, &review, known()).await;
+    assert_eq!(refused(changed), no_record("npm test", "no setup check has run for the current Delivery setup"));
+
+    let view = p.h.engine.get_workflow_run(run).unwrap();
+    assert_eq!(view.run.status, RunStatus::Running, "no refused result moved the run on");
+    assert_eq!(path(&p, run), ["change", "review"]);
+    let broke = review_with_a_known_failure(&copy, "npm test");
+    let BridgeCommand::Result { receipt: Some(mut report), files, body, .. } = broke else { unreachable!() };
+    report.verdict = Verdict::ChangesNeeded;
+    report.checks[0].status = bridge_proto::receipt::CheckStatus::Failed;
+    report.checks[1].status = bridge_proto::receipt::CheckStatus::Failed;
+    let honest =
+        BridgeCommand::Result { receipt: Some(report), files, body, outcome: None, verdict: None, decision: None };
+    let sent_back = hand_in(&p, &review, honest).await;
+    assert!(sent_back.ok, "{sent_back:?}");
+    assert_eq!(path(&p, run), ["change", "review", "change"], "the failing test goes back to the writer");
+}
+
+#[tokio::test]
+async fn the_requirements_check_covers_each_requirement_as_passed_never_as_failed_before() {
+    let p = project().await;
+    setup_checked(&p, settings(&p), "failed", vec![tests_check("npm test", "failed")]).await;
+    let (task, check, _, _) = feature_to_check(&p, "Export notes as CSV", &p.qa).await;
+    let copy = copy_of(&p, &task);
+    let spec = copy.join(".sonata/specs/csv-export.md");
+    let (mut report, files) = passed_with_a_known_failure(&copy, "verify_completion", "npm test");
+    report.specs = serde_json::from_value(json!([{"id": "csv-export", "file": spec}])).unwrap();
+    let shown = &files[1];
+    report.coverage = serde_json::from_value(json!([
+        {"spec_id": "csv-export", "requirement_id": "R1", "status": "passed", "evidence": [shown]},
+        {"spec_id": "csv-export", "requirement_id": "R2", "status": "failed_before", "reason": KNOWN_FAILURE,
+         "evidence": [files[0]]},
+    ]))
+    .unwrap();
+    let attached = [&spec, &files[0], shown].map(PathBuf::as_path);
+    let excused = submit(&p, &check, result("Every requirement works.", &attached, Some(report.clone()), None)).await;
+    assert_eq!(
+        excused.error.map(|e| e.message).as_deref(),
+        Some("Requirements are never failed_before: each one passed, failed, was skipped or is blocked.")
+    );
+
+    report.coverage[1].status = bridge_proto::receipt::CheckStatus::Passed;
+    report.coverage[1].reason = None;
+    let checked = hand_in(&p, &check, result("Every requirement works.", &attached, Some(report), None)).await;
+    assert!(checked.ok, "{checked:?}");
+    assert_done(&p, &task).await;
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    let known = |step: &str| FailedBefore { step: step.into(), checks: vec!["tests".into()] };
+    assert_eq!(card.failed_before, [known("Check the requirements")], "the review passed without a known failure");
 }
 
 /// A Feature run up to Check the requirements, where `tester` takes the step: what the writer was asked to write the

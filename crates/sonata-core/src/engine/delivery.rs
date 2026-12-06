@@ -16,7 +16,7 @@ use crate::orchestration::Executor;
 use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
 use crate::work_items::{NewWorkItem, WorkItem};
-use crate::workflow::gates::{check_role_pairs, vendor, vendor_name};
+use crate::workflow::gates::{check_role_pairs, vendor, vendor_name, SetupRecord};
 use crate::workflow::prompts::{self, BrowserCheck, CodeBrief, CodeCopy};
 
 /// The oldest Git whose worktree commands the engine relies on.
@@ -414,12 +414,33 @@ impl Engine {
         };
         let works = match browser.result {
             CheckResult::Passed => true,
-            CheckResult::Failed => false,
+            CheckResult::Failed | CheckResult::AlreadyFailing => false,
             CheckResult::Skipped => return Ok(None),
         };
         let Some(bot) = checker.map(|id| self.store.get_bot(&id)).transpose()?.flatten() else { return Ok(None) };
         let Some(checked_on) = check.checked_at.as_deref().and_then(local_day) else { return Ok(None) };
         Ok(Some(BrowserCheck { works, checked_on, bot_id: bot.id, handle: bot.handle }))
+    }
+
+    /// What the project's latest setup check recorded of its bot's checks, which a receipt's `failed_before` checks are
+    /// held against (`gates::failed_before`): only once the check is over, and for the Delivery setup saved now, as
+    /// `last_setup_check` reads it.
+    pub(super) fn setup_record(&self) -> Result<SetupRecord> {
+        let Some(settings) = self.store.delivery_settings()? else {
+            return Ok(SetupRecord::Missing("this project has no Delivery setup"));
+        };
+        let hash = settings_hash(&settings)?;
+        let Some(probe) = self.store.delivery_probe()?.filter(|probe| probe.settings_hash == hash) else {
+            return Ok(SetupRecord::Missing("no setup check has run for the current Delivery setup"));
+        };
+        let task = match &probe.task_id {
+            Some(task) => self.check_task(task)?,
+            None => CheckTask::Over(None),
+        };
+        Ok(match task {
+            CheckTask::Running => SetupRecord::Missing("the setup check is still running"),
+            CheckTask::Over(receipt) => SetupRecord::Checked(receipt.map(|r| r.report.checks).unwrap_or_default()),
+        })
     }
 
     fn check_task(&self, task: &str) -> Result<CheckTask> {
@@ -1311,8 +1332,9 @@ fn failed_on(name: &str, error: &CoreError) -> CheckItem {
 }
 
 /// The bot's check `name`, as its receipt reports it: passed only when the bot says so, with its reason and the
-/// engine's snapshots of the files it cites. A check the receipt leaves out, or a task that ended without one,
-/// failed without a word.
+/// engine's snapshots of the files it cites. Tests the bot reports `failed` ran and some of them fail: deliveries
+/// treat those as already failing, so they are a notice. Tests that couldn't run are a problem. A check the receipt
+/// leaves out, or a task that ended without one, failed without a word.
 fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
     let check = |receipt: &RecordedReceipt| {
         let mut checks = receipt.report.checks.iter().rev();
@@ -1330,7 +1352,8 @@ fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
     }
     let result = match check.status {
         Reported::Passed => CheckResult::Passed,
-        Reported::Failed | Reported::Skipped | Reported::Blocked => CheckResult::Failed,
+        Reported::Failed if name == TESTS => CheckResult::AlreadyFailing,
+        Reported::Failed | Reported::Skipped | Reported::Blocked | Reported::FailedBefore => CheckResult::Failed,
     };
     let detail = check.reason.filter(|reason| !reason.trim().is_empty());
     CheckItem { detail, evidence, ..item(name, result) }

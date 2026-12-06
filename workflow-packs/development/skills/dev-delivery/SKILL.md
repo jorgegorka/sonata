@@ -33,4 +33,6 @@ Each step's message says what to do and what to hand in. This is the judgment be
 - Records what you actually ran: commands, exit codes and the files that show the output.
 - Covers each requirement with the evidence that shows it working.
 - Names what you didn't or couldn't check. An honest failed or blocked check helps; a check you didn't run is never a pass.
+- A check that fails only where it already failed before this change, such as a known failing test the request leaves alone, is `failed_before`: name the failing tests in its reason and attach the output. Sonata accepts it only if its setup check saw the same command fail. If the change broke it, it is `failed` and the verdict is `changes_needed`; if you can't tell, hand in `blocked` and say why.
+- Sonata's receipt rules are not the user's to settle. When Sonata refuses a receipt, fix it as the message says or hand in `blocked`; ask the user only what the product needs.
 - Format: [references/receipts.md](references/receipts.md).

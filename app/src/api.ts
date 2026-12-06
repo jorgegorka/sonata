@@ -118,7 +118,8 @@ export interface Attachment {
   repo_path?: string;
 }
 export type ReceiptStage = "define_spec" | "review_spec" | "break_down_spec" | "implement_change" | "review_change" | "verify_completion" | "prepare_pr" | "deliver_batch" | "qa_probe";
-export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked";
+/** `failed_before`: the check fails as it did before the change, as the setup check recorded it; checks only. */
+export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked" | "failed_before";
 export interface ReceiptCheck {
   name: string; status: EvidenceStatus; command?: string | null; exit_code?: number | null;
   evidence: string[]; reason?: string | null;
@@ -259,6 +260,8 @@ export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "fai
 export interface DeliveryGlance {
   task: WorkItem; route: string; steps: StepMark[]; now: DeliveryNow; parts: Parts | null; copy: CopyState;
   result: { message_id: string; session_id: string } | null;
+  /** The steps whose latest result passed with checks that already failed before the change; the names are the bot's. */
+  failed_before: { step: string; checks: string[] }[];
 }
 /** A delivery made with an earlier Development pack, to read only: its tasks, the root first. */
 export interface EarlierDelivery { title: string; root_task_id: string; tasks: WorkItem[] }
@@ -289,9 +292,10 @@ export type CheckItemName = "repository" | "copy" | "roles" | "publication" | "t
 /**
  * One thing the setup check looked at. `problems` are rules it found broken (`errors.<code>` texts); `detail` is
  * Git's or the bot's own words, shown as is; `missing` means the check task did not report this check.
+ * `already_failing`: the tests ran here and some fail already, a notice that deliveries rely on, not a problem.
  */
 export interface CheckItem {
-  name: CheckItemName; result: "passed" | "failed" | "skipped"; detail: string | null;
+  name: CheckItemName; result: "passed" | "failed" | "skipped" | "already_failing"; detail: string | null;
   problems: DeliveryProblem[]; evidence: Attachment[]; missing?: boolean;
 }
 /**

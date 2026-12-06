@@ -38,6 +38,10 @@ pub enum CheckStatus {
     Failed,
     Skipped,
     Blocked,
+    /// The check fails, and it already failed before the change: a check only, never a requirement. A passed verdict
+    /// may include it. The bot can't know the project's history, so Sonata accepts it only when the project's setup
+    /// check recorded the same check failing.
+    FailedBefore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +132,16 @@ impl Receipt {
                 return Err("Checks require a name.".into());
             }
             status(check.status, check.reason.as_deref(), &check.evidence)?;
+            if check.status == CheckStatus::FailedBefore
+                && (check.command.as_ref().is_none_or(|s| s.trim().is_empty())
+                    || check.exit_code.is_none()
+                    || check.reason.as_ref().is_none_or(|s| s.trim().is_empty())
+                    || !check.evidence.iter().any(|e| !external(e)))
+            {
+                return Err("A failed_before check needs the command that fails, its exit code, a reason that names \
+                            what fails, and an attached file with the output."
+                    .into());
+            }
             if check.command.is_some()
                 && matches!(check.status, CheckStatus::Passed | CheckStatus::Failed)
                 && check.exit_code.is_none()
@@ -155,8 +169,14 @@ impl Receipt {
             {
                 return Err("Coverage requires a referenced spec and a distinct R-number requirement ID.".into());
             }
+            if item.status == CheckStatus::FailedBefore {
+                return Err(
+                    "Requirements are never failed_before: each one passed, failed, was skipped or is blocked.".into(),
+                );
+            }
             status(item.status, item.reason.as_deref(), &item.evidence)?;
         }
+        // A failed_before check may stand in a passed verdict: the engine holds it against the setup check.
         if self.verdict == Verdict::Passed
             && (self.checks.iter().any(|c| matches!(c.status, CheckStatus::Failed | CheckStatus::Blocked))
                 || self.coverage.iter().any(|c| matches!(c.status, CheckStatus::Failed | CheckStatus::Blocked)))
@@ -446,6 +466,98 @@ mod tests {
         let mut unknown = json;
         unknown["head_sha"] = serde_json::json!("b".repeat(40));
         assert!(serde_json::from_value::<Receipt>(unknown).unwrap_err().to_string().contains("unknown field"));
+    }
+
+    const KNOWN: &str = "Fails as before: 'keeps the zero in small cents' (test/price.test.js:17).";
+
+    /// The tests check of a change that leaves a known failing test as it was: it fails, as it did before.
+    fn failed_before(reason: Option<&str>, evidence: &[&str]) -> Check {
+        Check {
+            name: "tests".into(),
+            command: Some("npm test".into()),
+            exit_code: Some(1),
+            status: CheckStatus::FailedBefore,
+            reason: reason.map(str::to_string),
+            evidence: evidence.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_check_that_failed_before_the_change_is_failed_before_on_the_wire() {
+        let json = serde_json::json!({"name": "tests", "command": "npm test", "exit_code": 1,
+            "status": "failed_before", "reason": KNOWN, "evidence": ["/evidence/tests.log"]});
+        let read: Check = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(read, failed_before(Some(KNOWN), &["/evidence/tests.log"]));
+        assert_eq!(serde_json::to_value(&read).unwrap(), json);
+    }
+
+    #[test]
+    fn a_passed_verdict_may_include_a_check_that_failed_before_the_change() {
+        for stage in [Stage::ReviewChange, Stage::VerifyCompletion] {
+            let mut receipt = passed_v2(stage);
+            receipt.checks.push(failed_before(Some(KNOWN), &["/evidence/tests.log"]));
+            assert_eq!(receipt.validate(), Ok(()), "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_failed_before_names_what_fails_and_shows_its_output() {
+        let needs = "A failed_before check needs the command that fails, its exit code, a reason that names what \
+                     fails, and an attached file with the output.";
+        let unexplained = [None, Some(" ")].map(|reason| failed_before(reason, &["/evidence/tests.log"]));
+        let unshown = [&[][..], &["https://ci.example.com/run/1"][..]].map(|files| failed_before(Some(KNOWN), files));
+        let unrun = [
+            Check { command: None, ..failed_before(Some(KNOWN), &["/evidence/tests.log"]) },
+            Check { exit_code: None, ..failed_before(Some(KNOWN), &["/evidence/tests.log"]) },
+        ];
+        for broken in unexplained.into_iter().chain(unshown).chain(unrun) {
+            for verdict in [Verdict::Passed, Verdict::ChangesNeeded] {
+                let mut receipt = passed_v2(Stage::ReviewChange);
+                receipt.verdict = verdict;
+                receipt.checks.push(broken.clone());
+                assert_eq!(receipt.validate(), Err(needs.into()), "{verdict:?} {broken:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_requirement_is_never_failed_before() {
+        let never = "Requirements are never failed_before: each one passed, failed, was skipped or is blocked.";
+        for verdict in [Verdict::Passed, Verdict::ChangesNeeded] {
+            let mut receipt = passed_v2(Stage::VerifyCompletion);
+            receipt.verdict = verdict;
+            receipt.coverage.push(Coverage {
+                spec_id: "notes".into(),
+                requirement_id: "R1".into(),
+                status: CheckStatus::FailedBefore,
+                reason: Some(KNOWN.into()),
+                evidence: vec!["/evidence/tests.log".into()],
+            });
+            assert_eq!(receipt.validate(), Err(never.into()), "{verdict:?}");
+        }
+    }
+
+    #[test]
+    fn a_passed_verdict_still_cannot_include_a_failed_or_blocked_check() {
+        for status in [CheckStatus::Failed, CheckStatus::Blocked] {
+            let mut receipt = passed_v2(Stage::ReviewChange);
+            receipt.checks.push(failed_before(Some(KNOWN), &["/evidence/tests.log"]));
+            let mut other = check(status, &["/evidence/lint.log"]);
+            other.reason = Some("The linter fails on the new file.".into());
+            receipt.checks.push(other);
+            assert_eq!(
+                receipt.validate(),
+                Err("A passed verdict cannot include failed or blocked checks/coverage.".into()),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_passed_verdict_cannot_rest_only_on_checks_that_failed_before() {
+        let receipt =
+            v2(Stage::ReviewChange, Verdict::Passed, vec![failed_before(Some(KNOWN), &["/evidence/tests.log"])]);
+        assert!(receipt.validate().unwrap_err().contains("passed verdict needs"));
     }
 
     #[test]

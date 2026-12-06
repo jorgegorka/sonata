@@ -53,14 +53,16 @@ protocol 1.
 
 Each spec reference contains an `id` and the attached `file` path. A check records
 `name`, optional `command` and `exit_code`, `status` (`passed`, `failed`, `skipped`,
-or `blocked`), evidence references, and a reason for a skipped or blocked check.
+`blocked`, or `failed_before`), evidence references, and a reason for a skipped or
+blocked check.
 A coverage entry records `spec_id`, `requirement_id`, status and evidence. IDs
 are qualified by spec: `delivery:R1` and `login:R1` are different requirements.
 A pass must have evidence; a skipped/blocked item explains why it was not run.
 An executed command (passed or failed) requires `exit_code`; a passing command
 must exit with 0. A failed check whose command exited 0 explains the failure in
-`reason`. A `passed` verdict needs at least one passed check backed by an attached
-local file; links alone or skipped checks cannot make a receipt pass. Requirement IDs start with `R`, then a digit, then optional
+`reason`. A `passed` verdict cannot include failed or blocked checks or coverage,
+and it needs at least one passed check backed by an attached local file; links
+alone or skipped checks cannot make a receipt pass. Requirement IDs start with `R`, then a digit, then optional
 letters or digits (for example `R1`, `R12`, `R2a`).
 
 Local evidence references must resolve to a file supplied with `--file`. They
@@ -72,6 +74,33 @@ receipt ID, submission time, bot, session, and the bot's configured provider/mod
 at submission. This records configuration, not a provider-side model attestation.
 It computes SHA-256 from the copied
 bytes. Agent-provided hashes cannot become engine-recorded facts.
+
+## A check that failed before the change
+
+`failed_before` marks a check that fails as it already did before the change, for
+example a known failing test the request leaves alone. It is for checks only: a
+requirement is never `failed_before`. It needs its `command`, its `exit_code`, a
+`reason` that names what fails (the failing tests), and an attached local file
+with the output. A `passed` verdict may include `failed_before` checks, never
+`failed` or `blocked` ones, and still needs a passed check backed by a local file.
+If the change broke the check, it is `failed` and the verdict `changes_needed`;
+a bot that can't tell hands in `blocked` and says why.
+
+The bot can't know the project's history, so `sbot` accepts `failed_before` and
+Sonata holds it against the project's setup check when the receipt is handed in,
+at a workflow step or not. The latest setup check, finished and for the Delivery
+setup saved now, must have recorded a check of the same name (case aside) as
+`failed`, with the same command (spacing aside). A check the setup check saw pass,
+could not run, skipped or never ran may have been broken by the change, so Sonata
+refuses the receipt, for example: "Sonata has no record that `npm test` failed
+before this change: the setup check recorded `tests` as passed. Record the check
+as failed and hand in changes_needed if the change broke it, or blocked if you
+can't tell, and say why." The setup check reports its `tests` as `failed` when the
+tests ran and some failed, naming them, and as `blocked` when they could not run.
+Delivery setup shows the first as a notice that deliveries rely on, the second as
+a problem. Where a passed review or check is shown, the Overview and the receipt
+view say plainly: "Passed. 1 check already failed before this change: tests",
+with the bot's reason quoted as its own words.
 
 ## What Sonata records
 

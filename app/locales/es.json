@@ -989,6 +989,9 @@
     "result_passed": "Correcto",
     "result_failed": "Ha fallado",
     "result_skipped": "Omitido",
+    "result_already_failing": "Algunas ya fallan",
+    "alreadyFailing": "Las pruebas se ejecutan aquí; algunas ya fallan: «{{reason}}». Las entregas las tratarán como pruebas que ya fallaban.",
+    "alreadyFailingNoReason": "Las pruebas se ejecutan aquí; algunas ya fallan. Las entregas las tratarán como pruebas que ya fallaban.",
     "notReported": "La comprobación no informó sobre esto.",
     "running": "En curso…",
     "save": "Guardar",
@@ -1176,6 +1179,8 @@
     "none": "No se ha declarado ninguno",
     "exitCode": "Código de salida: {{code}}",
     "limitations": "Limitaciones",
+    "failedBefore_one": "Correcto. {{count}} comprobación ya fallaba antes de este cambio: {{checks}}",
+    "failedBefore_other": "Correcto. {{count}} comprobaciones ya fallaban antes de este cambio: {{checks}}",
     "stage": {
       "define_spec": "Definir especificación",
       "review_spec": "Revisar especificación",
@@ -1192,7 +1197,8 @@
       "changes_needed": "Requiere cambios",
       "blocked": "Bloqueado",
       "failed": "Fallido",
-      "skipped": "Omitido"
+      "skipped": "Omitido",
+      "failed_before": "Ya fallaba antes de este cambio"
     },
     "parentDecision": "Estado y revisión de la tarea de origen",
     "sourceState": "Tarea de origen: {{state}}",
@@ -1233,6 +1239,8 @@
       "stopped_cancelled": "Cancelada"
     },
     "parts": "Partes: {{done}} de {{total}} hechas",
+    "failedBefore_one": "{{step}}: correcto. {{count}} comprobación ya fallaba antes de este cambio: {{checks}}",
+    "failedBefore_other": "{{step}}: correcto. {{count}} comprobaciones ya fallaban antes de este cambio: {{checks}}",
     "copyFailed": "Sonata no pudo preparar el código para esta tarea. Pide a quien configuró este proyecto que revise la configuración de entrega.",
     "copyFailedDetails": "Detalles",
     "copyRemoving": "Quitando la copia del código",

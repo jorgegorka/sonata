@@ -168,6 +168,10 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
     <p className={`delivery-now ${now.kind}`}>{nowText(now, t)}
       {now.kind === "done" && now.verified && <span> · {t("overview.now.verified", { passed: now.verified.passed, total: now.verified.total })}</span>}
     </p>
+    {/* A pass that Sonata accepted while checks fail as they did before the change: said plainly, never hidden. */}
+    {delivery.failed_before.map(passed => <p key={passed.step} className="delivery-failed-before">
+      {t("overview.failedBefore", { step: passed.step, count: passed.checks.length, checks: passed.checks.join(", ") })}
+    </p>)}
     {asks?.pause ? <WorkflowPause key={asks.run_id} glance={asks} onError={onError} headline={false} />
       : now.kind === "approval" && now.files.length > 0 && <p className="muted">{now.files.join(", ")}</p>}
     {/* The question is the bot's words: quoted and named as its own, never as Sonata's. */}

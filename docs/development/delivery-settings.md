@@ -322,14 +322,17 @@ break later. They come back in `problems`, and nothing is blocked.
    (`work_items.result_message_id` → `Message.receipts`). Check names match
    ignoring case. A check passes only when the bot says `passed`. `failed`,
    `skipped` and `blocked` all count as failed, since an asked check that was not
-   verified is not a pass, and the bot's reason goes in `detail`. `evidence`
+   verified is not a pass, and the bot's reason goes in `detail`. Since Phase 4,
+   `tests` reported `failed` ran and some fail: the item is `already_failing`, a
+   notice that doesn't make the status `problems`
+   ([delivery-routes.md](delivery-routes.md) §3.17). `evidence`
    holds the engine's snapshots of the files the check cites. A check missing
    from the receipt, or a task that ended without one, fails with
    `missing: true` ("The check did not report this.").
    `checking` comes first. Otherwise the status is `outdated` when the SHA-256 of
    the saved settings JSON differs from `probe.settings_hash`, `passed` when every
-   item passed or was skipped, and `problems` otherwise. `checked_at` is when the
-   check started. Items always come in the order repository, copy, roles,
+   item passed, was skipped or is `already_failing`, and `problems` otherwise.
+   `checked_at` is when the check started. Items always come in the order repository, copy, roles,
    publication, tests, browser.
 6. **Cleanup at startup.** `recover_copies` sweeps each project with settings,
    as in step 2, but only for `check-<ulid>` folders made before the running

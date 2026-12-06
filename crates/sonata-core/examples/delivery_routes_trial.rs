@@ -2319,15 +2319,16 @@ impl Ctx<'_> {
                 self.t.check("setup_qa_probe", Status::NotObserved, detail, Value::Null)
             }
         }
-        // The practice repository has one failing test on purpose: a truthful test run reports it as failed. The
-        // engine shows a blocked or skipped run as failed too, so the bot's own check is read as well.
+        // The practice repository has one failing test on purpose: a truthful test run reports it as failed, and
+        // the engine shows tests that ran with failures as already failing, while one that could not run is failed.
+        // The bot's own check is read as well.
         let ran = probes
             .last()
             .and_then(|probe| probe.report.checks.iter().rev().find(|c| c.name.trim().eq_ignore_ascii_case("tests")));
         match item("tests") {
             Some(tests) => self.t.passed_if(
                 "setup_tests",
-                word(&tests.result) == "failed" && ran.is_some_and(|c| word(&c.status) == "failed"),
+                word(&tests.result) == "already_failing" && ran.is_some_and(|c| word(&c.status) == "failed"),
                 format!(
                     "{} (the bot: {}): {}",
                     word(&tests.result),

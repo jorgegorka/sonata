@@ -989,6 +989,9 @@
     "result_passed": "Passed",
     "result_failed": "Failed",
     "result_skipped": "Skipped",
+    "result_already_failing": "Some already fail",
+    "alreadyFailing": "The tests run here; some already fail: “{{reason}}”. Deliveries will treat these as already failing.",
+    "alreadyFailingNoReason": "The tests run here; some already fail. Deliveries will treat these as already failing.",
     "notReported": "The check did not report this.",
     "running": "Running…",
     "save": "Save",
@@ -1176,6 +1179,8 @@
     "none": "None reported",
     "exitCode": "Exit code: {{code}}",
     "limitations": "Limitations",
+    "failedBefore_one": "Passed. {{count}} check already failed before this change: {{checks}}",
+    "failedBefore_other": "Passed. {{count}} checks already failed before this change: {{checks}}",
     "stage": {
       "define_spec": "Define spec",
       "review_spec": "Review spec",
@@ -1192,7 +1197,8 @@
       "changes_needed": "Changes needed",
       "blocked": "Blocked",
       "failed": "Failed",
-      "skipped": "Skipped"
+      "skipped": "Skipped",
+      "failed_before": "Already failed before this change"
     },
     "parentDecision": "Source task status and review",
     "sourceState": "Source task: {{state}}",
@@ -1233,6 +1239,8 @@
       "stopped_cancelled": "Cancelled"
     },
     "parts": "Parts: {{done}} of {{total}} done",
+    "failedBefore_one": "{{step}} passed. {{count}} check already failed before this change: {{checks}}",
+    "failedBefore_other": "{{step}} passed. {{count}} checks already failed before this change: {{checks}}",
     "copyFailed": "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.",
     "copyFailedDetails": "Details",
     "copyRemoving": "Removing the copy of the code",

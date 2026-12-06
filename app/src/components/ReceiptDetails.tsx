@@ -66,8 +66,11 @@ export default function ReceiptDetails({ receipts = [], messageId, decisions, on
           </span>}
         </li>;
       })}</ul>;
+      // Sonata accepted these only because its setup check saw them fail before the change.
+      const failedBefore = r.verdict === "passed" ? [...new Set(r.checks.filter((c) => c.status === "failed_before").map((c) => c.name))] : [];
       return <section className="receipt-record" key={record.id} aria-label={`${t(`receipt.stage.${r.stage}`)} · ${record.id}`}>
         <h4>{t(`receipt.stage.${r.stage}`)} <span className={`receipt-verdict ${r.verdict}`} ><span className="sr-only">{t("receipt.reportedVerdict", { verdict: t(`receipt.status.${r.verdict}`) })}</span><span aria-hidden="true">{t(`receipt.status.${r.verdict}`)}</span></span></h4>
+        {failedBefore.length > 0 && <p className="receipt-failed-before">{t("receipt.failedBefore", { count: failedBefore.length, checks: failedBefore.join(", ") })}</p>}
         <dl>
           <dt>{t("receipt.identity")}</dt><dd><code>{record.id}</code></dd>
           <dt>{t("receipt.submitted")}</dt><dd><time dateTime={record.submitted_at}>{new Date(record.submitted_at).toLocaleString(i18n.language)}</time></dd>
@@ -105,7 +108,8 @@ export default function ReceiptDetails({ receipts = [], messageId, decisions, on
           <strong>{check.name}</strong> · {t(`receipt.status.${check.status}`)}
           {check.command && <pre>{check.command}</pre>}
           {check.exit_code != null && <span>{t("receipt.exitCode", { code: check.exit_code })}</span>}
-          {check.reason && <p>{check.reason}</p>}{evidence(check.evidence)}
+          {/* The reason is the bot's words: quoted, never Sonata's. */}
+          {check.reason && <blockquote className="receipt-reason">{check.reason}</blockquote>}{evidence(check.evidence)}
         </li>)}</ul> : <p className="muted">{t("receipt.none")}</p>}
         <h5>{t("receipt.coverage")}</h5>
         {r.coverage.length ? <ul>{r.coverage.map((c) => <li key={`${c.spec_id}:${c.requirement_id}`}>

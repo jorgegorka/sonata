@@ -989,6 +989,9 @@
     "result_passed": "Bestanden",
     "result_failed": "Fehlgeschlagen",
     "result_skipped": "Übersprungen",
+    "result_already_failing": "Einige schlagen schon fehl",
+    "alreadyFailing": "Die Tests laufen hier; einige schlagen schon fehl: „{{reason}}“. Lieferungen behandeln sie als schon vorher fehlgeschlagen.",
+    "alreadyFailingNoReason": "Die Tests laufen hier; einige schlagen schon fehl. Lieferungen behandeln sie als schon vorher fehlgeschlagen.",
     "notReported": "Die Prüfung hat dazu nichts gemeldet.",
     "running": "Läuft…",
     "save": "Sichern",
@@ -1176,6 +1179,8 @@
     "none": "Keine Angaben",
     "exitCode": "Exit-Code: {{code}}",
     "limitations": "Einschränkungen",
+    "failedBefore_one": "Bestanden. {{count}} Prüfung schlug schon vor dieser Änderung fehl: {{checks}}",
+    "failedBefore_other": "Bestanden. {{count}} Prüfungen schlugen schon vor dieser Änderung fehl: {{checks}}",
     "stage": {
       "define_spec": "Spezifikation erstellen",
       "review_spec": "Spezifikation prüfen",
@@ -1192,7 +1197,8 @@
       "changes_needed": "Änderungen erforderlich",
       "blocked": "Blockiert",
       "failed": "Fehlgeschlagen",
-      "skipped": "Übersprungen"
+      "skipped": "Übersprungen",
+      "failed_before": "Schlug schon vor dieser Änderung fehl"
     },
     "parentDecision": "Status und Prüfung der Quellaufgabe",
     "sourceState": "Quellaufgabe: {{state}}",
@@ -1233,6 +1239,8 @@
       "stopped_cancelled": "Abgebrochen"
     },
     "parts": "Teile: {{done}} von {{total}} fertig",
+    "failedBefore_one": "{{step}}: bestanden. {{count}} Prüfung schlug schon vor dieser Änderung fehl: {{checks}}",
+    "failedBefore_other": "{{step}}: bestanden. {{count}} Prüfungen schlugen schon vor dieser Änderung fehl: {{checks}}",
     "copyFailed": "Sonata konnte den Code für diese Aufgabe nicht vorbereiten. Bitte die Person, die dieses Projekt eingerichtet hat, die Auslieferungs-Einrichtung zu prüfen.",
     "copyFailedDetails": "Details",
     "copyRemoving": "Die Kopie des Codes wird entfernt",

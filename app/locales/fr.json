@@ -989,6 +989,9 @@
     "result_passed": "Réussi",
     "result_failed": "Échoué",
     "result_skipped": "Ignoré",
+    "result_already_failing": "Certains échouent déjà",
+    "alreadyFailing": "Les tests s'exécutent ici ; certains échouent déjà : « {{reason}} ». Les livraisons les traiteront comme des échecs déjà présents.",
+    "alreadyFailingNoReason": "Les tests s'exécutent ici ; certains échouent déjà. Les livraisons les traiteront comme des échecs déjà présents.",
     "notReported": "La vérification n'a rien indiqué sur ce point.",
     "running": "En cours…",
     "save": "Enregistrer",
@@ -1176,6 +1179,8 @@
     "none": "Aucun élément déclaré",
     "exitCode": "Code de sortie : {{code}}",
     "limitations": "Limites",
+    "failedBefore_one": "Réussi. {{count}} vérification échouait déjà avant ce changement : {{checks}}",
+    "failedBefore_other": "Réussi. {{count}} vérifications échouaient déjà avant ce changement : {{checks}}",
     "stage": {
       "define_spec": "Définir la spécification",
       "review_spec": "Revoir la spécification",
@@ -1192,7 +1197,8 @@
       "changes_needed": "Modifications requises",
       "blocked": "Bloqué",
       "failed": "Échec",
-      "skipped": "Ignoré"
+      "skipped": "Ignoré",
+      "failed_before": "Échouait déjà avant ce changement"
     },
     "parentDecision": "État et revue de la tâche source",
     "sourceState": "Tâche source : {{state}}",
@@ -1233,6 +1239,8 @@
       "stopped_cancelled": "Annulée"
     },
     "parts": "Parties : {{done}} sur {{total}} terminées",
+    "failedBefore_one": "{{step}} : réussi. {{count}} vérification échouait déjà avant ce changement : {{checks}}",
+    "failedBefore_other": "{{step}} : réussi. {{count}} vérifications échouaient déjà avant ce changement : {{checks}}",
     "copyFailed": "Sonata n’a pas pu préparer le code de cette tâche. Demandez à la personne qui a configuré ce projet de vérifier la configuration de la livraison.",
     "copyFailedDetails": "Détails",
     "copyRemoving": "Suppression de la copie du code en cours",

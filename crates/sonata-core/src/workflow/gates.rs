@@ -1,7 +1,7 @@
 //! Gates: approval steps, verdicts, review loops and independent AI companies.
 use std::collections::HashMap;
 
-use bridge_proto::receipt::{CheckStatus, Verdict};
+use bridge_proto::receipt::{Check, CheckStatus, Receipt, Verdict};
 use bridge_proto::DecisionRequest;
 
 use super::prompts::{Finish, Round};
@@ -232,7 +232,8 @@ pub fn stale(run: &WorkflowRun, approvals: &[Approval], files: &[Attachment], to
 /// 1. decision: the report asks the user a question; once they answer, the pipeline goes on from check 2
 ///    (`answered`);
 /// 2. verdict: the step reports a verdict that has no arrow; a passed verdict of a step that must check every
-///    requirement the user approved was checked for it (`coverage`) when the bot handed the result in;
+///    requirement the user approved was checked for it (`coverage`) when the bot handed the result in, and so was
+///    each check its receipt calls failed before the change (`failed_before`);
 /// 3. arrow: the verdict's arrow, or the outcome's for a step without a verdict;
 /// 4. rounds: a review step asks for changes once its rounds are used up;
 /// 5. freshness: the result hands in a new version of a file the user approved, who approves it again before
@@ -496,6 +497,71 @@ pub fn coverage(approved: &[(Attachment, String)], receipt: Option<&RecordedRece
         "A passed verdict here must cover every requirement the user approved. Missing: {}.",
         missing.join(", ")
     ))
+}
+
+/// What the project's latest setup check recorded of its bot's checks, which a receipt's `failed_before` checks are
+/// held against.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SetupRecord {
+    /// The checks of the setup check's `qa_probe` receipt, once the check is over, for the Delivery setup saved now.
+    Checked(Vec<Check>),
+    /// Why Sonata has no such record, as the refusal says it.
+    Missing(&'static str),
+}
+
+/// Whether `receipt` calls a check failed before the change, which `failed_before` holds against the setup check.
+pub fn claims_failed_before(receipt: &Receipt) -> bool {
+    receipt.checks.iter().any(|check| check.status == CheckStatus::FailedBefore)
+}
+
+/// The rule for a check that already failed before the change, run wherever a receipt is handed in: the bot can't
+/// know the project's history, so each `failed_before` check of `receipt` must be one the setup check (`setup`)
+/// recorded `failed`, by the same name and the same command. A check the setup check saw pass, could not run or
+/// never ran may have been broken by the change. Err: the English refusal, which tells the bot what to hand in
+/// instead.
+pub fn failed_before(receipt: &Receipt, setup: &SetupRecord) -> Result<(), String> {
+    for check in receipt.checks.iter().filter(|check| check.status == CheckStatus::FailedBefore) {
+        let command = check.command.as_deref().unwrap_or_default().trim();
+        let why = match setup {
+            SetupRecord::Missing(why) => why.to_string(),
+            SetupRecord::Checked(checks) => {
+                let name = check.name.trim();
+                let same = checks.iter().rev().find(|seen| seen.name.trim().eq_ignore_ascii_case(name));
+                match same {
+                    None => format!("the setup check recorded no `{name}` check"),
+                    Some(seen) if seen.status != CheckStatus::Failed => {
+                        format!("the setup check recorded `{name}` as {}", status_word(seen.status))
+                    }
+                    Some(seen) => match seen.command.as_deref().map(str::trim) {
+                        Some(ran) if same_command(ran, command) => continue,
+                        Some(ran) if !ran.is_empty() => format!("the setup check ran `{ran}` for `{name}`"),
+                        _ => format!("the setup check recorded no command for `{name}`"),
+                    },
+                }
+            }
+        };
+        return Err(format!(
+            "Sonata has no record that `{command}` failed before this change: {why}. Record the check as failed and \
+             hand in changes_needed if the change broke it, or blocked if you can't tell, and say why."
+        ));
+    }
+    Ok(())
+}
+
+/// Two commands are the same when they have the same words; spacing aside, a bot reruns what the setup check ran.
+fn same_command(a: &str, b: &str) -> bool {
+    a.split_whitespace().eq(b.split_whitespace())
+}
+
+/// A check's status as the receipt writes it.
+fn status_word(status: CheckStatus) -> &'static str {
+    match status {
+        CheckStatus::Passed => "passed",
+        CheckStatus::Failed => "failed",
+        CheckStatus::Skipped => "skipped",
+        CheckStatus::Blocked => "blocked",
+        CheckStatus::FailedBefore => "failed_before",
+    }
 }
 
 /// How many requirements of `approved` `receipt` covers, counted as `coverage` counts them. None when an approved
@@ -2052,5 +2118,69 @@ mod tests {
             "the round the user gave Check gives Review its rounds again"
         );
         assert_eq!(reported(&run, "write", StepReport::default(), &rewritten), capped("review"));
+    }
+
+    fn tests(status: CheckStatus, command: Option<&str>) -> Check {
+        let exit_code = Some(if status == CheckStatus::Passed { 0 } else { 1 });
+        let reason = (status != CheckStatus::Passed).then(|| "keeps the zero in small cents fails".to_string());
+        Check {
+            name: "tests".into(),
+            command: command.map(str::to_string),
+            exit_code,
+            status,
+            reason,
+            evidence: vec![],
+        }
+    }
+
+    fn claiming(name: &str, command: &str) -> Receipt {
+        let check = Check { name: name.into(), ..tests(CheckStatus::FailedBefore, Some(command)) };
+        serde_json::from_value(serde_json::json!({"version": 2, "stage": "review_change", "verdict": "passed",
+            "specs": [], "checks": [check], "coverage": []}))
+        .unwrap()
+    }
+
+    fn why(receipt: &Receipt, setup: &SetupRecord) -> Option<String> {
+        let refused = failed_before(receipt, setup).err()?;
+        let (_, why) = refused.split_once("failed before this change: ")?;
+        Some(why.split_once(". Record the check as failed").map_or(why, |(why, _)| why).to_string())
+    }
+
+    #[test]
+    fn a_check_failed_before_the_change_is_one_the_setup_check_saw_fail_by_its_name_and_command() {
+        let failing = SetupRecord::Checked(vec![tests(CheckStatus::Failed, Some("npm  test "))]);
+        assert_eq!(failed_before(&claiming("Tests", "npm test"), &failing), Ok(()), "case and spacing aside");
+        let none = Receipt { checks: vec![], ..claiming("tests", "npm test") };
+        assert!(!claims_failed_before(&none) && claims_failed_before(&claiming("tests", "npm test")));
+        assert_eq!(failed_before(&none, &SetupRecord::Missing("never")), Ok(()), "no claim, nothing to hold");
+
+        let cases = [
+            (SetupRecord::Missing("the setup check is still running"), "the setup check is still running"),
+            (SetupRecord::Checked(vec![]), "the setup check recorded no `tests` check"),
+            (
+                SetupRecord::Checked(vec![tests(CheckStatus::Skipped, Some("npm test"))]),
+                "the setup check recorded `tests` as skipped",
+            ),
+            (
+                SetupRecord::Checked(vec![tests(CheckStatus::Failed, None)]),
+                "the setup check recorded no command for `tests`",
+            ),
+            (
+                SetupRecord::Checked(vec![tests(CheckStatus::Failed, Some("npm test -- --grep total"))]),
+                "the setup check ran `npm test -- --grep total` for `tests`",
+            ),
+        ];
+        for (setup, expected) in cases {
+            assert_eq!(why(&claiming("tests", "npm test"), &setup).as_deref(), Some(expected), "{setup:?}");
+        }
+        let later = SetupRecord::Checked(vec![
+            tests(CheckStatus::Failed, Some("npm test")),
+            tests(CheckStatus::Passed, Some("npm test")),
+        ]);
+        assert_eq!(
+            why(&claiming("tests", "npm test"), &later).as_deref(),
+            Some("the setup check recorded `tests` as passed"),
+            "the last report of a check counts"
+        );
     }
 }

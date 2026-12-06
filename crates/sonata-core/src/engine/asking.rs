@@ -152,6 +152,17 @@ impl Engine {
         if body.trim().is_empty() {
             return refuse(ErrorCode::EmptyBody, "A final result is required.");
         }
+        // A check the bot calls failed before the change stands only on the setup check's record, in a workflow step
+        // or not, so that no result can hide a failure behind it.
+        if receipts.iter().any(|receipt| gates::claims_failed_before(&receipt.report)) {
+            let setup = match self.setup_record() {
+                Ok(setup) => setup,
+                Err(e) => return internal(e),
+            };
+            if let Some(why) = receipts.iter().find_map(|r| gates::failed_before(&r.report, &setup).err()) {
+                return refuse(ErrorCode::BadRequest, why);
+            }
+        }
         let mut stamped = receipts.to_vec();
         let report = match self.store.open_visit_of_session(&from.session_id) {
             Ok(Some((run, visit))) => {

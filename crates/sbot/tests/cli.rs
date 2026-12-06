@@ -313,6 +313,28 @@ async fn a_version_2_receipt_is_sent_on_protocol_4() {
     }
 }
 
+/// sbot can't know the project's history: it sends a passed receipt with a check that failed before the change, and
+/// the app holds that check against its setup check.
+#[tokio::test]
+async fn a_passed_receipt_with_a_check_that_failed_before_is_sent_for_the_app_to_hold_against_the_setup_check() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tests.log"), "3 passing, 1 failing").unwrap();
+    std::fs::write(dir.path().join("review.md"), "Nothing must change.").unwrap();
+    let receipt = serde_json::json!({
+        "version": 2, "stage": "review_change", "verdict": "passed", "specs": [],
+        "checks": [{"name": "tests", "command": "npm test", "exit_code": 1, "status": "failed_before",
+                    "reason": "Fails as before: keeps the zero in small cents.", "evidence": ["tests.log"]},
+                   {"name": "review", "status": "passed", "evidence": ["review.md"]}],
+        "coverage": []
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let args = ["result", "--receipt", "receipt.json", "--file", "tests.log", "--file", "review.md"];
+    let request = sent(Some(dir.path()), &args).await;
+    assert_eq!(request["v"], 4, "{request}");
+    assert_eq!(request["receipt"]["verdict"], "passed");
+    assert_eq!(request["receipt"]["checks"][0]["status"], "failed_before");
+}
+
 #[tokio::test]
 async fn a_version_2_receipt_with_a_review_round_is_refused_before_it_is_sent() {
     let dir = tempfile::tempdir().unwrap();

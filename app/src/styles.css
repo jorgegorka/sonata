@@ -172,6 +172,7 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .check-row.missing strong::before, .check-row.notLoggedIn strong::before, .check-row.failed strong::before { content: "! "; color: var(--error); }
 .check-row.skipped strong::before { content: "– "; color: var(--muted); }
 .check-row.running strong::before { content: "… "; color: var(--busy); }
+.check-row.already_failing strong::before { content: "! "; color: var(--waits); }
 .error-text { color: var(--error); }
 .inline-form { display: flex; gap: var(--space-2); align-items: flex-end; }
 .inline-form label { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
@@ -675,6 +676,8 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .receipt-actions { display: flex; gap: 6px; margin-top: 5px; }
 .receipt-verdict { font-size: .85em; font-weight: 500; border: 1px solid currentColor; border-radius: 5px; padding: 2px 5px; }
 .receipt-verdict.blocked, .receipt-verdict.failed, .receipt-verdict.changes_needed { color: var(--error); }
+.receipt-failed-before { margin: 6px 0 0; color: var(--waits); }
+.receipt-reason { margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .builtin-pack > p, .pack-conflicts p { margin: 0; }
 .builtin-pack .import-providers { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--space-3); min-width: 0; }
@@ -712,6 +715,7 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-now.approval, .delivery-now.paused, .delivery-now.question { color: var(--waits); }
 .delivery-now.done { color: var(--ok); }
 .delivery-now.stopped { color: var(--error); }
+.delivery-failed-before { margin: 6px 0 0; font-size: 13px; color: var(--waits); overflow-wrap: anywhere; }
 .delivery-card .workflow-pause { margin-top: 12px; }
 .delivery-card .delivery-question { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .delivery-parts { margin-top: 12px; font-size: 13px; }

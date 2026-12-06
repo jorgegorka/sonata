@@ -1428,6 +1428,9 @@ pub enum CheckResult {
     Passed,
     Failed,
     Skipped,
+    /// The tests ran here and some of them fail already. Deliveries treat these as already failing, so the check
+    /// shows them as a notice, not as a problem.
+    AlreadyFailing,
 }
 
 /// What a setup check recorded when it started: the settings it checked, by hash, the engine's own items, and

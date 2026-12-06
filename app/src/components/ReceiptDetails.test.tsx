@@ -116,6 +116,36 @@ it("labels old results without receipts and reports missing local bindings witho
   expect([...host.querySelectorAll("a")].some((a) => a.href.startsWith("javascript:"))).toBe(false);
 });
 
+const KNOWN = "1 of 4 tests fails: 'keeps the zero in small cents' (test/price.test.js:17).";
+const knownFailure: RecordedReceipt = { ...record, stamp, report: { ...record.report, version: 2, verdict: "passed", candidate: null,
+  scope_key: null, review_round: null, coverage: [], limitations: [],
+  checks: [{ name: "tests", status: "failed_before", command: "npm test", exit_code: 1, reason: KNOWN, evidence: ["/source/log"] },
+    { name: "review", status: "passed", evidence: ["/source/log"] }] } };
+
+it("says plainly that a passed receipt has a check that already failed before the change, and quotes the bot's reason", async () => {
+  vi.spyOn(api, "receiptArtifacts").mockResolvedValue([]);
+  await mount([knownFailure]);
+  const shown = host.querySelector(".receipt-record");
+  expect(shown?.querySelector(".receipt-failed-before")?.textContent).toBe("Passed. 1 check already failed before this change: tests");
+  expect(shown?.textContent).toContain("tests · Already failed before this change");
+  expect(shown?.querySelector("blockquote")?.textContent).toBe(KNOWN);
+  const two = structuredClone(knownFailure);
+  two.report.checks.splice(1, 0, { ...two.report.checks[0], name: "lint", command: "npm run lint" });
+  await mount([two]);
+  expect(host.querySelector(".receipt-failed-before")?.textContent).toBe("Passed. 2 checks already failed before this change: tests, lint");
+  await mount([{ ...knownFailure, report: { ...knownFailure.report, verdict: "changes_needed" } }]);
+  expect(host.querySelector(".receipt-failed-before")).toBeNull();
+});
+
+it("says in all supported languages that a check already failed before the change", async () => {
+  for (const language of ["en", "es", "fr", "de"]) {
+    await i18n.changeLanguage(language); await mount([knownFailure]);
+    expect(host.textContent).not.toContain("receipt.");
+    expect(host.textContent).toContain(i18n.t("receipt.status.failed_before"));
+    expect(host.querySelector(".receipt-failed-before")?.textContent).toBe(i18n.t("receipt.failedBefore", { count: 1, checks: "tests" }));
+  }
+});
+
 it("provides receipt labels in all supported languages", async () => {
   for (const language of ["en", "es", "fr", "de"]) {
     await i18n.changeLanguage(language); await mount();

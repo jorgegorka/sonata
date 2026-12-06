@@ -358,6 +358,37 @@ describe("the setup check", () => {
     expect(row("Browser testing").textContent).toContain("The page did not load.");
   });
 
+  const engineItems = () => [item("repository", "passed"), item("copy", "passed"), item("roles", "passed"), item("publication", "skipped")];
+
+  it("shows tests that run here and already fail as a notice that deliveries rely on, not as a problem", async () => {
+    current = view(saved, { check: checked("passed", [...engineItems(),
+      item("tests", "already_failing", { detail: "1 of 4 tests fails: keeps the zero in small cents.\n" })]) });
+    await render();
+    expect(status()).toBe("The setup passed its check.");
+    expect(row("Tests").className).toContain("already_failing");
+    expect(row("Tests").textContent).toBe("TestsSome already fail"
+      + "The tests run here; some already fail: “1 of 4 tests fails: keeps the zero in small cents”. Deliveries will treat these as already failing.");
+    expect(row("Tests").querySelector(".error-text")).toBeNull();
+  });
+
+  it("still shows tests that could not run as a problem", async () => {
+    current = view(saved, { check: checked("problems", [...engineItems(), item("tests", "failed", { detail: "npm: command not found" })]) });
+    await render();
+    expect(status()).toBe("The check found problems.");
+    expect(row("Tests").className).toContain("failed");
+    expect(row("Tests").textContent).toBe("TestsFailednpm: command not found");
+  });
+
+  it("words tests that already fail in all supported languages", async () => {
+    current = view(saved, { check: checked("passed", [...engineItems(), item("tests", "already_failing", { detail: null })]) });
+    for (const language of ["en", "es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      expect(row(i18n.t("deliverySetup.item_tests")).textContent).toBe(i18n.t("deliverySetup.item_tests")
+        + i18n.t("deliverySetup.result_already_failing") + i18n.t("deliverySetup.alreadyFailingNoReason"));
+      expect(host.textContent).not.toContain("deliverySetup.");
+    }
+  });
+
   it("shows the bot's checks as running while its task runs", async () => {
     current = view(saved, { check: checked("checking", [
       item("repository", "passed"), item("copy", "passed"), item("roles", "passed"), item("publication", "skipped"),

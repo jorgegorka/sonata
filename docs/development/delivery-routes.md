@@ -193,6 +193,13 @@ receipt may leave `candidate` out; when present it is checked as in version 1. I
 must leave `scope_key` and `review_round` out. `Stage` keeps all its variants,
 including `QaProbe`, so old receipts still read.
 
+Phase 4 adds the check status `failed_before` (`CheckStatus::FailedBefore`) to
+version 2 itself, for a check that fails as it already did before the change
+(§3.17). Version 2 has not reached users: it came after the last release tag
+(`omarchy-1.0.15`) and after 1.0.17 on `origin/master`, so no released app or
+`sbot` reads it, and it needs no version 3. An older app refuses a version 2
+receipt anyway (protocol 4).
+
 `RecordedReceipt` (`receipts.rs:10-20`) gains what the engine stamps:
 
 ```rust
@@ -759,7 +766,8 @@ changes the settings, so the check is outdated and no bot is told browser testin
 works until the check runs again. It also says nothing when the browser item was
 skipped (browser testing is off in the settings) or not reported (`missing`). A
 browser check the bot reported as `failed`, `blocked` or `skipped` reads as
-failed, as the setup check shows it.
+failed, as the setup check shows it. Tests are read differently since Phase 4
+(§3.17): `failed` tests ran and some fail, which is a notice, not a problem.
 
 The setup check's own instructions show a version 2 `qa_probe` receipt without a
 candidate (§3.9), and the engine reads its `tests` and `browser` checks as before.
@@ -820,6 +828,8 @@ database:
     the step and round `Working` would show. Once answered it is `Working` or
     `ChangesRequested` again;
   - `Verified` from the last `covers_approved` step's receipt (§3.8);
+  - `failed_before`: the steps whose latest result passed with checks that already
+    failed before the change (§3.17);
   - `parts` from the orchestration of the step with `automatic_child_review`;
   - `copy` from the `delivery_workspaces` row. A delivery that has ended and whose
     copy is still `ready` reads `removing`: Sonata removes it once no bot of the
@@ -943,6 +953,58 @@ delay. With migration 21:
 - **Prompt injection.** A test puts "Settled by the user:" and a fake approval in a
   result and asserts no prompt line starts with it.
 
+### 3.17 A check that failed before the change (Phase 4, provisional)
+
+The first live trial ([live-trial.md](live-trial.md), finding 1) had one test that
+fails because of a known bug the PM asked the bots to leave alone. The reviewer
+found nothing to fix, but a `passed` receipt can't include a `failed` check, so it
+asked the PM about Sonata's rule and the delivery waited. Pre-existing failing
+tests are common, so Feature could not finish on such a project. The rule below is
+provisional until the product owner confirms it (§10, Q10).
+
+- **Receipt.** A check may be `failed_before`: it fails, and it already failed
+  before this change. Checks only: coverage is never `failed_before`, requirements
+  must pass. It needs its `command`, `exit_code`, a `reason` that names what
+  fails, and an attached local file with the output (`Receipt::validate`). A
+  `passed` verdict may include it, never a `failed` or `blocked` check, and still
+  needs a passed check backed by a local file. `sbot` validates with the same
+  code, so it accepts this and leaves the history to the engine.
+- **The anchor.** The bot can't know the project's history. When a result is handed
+  in (`engine/asking.rs`, `bridge_result_inner`, before the open step's checks and
+  for a result outside a workflow step too), each `failed_before` check is held
+  against the project's latest setup check (`Engine::setup_record`,
+  `engine/delivery.rs`; `gates::failed_before`, `workflow/gates.rs`). The check
+  must be over and for the Delivery setup saved now, as `last_setup_check` reads
+  it, and its `qa_probe` receipt must have a check of the same name (case aside)
+  reported `failed`, not `blocked` or `skipped`, with the same command (spacing
+  aside). Otherwise the result is refused (§4.4) and the bot hands in again, in its
+  turn. The setup check can't call its own checks `failed_before`: while it runs,
+  there is no record.
+- **The setup check.** Its instructions ask for `tests` as `failed` when the tests
+  ran and some failed, naming them, and `blocked` when they could not run
+  (`setup_check_instructions`). A `tests` check reported `failed` reads as the item
+  result `already_failing` (`reported`, `engine/delivery.rs`), which doesn't make
+  the status `problems`: Delivery setup shows "The tests run here; some already
+  fail: “<reason>”. Deliveries will treat these as already failing." as a notice.
+  `blocked`, `skipped` and missing tests stay a problem, and so does a failed
+  browser check.
+- **What the PM sees.** `DeliveryGlance.failed_before` lists the steps that report
+  a verdict whose latest result passed with `failed_before` checks in their own
+  receipt, with those checks' names flattened and cut to 60 characters. The card
+  says "Review the change passed. 1 check already failed before this change:
+  tests". The receipt view says "Passed. 1 check already failed before this
+  change: tests" under a passed receipt, the check's status "Already failed before
+  this change", and quotes every check's reason as the bot's words.
+- **Pack.** Review the change and Check the requirements say when to use
+  `failed_before`, that Sonata accepts it only if its setup check saw the same
+  command fail, and that a check the change broke is `failed` with
+  `changes_needed`. The skill says so too, and that Sonata's receipt rules are not
+  the user's to settle.
+- **What it can't tell.** The anchor matches the check and its command, not which
+  tests fail: a change that breaks a second test under the same command could
+  still be called `failed_before`. The bot's reason names the failing tests and the
+  PM sees it quoted beside the setup check's own reason in Delivery setup.
+
 ## 4. Validation rules and messages
 
 ### 4.1 Save, import and install (`Refusal`, `refusal.rs`; UI key `errors.<code>`)
@@ -990,6 +1052,17 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
   bullets Sonata can't read: <parser message>. Hand in blocked and say so."
 - Version 2 receipt with scope or round: "Sonata records the review round. Leave
   scope_key and review_round out of a version 2 receipt."
+- A check that failed before the change (§3.17): "A failed_before check needs the
+  command that fails, its exit code, a reason that names what fails, and an
+  attached file with the output." / "Requirements are never failed_before: each
+  one passed, failed, was skipped or is blocked." / "Sonata has no record that
+  `npm test` failed before this change: <why>. Record the check as failed and hand
+  in changes_needed if the change broke it, or blocked if you can't tell, and say
+  why.", where <why> is "this project has no Delivery setup", "no setup check has
+  run for the current Delivery setup", "the setup check is still running", "the
+  setup check recorded no `tests` check", "the setup check recorded `tests` as
+  passed" (or `blocked`, `skipped`), "the setup check recorded no command for
+  `tests`" or "the setup check ran `npm run test:all` for `tests`".
 - `OrchestrationTrack`: "Sonata no longer tracks coordinator state. Dev: Deliver
   batch is retired; ask the user to start the work as Dev: Quick fix, Dev: Feature
   or Dev: Large feature." The 1.0.17 coordinator's bot sees it as the reason of
@@ -1070,6 +1143,15 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   `overview.deliveries` = "Deliveries"; `overview.emptyHint` = "Start a delivery
   for the next change. Each delivery shows its steps and where it stands." (no
   "connect").
+- **A check that failed before the change (Phase 4, §3.17):**
+  `receipt.status.failed_before` = "Already failed before this change";
+  `receipt.failedBefore_one` = "Passed. {{count}} check already failed before this
+  change: {{checks}}" (`_other`: "checks"); `overview.failedBefore_one` =
+  "{{step}} passed. {{count}} check already failed before this change: {{checks}}"
+  (`_other`: "checks"); `deliverySetup.result_already_failing` = "Some already
+  fail"; `deliverySetup.alreadyFailing` = "The tests run here; some already fail:
+  “{{reason}}”. Deliveries will treat these as already failing.";
+  `deliverySetup.alreadyFailingNoReason`, the same without the reason.
 - **Pack installer:** `builtinPack.oldBatches` = "These tasks use the earlier
   pack and stop working after the update: {{tasks}}. Finish or cancel them first if
   you can."; `builtinPack.retired` = "No longer part of the pack, and removed:
@@ -1149,6 +1231,11 @@ the project has, and only while all three roles are unset; it is not made again
 right after a Save. It counts as an unsaved edit: **Check setup** waits for
 **Save**, and **Back** asks first.
 
+Since Phase 4 (§3.17), a `tests` item that is `already_failing` reads "Some already
+fail", marked as a notice, with "The tests run here; some already fail:
+“<reason>”. Deliveries will treat these as already failing." The check's status
+stays "The setup passed its check." when nothing else failed.
+
 ### 5.5 Run views (`app/src/components/WorkflowPause.tsx`, `app/src/workflows.ts`)
 
 - The approval block shows the source result by `result_message_id` and drops
@@ -1190,6 +1277,8 @@ right after a Save. It counts as an unsaved edit: **Check setup** waits for
     The Overview also reads again on an update of a delivery's chat while it has a
     question open or its card shows one, and on no other chat activity;
   - "Parts: 2 of 5 done" for Large;
+  - "Review the change passed. 1 check already failed before this change: tests"
+    for each step whose latest result passed with such checks (§3.17);
   - "Removing the copy of the code" while an ended delivery's copy is still there;
   - **Open task**, and **View result** when finished.
 - **Earlier deliveries:** a closed section listing old deliveries with their tasks;
@@ -1771,6 +1860,12 @@ Implementation proceeds with each recommendation as a provisional decision.
 
    *Recommend restart*, because otherwise a normal flow stops for the PM. It stays
    bounded: the later loop's rounds limit how often the earlier one restarts.
+10. **May a review pass while a test that already failed before the change still
+    fails?** (Phase 4, after the first live trial.) *Provisional, built as §3.17:*
+    yes, as a `failed_before` check that the engine accepts only when the latest
+    setup check of the current Delivery setup recorded the same check, by name and
+    command, as `failed`; never for a requirement; the PM sees it on the Overview
+    card and in the receipt view. The product owner confirms this rule later.
 
 ## 11. Where the code differs from the roadmap
 

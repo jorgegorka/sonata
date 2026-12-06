@@ -114,6 +114,11 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   }
 
   const word = (p: DeliveryProblem) => errorMessage(t, p);
+  /** The notice for tests that already fail. It quotes the bot's reason without its closing full stop, which the notice adds. */
+  const alreadyFailing = (reason: string | null) => {
+    const quoted = reason?.trim().replace(/[.\s]+$/, "");
+    return quoted ? t("deliverySetup.alreadyFailing", { reason: quoted }) : t("deliverySetup.alreadyFailingNoReason");
+  };
   const company = (bot: BotView) => {
     const vendor = vendorOf(bot.provider, bot.model);
     return vendor
@@ -227,7 +232,9 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
           <strong>{t(`deliverySetup.item_${line.name}`)}</strong>
           <span>{t(line.result === "running" ? "deliverySetup.running" : `deliverySetup.result_${line.result}`)}</span>
           {line.problems.map((p) => <span key={problemKey(p)} className="delivery-detail error-text">{word(p)}</span>)}
-          {line.detail && <span className="delivery-detail muted">{line.detail}</span>}
+          {/* Tests that run and already fail are a notice: deliveries may pass while these still fail. */}
+          {line.result === "already_failing" ? <span className="delivery-detail delivery-notice">{alreadyFailing(line.detail)}</span>
+            : line.detail && <span className="delivery-detail muted">{line.detail}</span>}
           {line.missing && <span className="delivery-detail muted">{t("deliverySetup.notReported")}</span>}
         </li>)}</ul>}
         {taskId && <div><button type="button" className="link-button" onClick={() => onOpenTask(taskId)}>{t("deliverySetup.checkOpenTask")}</button></div>}

@@ -3,6 +3,8 @@
 //! snapshots of approved files, to count the requirements a check covered (`Engine::verified`).
 use std::cmp::Reverse;
 
+use bridge_proto::receipt::{CheckStatus, Verdict};
+
 use super::board::{preview, PREVIEW_MAX};
 use super::*;
 use crate::development::workflow_stage;
@@ -14,6 +16,8 @@ use crate::workflow::{self, gates, run_step};
 
 /// The outcomes of a delivery that ended without its work done.
 const STOPPED: [&str; 3] = ["failed", "blocked", "cancelled"];
+/// The most characters of a check's name the Overview shows; the bot names it.
+const CHECK_NAME_MAX: usize = 60;
 
 /// The workflow a root task runs: as its run's snapshot keeps it once it started, else as the task keeps it.
 struct Route {
@@ -87,6 +91,7 @@ impl Engine {
         let now = self.now_of(root, route.run.as_ref(), &visits)?;
         let ended = finished(&now);
         let result = if ended { last_result(&visits) } else { None };
+        let failed_before = self.failed_before_of(&route.def, &visits)?;
         Ok(DeliveryGlance {
             task: root.clone(),
             steps: marks(&route.def, route.run.as_ref(), &visits, ended),
@@ -95,6 +100,7 @@ impl Engine {
             route: route.name,
             now,
             result,
+            failed_before,
         })
     }
 
@@ -181,6 +187,31 @@ impl Engine {
             return Ok(None);
         };
         self.verified(&run.id, &receipt)
+    }
+
+    /// The steps that report a verdict whose latest result passed with checks its own receipt calls failed before the
+    /// change, which Sonata accepted only on the setup check's record. A name is the bot's: on one line, cut short.
+    fn failed_before_of(&self, def: &WorkflowDef, visits: &[Visit]) -> Result<Vec<FailedBefore>> {
+        let mut found = Vec::new();
+        for step in def.steps.iter().filter(|s| gates::reports_verdict(s)) {
+            let latest = visits.iter().rev().find(|v| v.step_id == step.id && v.result_message.is_some());
+            let Some(visit) = latest.filter(|v| v.verdict == Some(Verdict::Passed)) else { continue };
+            let Some(id) = visit.result_message.as_deref() else { continue };
+            let receipts = self.store.get_message(id)?.map(|m| m.receipts).unwrap_or_default();
+            let own = receipts.into_iter().rev().find(|r| visit.session_id.as_ref() == Some(&r.session_id));
+            let Some(receipt) = own else { continue };
+            let mut checks = Vec::new();
+            for check in receipt.report.checks.iter().filter(|c| c.status == CheckStatus::FailedBefore) {
+                let name = preview(&flat(&check.name), CHECK_NAME_MAX);
+                if !checks.contains(&name) {
+                    checks.push(name);
+                }
+            }
+            if !checks.is_empty() {
+                found.push(FailedBefore { step: name(step), checks });
+            }
+        }
+        Ok(found)
     }
 
     /// The parts the delivery's steps that run parts started: those of the plans their chats made.
