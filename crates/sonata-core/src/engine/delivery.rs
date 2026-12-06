@@ -541,7 +541,35 @@ impl Engine {
 
     /// Where the bots of the run `run_id` work on the code: in the copy of the delivery it belongs to.
     pub(super) fn run_brief(&self, run_id: &str) -> Result<Option<CodeBrief>> {
-        self.root_brief(self.store.root_task_of_run(run_id)?)
+        let Some(brief) = self.root_brief(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        Ok(Some(CodeBrief { part_start: self.store.part_started_from(run_id)?, ..brief }))
+    }
+
+    /// The commit the branch of the delivery the chat `session` belongs to is at, read in its ready copy when a part
+    /// of the delivery starts (`CodeBrief::part_start`). None without a ready copy: with separate copies off, Sonata
+    /// runs no Git in the user's own checkout for this. None too when Git fails, which is logged; the part's steps then
+    /// name the delivery's base branch, as before.
+    pub(super) fn part_start(&self, session: &str) -> Result<Option<String>> {
+        let Some((row, folders)) = self.ready_folders(self.store.root_task_of_session(session)?)? else {
+            return Ok(None);
+        };
+        let ceiling = text(&folders.task).map(|task| [("GIT_CEILING_DIRECTORIES", task)]);
+        let reference = format!("refs/heads/{}^{{commit}}", row.branch);
+        let head = ceiling.and_then(|ceiling| {
+            self.git_with(&folders.code, &["rev-parse", "--verify", "--quiet", &reference], &ceiling, git::TIMEOUT)
+                .map_err(|e| e.to_string())
+        });
+        match head.map(|head| head.trim().to_string()) {
+            Ok(head) if !head.is_empty() => Ok(Some(head)),
+            Ok(_) => {
+                tracing::warn!(task = %row.work_item_id, branch = %row.branch, "the delivery's branch has no commit; the part starts without one");
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::warn!(task = %row.work_item_id, branch = %row.branch, %error, "could not read where the delivery's branch is; the part starts without it");
+                Ok(None)
+            }
+        }
     }
 
     /// Where the bots of the work a chat belongs to work on the code.
@@ -1429,6 +1457,7 @@ fn brief(
         test_environment: settings.test_environment.clone(),
         browser,
         already_failing: failing,
+        part_start: None,
     }
 }
 

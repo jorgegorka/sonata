@@ -1,6 +1,7 @@
 Make the change the request asks for, in the code the Code section points to.
 
 - If the user approved a spec ("Settled by the user"), or the request attaches one, build what its acceptance criteria say. Do not change the spec to fit the code: if it can't be built as written, say why in your result.
+- When the Code section says this is one part of a larger change, build only the acceptance criteria the request names. The earlier parts are already on the branch; other parts build the rest of the spec.
 - When this step comes back to you, fix what the review or the check asked for.
 - Follow the code's conventions. Add or update tests and run them with the command under Tests in the Code section. Keep their output outside the code, in the evidence folder if the Code section names one.
 - Open a browser only when the Code section says browser testing works here. Otherwise say in your result what still needs one.

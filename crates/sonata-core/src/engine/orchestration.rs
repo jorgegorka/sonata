@@ -6,7 +6,7 @@ use crate::orchestration::{
     self as orch, invalid, Assignment, Executor, Orchestration, OrchestrationView, Plan, Status, TaskState, TaskView,
     Update,
 };
-use crate::workflow::prompts::{code_section, quote};
+use crate::workflow::prompts::{code_section, quote, CodeBrief};
 use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use sha2::{Digest, Sha256};
 
@@ -156,6 +156,7 @@ impl Engine {
         &self,
         run: &Orchestration,
         task: &orch::Task,
+        started_from: Option<&str>,
     ) -> Result<(String, Vec<String>, Vec<crate::receipts::RecordedReceipt>)> {
         let mut body = format!(
             "Overall goal: {}\n\nTask: {}\n{}\n\nAcceptance criteria:\n{}",
@@ -190,6 +191,7 @@ impl Engine {
         // A task a workflow runs is told by its run's steps, so the section is never repeated.
         if let Assignment::Bot { bot_id } = &task.assignment {
             if let Some(brief) = self.session_brief(&run.session_id)? {
+                let brief = CodeBrief { part_start: started_from.map(str::to_string), ..brief };
                 body.push_str(&format!("\n\n{}", code_section(&brief, bot_id)));
             }
         }
@@ -246,14 +248,20 @@ impl Engine {
         self.waits_turn(&run, self.delivery_of_session(&run.session_id)?.as_deref())
     }
 
-    /// Starts `task`; with `turns`, the delivery its parts take turns in, only while no other part of it runs.
+    /// Starts `task`; with `turns`, the delivery its parts take turns in, only while no other part of it runs. Such a
+    /// part starts from the commit its delivery's branch is at (`part_start`): its steps name that commit, so that
+    /// its change is told apart from the earlier parts' below it.
     fn dispatch_orchestration_task(
         &self,
         run: &Orchestration,
         task: &orch::Task,
         turns: Option<&str>,
     ) -> Result<Option<Routed>> {
-        let (body, files, receipts) = self.task_brief(run, task)?;
+        let started_from = match turns {
+            Some(_) => self.part_start(&run.session_id)?,
+            None => None,
+        };
+        let (body, files, receipts) = self.task_brief(run, task, started_from.as_deref())?;
         // Required inputs are checked before the workflow helper's best-effort attachment copying.
         let checked = attachments::check(&files, Path::new("/")).map_err(Refusal::Attachment)?;
         match &task.assignment {
@@ -286,7 +294,15 @@ impl Engine {
                     hop: 1,
                     in_reply_to: None,
                 };
-                let result = self.store.dispatch_orchestration_bot(&run.id, task, &bot.id, &id, &message, turns);
+                let result = self.store.dispatch_orchestration_bot(
+                    &run.id,
+                    task,
+                    &bot.id,
+                    &id,
+                    &message,
+                    turns,
+                    started_from.as_deref(),
+                );
                 if !matches!(result, Ok(Some(_))) {
                     remove_copies(&message);
                 }
@@ -321,16 +337,25 @@ impl Engine {
                     created_at: now(),
                     ended_at: None,
                 };
+                let workspace =
+                    self.opener_brief(&workflow)?.map(|brief| CodeBrief { part_start: started_from.clone(), ..brief });
                 let mut first = self.visit_open(
                     &workflow,
-                    &super::approvals::Ledger { workspace: self.opener_brief(&workflow)?, ..Default::default() },
+                    &super::approvals::Ledger { workspace, ..Default::default() },
                     definition.start.as_deref().ok_or_else(|| invalid("Workflow has no first step."))?,
                     1,
                     None,
                     &[],
                 )?;
                 first.message.receipts = receipts;
-                let result = self.store.dispatch_orchestration_workflow(&run.id, task, &workflow, &first, turns);
+                let result = self.store.dispatch_orchestration_workflow(
+                    &run.id,
+                    task,
+                    &workflow,
+                    &first,
+                    turns,
+                    started_from.as_deref(),
+                );
                 if !matches!(result, Ok(Some(_))) {
                     remove_copies(&first.message);
                 }

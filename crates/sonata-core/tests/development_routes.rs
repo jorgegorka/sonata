@@ -314,16 +314,28 @@ async fn quick_fix_part(p: &Project, parts: &Orchestration, key: &str, copy: &Pa
     review_change(p, &run, copy, "passed").await;
 }
 
-#[tokio::test]
-async fn a_large_feature_runs_its_planned_parts_as_quick_fixes_in_order_then_checks_the_requirements() {
-    use TaskState::{Running, Succeeded, Waiting};
-    let p = project().await;
-    let task = start(&p, "Dev: Large feature", "Export notes as CSV").await;
-    let (run, copy) = (run_of(&task), copy_of(&p, &task));
-    let spec = spec_approved(&p, &task, &copy).await;
+/// A Large feature whose spec the user approved, and whose writer planned two parts, the button and then the rows,
+/// and handed in its plan.
+struct Planned {
+    task: WorkItem,
+    copy: PathBuf,
+    spec: PathBuf,
+    /// The chat of Plan the parts.
+    plan: Session,
+    parts: Orchestration,
+    /// The commit the delivery's branch was at when the parts were started.
+    start: String,
+}
 
-    let plan = at(&p, run, "plan", &p.writer).await;
-    assert!(asked(&p, &plan).contains(&instructions(&p, "Dev: Large feature", "plan")));
+async fn large_feature_planned(p: &Project) -> Planned {
+    use TaskState::{Running, Waiting};
+    let task = start(p, "Dev: Large feature", "Export notes as CSV").await;
+    let copy = copy_of(p, &task);
+    let run = run_of(&task);
+    let spec = spec_approved(p, &task, &copy).await;
+
+    let plan = at(p, run, "plan", &p.writer).await;
+    assert!(asked(p, &plan).contains(&instructions(p, "Dev: Large feature", "plan")));
     let part = |key: &str, title: &str, requirement: &str, after: &[&str]| {
         json!({"key": key, "title": title, "instructions": format!("Build {requirement} of the attached spec."),
                "acceptance_criteria": [format!("csv-export:{requirement}")],
@@ -332,17 +344,103 @@ async fn a_large_feature_runs_its_planned_parts_as_quick_fixes_in_order_then_che
     let plan_json = json!({"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.",
         "tasks": [part("button", "Add the button", "R1", &[]), part("rows", "Write the rows", "R2", &["button"])]});
     let start_parts = BridgeCommand::OrchestrationStart { key: "parts".into(), body: plan_json.to_string() };
-    let started = submit(&p, &plan, start_parts).await;
+    let start = git_in(&copy, &["rev-parse", "HEAD"]);
+    let started = submit(p, &plan, start_parts).await;
     assert!(started.ok, "{started:?}");
     let held =
-        hand_in(&p, &plan, result("Two parts: the button, then the rows.", &[], None, Some(Verdict::Passed))).await;
+        hand_in(p, &plan, result("Two parts: the button, then the rows.", &[], None, Some(Verdict::Passed))).await;
     assert_eq!(
         held.output.as_deref(),
         Some("Final result saved. Waiting for subtasks and required reviews. End your turn.")
     );
     let [parts] = &p.h.engine.list_orchestrations().unwrap()[..] else { panic!("one plan") };
     let parts = parts.run.clone();
-    assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    assert_eq!(part_states(p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    Planned { task, copy, spec, plan, parts, start }
+}
+
+/// The run of the part `key` of `parts`.
+fn part_run(p: &Project, parts: &Orchestration, key: &str) -> String {
+    let task = p.h.engine.orchestration_view(&parts.id).unwrap().run.tasks.into_iter().find(|t| t.spec.key == key);
+    task.and_then(|t| t.workflow_run_id).expect("the part runs a workflow")
+}
+
+/// Where the work starts, as the Code section of `message` names it: "(from `…`)".
+fn started_from(message: &str) -> Option<&str> {
+    let line = message.lines().find(|line| line.starts_with("Work in the copy of the code at "))?;
+    line.rsplit_once("(from `")?.1.strip_suffix("`).")
+}
+
+/// In the first live Large feature the second part's reviewer read the first part's commits as well, from the base
+/// branch, and found the part "can't be shipped alone". Each part's steps now work from the commit the part started
+/// from, and are told that the earlier parts are on the branch; the delivery's own steps still start from the base
+/// branch.
+#[tokio::test]
+async fn each_part_of_a_large_feature_works_and_is_reviewed_from_the_commit_it_started_from() {
+    let p = project().await;
+    let Planned { task, copy, parts, start, .. } = large_feature_planned(&p).await;
+    let told = |sha: &str| {
+        format!(
+            "this part started from commit `{sha}`. It is reviewed for what it builds, not for whether it could ship \
+             without the earlier parts."
+        )
+    };
+
+    let button = part_run(&p, &parts, "button");
+    let change = at(&p, &button, "change", &p.writer).await;
+    assert_eq!(started_from(&asked(&p, &change)), Some(start.as_str()), "{}", asked(&p, &change));
+    make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
+    let after_button = git_in(&copy, &["rev-parse", "HEAD"]);
+    assert_ne!(after_button, start, "the button part committed");
+    let review = at(&p, &button, "review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    assert_eq!(started_from(&message), Some(start.as_str()), "{message}");
+    assert!(message.contains(&told(&start)), "{message}");
+    review_change(&p, &button, &copy, "passed").await;
+
+    let rows = part_run(&p, &parts, "rows");
+    let change = at(&p, &rows, "change", &p.writer).await;
+    assert_eq!(started_from(&asked(&p, &change)), Some(after_button.as_str()), "the next part starts on top");
+    make_change(&p, &rows, &copy, "src/rows.js", "// rows\n").await;
+    let review = at(&p, &rows, "review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    assert_eq!(started_from(&message), Some(after_button.as_str()), "only the rows part's own change: {message}");
+    assert!(message.contains(&told(&after_button)), "{message}");
+    let recorded: Vec<Option<String>> =
+        p.h.engine.orchestration_view(&parts.id).unwrap().run.tasks.into_iter().map(|t| t.started_from).collect();
+    assert_eq!(recorded, [Some(start), Some(after_button)]);
+    review_change(&p, &rows, &copy, "passed").await;
+
+    let check = at(&p, run_of(&task), "check", &p.qa).await;
+    let message = asked(&p, &check);
+    assert_eq!(started_from(&message), Some("main"), "the delivery's own check is not a part: {message}");
+    assert!(!message.contains("one part of a larger change"), "{message}");
+}
+
+/// The writer's chat that planned the parts is left alone while they run: the parts Sonata accepts are shown there
+/// and never typed into its bot.
+#[tokio::test]
+async fn the_planner_is_not_woken_by_the_parts_sonata_accepts() {
+    let p = project().await;
+    let Planned { copy, parts, plan, .. } = large_feature_planned(&p).await;
+    let plan_pane = pane(&p.h, &plan);
+    let before = p.h.rt.state().prompts.iter().filter(|(to, _)| *to == plan_pane).count();
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    settle().await;
+    let after = p.h.rt.state().prompts.iter().filter(|(to, _)| *to == plan_pane).count();
+    assert_eq!(after, before, "nothing more was typed into the planner");
+    let reports = p.h.engine.session_messages(&plan.id).unwrap();
+    let shown = reports.iter().filter(|m| m.system_code.as_deref() == Some("orchestration_event")).count();
+    assert_eq!(shown, 2, "both parts' reports are in the planner's chat");
+}
+
+#[tokio::test]
+async fn a_large_feature_runs_its_planned_parts_as_quick_fixes_in_order_then_checks_the_requirements() {
+    use TaskState::{Running, Succeeded};
+    let p = project().await;
+    let Planned { task, copy, spec, parts, .. } = large_feature_planned(&p).await;
+    let run = run_of(&task);
 
     quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
     assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);

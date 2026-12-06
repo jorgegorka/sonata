@@ -17,6 +17,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 
 ## Reviewing
 - Check the work against the request and the approved spec first, then correctness, missing cases, regressions and tests.
+- A part of a larger change is reviewed for what it builds: its own commits since the commit it started from, against the requirements its request names.
 - Read the code and run the tests yourself; don't trust a summary.
 - Name each problem with its file and line and what would fix it. Ask for changes only for what must change; mention the rest as suggestions.
 

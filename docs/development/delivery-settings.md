@@ -519,7 +519,10 @@ Test environment: <test environment>
 ```
 
 When separate copies are off, the first two lines become "The code is in
-`<repository>`. New work starts from branch `<base_branch>`." Lines whose value is
+`<repository>`. New work starts from branch `<base_branch>`." A part of a larger
+delivery in a copy names the commit it started from in place of `<base_branch>`,
+followed by a line saying it is one part of a larger change
+([delivery-routes.md](delivery-routes.md) §3.7). Lines whose value is
 empty are left out. The line on the tests that already fail follows the tests line
 only when the latest setup check, over and for the current settings, had its bot
 report `tests` as `failed` with a reason; every bot gets it

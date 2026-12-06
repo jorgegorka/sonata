@@ -604,14 +604,28 @@ creates.
   (`reported_failure`, `store/orchestration.rs`): the verdict the part's run ended
   with, else the latest receipt one of the part's own chats handed in. A bot part
   outside a step can't use `--verdict`, so for it only its receipt counts.
+- **The step's bot is not woken by accepted parts.** The report of a part Sonata
+  accepts stays in the step's chat, where the PM sees it, but is never typed into
+  the step's bot (`collect`, `store/orchestration.rs`): it is recorded as handled
+  with no time it reached the bot. In the first live Large feature trial each such
+  report woke the planner, which then handed in its plan again and wrote to the PM
+  about the parts. A part that waits for review, failed or is blocked still reaches
+  the bot, which must act on it.
 - **The step's result.** A result handed in while parts run is held until they
-  finish. When a part does not succeed, a held result is dropped and the bot is told
-  to hand in a fresh one; one handed in while other parts still run is refused
-  (`stage_work_item_result`, `store/work_items.rs`). The bot then hands in a fresh
-  result: `passed` when every part succeeded, else `blocked` with what went wrong,
-  which stops the run for the PM. Once every part is resolved the engine doesn't
-  refuse a fresh `passed`, so that a fix part can stand in for a failed one; Check
-  the requirements is what catches work left undone. `finish_step_graph` (`store/orchestration.rs:281-301`) closes the
+  finish. The step hands it in once, right after starting the parts, and it
+  describes the plan (the parts, their order, what each builds and which
+  requirements), never the parts' progress (`steps/plan_parts.md`). While a result
+  is held for a step with `automatic_child_review`, a second one is refused with
+  "Sonata already has your result for this step and keeps it until every part is
+  done. You don't need to do anything more: end your turn." (`RESULT_HELD`,
+  `stage_work_item_result`, `store/work_items.rs`), unless a part waits for the
+  bot's review. Board tasks and other parents keep the latest result. When a part
+  does not succeed, a held result is dropped and the bot is told to hand in a fresh
+  one; one handed in while other parts still run is refused. The bot then hands in a
+  fresh result: `passed` when every part succeeded, else `blocked` with what went
+  wrong, which stops the run for the PM. Once every part is resolved the engine
+  doesn't refuse a fresh `passed`, so that a fix part can stand in for a failed one;
+  Check the requirements is what catches work left undone. `finish_step_graph` (`store/orchestration.rs:281-301`) closes the
   parts with the step's result, as today.
 - **A part that needs the PM.** A part's run that pauses (rounds used up, a
   question) is a board task, so the board and the Overview show "Needs you" on it
@@ -664,7 +678,22 @@ the options):
   the same orchestration (`attach_pending_children`, `engine/work_items.rs`).
 - The orchestration guide, which coordinating steps now get (§3.1 notes), says that
   parts of a delivery start one at a time, in plan order.
-- No new Git operation and no new storage.
+- **Where a part starts.** As a part starts in a ready copy, the engine reads the
+  commit the delivery's branch is at (`Engine::part_start`, `engine/delivery.rs`:
+  `git rev-parse --verify --quiet refs/heads/<branch>^{commit}` in the copy, with
+  `GIT_CEILING_DIRECTORIES` at the task's folder) and records it on the part
+  (`Task::started_from`, in the work item's `execution` JSON, so no migration). Its
+  steps' Code section names that commit where it names the base branch, and says:
+  "This is one part of a larger change: any earlier parts of the same delivery are
+  already on this branch, and this part started from commit `<sha>`. It is reviewed
+  for what it builds, not for whether it could ship without the earlier parts."
+  (`CodeBrief::part_start`: the first step through `opener_brief` at dispatch, later
+  ones through `run_brief`). So `git diff <base>...HEAD` in a part's review is the
+  part's own change. In the first live Large feature trial the second part's
+  reviewer diffed from `main`, read the first part's change too and asked for
+  changes the part was never meant to make. Without a ready copy, or when Git
+  fails (logged), the part starts without one and its steps name the base branch,
+  as before. This is the only Git the engine adds for parts.
 
 ### 3.8 Coverage of approved requirements
 
@@ -926,7 +955,8 @@ delay. With migration 21:
 - **Writes to the user's repository.** The only writes stay worktree metadata,
   `refs/heads/sonata/*` and `refs/sonata/leftovers/*`. No new Git write: Option A
   (§3.7) needs none. Candidate stamps are reads with `--no-optional-locks`, only in
-  Sonata's copies (§3.9).
+  Sonata's copies (§3.9). Where a part starts is one `rev-parse` read in the copy
+  (§3.7).
 - **The user's own checkout.** Never checkout, reset, clean, stash, commit, prune or
   fetch there. Routes tell writers to commit only in the copy (`code_section`).
 - **Git runs only through `engine/git.rs`.** This phase deletes the last other Git

@@ -228,6 +228,9 @@ pub struct CodeBrief {
     /// What the last setup check's bot said of the tests it reported `failed`, when the check is over and for the
     /// current settings.
     pub already_failing: Option<AlreadyFailing>,
+    /// For one part of a larger delivery that works in a copy: the commit of the delivery's branch the part started
+    /// from. The earlier parts are below it on the branch, so the part's own change starts there.
+    pub part_start: Option<String>,
 }
 
 /// The tests the setup check's bot reported `failed`: its reason, in its own words, on one line and cut short, and
@@ -283,15 +286,30 @@ const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for
 /// it; that the others can't use a browser, naming no bot, since in the second live trial bots told that another bot
 /// had a browser left the PM a check by that bot which no step of their route makes; that it did not work, to every
 /// bot. Then every bot is kept off the user's own browser, screen and apps.
+///
+/// A part of a larger delivery works from the commit it started from, not from the base branch: its reviewer reads
+/// the change from there, which holds only this part. In the first live Large feature the second part's reviewer read
+/// the first part's commits too, and judged that the part "can't be shipped alone". The section says that earlier
+/// parts are on the branch, in Sonata's words, and claims nothing of the user's.
 pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
     let mut lines = vec!["Code:".to_string()];
     let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
     match &brief.copy {
         Some(copy) => {
+            let start = brief.part_start.as_deref().filter(|sha| !sha.trim().is_empty());
             lines.push(format!(
                 "Work in the copy of the code at `{}`, on branch `{}` (from `{}`).",
-                copy.path, copy.branch, brief.base_branch
+                copy.path,
+                copy.branch,
+                start.unwrap_or(&brief.base_branch)
             ));
+            if let Some(start) = start {
+                lines.push(format!(
+                    "This is one part of a larger change: any earlier parts of the same delivery are already on \
+                     this branch, and this part started from commit `{start}`. It is reviewed for what it builds, not \
+                     for whether it could ship without the earlier parts."
+                ));
+            }
             let leave = format!("Leave `{}` as it is: the user works in it.", brief.repository);
             if brief.read_only {
                 lines.push(format!("Do not change files in the copy. Put anything you write in `{}`.", copy.evidence));
@@ -1085,6 +1103,7 @@ mod tests {
             test_environment: "Start Postgres first.\nThen seed it.".into(),
             browser: None,
             already_failing: None,
+            part_start: None,
         }
     }
 
@@ -1324,6 +1343,38 @@ mod tests {
                  inside the copy.\nTests: `npm test`\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
             )
         );
+    }
+
+    /// The commit a part of `brief`'s delivery started from.
+    const PART_START: &str = "4233daf4c1e2b3a4d5e6f708192a3b4c5d6e7f80";
+
+    #[test]
+    fn a_part_is_told_the_commit_it_started_from_and_that_earlier_parts_are_on_its_branch() {
+        let part = CodeBrief { part_start: Some(PART_START.into()), ..brief(true) };
+        let line = format!(
+            "This is one part of a larger change: any earlier parts of the same delivery are already on this branch, \
+             and this part started from commit `{PART_START}`. It is reviewed for what it builds, not for whether it \
+             could ship without the earlier parts."
+        );
+        assert_eq!(
+            code_section(&part, WRITER),
+            format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+                 (from `{PART_START}`).\n{line}\nCommit your changes there and do not push. Leave `/code/shop` as it \
+                 is: the user works in it.\nPut logs, screenshots and other evidence in \
+                 `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\nTest \
+                 environment: Start Postgres first.\nThen seed it."
+            )
+        );
+        let review = code_section(&part.for_role(Some(DeliveryRole::Reviewer)), REVIEWER);
+        assert!(review.starts_with(&format!("Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` (from `{PART_START}`).\n{line}\nDo not change files in the copy.")), "{review}");
+        assert!(!review.contains("the user said") && !review.contains("user asked"), "claims nothing of the user's");
+        for copy in [true, false] {
+            let section = code_section(&brief(copy), WRITER);
+            assert!(!section.contains("one part of a larger change"), "not a part: {section}");
+        }
+        let without_a_copy = CodeBrief { part_start: Some(PART_START.into()), ..brief(false) };
+        assert_eq!(code_section(&without_a_copy, WRITER), code_section(&brief(false), WRITER), "no copy, no commit");
     }
 
     #[test]

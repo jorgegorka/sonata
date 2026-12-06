@@ -111,6 +111,32 @@ pub(super) fn owner(conn: &Connection, session: &str) -> rusqlite::Result<Option
         .optional()
 }
 
+/// What a bot is told when it hands in again while Sonata holds its step's result for the parts (`held_for_parts`).
+pub const RESULT_HELD: &str = "Sonata already has your result for this step and keeps it until every part is done. \
+                               You don't need to do anything more: end your turn.";
+
+/// Whether the chat `session`, whose task is `item`, already has a result held for the open step it runs, a step that
+/// accepts its parts on its own, while no part waits for the bot's review: its first result stands. In the first
+/// live Large feature the planner's later progress note replaced its plan as the step's result. A part that waits for
+/// review is the bot's to judge, so its result may still change; a held result Sonata dropped because a part failed
+/// is no longer held. Every other parent keeps its latest result.
+fn held_for_parts(conn: &Connection, session: &str, item: Option<&str>) -> Result<bool> {
+    let held: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM work_item_pending_results WHERE session_id=?1)", [session], |r| {
+            r.get(0)
+        })?;
+    if !held || !orchestration::automatic_review_conn(conn, session)? {
+        return Ok(false);
+    }
+    let awaiting: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND json_extract(execution,'$.state')='awaiting_review' \
+         AND orchestration_id IN (SELECT id FROM orchestrations WHERE status='active'))",
+        [item],
+        |r| r.get(0),
+    )?;
+    Ok(!awaiting)
+}
+
 pub(super) fn reopen(conn: &Connection, session: &str, message: &str) -> Result<()> {
     let Some(mut id) = owner(conn, session)? else { return Ok(()) };
     let was_finished: bool =
@@ -636,7 +662,7 @@ impl Store {
         if !owns_completion {
             return Ok(false);
         }
-        let waiting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))",[item],|r|r.get(0))?;
+        let waiting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))",[&item],|r|r.get(0))?;
         if waiting {
             let unsuccessful: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1) AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND outcome IN ('failed','cancelled','blocked'))",
@@ -644,6 +670,9 @@ impl Store {
             )?;
             if unsuccessful {
                 return Err(invalid("A child finished unsuccessfully. Wait for the remaining children, assess their outcomes, and submit a fresh result."));
+            }
+            if held_for_parts(&tx, session, item.as_deref())? {
+                return Err(invalid(RESULT_HELD));
             }
             let outcome = report.and_then(|r| r.outcome.as_deref());
             let verdict = report.and_then(|r| r.verdict).map(verdict_word);

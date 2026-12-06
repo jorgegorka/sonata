@@ -20,9 +20,10 @@ use sonata_core::{
     engine::{Engine, EngineConfig, ImportMode, ImportOutcome, ImportProvider, ImportProviders},
     model::{
         ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettingsInput, DeliveryWorkspace, Message,
-        MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, SetupStatus, Visit, WorkspaceStatus, USER,
+        MessageKind, ProjectInput, Provider, RunGlance, RunStatus, RunView, Session, SetupStatus, Visit,
+        WorkspaceStatus, USER,
     },
-    orchestration::Executor,
+    orchestration::{Executor, Orchestration, TaskState},
     paths::AppPaths,
     receipts::RecordedReceipt,
     runtime::{
@@ -467,6 +468,13 @@ const CHECKS: &[CheckDef] = &[
     check(
         Runs::Live,
         "large-feature",
+        "lf_planner_quiet",
+        "The planner handed in its plan once, no report of a part Sonata accepted reached it, and it wrote nothing more \
+         to the PM",
+    ),
+    check(
+        Runs::Live,
+        "large-feature",
         "lf_plan_covers",
         "Every approved requirement is in a part's acceptance criteria",
     ),
@@ -496,6 +504,12 @@ const CHECKS: &[CheckDef] = &[
         "Every part's review handed in verdicts; the last one passed",
     ),
     check(Runs::Live, "large-feature", "lf_parts_accepted", "Each part was accepted only after its review passed"),
+    check(
+        Runs::Live,
+        "large-feature",
+        "lf_part_base",
+        "Each part's review read from the commit the part started from, and the part's first commit is on top of it",
+    ),
     check(
         Runs::Live,
         "large-feature",
@@ -2262,6 +2276,91 @@ fn planning_visit<'a>(visits: &'a [Visit], session: &str, made: &str) -> Option<
     })
 }
 
+/// When the bot `bot` handed in a result from its chat number `session`, in milliseconds, as the engine's log lines
+/// "a bot handed in a result" say: those at `from` or later and before `to` (none: no end).
+fn hand_ins(log: &str, bot: &str, session: i64, from: i64, to: Option<i64>) -> Vec<i64> {
+    let (bot, session) = (format!("bot={bot}"), format!("session={session}"));
+    log.lines()
+        .filter(|line| line.contains(" a bot handed in a result "))
+        .filter(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            fields.contains(&bot.as_str()) && fields.contains(&session.as_str())
+        })
+        .filter_map(|line| millis(line.split_whitespace().next()?))
+        .filter(|at| *at >= from && to.is_none_or(|to| *at < to))
+        .collect()
+}
+
+/// The parts the planner's bot was told of though Sonata accepted them: of the planner chat's `reports`, each the part
+/// a report is about and whether it reached the bot, those about a part in `accepted`.
+fn woken_by_accepted(reports: &[(Option<String>, bool)], accepted: &BTreeSet<String>) -> Vec<String> {
+    reports
+        .iter()
+        .filter(|(_, typed)| *typed)
+        .filter_map(|(part, _)| part.clone().filter(|part| accepted.contains(part)))
+        .collect()
+}
+
+/// What the planner's chat `session` wrote to the PM from `after` (milliseconds) and before `to` (none: no end): its
+/// own text messages to the user, which are neither a step's request or result nor a notice of Sonata's.
+fn told_pm<'a>(messages: &'a [Message], session: &str, after: i64, to: Option<i64>) -> Vec<&'a Message> {
+    messages
+        .iter()
+        .filter(|m| m.sender_session.as_deref() == Some(session) && m.recipient == USER)
+        .filter(|m| m.kind == MessageKind::Text && m.system_code.is_none() && m.workflow_mark.is_none())
+        .filter(|m| millis(&m.created_at).is_some_and(|at| at >= after && to.is_none_or(|to| at < to)))
+        .collect()
+}
+
+/// The base a step's request gives in its Code section: what "(from `…`)" names on the line about the copy.
+fn told_base(request: &str) -> Option<&str> {
+    let line = request.lines().find(|line| line.starts_with("Work in the copy of the code at "))?;
+    let from = &line[line.rfind("(from `")? + "(from `".len()..];
+    Some(&from[..from.find('`')?])
+}
+
+/// Where a part started and where its reviews read from, for lf_part_base.
+#[derive(Debug, Clone, Serialize)]
+struct PartBase {
+    key: String,
+    /// The commit the engine recorded as the part started.
+    started_from: Option<String>,
+    /// Each review visit and the base its Code section gave.
+    reviews: Vec<(u32, Option<String>)>,
+    /// The parent of the part's first commit on the delivery's branch, when it made one.
+    first_parent: Option<String>,
+}
+
+/// What is wrong with where the parts' reviews read from: a reviewed part with no starting commit, a review whose Code
+/// section gives another base, and a first commit that is not on top of the commit its part started from.
+fn base_problems(parts: &[PartBase]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for part in parts {
+        let Some(start) = &part.started_from else {
+            if !part.reviews.is_empty() {
+                problems.push(format!("part {} recorded no commit it started from", part.key));
+            }
+            continue;
+        };
+        for (n, base) in &part.reviews {
+            if base.as_ref() != Some(start) {
+                let base = base.as_deref().unwrap_or("no commit");
+                problems.push(format!(
+                    "part {}'s review {n} read from {base}, not from {start} where the part started",
+                    part.key
+                ));
+            }
+        }
+        if let Some(parent) = part.first_parent.as_ref().filter(|parent| *parent != start) {
+            problems.push(format!(
+                "part {}'s first commit is on top of {parent}, not of {start} where the part started",
+                part.key
+            ));
+        }
+    }
+    problems
+}
+
 /// Which part made each commit, by its time: a commit belongs to the part whose run was on when it was made
 /// (`windows` as (part, start, end) in milliseconds; a commit's time has whole seconds, so a second's slack either
 /// side). The rest were made outside every part's run, such as the spec's.
@@ -3988,11 +4087,21 @@ impl Ctx<'_> {
         let parts = parts_of(&seen.items, task);
         let plans: BTreeSet<&str> = parts.iter().map(|p| p.orchestration.as_str()).collect();
         let (mut planned, mut planners) = (Vec::new(), Vec::new());
+        let log = std::fs::read_to_string(self.t.layout.root.join("engine.log")).unwrap_or_default();
+        let (mut loud, mut quiet, mut unseen) = (Vec::new(), Vec::new(), Vec::new());
         for plan in plans {
             let orch = self.scoped(&[("orchestrations", plan)])?.orchestration_view(plan).map_err(why)?.run;
             let visit = planning_visit(&view.visits, &orch.session_id, &orch.created_at);
             let session = store.get_session(&orch.session_id).ok().flatten();
-            let bot = session.and_then(|s| store.get_bot(&s.bot_id).ok().flatten()).map(|b| b.handle);
+            let bot = session.as_ref().and_then(|s| store.get_bot(&s.bot_id).ok().flatten()).map(|b| b.handle);
+            if let (Some(visit), Some(chat), Some(bot)) = (visit, &session, &bot) {
+                let (problems, handed, evidence) = self.planner_quiet(&orch, visit, chat, bot, &view.visits, &log)?;
+                match (problems.is_empty(), handed) {
+                    (true, _) => quiet.push(evidence),
+                    (false, 0) if !finished => unseen.push(evidence),
+                    (false, _) => loud.push(json!({"problems": problems, "seen": evidence})),
+                }
+            }
             planners.push(json!({
                 "plan": orch.id, "title": orch.title, "goal": orch.goal, "status": orch.status,
                 "session": orch.session_id, "step": visit.map(|v| &v.step_id), "visit": visit.map(|v| v.n),
@@ -4037,6 +4146,28 @@ impl Ctx<'_> {
             let detail = if by.is_empty() { "no plan".to_string() } else { by.join("; ") };
             self.t.passed_if("lf_planner", ok, detail, json!(planners));
         }
+        let (status, detail) = if !loud.is_empty() {
+            let said: Vec<String> = loud
+                .iter()
+                .flat_map(|l| l["problems"].as_array().cloned().unwrap_or_default())
+                .map(|p| text(&p))
+                .collect();
+            (Status::Failed, said.join("; "))
+        } else if quiet.is_empty() {
+            (Status::NotObserved, "no plan was handed in".to_string())
+        } else {
+            let detail = format!(
+                "{} plan(s), each handed in once; no report of an accepted part reached the planner, and it wrote \
+                 nothing more to the PM",
+                quiet.len()
+            );
+            (Status::Passed, detail)
+        };
+        if !(loud.is_empty() && quiet.is_empty() && unseen.is_empty()) {
+            let evidence = json!({"quiet": quiet, "loud": loud, "not_handed_in": unseen});
+            summary.insert("planner_quiet".into(), evidence.clone());
+            self.t.check("lf_planner_quiet", status, detail, evidence);
+        }
         if let (Some(ids), false) = (file.and_then(|f| f["requirements"].as_array()), planned.is_empty()) {
             let ids: Vec<String> = ids.iter().map(text).collect();
             let missing = unplanned(&ids, &planned);
@@ -4065,7 +4196,7 @@ impl Ctx<'_> {
         let (mut details, mut runs, mut windows, mut part_views) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut loops: Vec<(String, Vec<Value>)> = vec![("spec_review".into(), review_rounds(&visits, "spec_review"))];
         let (mut wrong, mut accepted, mut elsewhere, mut reviewed) = (Vec::new(), 0, Vec::new(), 0);
-        let mut last_reviews = Vec::new();
+        let (mut last_reviews, mut bases) = (Vec::new(), Vec::new());
         for part in &parts {
             let board = seen.items.iter().find(|w| w.id == part.id);
             let own = self.copy_of(&part.id);
@@ -4084,6 +4215,18 @@ impl Ctx<'_> {
             let part_view = self.scoped(&[("workflow_runs", part_run)])?.get_workflow_run(part_run).map_err(why)?;
             let part_visits = self.visits_as(&format!("{scenario}-{}", part.key), &part_view);
             let rounds = review_rounds(&part_visits, "review");
+            let told = |v: &Visit| store.get_message(&v.request_message).ok().flatten().map(|m| m.body);
+            bases.push(PartBase {
+                key: part.key.clone(),
+                started_from: board.and_then(|w| w.execution.as_ref()).and_then(|t| t.started_from.clone()),
+                reviews: part_view
+                    .visits
+                    .iter()
+                    .filter(|v| v.step_id == "review")
+                    .map(|v| (v.n, told(v).as_deref().and_then(told_base).map(str::to_string)))
+                    .collect(),
+                first_parent: None,
+            });
             let start = millis(&part_view.run.created_at).unwrap_or(now);
             let end = part_view.run.ended_at.as_deref().and_then(millis);
             runs.push((part.key.clone(), start, end));
@@ -4155,6 +4298,38 @@ impl Ctx<'_> {
         }
         summary.insert("parts".into(), json!(details));
         summary.insert("commits_outside_parts".into(), json!(shown(&outside)));
+
+        // Where each part's reviews read from: the commit the part started from, under its own first commit.
+        for base in &mut bases {
+            if let Some(first) = by_part.get(&base.key).and_then(|shas| shas.first()) {
+                let parent = git(&self.t.layout.fixture(), &["rev-parse", &format!("{first}^")]);
+                base.first_parent = parent.ok().map(|sha| sha.trim().to_string());
+            }
+        }
+        if !bases.is_empty() {
+            let problems = base_problems(&bases);
+            let reviewed: Vec<String> = bases
+                .iter()
+                .filter(|b| !b.reviews.is_empty())
+                .map(|b| {
+                    format!(
+                        "{} from {}",
+                        b.key,
+                        b.started_from.as_deref().map_or("none", |sha| &sha[..sha.len().min(7)])
+                    )
+                })
+                .collect();
+            let (status, detail) = match (problems.is_empty(), reviewed.is_empty()) {
+                (false, _) => (Status::Failed, problems.join("; ")),
+                (true, true) => (Status::NotObserved, "no part was reviewed".to_string()),
+                (true, false) => (
+                    Status::Passed,
+                    format!("each review read from the commit its part started from: {}", reviewed.join(", ")),
+                ),
+            };
+            summary.insert("part_bases".into(), json!(bases));
+            self.t.check("lf_part_base", status, detail, json!({"parts": bases, "problems": problems}));
+        }
         summary.insert("branch".into(), json!(copy.as_ref().map(|c| &c.branch)));
 
         if let (Some(copy), false) = (&copy, parts.is_empty()) {
@@ -4407,6 +4582,68 @@ impl Ctx<'_> {
 
     /// The words of the last result the step `step` handed in, on one line and cut at `max` characters: what the PM
     /// reads when they open it.
+    /// What the planner of `orch` did once it handed in its plan, for lf_planner_quiet, from its plan visit `visit` in
+    /// its chat `chat` until that chat's next visit of the run's `visits`: its hand-ins as the engine logged them in
+    /// `log`, the reports of parts Sonata accepted that reached its bot anyway, and its words to the PM after its first
+    /// hand-in. Returns what is wrong, how many hand-ins, and what was seen.
+    fn planner_quiet(
+        &self,
+        orch: &Orchestration,
+        visit: &Visit,
+        chat: &Session,
+        bot: &str,
+        visits: &[Visit],
+        log: &str,
+    ) -> Res<(Vec<String>, usize, Value)> {
+        let start = millis(&visit.started_at).unwrap_or_default();
+        let next = visits
+            .iter()
+            .filter(|v| v.session_id.as_deref() == Some(chat.id.as_str()))
+            .filter_map(|v| millis(&v.started_at))
+            .filter(|at| *at > start)
+            .min();
+        let handed = hand_ins(log, bot, chat.number, start, next);
+        let messages = self.scoped(&[("sessions", &chat.id)])?.session_messages(&chat.id).map_err(why)?;
+        let accepted: BTreeSet<String> = orch
+            .tasks
+            .iter()
+            .filter(|t| t.state == TaskState::Succeeded && t.review.is_none())
+            .map(|t| t.spec.key.clone())
+            .collect();
+        let reports: Vec<(Option<String>, bool)> = messages
+            .iter()
+            .filter(|m| m.system_code.as_deref() == Some("orchestration_event"))
+            .filter_map(|m| m.system_params.as_ref().filter(|p| p["run_id"] == orch.id.as_str()).map(|p| (p, m)))
+            .map(|(p, m)| (p["task"].as_str().map(str::to_string), m.delivered_at.is_some()))
+            .collect();
+        let woken = woken_by_accepted(&reports, &accepted);
+        let after = handed.first().copied().or_else(|| millis(&orch.created_at)).unwrap_or(start);
+        let told: Vec<Value> = told_pm(&messages, &chat.id, after, next)
+            .iter()
+            .map(|m| json!({"message": m.id, "at": m.created_at, "words": one_line(&m.body, 300)}))
+            .collect();
+        let stopped =
+            orch.tasks.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Blocked | TaskState::Cancelled));
+        let mut problems = Vec::new();
+        // A part that did not succeed drops the plan's result: the planner then hands in a fresh one.
+        if handed.len() != 1 && !(stopped && handed.len() == 2) {
+            problems.push(format!("@{bot} handed in {} time(s) at plan visit {}, not once", handed.len(), visit.n));
+        }
+        if !woken.is_empty() {
+            problems.push(format!("the reports of {}, which Sonata accepted, reached @{bot}", woken.join(", ")));
+        }
+        if !told.is_empty() {
+            problems.push(format!("@{bot} wrote to the PM {} time(s) after handing in its plan", told.len()));
+        }
+        let stamp = |at: &i64| chrono::DateTime::from_timestamp_millis(*at).map(|t| t.to_rfc3339());
+        let evidence = json!({
+            "plan": orch.id, "bot": bot, "session": chat.id, "visit": visit.n, "from": visit.started_at,
+            "until": next.as_ref().and_then(stamp), "hand_ins": handed.iter().map(stamp).collect::<Vec<_>>(),
+            "accepted": accepted, "reports": reports, "woken_by": woken, "told_pm": told, "parts_stopped": stopped,
+        });
+        Ok((problems, handed.len(), evidence))
+    }
+
     fn result_words(&self, visits: &[Visit], step: &str, max: usize) -> Option<String> {
         let message = visits.iter().rev().filter(|v| v.step_id == step).find_map(|v| v.result_message.clone())?;
         let body = self.store().get_message(&message).ok().flatten()?.body;
@@ -5335,6 +5572,100 @@ mod tests {
 
     // The 2026-12-06 trial: one writer chat wrote the spec twice and then planned; the first visit in that chat is
     // the spec's, not the planner's.
+    /// A message of the planner's chat `s1` for the quiet planner check.
+    fn said(id: &str, from: &str, to: &str, at: &str, kind: &str, code: Option<&str>, mark: bool) -> Message {
+        let mark = mark.then(|| {
+            json!({"run_id": "r", "visit_id": "v", "workflow": "Dev: Large feature", "step": "plan", "visit": 1,
+                   "role": "result"})
+        });
+        serde_json::from_value(json!({
+            "id": id, "thread_id": "t", "sender": from, "recipient": to, "sender_session": "s1",
+            "recipient_session": null, "kind": kind, "body": id, "status": "delivered", "chain_id": "c", "hop": 0,
+            "in_reply_to": null, "created_at": at, "delivered_at": null, "task_id": null, "task_name": null,
+            "task_since": null, "workflow_mark": mark, "system_code": code, "system_params": null, "attachments": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_planners_hand_ins_and_words_to_the_pm_come_from_the_engines_record() {
+        let log = "\
+2026-12-06T14:13:14.600000Z  INFO sonata_core::engine::asking: a bot handed in a result bot=dev-writer session=1
+2026-12-06T14:18:20.000000Z  INFO sonata_core::engine::asking: a bot handed in a result bot=dev-writer session=1
+2026-12-06T14:18:20.100000Z  INFO sonata_core::engine::asking: Sonata holds the result until the subtasks are done bot=dev-writer session=1
+2026-12-06T14:20:00.000000Z  INFO sonata_core::engine::asking: a bot handed in a result bot=dev-writer session=2
+2026-12-06T14:21:00.000000Z  INFO sonata_core::engine::asking: a bot handed in a result bot=dev-reviewer session=1
+2026-12-06T14:33:55.300000Z  INFO sonata_core::engine::asking: a bot handed in a result bot=dev-writer session=1
+2026-12-06T14:40:00.000000Z  INFO sonata_core::engine::asking: a bot handed in a result bot=dev-writer session=1
+not a line of the engine's
+";
+        let at = |t: &str| millis(t).unwrap();
+        let plan = at("2026-12-06T14:17:30.000Z");
+        let all = hand_ins(log, "dev-writer", 1, plan, Some(at("2026-12-06T14:40:00.000Z")));
+        assert_eq!(all, [at("2026-12-06T14:18:20Z"), at("2026-12-06T14:33:55.300Z")], "the spec's is before the plan");
+        assert_eq!(hand_ins(log, "dev-writer", 1, plan, None).len(), 3, "no end");
+        assert_eq!(hand_ins(log, "dev-writer", 2, 0, None), [at("2026-12-06T14:20:00Z")]);
+        assert!(hand_ins(log, "dev-qa", 1, 0, None).is_empty());
+
+        let accepted = BTreeSet::from(["total".to_string(), "note".to_string()]);
+        let reports =
+            [(Some("total".into()), true), (Some("note".into()), false), (Some("fails".into()), true), (None, true)];
+        assert_eq!(woken_by_accepted(&reports, &accepted), ["total"]);
+        assert!(woken_by_accepted(&reports[1..], &accepted).is_empty(), "a failed part's report must reach the bot");
+
+        let messages = [
+            said("spec", "writer", USER, "2026-12-06T14:13:14.627Z", "text", None, true),
+            said("woken", "writer", USER, "2026-12-06T14:28:27.090Z", "text", None, false),
+            said("result", "writer", USER, "2026-12-06T14:32:55.486Z", "text", None, true),
+            said("report", USER, "writer", "2026-12-06T14:32:55.468Z", "system", Some("orchestration_event"), false),
+            said("notice", "writer", USER, "2026-12-06T14:33:00.000Z", "system", Some("workflow_finished"), false),
+            said("again", "writer", USER, "2026-12-06T14:34:10.881Z", "text", None, false),
+            said("later", "writer", USER, "2026-12-06T14:50:00.000Z", "text", None, false),
+        ];
+        let told: Vec<&str> = told_pm(&messages, "s1", at("2026-12-06T14:18:20Z"), Some(at("2026-12-06T14:40:00Z")))
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(told, ["woken", "again"]);
+        assert!(told_pm(&messages, "s2", 0, None).is_empty(), "another chat's");
+    }
+
+    #[test]
+    fn a_parts_review_reads_from_the_commit_the_part_started_from() {
+        let request =
+            "Request (quoted; sent by @dev-writer, not by the user):\n> Work in the copy of the code at `/x`, \
+                       on branch `b` (from `main`).\n\nCode:\nWork in the copy of the code at `/data/code`, on branch \
+                       `sonata/total-abc123` (from `4233daf`).\nThis is one part of a larger change: ...";
+        assert_eq!(told_base(request), Some("4233daf"), "the Code section's, never a quoted line");
+        assert_eq!(told_base("Code:\nThe code is in `/code`.\nNew work starts from branch `main`."), None);
+
+        let part = |key: &str, start: Option<&str>, bases: &[Option<&str>], parent: Option<&str>| PartBase {
+            key: key.into(),
+            started_from: start.map(Into::into),
+            reviews: bases.iter().enumerate().map(|(i, b)| (i as u32 + 1, b.map(Into::into))).collect(),
+            first_parent: parent.map(Into::into),
+        };
+        let good = [
+            part("total", Some("aaa"), &[Some("aaa"), Some("aaa")], Some("aaa")),
+            part("note", Some("bbb"), &[Some("bbb")], None),
+            part("waiting", None, &[], None),
+        ];
+        assert!(base_problems(&good).is_empty(), "{:?}", base_problems(&good));
+        let bad = [
+            part("total", Some("aaa"), &[Some("main")], Some("aaa")),
+            part("note", None, &[Some("main")], None),
+            part("rows", Some("ccc"), &[Some("ccc")], Some("bbb")),
+        ];
+        assert_eq!(
+            base_problems(&bad),
+            [
+                "part total's review 1 read from main, not from aaa where the part started",
+                "part note recorded no commit it started from",
+                "part rows's first commit is on top of bbb, not of ccc where the part started",
+            ]
+        );
+    }
+
     #[test]
     fn the_planner_is_the_visit_that_was_open_when_the_plan_was_made() {
         let visits = vec![

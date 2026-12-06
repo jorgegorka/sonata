@@ -220,6 +220,12 @@ fn reported_failure(conn: &Connection, task: &orch::Task, result: Option<&Messag
 
 /// Records `result` for the running task `key`. A step that accepts its subtasks automatically accepts it only when
 /// it reports no blocked or failed verdict; otherwise, and without automatic acceptance, it waits for review.
+///
+/// The result stays in the parent's chat as an orchestration event. Only a result the parent must act on is typed
+/// into its bot: one that waits for its review. A part accepted automatically is shown in the chat, never typed
+/// (`delivered_at` stays empty), and answered by the orchestration, so that no turn is owed on it. In the first live
+/// Large feature each accepted part woke the planner while Sonata held its result: it handed in a progress note that
+/// replaced the held plan, and wrote to the user.
 fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &[Attachment]) -> Result<()> {
     let mut run = read(conn, id)?;
     let automatic = automatic_review_conn(conn, &run.session_id)?;
@@ -238,6 +244,13 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &
         "UPDATE messages SET system_code = 'orchestration_event', system_params = ?2 WHERE id = ?1",
         params![result.id, json!({"run_id": id, "task": key}).to_string()],
     )?;
+    if accepted {
+        conn.execute(
+            "UPDATE messages SET status = 'delivered', answered_by = COALESCE(answered_by, ?2) \
+             WHERE id = ?1 AND status = 'queued'",
+            params![result.id, id],
+        )?;
+    }
     run.revision += 1;
     save(conn, &run)?;
     Ok(())
@@ -500,7 +513,9 @@ impl Store {
     }
 
     /// Starts the task `expected` with `bot`, while it is still ready and, with `turns`, the delivery whose parts take
-    /// turns, while no other part of that delivery runs.
+    /// turns, while no other part of that delivery runs. A part records `started_from`, the commit its delivery's
+    /// branch was at as it starts (`Task::started_from`).
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_orchestration_bot(
         &self,
         id: &str,
@@ -509,6 +524,7 @@ impl Store {
         message_id: &str,
         message: &NewMessage,
         turns: Option<&str>,
+        started_from: Option<&str>,
     ) -> Result<Option<Routed>> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -531,6 +547,7 @@ impl Store {
         task.session_id = Some(session.id.clone());
         task.request_message_id = Some(message_id.into());
         task.state = TaskState::Running;
+        task.started_from = started_from.map(str::to_string);
         tx.execute("INSERT INTO orchestration_executions VALUES (?1, ?2, ?3, NULL)", params![id, key, session.id])?;
         run.revision += 1;
         save(&tx, &run)?;
@@ -546,6 +563,7 @@ impl Store {
         workflow: &WorkflowRun,
         first: &VisitOpen,
         turns: Option<&str>,
+        started_from: Option<&str>,
     ) -> Result<Option<Routed>> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -568,6 +586,7 @@ impl Store {
         task.workflow_run_id = Some(workflow.id.clone());
         task.request_message_id = Some(opened.message.id.clone());
         task.state = TaskState::Running;
+        task.started_from = started_from.map(str::to_string);
         tx.execute(
             "INSERT INTO orchestration_executions VALUES (?1, ?2, ?3, ?4)",
             params![id, key, opened.session.id, workflow.id],

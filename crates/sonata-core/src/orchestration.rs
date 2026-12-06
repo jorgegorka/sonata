@@ -111,6 +111,10 @@ pub struct Task {
     pub attachments: Vec<Attachment>,
     pub review: Option<String>,
     pub archived_at: Option<String>,
+    /// For a part of a delivery that works in a copy of the code: the commit of the delivery's branch when the part
+    /// started. Its steps' Code section names it as where the part's work starts (`CodeBrief::part_start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_from: Option<String>,
 }
 
 impl Task {
@@ -130,6 +134,7 @@ impl Task {
             attachments: vec![],
             review: None,
             archived_at: None,
+            started_from: None,
         }
     }
 }

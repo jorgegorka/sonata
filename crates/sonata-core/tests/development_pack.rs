@@ -244,6 +244,51 @@ fn the_spec_guidance_keeps_who_checks_it_out_of_the_requirements() {
     assert!(String::from_utf8(skill.bytes.clone()).unwrap().contains(rule), "the skill's spec guidance");
 }
 
+/// In the first live Large feature trial the planner told of the parts' progress in its plan result, handed it in
+/// again as parts ended and wrote to the user about them. The step hands in its plan once, right after starting the
+/// parts, and leaves them to Sonata.
+#[test]
+fn the_plan_step_hands_in_its_plan_once_and_leaves_the_parts_to_sonata() {
+    let file = bundle();
+    let mut steps = file.workflows.iter().flat_map(|w| &w.definition.steps);
+    let plan = steps.find(|s| s.automatic_child_review).expect("the step that plans the parts");
+    for rule in [
+        "Right after starting them, hand in once with `sbot result --verdict passed`",
+        "Sonata tells you only if a part fails or is blocked",
+        "hand in `--verdict blocked` and say what went wrong",
+        "Don't write to the user about the parts",
+        "The result describes the plan, never its progress",
+    ] {
+        assert!(plan.instructions.contains(rule), "{rule}: {}", plan.instructions);
+    }
+}
+
+/// In the same trial a part's reviewer read the whole delivery's change and held the part to requirements other parts
+/// build. A part's steps keep its writer and reviewer to the part, from the commit the Code section says it started
+/// from.
+#[test]
+fn a_parts_writer_and_reviewer_keep_to_the_part() {
+    let file = bundle();
+    let steps = || file.workflows.iter().flat_map(|w| &w.definition.steps);
+    let named = |name: &str| steps().filter(|s| s.name == name).collect::<Vec<_>>();
+    let (makers, reviewers) = (named("Make the change"), named("Review the change"));
+    assert_eq!((makers.len(), reviewers.len()), (2, 2), "Dev: Quick fix and Dev: Feature make and review a change");
+    for step in makers {
+        let rule = "When the Code section says this is one part of a larger change, build only the acceptance \
+                    criteria the request names.";
+        assert!(step.instructions.contains(rule), "{}", step.instructions);
+    }
+    for step in reviewers {
+        for rule in [
+            "where `<base>` is the branch or commit the Code section says the work started from",
+            "When the Code section says this is one part of a larger change, review only this part's change, against \
+             the acceptance criteria its request names.",
+        ] {
+            assert!(step.instructions.contains(rule), "{rule}: {}", step.instructions);
+        }
+    }
+}
+
 /// The JSON examples in a step's instructions: the lines that start with `{`.
 fn examples(instructions: &str) -> Vec<serde_json::Value> {
     let lines = instructions.lines().filter(|line| line.starts_with('{'));

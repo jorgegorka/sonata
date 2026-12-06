@@ -1046,6 +1046,156 @@ async fn an_automatically_accepted_bot_part_whose_receipt_reports_failed_waits_f
     assert_eq!(current(&h, &run).tasks[0].state, TaskState::AwaitingReview, "not accepted automatically");
 }
 
+/// What was typed into the terminal `pane`, in order.
+fn typed(h: &Harness, pane: &str) -> Vec<String> {
+    h.rt.state().prompts.iter().filter(|(to, _)| to == pane).map(|(_, text)| text.clone()).collect()
+}
+
+/// The reports of parts in the chat between the user and `session`: what the PM reads when they open it.
+fn part_reports(h: &Harness, session: &Session) -> Vec<Message> {
+    let messages = h.engine.session_messages(&session.id).unwrap();
+    messages.into_iter().filter(|m| m.system_code.as_deref() == Some("orchestration_event")).collect()
+}
+
+/// The workflow run the planner's step belongs to.
+fn planning_run(request: &Message) -> String {
+    request.workflow_mark.as_ref().expect("a step's request").run_id.clone()
+}
+
+/// The result the planner's step closed with.
+fn step_result(h: &Harness, request: &Message) -> String {
+    let visits = h.engine.get_workflow_run(&planning_run(request)).unwrap().visits;
+    let id = visits[0].result_message.clone().expect("the step closed with a result");
+    store_of(h).get_message(&id).unwrap().expect("its result").body
+}
+
+fn store_of(h: &Harness) -> sonata_core::store::Store {
+    sonata_core::store::Store::open(&h.paths.db_path()).unwrap()
+}
+
+/// In the first live Large feature each part's report reached the planner's bot while Sonata held its result; it
+/// took a turn on each, handed in a progress note that replaced the held plan, and wrote to the PM. A part Sonata
+/// accepts on its own is now only shown in the planner's chat; a part it does not accept still reaches the bot.
+#[tokio::test]
+async fn an_automatically_accepted_parts_report_stays_in_the_planners_chat_and_never_reaches_its_bot() {
+    let h = harness_after(|_| {});
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let flow = || Executor::Workflow { name: checked.name.clone() };
+    let run = plan_parts(&h, &session, &request, vec![spec("passes", flow(), &[]), spec("blocks", flow(), &[])]);
+    let planner_pane = pane(&h, &session);
+    assert!(h.engine.handle_bridge(result(&planner_pane, "Two parts: one passes, one blocks.")).await.ok);
+    finish_turn(&h, &planner_pane).await;
+
+    let part = part_session(&h, &run, "passes").await;
+    assert!(h.engine.handle_bridge(with_verdict(&pane(&h, &part), "Checked: it works.", Verdict::Passed)).await.ok);
+    settle().await;
+    h.engine.pump_session(&session.id).await;
+    assert_eq!(current(&h, &run).tasks[0].state, TaskState::Succeeded);
+    let reports = part_reports(&h, &session);
+    let [report] = &reports[..] else { panic!("the part's report is in the planner's chat: {reports:?}") };
+    assert!(report.body.contains("Checked: it works."), "{}", report.body);
+    assert_eq!(report.status, MessageStatus::Delivered, "shown without a queued badge");
+    assert_eq!(report.delivered_at, None, "never typed into the bot");
+    assert!(
+        !typed(&h, &planner_pane).iter().any(|t| t.contains("Checked: it works.")),
+        "{:?}",
+        typed(&h, &planner_pane)
+    );
+    let owed = store_of(&h).unanswered_deliveries().unwrap();
+    assert!(!owed.iter().any(|m| m.id == report.id), "no turn is owed on it after a restart");
+
+    let part = part_session(&h, &run, "blocks").await;
+    let blocked = with_verdict(&pane(&h, &part), "Blocked: no test data.", Verdict::Blocked);
+    assert!(h.engine.handle_bridge(blocked).await.ok);
+    settle().await;
+    h.engine.pump_session(&session.id).await;
+    assert_eq!(current(&h, &run).tasks[1].state, TaskState::AwaitingReview);
+    assert!(
+        typed(&h, &planner_pane).iter().any(|t| t.contains("Blocked: no test data.")),
+        "a part Sonata did not accept reaches the planner, who must review it"
+    );
+}
+
+/// The planner's second hand-in replaced the plan Sonata held: the PM read "Still running … not a completion claim"
+/// as the step's result. Now the first result stands.
+#[tokio::test]
+async fn a_planner_whose_result_is_held_cannot_replace_it_while_its_parts_run() {
+    let h = harness_after(|_| {});
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(&h, &session, &request, vec![spec("part", Executor::Workflow { name: checked.name }, &[])]);
+    let planner_pane = pane(&h, &session);
+    assert!(h.engine.handle_bridge(result(&planner_pane, "One part: the check.")).await.ok);
+
+    let again = h.engine.handle_bridge(result(&planner_pane, "Still running: not a completion claim.")).await;
+    let error = again.error.expect("refused while the first result is held");
+    assert_eq!(
+        (error.code, error.message.as_str()),
+        (
+            bridge_proto::ErrorCode::BadRequest,
+            "Sonata already has your result for this step and keeps it until every part is done. You don't need to \
+             do anything more: end your turn."
+        )
+    );
+
+    let part = part_session(&h, &run, "part").await;
+    assert!(h.engine.handle_bridge(with_verdict(&pane(&h, &part), "Checked: it works.", Verdict::Passed)).await.ok);
+    settle().await;
+    assert_eq!(h.engine.sessions_of(&reviewer.id).unwrap().len(), 1, "the held result passed the step");
+    assert_eq!(step_result(&h, &request), "One part: the check.");
+}
+
+/// A part Sonata did not accept waits for the planner's review, and the planner may still change its held result
+/// meanwhile. Once the part fails, Sonata drops the held result and takes the planner's fresh one.
+#[tokio::test]
+async fn once_a_part_fails_the_planner_hands_in_a_fresh_result() {
+    let h = harness_after(|_| {});
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(&h, &session, &request, vec![spec("part", Executor::Workflow { name: checked.name }, &[])]);
+    let planner_pane = pane(&h, &session);
+    assert!(h.engine.handle_bridge(result(&planner_pane, "One part: the check.")).await.ok);
+    let part = part_session(&h, &run, "part").await;
+    let blocked = with_verdict(&pane(&h, &part), "Blocked: no test data.", Verdict::Blocked);
+    assert!(h.engine.handle_bridge(blocked).await.ok);
+    assert_eq!(current(&h, &run).tasks[0].state, TaskState::AwaitingReview);
+
+    let awaiting = h.engine.handle_bridge(result(&planner_pane, "The part is blocked.")).await;
+    assert!(awaiting.ok, "a part awaits the planner's review: {awaiting:?}");
+    assert_eq!(review(&h, &run, "part", false).tasks[0].state, TaskState::Failed);
+    assert!(!store_of(&h).has_pending_task_result(&session.id).unwrap(), "the failed part dropped the held result");
+
+    let fresh = h.engine.handle_bridge(result(&planner_pane, "The part failed: no test data.")).await;
+    assert!(fresh.ok, "{fresh:?}");
+    assert_eq!(step_result(&h, &request), "The part failed: no test data.");
+}
+
+/// Outside a step that accepts its parts on its own, a parent's later result still replaces the one held.
+#[tokio::test]
+async fn a_masters_later_result_still_replaces_the_one_held() {
+    let h = harness();
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("child", &worker, &[])]);
+    let parent = h.engine.find_session_view(&run.session_id).await.unwrap().session;
+    h.engine.pump_session(&parent.id).await;
+    assert!(h.engine.handle_bridge(result(&pane(&h, &parent), "First report")).await.ok);
+    assert!(h.engine.handle_bridge(result(&pane(&h, &parent), "Second report")).await.ok);
+    result_of(&h, &run, "child", "Done").await;
+    review(&h, &run, "child", true);
+    let done = current(&h, &run);
+    assert_eq!((done.status, done.final_report.as_deref()), (Status::Completed, Some("Second report")));
+}
+
 #[tokio::test]
 async fn an_automatically_accepted_part_whose_run_passes_is_accepted_without_review() {
     let h = harness();

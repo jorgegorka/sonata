@@ -220,6 +220,21 @@ impl Store {
         Ok(root_conn(&self.conn.lock().unwrap(), start, run)?)
     }
 
+    /// The commit the branch of its delivery was at when the part that runs `run` started (`Task::started_from`).
+    /// None for a run that is no part, or a part that started without one.
+    pub fn part_started_from(&self, run: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let start = conn
+            .query_row(
+                "SELECT json_extract(execution, '$.started_from') FROM work_items \
+                 WHERE workflow_run_id = ?1 AND orchestration_id IS NOT NULL ORDER BY rowid LIMIT 1",
+                [run],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(start.flatten())
+    }
+
     /// Whether a part of the delivery `root` runs, other than one above the chat `session` (`part_running_conn`).
     pub fn part_running(&self, root: &str, session: &str) -> Result<bool> {
         Ok(part_running_conn(&self.conn.lock().unwrap(), root, session)?)

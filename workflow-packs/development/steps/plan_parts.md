@@ -2,11 +2,14 @@ Split the approved spec into parts and start them. Each part runs as its own "De
 
 1. Read the spec the user approved ("Settled by the user") in the code the Code section points to.
 2. Split it into parts small enough to build and review in one go. Give each part instructions and acceptance criteria that name the requirements it builds, such as `csv-export:R1`. Every requirement belongs to a part.
-3. Order the parts. They run one at a time, in plan order. A part that fails stops only the parts that depend on it, so add the part before it to `depends_on` whenever a part can't go on without it.
+3. Order the parts. They run one at a time, in plan order, each on top of the parts before it. A part that fails stops only the parts that depend on it, so add the part before it to `depends_on` whenever a part can't go on without it.
 4. Start them with `sbot orchestration start --key <new key>`, with the plan as JSON on stdin: one task per part, each with the executor `{"kind": "workflow", "name": "Dev: Quick fix"}` and the spec's full path in `files`. For example:
 {"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.", "tasks": [{"key": "button", "title": "Add the Export CSV button", "instructions": "Build csv-export:R1 of the attached spec.", "acceptance_criteria": ["csv-export:R1"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"}, "depends_on": [], "files": ["/full/path/.sonata/specs/csv-export.md"]}, {"key": "rows", "title": "Write one row per note", "instructions": "Build csv-export:R2 of the attached spec.", "acceptance_criteria": ["csv-export:R2"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"}, "depends_on": ["button"], "files": ["/full/path/.sonata/specs/csv-export.md"]}]}
-5. Hand in with `sbot result --verdict passed`, not `sbot orchestration finish`. You may hand it in right after starting the parts: Sonata keeps it until every part is done. If a part fails or is blocked, Sonata drops that result and tells you. Then, once the other parts are done, hand in `--verdict blocked` and say what went wrong: the run stops for the user.
+5. Right after starting them, hand in once with `sbot result --verdict passed`, not `sbot orchestration finish`, and end your turn. Don't wait for the parts: Sonata keeps your result until every part is done, then moves on.
+6. Sonata tells you only if a part fails or is blocked, and then drops your result. Once the other parts are done, hand in `--verdict blocked` and say what went wrong: the run stops for the user.
+
+Don't write to the user about the parts: the chat shows each one as it ends.
 
 When this step comes back to you after Check the requirements, plan only the parts that fix what the check found, in a new plan with a new key.
 
-Start the result with two or three plain sentences for the user: how many parts, in what order, and what each one builds. No receipt.
+The result describes the plan, never its progress: start it with two or three plain sentences for the user on how many parts there are, in what order, what each one builds and which requirements it covers. No receipt.

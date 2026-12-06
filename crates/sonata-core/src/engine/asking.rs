@@ -117,6 +117,9 @@ impl Engine {
         receipt: Option<bridge_proto::receipt::Receipt>,
     ) -> BridgeResponse {
         let Some((from, _)) = self.caller(pane_id).await else { return not_a_bot() };
+        // Every hand-in, accepted or not: the live trial counts a step's hand-ins by these lines.
+        let who = self.who(&from.session_id);
+        tracing::info!(bot = %who.bot, session = who.session, "a bot handed in a result");
         let mut evidence = match self.prepare_evidence(&from.session_id, &files, receipt) {
             Ok(evidence) => evidence,
             Err(CoreError::Refused(Refusal::Attachment(e))) => return refuse(file_error_code(&e), e.to_string()),
@@ -206,6 +209,8 @@ impl Engine {
         let staged = self.store.stage_work_item_result(&from.session_id, &body, files, Some(&report), receipts);
         match staged {
             Ok(true) => {
+                let who = self.who(&from.session_id);
+                tracing::info!(bot = %who.bot, session = who.session, "Sonata holds the result until the subtasks are done");
                 if let Some(f) = flight {
                     self.set_replied(&from.session_id, &f.message_id, true).await;
                 }
@@ -213,7 +218,13 @@ impl Engine {
                     "Final result saved. Waiting for subtasks and required reviews. End your turn.",
                 );
             }
-            Err(e) => return refuse(ErrorCode::BadRequest, e.to_string()),
+            Err(e) => {
+                if matches!(&e, CoreError::Orchestration(m) if m == crate::store::RESULT_HELD) {
+                    let who = self.who(&from.session_id);
+                    tracing::info!(bot = %who.bot, session = who.session, "Sonata keeps the result it already holds");
+                }
+                return refuse(ErrorCode::BadRequest, e.to_string());
+            }
             _ => {}
         }
         match self.store.own_orchestration(&from.session_id) {

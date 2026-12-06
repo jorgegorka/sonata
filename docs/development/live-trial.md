@@ -137,13 +137,20 @@ Besides the checks of the trial's own setup and cleanup above, by scenario:
 - `large-feature`: the spec review, the one approval and who gave it; the plan (`lf_plan`: two or more parts, each a
   task under the delivery's task running Dev: Quick fix, with `depends_on` naming parts of the plan), that the writer
   made it in Plan the parts (`lf_planner`: the visit open when the plan was made, as one writer chat serves the spec
-  and the plan), and that every approved requirement is in a part's acceptance criteria (`lf_plan_covers`). `lf_one_at_a_time` reads every part's state on every poll (5 s) and fails when a poll saw two
+  and the plan), and that every approved requirement is in a part's acceptance criteria (`lf_plan_covers`).
+  `lf_planner_quiet` reads the planner's chat from its plan visit until that chat's next visit: it fails when the
+  planner handed in other than once (the engine logs each hand-in as "a bot handed in a result" with the bot and its
+  chat number; twice is allowed when a part did not succeed, as the planner then hands in a fresh result), when the
+  report of a part Sonata accepted reached its bot (the report has a `delivered_at`), or when the planner wrote to the
+  PM after its first hand-in (a text message to the user that is no step's request or result). `lf_one_at_a_time` reads every part's state on every poll (5 s) and fails when a poll saw two
   parts running, or when the parts' runs, by the times the engine recorded, overlapped at all; it records the longest
   overlap either way. `lf_turns` looks for a ready part that waited for its turn (`waiting_turn`) while another ran,
   and the Overview's words for it; it is `not_observed` when the plan's `depends_on` put every part after another.
   For each part: no copy of its own and reviews that read the delivery's branch and folder (`lf_one_copy`), at least
   one commit made while its run was on (`lf_part_commits`), its review rounds with the last one `passed`
-  (`lf_part_reviews`), and its acceptance no earlier than that review (`lf_parts_accepted`). Then the requirements
+  (`lf_part_reviews`), its acceptance no earlier than that review (`lf_parts_accepted`), and its reviews' Code
+  section naming the commit the part started from (`Task::started_from`) as their base, with the part's first commit
+  on top of it (`lf_part_base`). Then the requirements
   check and its coverage, `failed_before` in any of the delivery's or its parts' receipts (each receipt once, though
   the plan's result carries its parts' again), the approved spec on the
   branch, both changes in the code outside `.sonata/`, and the Overview at the approval, while a part ran (with the

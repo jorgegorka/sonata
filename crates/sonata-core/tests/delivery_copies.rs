@@ -200,6 +200,20 @@ fn copy_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
     )
 }
 
+/// `copy_section` as a part of the delivery is told it: from the commit the delivery's branch was at as it started.
+fn part_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
+    let start = git_in(Path::new(&row.path), &["rev-parse", &row.branch]);
+    copy_section(d, row).replacen(
+        "(from `main`).\n",
+        &format!(
+            "(from `{start}`).\nThis is one part of a larger change: any earlier parts of the same delivery are already \
+             on this branch, and this part started from commit `{start}`. It is reviewed for what it builds, not for \
+             whether it could ship without the earlier parts.\n"
+        ),
+        1,
+    )
+}
+
 fn result_of(pane: &str, body: &str, verdict: Option<Verdict>) -> BridgeRequest {
     request(
         pane,
@@ -392,7 +406,9 @@ async fn a_subtask_and_a_child_workflow_run_name_the_roots_copy_once_each() {
     settle().await;
 
     let row = copy_row(&d, &root.id).expect("the root's copy");
-    let section = copy_section(&d, &row);
+    // Nothing was committed on the branch yet: both parts start from where it began.
+    let section = part_section(&d, &row);
+    assert!(section.contains(&format!("(from `{}`)", d.repo.git(&["rev-parse", "main"]))), "{section}");
     let brief = request_of(&d, &tests.id).await;
     assert!(brief.contains("Task: Write the tests"), "{brief}");
     assert!(brief.contains(&section), "{brief}");
@@ -2058,7 +2074,7 @@ async fn a_step_inside_a_delivery_plans_parts_that_run_a_role_workflow_with_its_
         bots,
         [(d.writer.id.clone(), Some(DeliveryRole::Writer)), (d.reviewer.id.clone(), Some(DeliveryRole::Reviewer))]
     );
-    let section = copy_section(&d, &copy_row(&d, &root.id).unwrap());
+    let section = part_section(&d, &copy_row(&d, &root.id).unwrap());
     let first = d.h.engine.session_messages(child.session_id.as_deref().unwrap()).unwrap().remove(0).body;
     assert!(first.contains(&section), "the part works in the delivery's copy: {first}");
 }
