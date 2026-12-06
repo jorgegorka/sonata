@@ -15,7 +15,8 @@ pub const GUIDANCE: &str = include_str!("../../bundled/master/orchestration.md")
 /// The answer to an earlier Development pack's coordinator, which asks to track its batch at the end of `init`, after
 /// making its own worktree. Sonata records nothing; the coordinator passes this text on to its bot.
 const TRACKING_RETIRED: &str = "Sonata no longer tracks coordinator state. Dev: Deliver batch is retired; \
-                                ask the user to start the work as Dev: Quick fix, Dev: Feature or Dev: Large feature.";
+                                ask the user to start the work as Dev: Quick fix, Dev: Fix a defect, Dev: Feature or \
+                                Dev: Large feature.";
 
 fn fingerprint<T: Serialize>(input: &T) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(input)?)))

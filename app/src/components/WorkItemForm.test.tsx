@@ -118,6 +118,17 @@ describe("the task form", () => {
     expect(form().textContent).not.toContain("Sums up a long thread.");
   });
 
+  it("lists the Development routes in the pack's order, Fix a defect among them once it is installed", async () => {
+    // The engine lists workflows by name.
+    const routes = ["Dev: Feature", "Dev: Fix a defect", "Dev: Large feature", "Dev: Quick fix"]
+      .map((name, i): Workflow => ({ ...feature, id: `route${i}`, name }));
+    await mount([...routes, summary], "route1");
+    const group = select().querySelector("optgroup")!;
+    expect([group.label, ...[...group.querySelectorAll("option")].map((o) => o.textContent)])
+      .toEqual(["Change the code", "Dev: Quick fix", "Dev: Fix a defect", "Dev: Feature", "Dev: Large feature"]);
+    expect(select().value).toBe("workflow:route1");
+  });
+
   it("shows no code group when no workflow takes its bots from Delivery setup", async () => {
     await mount([summary], "summary");
     expect([...select().querySelectorAll("optgroup")].map((g) => g.label)).toEqual(["Bots", "Workflows"]);

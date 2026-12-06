@@ -9,7 +9,7 @@ use super::board::{preview, PREVIEW_MAX};
 use super::publication::publishable;
 use super::*;
 use crate::development::workflow_stage;
-use crate::envelope::flat;
+use crate::envelope::{flat, unquoted};
 use crate::orchestration::Assignment;
 use crate::overview::*;
 use crate::work_items::WorkItem;
@@ -17,8 +17,11 @@ use crate::workflow::{self, gates, run_step};
 
 /// The outcomes of a delivery that ended without its work done.
 const STOPPED: [&str; 3] = ["failed", "blocked", "cancelled"];
-/// The most characters of a check's name the Overview shows; the bot names it.
+/// The most characters of a check's name the Overview shows; the bot names it. A file the fix changed again is cut
+/// the same.
 const CHECK_NAME_MAX: usize = 60;
+/// The most characters of a proof's command the Overview shows; the bot recorded it.
+const COMMAND_MAX: usize = 120;
 
 /// The lessons bots suggested that wait for the user, by the root task of the task whose review suggested them: a
 /// delivery's own, and its parts'. Each list keeps the Lessons list's order.
@@ -150,6 +153,7 @@ impl Engine {
         let result = if ended { last_result(&visits) } else { None };
         let failed_before = self.failed_before_of(&route.def, &visits)?;
         let review_skipped = self.review_skipped_of(&visits)?;
+        let proof = self.proof_of(&route.def, &visits)?;
         Ok(DeliveryGlance {
             task: root.clone(),
             steps: marks(&route.def, route.run.as_ref(), &visits, ended),
@@ -163,6 +167,7 @@ impl Engine {
             publication: None,
             lessons: Vec::new(),
             review_skipped,
+            proof,
         })
     }
 
@@ -284,6 +289,20 @@ impl Engine {
             return Ok(None);
         };
         Ok(Some(self.handle_of(&evidence.sender)))
+    }
+
+    /// The defect the delivery proved test first: the latest proof Sonata recorded at a step whose test passes after
+    /// the fix (`Engine::latest_proof`). The command and the file names come from bots, so each is one line, cut
+    /// short, and the command without quote marks, as the card puts it inside its own.
+    fn proof_of(&self, def: &WorkflowDef, visits: &[Visit]) -> Result<Option<ProofView>> {
+        let Some(proof) = self.latest_proof(def, visits, Proof::PassesAfter, None)? else { return Ok(None) };
+        let Some(passes_at) = proof.passes_at else { return Ok(None) };
+        Ok(Some(ProofView {
+            command: preview(&unquoted(&proof.command), COMMAND_MAX),
+            failed_at: proof.failed_at,
+            passes_at,
+            changed_test: proof.changed_again.iter().map(|file| preview(&flat(file), CHECK_NAME_MAX)).collect(),
+        }))
     }
 
     /// The steps that report a verdict whose latest result passed with checks its own receipt calls failed before the

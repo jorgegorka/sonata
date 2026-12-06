@@ -42,7 +42,8 @@ struct Shape {
     name: &'static str,
     /// The Delivery role, or "you" for the user's approval.
     who: &'static str,
-    /// The verdict's evidence ("receipt" or "none"), then "covers approved" when it must cover the approved spec.
+    /// The verdict's evidence ("receipt" or "none"), then "covers approved" when it must cover the approved spec, and
+    /// "fails first" or "passes after" when it proves a defect with a test.
     gates: Vec<&'static str>,
     /// The review loop's maker and rounds, and whether its review step may suggest lessons.
     review: Option<(&'static str, u32, bool)>,
@@ -68,6 +69,11 @@ fn shape_of(step: &FileStep) -> Shape {
         });
         if rule.covers_approved {
             gates.push("covers approved");
+        }
+        match rule.proves {
+            Some(Proof::FailsFirst) => gates.push("fails first"),
+            Some(Proof::PassesAfter) => gates.push("passes after"),
+            None => {}
         }
     }
     Shape {
@@ -135,7 +141,7 @@ fn approves(approved: &'static str) -> Shape {
     }
 }
 
-/// The three routes of §3.1.
+/// The four routes of §3.1.
 fn routes() -> Vec<(&'static str, Vec<Shape>)> {
     let spec = || writes("spec", "Write the spec", "spec_review");
     let spec_review = || reviews("spec_review", "Review the spec", "reviewer", "spec", 3, "approve");
@@ -155,8 +161,22 @@ fn routes() -> Vec<(&'static str, Vec<Shape>)> {
         automatic_child_review: true,
         arrows: vec![("passed", "check")],
     };
+    // Fix a defect proves it with a test that fails first, which another company's bot confirms, and passes after the
+    // fix (compounding.md §2.4).
+    let reproduce =
+        Shape { gates: vec!["receipt", "fails first"], ..writes("reproduce", "Reproduce the defect", "confirm") };
+    let confirm = Shape {
+        gates: vec!["receipt", "fails first"],
+        ..reviews("confirm", "Check the reproduction", "reviewer", "reproduce", 2, "fix")
+    };
+    let fix_review = Shape {
+        gates: vec!["receipt", "passes after"],
+        review: Some(("fix", 3, true)),
+        ..reviews("review", "Review the fix", "reviewer", "fix", 3, "done")
+    };
     vec![
         ("Dev: Quick fix", vec![change(), change_review("done")]),
+        ("Dev: Fix a defect", vec![reproduce, confirm, writes("fix", "Fix the defect", "review"), fix_review]),
         (
             "Dev: Feature",
             vec![spec(), spec_review(), approves("change"), change(), change_review("check"), checks("change")],
@@ -166,7 +186,7 @@ fn routes() -> Vec<(&'static str, Vec<Shape>)> {
 }
 
 #[test]
-fn the_bundle_holds_the_three_routes_whose_bot_steps_take_their_bots_from_delivery_roles() {
+fn the_bundle_holds_the_four_routes_whose_bot_steps_take_their_bots_from_delivery_roles() {
     let file = bundle();
     assert_eq!(file.version, 3, "roles and gates need config version 3");
     let handles: Vec<&str> = file.bots.iter().map(|b| b.handle.as_str()).collect();
@@ -188,7 +208,7 @@ fn the_bundle_holds_the_three_routes_whose_bot_steps_take_their_bots_from_delive
             assert!(!step.instructions.trim().is_empty(), "{name}: {}", step.name);
         }
     }
-    assert_eq!(file.workflows.len(), 3);
+    assert_eq!(file.workflows.len(), 4);
 }
 
 #[test]
@@ -287,6 +307,33 @@ fn a_parts_writer_and_reviewer_keep_to_the_part() {
     }
 }
 
+/// Fix a defect proves the defect from the commits: the test is committed alone, before any fix, run on its own, and
+/// another bot judges that it fails for the reason the user reported. The engine names the command and the commit to
+/// rerun; the steps carry the judgment. The review of the fix reviews as Review the change does.
+#[test]
+fn the_defect_steps_keep_the_failing_test_apart_from_the_fix() {
+    let file = bundle();
+    let route = file.workflows.iter().find(|w| w.name == "Dev: Fix a defect").expect("the route");
+    let step = |id: &str| route.definition.steps.iter().find(|s| s.id == id).expect(id).instructions.clone();
+    let cases: [(&str, &[&str]); 3] = [
+        ("reproduce", &["Fix nothing here", "Run only the new test", "Commit the test alone", "failed_as_expected"]),
+        ("confirm", &["Change no files in the code", "fails for the reason the request reports", "failed_as_expected"]),
+        ("fix", &["Fix the cause", "Change the test only when it is wrong", "Never push"]),
+    ];
+    for (id, rules) in cases {
+        for rule in rules {
+            assert!(step(id).contains(rule), "{id}: {rule}: {}", step(id));
+        }
+    }
+    let feature = file.workflows.iter().find(|w| w.name == "Dev: Feature").unwrap();
+    let review_change = feature.definition.steps.iter().find(|s| s.id == "review").unwrap();
+    assert_eq!(step("review"), review_change.instructions);
+    let decoded = config_file::decode_skill(&file.skills[0]).unwrap();
+    let skill = decoded.blobs.iter().find(|b| b.path == "SKILL.md").expect("SKILL.md");
+    let skill = String::from_utf8(skill.bytes.clone()).unwrap();
+    assert!(skill.contains("## A defect, test first"), "the skill's judgment for the defect steps");
+}
+
 /// The JSON examples in a step's instructions: the lines that start with `{`.
 fn examples(instructions: &str) -> Vec<serde_json::Value> {
     let lines = instructions.lines().filter(|line| line.starts_with('{'));
@@ -310,6 +357,9 @@ fn the_examples_in_the_step_instructions_are_what_sonata_accepts() {
         stages,
         [
             ("Review the change", stage("review_change")),
+            ("Reproduce the defect", stage("implement_change")),
+            ("Check the reproduction", stage("review_change")),
+            ("Review the fix", stage("review_change")),
             ("Review the spec", stage("review_spec")),
             ("Review the change", stage("review_change")),
             ("Check the requirements", stage("verify_completion")),
@@ -363,7 +413,7 @@ async fn the_pack_imports_into_a_project_before_its_delivery_setup_exists() {
     let names: Vec<&str> = flows.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(
         sorted(names.iter().map(|n| n.to_string()).collect()),
-        ["Dev: Feature", "Dev: Large feature", "Dev: Quick fix"]
+        ["Dev: Feature", "Dev: Fix a defect", "Dev: Large feature", "Dev: Quick fix"]
     );
     for flow in &flows {
         for step in &flow.def.steps {

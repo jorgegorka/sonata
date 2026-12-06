@@ -1,6 +1,6 @@
 # Development workflows for Sonata
 
-This optional pack adds three workflows, called routes, for changing a project's
+This optional pack adds four workflows, called routes, for changing a project's
 code. Each route is a short list of steps you can follow on the board. Bots do
 the steps, using the bots chosen in the project's Delivery setup, and Sonata
 enforces every rule in them: a reviewer and a tester from another AI company than
@@ -20,7 +20,8 @@ installs offline, without a download. It adds to the project:
   and the other two use Claude, so the writer is at a different AI company;
 - the **dev-delivery** skill: guidance for the bots on specs, reviews, parts,
   tests and evidence;
-- the routes **Dev: Quick fix**, **Dev: Feature** and **Dev: Large feature**.
+- the routes **Dev: Quick fix**, **Dev: Fix a defect**, **Dev: Feature** and
+  **Dev: Large feature**.
 
 The installer reuses what is already installed and unchanged. If you changed a
 part of the pack, it lists the change and asks before replacing it, and it backs
@@ -50,11 +51,12 @@ that bot is asked to test in a browser.
 The routes always work on the project's code, so they need this setup before
 they can start. The bots commit their work in the task's copy and never push.
 
-## The three routes
+## The four routes
 
 | Route | Steps | Use it for |
 |---|---|---|
-| Dev: Quick fix | Make the change → Review the change | A small, clear change with nothing new to agree on, such as a bug fix or a wording change. |
+| Dev: Quick fix | Make the change → Review the change | A small, clear change with nothing new to agree on, such as a wording change. |
+| Dev: Fix a defect | Reproduce the defect → Check the reproduction → Fix the defect → Review the fix | Something that worked, or should work, and doesn't. |
 | Dev: Feature | Write the spec → Review the spec → **Approve the spec** → Make the change → Review the change → Check the requirements | A change you want to agree on before any code is written. |
 | Dev: Large feature | Write the spec → Review the spec → **Approve the spec** → Plan the parts → Check the requirements | A feature too big to build in one go. |
 
@@ -72,13 +74,19 @@ code" and describe what you need.
   you to decide.
 - **Check the requirements** must show evidence for every requirement you
   approved; Sonata refuses a "passed" that leaves one out.
+- **Fix a defect** proves the fix with a test. A bot first writes a test that
+  shows the defect and commits it on its own, before anything is fixed. Another
+  bot runs that test and checks that it fails for the reason you reported, not
+  because of a typo or another defect; it can send the test back twice. Then a
+  bot fixes the defect, and another bot reviews the fix and runs the same test
+  again: Sonata accepts the review only when that test now passes.
 - **Plan the parts** (Large feature) splits the spec into parts. Each part runs as
   its own Quick fix, one at a time, in the order of the plan, and shows on the
   board under the delivery.
-- **Lessons.** When Review the change passes a change it first sent back, the
-  reviewing bot may suggest a lesson: one line about your project that later
-  work should know. It waits for you; only the lessons you keep go to the bots of
-  later deliveries.
+- **Lessons.** When Review the change or Review the fix passes work it first sent
+  back, the reviewing bot may suggest a lesson: one line about your project that
+  later work should know. It waits for you; only the lessons you keep go to the
+  bots of later deliveries.
 - Each step's result starts with a few plain sentences that say where things
   stand.
 
@@ -86,8 +94,10 @@ code" and describe what you need.
 
 The project's **Overview** lists each delivery with its route, the step it has
 reached and anything it needs from you, such as "Ready for your approval" or
-"Verified: 5/5 requirements". A delivery's card shows the lessons its reviews
-suggested, to keep or discard. Under **Lessons** you see every lesson, whether
+"Verified: 5/5 requirements". A fixed defect's card says which test failed before
+the fix and passes after it, and names the test's files if the fix changed them
+too. A delivery's card shows the lessons its reviews suggested, to keep or
+discard. Under **Lessons** you see every lesson, whether
 it is sent, and can edit, retire or delete one, or add your own.
 
 ## Deliveries made with the earlier pack

@@ -325,6 +325,8 @@ describe("workflowProblems with gates", () => {
     expect(problems(), "verdicts are matched like outcomes").toEqual([]);
     w.def.steps[3].verdict = { evidence: "receipt", covers_approved: true };
     expect(problems(), "a receipt shows the approved requirements").toEqual([]);
+    w.def.steps[3].verdict = { evidence: "receipt", proves: "passes_after" };
+    expect(problems(), "a receipt and the commits prove a defect").toEqual([]);
   });
 
   it("asks an approval step for neither a bot nor instructions", () => {
@@ -458,6 +460,18 @@ describe("workflowProblems with gates", () => {
       [
         (w) => (w.def.steps[3].verdict = { evidence: "none", covers_approved: true }),
         "workflowCoverageNeedsReceipt",
+        { step: "Test" },
+        "test",
+      ],
+      [
+        (w) => (review(w).verdict = { evidence: "none", proves: "fails_first" }),
+        "workflowProofNeedsReceipt",
+        reviewStep,
+        "review",
+      ],
+      [
+        (w) => (w.def.steps[3].verdict = { evidence: "none", proves: "passes_after" }),
+        "workflowProofNeedsReceipt",
         { step: "Test" },
         "test",
       ],

@@ -7,7 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SKILL = "dev-delivery"
 DESCRIPTION = ("Judgment for the Dev routes of Sonata. How to write a spec a product manager can approve, "
-               "review specs and code, plan parts, test what users see, and write honest receipts.")
+               "show a defect with a test that fails first, review specs and code, plan parts, test what users "
+               "see, and write honest receipts.")
 # Delivery setup chooses which bots do the routes' steps; these helpers are the pack's suggestion. The installer
 # gives the writer another AI company than the reviewer and the tester.
 BOTS = {

@@ -1502,4 +1502,11 @@ async fn the_playbook_suggests_code_changes_as_board_tasks() {
         ),
         "the playbook says when to suggest no review"
     );
+    assert!(
+        words.contains(
+            "Dev: Fix a defect is for a defect, something that worked or should work and doesn't: a test shows it \
+             failing before the fix and passing after it."
+        ),
+        "the playbook sends a defect to its own route"
+    );
 }

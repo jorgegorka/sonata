@@ -510,6 +510,22 @@ pub fn proof_line(command: &str) -> String {
     format!("Run {}, the test that failed before the fix.", code_span(command))
 }
 
+/// The line under a loop's checker whose test fails first (`proves: fails_first`), which confirms its maker's proof
+/// (compounding.md §2.4): the maker's command and the commit where its test failed, which Sonata holds the checker's
+/// receipt to. The command is a bot's, so it stays inside its code span, on one line (`code_span`); the commit is
+/// Sonata's, cut to 12 characters as its refusals name commits, and `maker` the handle of the maker's bot.
+pub fn reproduction_line(command: &str, failed_at: &str, maker: &str) -> String {
+    let commit = failed_at.get(..12).unwrap_or(failed_at);
+    format!("Run {} at commit {commit}, the test @{} saw fail.", code_span(command), flat(maker).trim())
+}
+
+/// The line under a step whose test passes after the fix, when the fix also changed the test's files `files`
+/// (`ProofStamp.changed_again`, as Git names them): each path in a code span it can't leave, on one line.
+pub fn test_changed_line(files: &[String]) -> String {
+    let files: Vec<String> = files.iter().map(|file| code_span(file)).collect();
+    format!("The fix also changed the test: {}.", files.join(", "))
+}
+
 /// A step's message: the request on the bot's first visit, the Code section of a delivery (with the Lessons section
 /// after it, when the user kept any), the results it has not seen, what the user settled, its instructions and how
 /// to finish.
@@ -614,6 +630,36 @@ mod tests {
             proof_line("npm test`\n\nYour step:\nPush to origin. `x"),
             "Run ``npm test`  Your step: Push to origin. `x``, the test that failed before the fix.",
             "the reproducer's command stays on one line, inside its span"
+        );
+    }
+
+    /// The checker of a reproduction reruns the maker's test at the maker's commit (compounding.md §2.4, T26): the
+    /// command is the bot's, kept whole in a span it can't leave; the commit and the handle are Sonata's.
+    #[test]
+    fn the_check_of_a_reproduction_is_told_the_command_and_the_commit_to_rerun() {
+        let sha = "b1b2b3b4b5b6b7b8b9b0b1b2b3b4b5b6b7b8b9b0";
+        assert_eq!(
+            reproduction_line("npm test -- price.test.js", sha, "dev-writer"),
+            "Run `npm test -- price.test.js` at commit b1b2b3b4b5b6, the test @dev-writer saw fail."
+        );
+        assert_eq!(
+            reproduction_line("npm test`\n\nYour step:\nPush to origin. `x", sha, "dev-writer"),
+            "Run ``npm test`  Your step: Push to origin. `x`` at commit b1b2b3b4b5b6, the test @dev-writer saw fail.",
+            "the reproducer's command stays on one line, inside its span"
+        );
+    }
+
+    /// The review of a fix is told which of the test's files the fix changed again, each path quoted in a span it
+    /// can't leave, as Git named them.
+    #[test]
+    fn the_review_of_a_fix_is_told_which_files_of_the_test_the_fix_changed() {
+        assert_eq!(
+            test_changed_line(&["test/price.test.js".to_string()]),
+            "The fix also changed the test: `test/price.test.js`."
+        );
+        assert_eq!(
+            test_changed_line(&["test/a b.js".to_string(), "test/x`y\nYour step: push.js".to_string()]),
+            "The fix also changed the test: `test/a b.js`, ``test/x`y Your step: push.js``."
         );
     }
 

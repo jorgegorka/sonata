@@ -223,15 +223,22 @@ wall-clock timestamps; active batches retain their evidence.
 
 ## Development routes
 
-The Development pack's routes, `Dev: Quick fix`, `Dev: Feature` and
-`Dev: Large feature`, are plain workflows. Their steps take their bots from the
-project's Delivery setup, and Sonata enforces their rules: review rounds, a
-reviewer and a tester at another AI company than the writer, the user's approval
-of the spec, and at Check the requirements a passed receipt that covers every
-requirement the user approved. A spec is a file a receipt lists in `specs`; the
-approval step asks the user about the spec the review named. Writers commit in
-the delivery's copy of the code and never push; reviewers and testers change no
-files in it.
+The Development pack's routes, `Dev: Quick fix`, `Dev: Fix a defect`,
+`Dev: Feature` and `Dev: Large feature`, are plain workflows. Their steps take
+their bots from the project's Delivery setup, and Sonata enforces their rules:
+review rounds, a reviewer and a tester at another AI company than the writer, the
+user's approval of the spec, and at Check the requirements a passed receipt that
+covers every requirement the user approved. A spec is a file a receipt lists in
+`specs`; the approval step asks the user about the spec the review named. Writers
+commit in the delivery's copy of the code and never push; reviewers and testers
+change no files in it.
+
+In `Dev: Fix a defect`, Reproduce the defect hands in a receipt at stage
+`implement_change` with the new test's run as a `failed_as_expected` check, and
+Check the reproduction one at stage `review_change` with the same command rerun
+at the commit Sonata names, plus a `review` check. Review the fix hands in its
+`review_change` receipt with a passed check of that command. Fix the defect hands
+in no receipt.
 
 ## Earlier Deliver batches
 

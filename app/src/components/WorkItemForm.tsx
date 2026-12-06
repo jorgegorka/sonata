@@ -7,6 +7,7 @@ import type { BotView, DeliverySettings, NewWorkItem, ReviewDepth, WorkItem, Wor
 import { useProjectApi } from "../projectContext";
 import { errorMessage } from "../errors";
 import { addFiles, fileName } from "../files";
+import { inRouteOrder } from "../delivery";
 import { botOf, isApproval, scalesReview, usesRoles } from "../workflows";
 
 export interface TaskCreation {
@@ -97,7 +98,8 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   // A task may skip its review only at a loop its workflow scales, and only where Delivery setup allows it.
   const reviewOffered = Boolean(selectedWorkflow && scalesReview(selectedWorkflow.def) && delivery?.allow_no_review);
   const depth: ReviewDepth = reviewOffered ? review : "one";
-  const routes = workflows.filter((w) => usesRoles(w.def));
+  // The Development pack's routes in the pack's order, then any other workflow whose bots come from Delivery setup.
+  const routes = inRouteOrder(workflows.filter((w) => usesRoles(w.def)));
   const otherWorkflows = workflows.filter((w) => !usesRoles(w.def));
   const workflowOption = (w: Workflow) => <option key={w.id} value={`workflow:${w.id}`}>{w.name}</option>;
   const whenToUse = selectedWorkflow?.when_to_use.trim() ?? "";

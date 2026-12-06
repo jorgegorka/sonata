@@ -378,6 +378,8 @@ function gateProblems(def: WorkflowDef, s: WorkflowStep): WorkflowProblem[] {
   }
   if (s.verdict?.covers_approved && s.verdict.evidence !== "receipt")
     add("workflowCoverageNeedsReceipt", { step });
+  if (s.verdict?.proves && s.verdict.evidence !== "receipt")
+    add("workflowProofNeedsReceipt", { step });
   if (s.review) {
     const maker = otherBotStep(def, s, s.review.maker);
     if (!maker) add("workflowReviewTarget", { step });

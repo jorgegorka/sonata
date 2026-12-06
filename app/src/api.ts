@@ -296,7 +296,13 @@ export interface DeliveryGlance {
   lessons: Lesson[];
   /** The handle of the bot whose own test run stood in for the review the task asked to skip; null when none was. */
   review_skipped: string | null;
+  /** The test that showed the defect failing before the fix and passing after it, as Sonata recorded it; null until a
+   * step proved it passes. */
+  proof: ProofView | null;
 }
+/** A defect fixed test first: the test's command, without quote marks; the commits where it failed and where it
+ * passes; and the test's files the fix changed again, if any. */
+export interface ProofView { command: string; failed_at: string; passes_at: string; changed_test: string[] }
 /** What became of a lesson: a bot proposed it, and the user kept, discarded or retired it. Only kept lessons reach bots. */
 export type LessonState = "proposed" | "kept" | "discarded" | "retired";
 /** A short note for the bots of the project's later deliveries. `text` is the words of `author`: a bot's handle, or

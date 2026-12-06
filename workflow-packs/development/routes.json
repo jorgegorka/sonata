@@ -1,7 +1,7 @@
 [
   {
     "name": "Dev: Quick fix",
-    "when_to_use": "A small, clear change with nothing new to agree on, such as a bug fix or a wording change. A bot makes the change and another bot reviews it. There is no spec to approve.",
+    "when_to_use": "A small, clear change with nothing new to agree on, such as a wording change. A bot makes the change and another bot reviews it. There is no spec to approve.",
     "start": "change",
     "steps": [
       {
@@ -20,6 +20,48 @@
         "review": {"maker": "change", "max_rounds": 3, "lessons": true, "scaled": true},
         "independent_of": ["change"],
         "arrows": [{"to": "done", "outcome": "passed"}, {"to": "change", "outcome": "changes_needed"}]
+      }
+    ]
+  },
+  {
+    "name": "Dev: Fix a defect",
+    "when_to_use": "A defect: something that worked, or should work, and doesn't. A bot writes a test that shows it, and another bot checks that the test fails for the reason you reported. Then a bot fixes the defect, and another bot reviews the fix and sees the same test pass.",
+    "start": "reproduce",
+    "steps": [
+      {
+        "id": "reproduce",
+        "name": "Reproduce the defect",
+        "role": "writer",
+        "instructions_file": "steps/reproduce_defect.md",
+        "verdict": {"evidence": "receipt", "proves": "fails_first"},
+        "arrows": [{"to": "confirm"}]
+      },
+      {
+        "id": "confirm",
+        "name": "Check the reproduction",
+        "role": "reviewer",
+        "instructions_file": "steps/check_reproduction.md",
+        "verdict": {"evidence": "receipt", "proves": "fails_first"},
+        "review": {"maker": "reproduce", "max_rounds": 2},
+        "independent_of": ["reproduce"],
+        "arrows": [{"to": "fix", "outcome": "passed"}, {"to": "reproduce", "outcome": "changes_needed"}]
+      },
+      {
+        "id": "fix",
+        "name": "Fix the defect",
+        "role": "writer",
+        "instructions_file": "steps/fix_defect.md",
+        "arrows": [{"to": "review"}]
+      },
+      {
+        "id": "review",
+        "name": "Review the fix",
+        "role": "reviewer",
+        "instructions_file": "steps/review_change.md",
+        "verdict": {"evidence": "receipt", "proves": "passes_after"},
+        "review": {"maker": "fix", "max_rounds": 3, "lessons": true},
+        "independent_of": ["fix"],
+        "arrows": [{"to": "done", "outcome": "passed"}, {"to": "fix", "outcome": "changes_needed"}]
       }
     ]
   },

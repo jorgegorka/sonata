@@ -26,7 +26,7 @@ const RETIRED: [&str; 8] = [
     "Dev: Review spec",
     "Dev: Verify completion",
 ];
-const ROUTES: [&str; 3] = ["Dev: Feature", "Dev: Large feature", "Dev: Quick fix"];
+const ROUTES: [&str; 4] = ["Dev: Feature", "Dev: Fix a defect", "Dev: Large feature", "Dev: Quick fix"];
 
 /// Every helper, skill and workflow of the pack is installed as the pack has it.
 fn complete(preview: &BuiltinPackPreview) -> bool {
@@ -113,7 +113,7 @@ async fn fresh_install_is_complete_without_a_file_and_reinstall_is_a_noop() {
     h.engine.finish_setup(None).unwrap();
     let master = h.engine.master_bot().unwrap();
     let preview = h.engine.preview_builtin_pack(PACK, &ImportProviders::new()).unwrap();
-    assert_eq!((preview.preview.bots.len(), preview.preview.workflows.len(), preview.preview.skills.len()), (3, 3, 1));
+    assert_eq!((preview.preview.bots.len(), preview.preview.workflows.len(), preview.preview.skills.len()), (3, 4, 1));
     assert!(preview.changes.is_empty() && preview.workflow_id.is_none());
     for helper in &preview.preview.providers {
         assert_eq!(helper.provider.as_deref(), Some(if helper.handle == "dev-writer" { "codex" } else { "claude" }));
@@ -282,7 +282,7 @@ fn partial_write_failure_reports_progress_and_retries_without_duplicates() {
     conn.execute_batch("DROP TRIGGER reject_workflows;").unwrap();
     install(&h.engine);
     let file = h.engine.export_config().unwrap();
-    assert_eq!((file.bots.len(), file.workflows.len()), (3, 3));
+    assert_eq!((file.bots.len(), file.workflows.len()), (3, 4));
 }
 
 #[tokio::test]
@@ -421,6 +421,7 @@ async fn the_update_removes_only_the_retired_names_and_only_when_present() {
         [
             "Dev: Deliver batch 2",
             "Dev: Feature",
+            "Dev: Fix a defect",
             "Dev: Large feature",
             "Dev: Quick fix",
             "Dev: Review",
@@ -491,7 +492,7 @@ async fn the_pack_plans_every_item_new_and_installs_with_gates_and_roles_before_
     let names: Vec<&str> = file.workflows.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(
         sorted(names.iter().map(|n| n.to_string()).collect()),
-        ["Dev: Feature", "Dev: Large feature", "Dev: Quick fix"]
+        ["Dev: Feature", "Dev: Fix a defect", "Dev: Large feature", "Dev: Quick fix"]
     );
     for workflow in &file.workflows {
         assert_eq!(workflow.definition.version, 2, "{}", workflow.name);

@@ -232,7 +232,7 @@ fn open(run: &WorkflowRun, visits: &[Visit], to: &str, bot_exists: impl Fn(&str)
 mod tests {
     use super::*;
     use crate::model::{
-        Arrow, DeliveryRole, DeliveryRoles, Evidence, ReviewLoop, RunStatus, StepKind, VerdictRule, APPROVED,
+        Arrow, DeliveryRole, DeliveryRoles, Evidence, Proof, ReviewLoop, RunStatus, StepKind, VerdictRule, APPROVED,
         CHANGES_REQUESTED,
     };
     use gates::Member;
@@ -435,6 +435,11 @@ mod tests {
         assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "verdict words are matched like outcomes");
         w.def.steps[3].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None });
         assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a receipt shows the approved requirements");
+        for proof in [Proof::FailsFirst, Proof::PassesAfter] {
+            review(&mut w).verdict =
+                Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: Some(proof) });
+            assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a receipt proves a defect: {proof:?}");
+        }
     }
 
     #[test]
@@ -660,6 +665,25 @@ mod tests {
                     w.def.steps[3].verdict = Some(VerdictRule { covers_approved: true, ..Default::default() })
                 }),
                 Refusal::WorkflowCoverageNeedsReceipt { step: "Test".into() },
+            ),
+            // A step that proves a defect holds the receipt against the commits: without one it proves nothing.
+            (
+                Box::new(|w| {
+                    gated(w);
+                    review(w).verdict = Some(VerdictRule {
+                        evidence: Evidence::None,
+                        covers_approved: false,
+                        proves: Some(Proof::FailsFirst),
+                    });
+                }),
+                Refusal::WorkflowProofNeedsReceipt { step: "Review".into() },
+            ),
+            (
+                Box::new(|w| {
+                    w.def.steps[3].verdict =
+                        Some(VerdictRule { proves: Some(Proof::PassesAfter), ..Default::default() })
+                }),
+                Refusal::WorkflowProofNeedsReceipt { step: "Test".into() },
             ),
             (
                 Box::new(|w| {

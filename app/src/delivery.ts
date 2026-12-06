@@ -16,13 +16,21 @@ import { vendorName, vendorOf } from "./workflows";
 export type Role = DeliveryRole;
 export const ROLES: Role[] = ["writer", "reviewer", "qa"];
 
-/** The Development pack's routes, by the names it installs them under. */
-export const ROUTES = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"];
+/** The Development pack's routes, by the names it installs them under, in the pack's order (`routes.json`). */
+export const ROUTES = ["Dev: Quick fix", "Dev: Fix a defect", "Dev: Feature", "Dev: Large feature"];
+/** The routes a project needs before it starts deliveries: the pack's earlier three. A project that installed the
+ * pack before Dev: Fix a defect has them, and gets that route when it updates the pack. */
+const REQUIRED_ROUTES = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"];
 /** The route a new delivery starts with: the PM agrees the spec before the code changes. */
 export const NEW_DELIVERY_ROUTE = "Dev: Feature";
-/** Whether the project has every route of the Development pack. */
+/** Whether the project has the routes it needs to start deliveries (`REQUIRED_ROUTES`). */
 export const hasRoutes = (workflows: Pick<Workflow, "name">[]) =>
-  ROUTES.every((route) => workflows.some((w) => w.name === route));
+  REQUIRED_ROUTES.every((route) => workflows.some((w) => w.name === route));
+/** `workflows` with the pack's routes first, in the pack's order, and the others after them as given. */
+export function inRouteOrder<T extends Pick<Workflow, "name">>(workflows: T[]): T[] {
+  const rank = (w: T) => { const i = ROUTES.indexOf(w.name); return i < 0 ? ROUTES.length : i; };
+  return [...workflows].sort((a, b) => rank(a) - rank(b));
+}
 
 /** The setup check's items, in the order the engine gives them. `forge`: the forge's own tool is signed in. */
 export const CHECK_ITEMS: CheckItemName[] = ["repository", "copy", "roles", "publication", "forge", "tests", "browser"];

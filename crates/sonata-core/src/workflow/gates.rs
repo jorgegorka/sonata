@@ -992,6 +992,10 @@ pub(super) fn check_step(def: &WorkflowDef, s: &Step) -> Result<(), Refusal> {
     if s.verdict.as_ref().is_some_and(|rule| rule.covers_approved && rule.evidence != Evidence::Receipt) {
         return Err(Refusal::WorkflowCoverageNeedsReceipt { step: name_of(s) });
     }
+    // A proof of a defect is held against the step's own receipt and the commits (`fails_first`, `passes_after`).
+    if s.verdict.as_ref().is_some_and(|rule| rule.proves.is_some() && rule.evidence != Evidence::Receipt) {
+        return Err(Refusal::WorkflowProofNeedsReceipt { step: name_of(s) });
+    }
     if let Some(review) = &s.review {
         check_review(def, s, review)?;
     }

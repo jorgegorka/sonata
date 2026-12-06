@@ -18,6 +18,9 @@ pub(super) struct Ledger {
     pub workspace: Option<CodeBrief>,
     /// The review the run's task asked for: with none, a scaled loop's review may be skipped.
     pub review_depth: ReviewDepth,
+    /// The proof of a defect that the result handed in now holds, which `visits` does not hold yet: its step and the
+    /// proof Sonata recorded beside its receipt's stamp.
+    pub handed_proof: Option<(String, crate::receipts::ProofStamp)>,
 }
 
 /// The result an approval is about: its visit and the engine's snapshots of its deliverables.
@@ -36,6 +39,7 @@ impl Engine {
             overrides: store.run_overrides(run_id)?,
             workspace: self.run_brief(run_id)?,
             review_depth: store.review_depth_of_run(run_id)?,
+            handed_proof: None,
         })
     }
 

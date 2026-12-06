@@ -1,6 +1,6 @@
 ---
 name: dev-delivery
-description: Judgment for the Dev routes of Sonata. How to write a spec a product manager can approve, review specs and code, plan parts, test what users see, and write honest receipts.
+description: Judgment for the Dev routes of Sonata. How to write a spec a product manager can approve, show a defect with a test that fails first, review specs and code, plan parts, test what users see, and write honest receipts.
 ---
 
 # Development delivery
@@ -14,6 +14,14 @@ Each step's message says what to do and what to hand in. This is the judgment be
 - Keep IDs stable when you edit; a requirement added later gets a new ID (`R2a`, `R5`).
 - Say what is out of scope, and give a recommended answer to every open product question.
 - Template: [assets/spec.md](assets/spec.md).
+
+## A defect, test first
+- A test that shows a defect fails for the reason the user reported, and for no other: write the smallest one that checks what goes wrong for the user, in the style of the project's own tests.
+- Run only that test, with a command that runs it alone, so that its failure is the defect's and not a test that already failed.
+- Commit the test before any fix, so the commits show it failing before the fix and passing after it.
+- When you check a reproduction, read the test and its output: one that fails on a typo, a missing setup or another defect shows nothing, and one that would still fail after a fix proves nothing.
+- Fix the cause, not only the case the test tries. Change the test only when it is wrong, and say why: a changed test can hide the defect.
+- When you review a fix, check that the test that failed now passes because the defect is gone. If the fix changed the test, check that it still shows the defect the user reported.
 
 ## Reviewing
 - Check the work against the request and the approved spec first, then correctness, missing cases, regressions and tests.

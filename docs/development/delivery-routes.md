@@ -24,6 +24,10 @@ one is a short list of steps that you can see, and Sonata enforces every rule in
 
 - **Three routes.** You pick how much process a change needs:
   - **Quick fix**: a bot makes the change, another bot reviews it, done. No spec.
+  - **Fix a defect** (added with compounding.md T26): for something that worked, or
+    should work, and doesn't. A bot writes a test that shows it failing, another
+    bot checks that it fails for the reason you reported, a bot fixes the defect,
+    and another bot reviews the fix and sees the same test pass.
   - **Feature**: a bot writes a spec, another bot reviews it, you approve it, a bot
     builds it, another bot reviews the code, and a third bot checks every
     requirement in the spec you approved.
@@ -384,6 +388,15 @@ rounds; "keeps lessons" means its review step may suggest a lesson (compounding.
 | `change` | Make the change | writer | none | → `review` |
 | `review` | Review the change | reviewer | verdict, receipt; loop maker `change`, 3 rounds, keeps lessons; independent of `change` | passed → Done; changes needed → `change` |
 
+**Dev: Fix a defect** (compounding.md §2.4, T26)
+
+| id | Step | Who | Gates | Arrows |
+|---|---|---|---|---|
+| `reproduce` | Reproduce the defect | writer | verdict, receipt, proves fails first | → `confirm` |
+| `confirm` | Check the reproduction | reviewer | verdict, receipt, proves fails first; loop maker `reproduce`, 2 rounds; independent of `reproduce` | passed → `fix`; changes needed → `reproduce` |
+| `fix` | Fix the defect | writer | none | → `review` |
+| `review` | Review the fix | reviewer | verdict, receipt, proves passes after; loop maker `fix`, 3 rounds, keeps lessons; independent of `fix` | passed → Done; changes needed → `fix` |
+
 **Dev: Feature**
 
 | id | Step | Who | Gates | Arrows |
@@ -450,6 +463,15 @@ Notes:
   when a lesson is worth writing, in one or two sentences. A suggested lesson waits
   for the PM, who keeps or discards it on the delivery's card or in the Overview's
   Lessons list (§5.6); only kept lessons reach later bots.
+- **Fix a defect** (T26; §3.18). The route sits second in `routes.json`, after Quick
+  fix. Its `when_to_use` says "A defect: something that worked, or should work, and
+  doesn't." and Quick fix's no longer says "a bug fix", so Master proposes the defect
+  route for one (`sbot workflows` lists each route's `when_to_use`). Reproduce the
+  defect commits the failing test alone; Check the reproduction reruns it at that
+  commit and judges the reason; Review the fix reruns it after the fix. Review the
+  fix keeps lessons, like Review the change, and reuses `steps/review_change.md`. Its
+  loop is not `scaled`: a skipped review proves nothing, since only the reviewer's own
+  passed run of the test, held against the commits, shows it passes after the fix.
 
 ### 3.2 Resolving roles
 
@@ -1190,14 +1212,28 @@ delivery's copy of the code.
   changed the test is recorded, not refused; the overview line that names those
   files is T26's. A Git failure there is logged and records none.
   `Engine::latest_proof` reads the run's latest proof.
-- **What the bots are told.** A step with `passes_after` gets, in its "Your step",
-  "Run `<command>`, the test that failed before the fix." (`prompts::proof_line`,
-  `engine/workflows.rs` `visit_open`) once a step proved the defect. The command is
-  the bot's own text, kept as it is so the rerun matches, in a code span it can't
-  leave or break onto a new line (`envelope::code_span`). The pack's prompts carry
-  no rule of their own.
+- **What the bots are told.** Under "Your step", once a step proved the defect
+  (`Engine::proof_lines`, `engine/proofs.rs`, from `visit_open`):
+  - a loop's checker with `fails_first` gets "Run `<command>` at commit <sha12>, the
+    test @<maker> saw fail." from its maker's latest proof (`prompts::reproduction_line`);
+  - a step with `passes_after` gets "Run `<command>`, the test that failed before the
+    fix." (`prompts::proof_line`) and, when the commits since the failing one changed
+    the test's files again, "The fix also changed the test: `<file>`, `<file>`."
+    (`prompts::test_changed_line`), read with Git in the copy when the visit opens.
+
+  The command is the bot's own text, kept as it is so the rerun matches, and each
+  path too, in a code span it can't leave or break onto a new line
+  (`envelope::code_span`). The proof of a result being handed in now is not stored
+  yet when the next visit opens, so the run's ledger carries it (`Ledger.handed_proof`).
+  The pack's prompts carry no rule of their own.
 - **What the PM sees.** The receipt view labels the check "Failed as expected
-  (shows the defect)" (`receipt.status.failed_as_expected`, four locales).
+  (shows the defect)" (`receipt.status.failed_as_expected`, four locales). Once a step
+  proved the test passes after the fix, the delivery's card says "Test first: “<command>”
+  failed before the fix and passes after it." and, when the fix also changed the test,
+  "The fix also changed the test: <files>" (`DeliveryGlance.proof`, `ProofView`, §5.6).
+- **Save, import and install.** A step with `proves` must require an evidence receipt:
+  `workflowProofNeedsReceipt` (§4.1), checked by `gates::check_step` and mirrored in
+  the editor (`app/src/workflows.ts`).
 - **What it can't tell.** That the one test is the defect's: the bot's reason
   names it and the reviewer reads the test. A delivery without separate copies of
   the code (`separate_copies` off) has no candidate, so its steps can't prove a defect
@@ -1212,6 +1248,7 @@ delivery's copy of the code.
 | `workflowStepRoleAndBot { step }` | a step names a bot and a role | Step {{step}} names a bot and a Delivery role. Choose one. |
 | `workflowSameRole { step, other, role }` | two steps of one role must differ | {{step}} must use a different AI company than {{other}}, but both use the bot chosen for “{{role}}” in Delivery setup. |
 | `workflowCoverageNeedsReceipt { step }` | `covers_approved` without a receipt | Step {{step}} can check approved requirements only if it hands in a receipt. |
+| `workflowProofNeedsReceipt { step }` | `proves` without a receipt (T26) | Step {{step}} can prove a defect with a test only if it hands in a receipt. |
 | `workflowBadDefinition` (existing) | a role on an approval step | (unchanged) |
 | `workflowSameVendor`, `workflowVendorUnknown` (existing) | a resolvable pair fails | (unchanged) |
 
@@ -1273,10 +1310,11 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
   command." The others, for each way a test does not fail first or pass after,
   are in workflow-gates.md §4.2.
 - `OrchestrationTrack`: "Sonata no longer tracks coordinator state. Dev: Deliver
-  batch is retired; ask the user to start the work as Dev: Quick fix, Dev: Feature
-  or Dev: Large feature." The 1.0.17 coordinator's bot sees it as the reason of
-  the `blocked` answer that `init` gives after making the batch's worktree; the
-  batch's other commands still work (§3.13).
+  batch is retired; ask the user to start the work as Dev: Quick fix, Dev: Fix a
+  defect, Dev: Feature or Dev: Large feature." (T26 added Fix a defect.) The
+  1.0.17 coordinator's bot sees it as the reason of the `blocked` answer that
+  `init` gives after making the batch's worktree; the batch's other commands still
+  work (§3.13).
 - `sbot board propose`: "Suggest a task only while answering the user's own
   message." (`ErrorCode::NotAllowed`, as every other refusal for want of the
   user's message) / "There is no workflow named \"X\" in this project." / "A suggested
@@ -1553,6 +1591,12 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
     Sonata skipped a review the task asked to skip, naming the bot whose own test
     run stood in for it (`DeliveryGlance.review_skipped`, compounding.md §2.3,
     T24);
+  - "Test first: “npm test -- price.test.js” failed before the fix and passes after
+    it." once a step proved the test passes after the fix, and "The fix also changed
+    the test: test/price.test.js" when the fix changed the test's files again
+    (`DeliveryGlance.proof`, `ProofView`: the command without its quote marks, so it
+    can't close the line's own, cut to 120 characters; the two commits; each file
+    flattened and cut to 60; compounding.md §2.4, T26);
   - "Removing the copy of the code" while an ended delivery's copy is still there;
   - its draft pull request (compounding.md §2.5, T21; `PublicationPanel.tsx`), below.
   - the lessons its reviews, and its parts' reviews, suggested that wait for the PM
@@ -1750,6 +1794,18 @@ change. `SKILL.md` has the same in one bullet under Reviewing. `receipts.md` and
 `receipt-contract.md` name `--lesson` among the `sbot result` options that need
 bridge protocol 3. A project with the earlier pack sees Quick fix, Feature and the
 `dev-delivery` skill as changed in the pack's update preview.
+
+**Fix a defect (Phase 4, compounding.md T26):** `routes.json` adds Dev: Fix a defect
+(§3.1), second after Quick fix, whose `when_to_use` drops "a bug fix". New step files
+`steps/reproduce_defect.md`, `steps/check_reproduction.md` and `steps/fix_defect.md`
+hold judgment only, with example receipts at stages `implement_change` and
+`review_change` that `tests/development_pack.rs` checks Sonata accepts; Review the fix
+reuses `steps/review_change.md`. `SKILL.md` gains "A defect, test first", and its
+description names it. `receipts.md` and `receipt-contract.md` list the route. A
+project with the earlier pack sees the route as new, and Quick fix and `dev-delivery`
+as changed, in the pack's update preview. Master's `playbook.md` names the route; it
+is written when Master is made, so an existing Master learns of it from
+`sbot workflows`.
 
 ## 7. Migration of existing users
 

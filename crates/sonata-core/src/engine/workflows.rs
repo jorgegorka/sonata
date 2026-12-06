@@ -13,8 +13,7 @@ use crate::store::{
 };
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{
-    code_section, finished_body, latest_results, no_review_line, proof_line, reminder_body, visit_body, Author,
-    LeftRunning, Seen,
+    code_section, finished_body, latest_results, no_review_line, reminder_body, visit_body, Author, LeftRunning, Seen,
 };
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, run_step, with_role_bots};
@@ -67,6 +66,15 @@ impl Made {
     fn seen(&self) -> Seen<'_> {
         let outcome = self.outcome.as_deref();
         Seen { step: &self.step, handle: &self.handle, visit: self.visit.n, outcome, body: &self.body }
+    }
+
+    /// The proof of a defect Sonata recorded beside the stamp of the step's own receipt in this result, with the
+    /// step's id: what the next step is told before the result is stored.
+    fn proof(&self) -> Option<(String, crate::receipts::ProofStamp)> {
+        let session = self.visit.session_id.as_deref()?;
+        let own = self.receipts.iter().rev().filter(|r| r.session_id == session);
+        let proof = own.filter_map(|r| r.stamp.as_ref().and_then(|stamp| stamp.proof.clone())).next()?;
+        Some((self.visit.step_id.clone(), proof))
     }
 }
 
@@ -381,14 +389,11 @@ impl Engine {
             Some(review) => format!("{}\n{}", step.instructions.trim(), no_review_line(&self.step_handle(review))),
             None => step.instructions.clone(),
         };
-        // A step whose test passes after the fix is told which test failed before it (compounding.md §2.4).
-        let proof = match gates::proves(step) {
-            Some(Proof::PassesAfter) => self.latest_proof(run, visits, None)?,
-            _ => None,
-        };
-        let instructions = match proof {
-            Some(proof) => format!("{}\n{}", instructions.trim(), proof_line(&proof.command)),
-            None => instructions,
+        // A step that proves a defect is told which test to run, and where (compounding.md §2.4).
+        let proof = self.proof_lines(run, ledger, step)?;
+        let instructions = match proof.is_empty() {
+            true => instructions,
+            false => format!("{}\n{}", instructions.trim(), proof.join("\n")),
         };
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &instructions, finish);
         let title = match run.request.trim() {
@@ -820,6 +825,7 @@ impl Engine {
         if let Some(brief) = ledger.workspace.as_mut() {
             brief.left_running = left.cloned();
         }
+        ledger.handed_proof = made.proof();
         let (verdict, snapshots) = match from {
             Gate::Result { report, files, .. } => (report.verdict, files),
             Gate::Fresh { .. } | Gate::Target(_) => (None, &[][..]),

@@ -3061,6 +3061,40 @@ async fn a_step_that_must_cover_the_approved_requirements_without_a_receipt_is_r
     );
 }
 
+/// A step that proves a defect holds its receipt against the commits; one that requires no receipt can't, so saving it
+/// is refused (compounding.md §2.4, T26).
+#[tokio::test]
+async fn a_step_that_proves_a_defect_without_a_receipt_is_refused_at_save() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let proving = |evidence| Step {
+        verdict: Some(VerdictRule { evidence, covers_approved: false, proves: Some(Proof::FailsFirst) }),
+        ..bot_step("reproduce", "Reproduce", &t.writer, vec![to(DONE, None)])
+    };
+    let new = |evidence| NewWorkflow {
+        name: "Defect".into(),
+        when_to_use: String::new(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("reproduce".into()),
+            steps: vec![proving(evidence)],
+            start_pos: None,
+            done_pos: None,
+        },
+    };
+    let refused = refusal(h.engine.create_workflow(new(Evidence::None)).unwrap_err());
+    assert_eq!(refused, Refusal::WorkflowProofNeedsReceipt { step: "Reproduce".into() });
+    assert_eq!(refused.code(), "workflowProofNeedsReceipt");
+    let saved = h.engine.create_workflow(new(Evidence::Receipt)).unwrap();
+    let mut edited = NewWorkflow { name: saved.name.clone(), when_to_use: saved.when_to_use.clone(), def: saved.def };
+    edited.def.steps[0].verdict.as_mut().unwrap().evidence = Evidence::None;
+    assert_eq!(
+        refusal(h.engine.update_workflow(&saved.id, edited).unwrap_err()),
+        Refusal::WorkflowProofNeedsReceipt { step: "Reproduce".into() },
+        "an edit that drops the receipt keeps the proof, so it is refused too"
+    );
+}
+
 /// A review step of `maker` for up to `rounds` rounds: passed → `then`, changes_needed → `maker`.
 fn reviews(id: &str, name: &str, bot: &Bot, maker: &str, rounds: u32, then: &str) -> Step {
     let arrows = vec![to(then, Some("passed")), to(maker, Some("changes_needed"))];

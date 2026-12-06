@@ -215,6 +215,31 @@ async fn a_review_step_without_a_verdict_imports_once() {
     assert!(apply(&b, &path, &r).written.is_empty());
 }
 
+/// A file whose step proves a defect without requiring a receipt can't be installed: the proof needs the receipt.
+#[tokio::test]
+async fn a_step_that_proves_a_defect_without_a_receipt_does_not_import() {
+    use sonata_core::model::{Evidence, Proof, VerdictRule};
+    let a = harness();
+    let writer = a.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = a.engine.create_bot(codex_bot("Checker")).unwrap();
+    let w = a.engine.create_workflow(gated_workflow(&writer, &checker)).unwrap();
+    let path = package(&a, &w);
+    let proving = |evidence| VerdictRule { evidence, covers_approved: false, proves: Some(Proof::FailsFirst) };
+    rewrite(&path, |f| f.workflows[0].definition.steps[1].verdict = Some(proving(Evidence::None)));
+    let b = harness();
+    let p = preview(&b, &path, &request(&w.name));
+    assert!(!p.can_import);
+    assert_eq!(
+        item(&p, ItemKind::Workflow, "Gated").item.status,
+        sonata_core::engine::ItemStatus::Invalid {
+            code: "workflowProofNeedsReceipt".into(),
+            params: serde_json::json!({ "step": "Check" })
+        }
+    );
+    rewrite(&path, |f| f.workflows[0].definition.steps[1].verdict = Some(proving(Evidence::Receipt)));
+    assert_eq!(apply(&b, &path, &request(&w.name)).written.len(), 3, "with a receipt it imports");
+}
+
 #[tokio::test]
 async fn export_refuses_missing_bot_and_keeps_an_existing_destination() {
     let h = harness();

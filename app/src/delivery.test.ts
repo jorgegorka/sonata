@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BotView, CheckItem, DeliverySettings, SetupCheck } from "./api";
-import { CHECK_ITEMS, checkLines, draftOf, inputOf, roleProblems, type DeliveryDraft } from "./delivery";
+import { CHECK_ITEMS, checkLines, draftOf, hasRoutes, inputOf, inRouteOrder, roleProblems, ROUTES, type DeliveryDraft } from "./delivery";
 
 type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
 const bot = (id: string, provider: BotView["provider"], model: string | null = null): RoleBot => ({ id, handle: id, provider, model });
@@ -127,5 +127,26 @@ describe("the setup check lines", () => {
 
   it("put the forge's sign-in after where pull requests go, as Delivery setup lists them", () => {
     expect(CHECK_ITEMS).toEqual(["repository", "copy", "roles", "publication", "forge", "tests", "browser"]);
+  });
+});
+
+describe("the Development pack's routes", () => {
+  const named = (...names: string[]) => names.map((name) => ({ name }));
+  it("are the four the pack installs, in the pack's order", () => {
+    expect(ROUTES).toEqual(["Dev: Quick fix", "Dev: Fix a defect", "Dev: Feature", "Dev: Large feature"]);
+  });
+
+  it("are installed with the three earlier routes, so a project that has not updated the pack is not asked to install it", () => {
+    expect(hasRoutes(named("Dev: Quick fix", "Dev: Feature", "Dev: Large feature"))).toBe(true);
+    expect(hasRoutes(named("Dev: Large feature", "Dev: Feature", "Dev: Fix a defect", "Dev: Quick fix"))).toBe(true);
+    expect(hasRoutes(named("Dev: Quick fix", "Dev: Fix a defect", "Dev: Feature"))).toBe(false);
+    expect(hasRoutes(named("Dev: Deliver batch", "Dev: Feature"))).toBe(false);
+  });
+
+  it("come first in the pack's order, and other workflows after them in the order given", () => {
+    const listed = named("Dev: Feature", "Dev: Fix a defect", "Hotfix", "Dev: Large feature", "Dev: Quick fix", "Audit");
+    expect(inRouteOrder(listed).map((w) => w.name)).toEqual(
+      ["Dev: Quick fix", "Dev: Fix a defect", "Dev: Feature", "Dev: Large feature", "Hotfix", "Audit"]);
+    expect(listed.map((w) => w.name)[0], "the list given is left as it was").toBe("Dev: Feature");
   });
 });

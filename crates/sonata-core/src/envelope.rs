@@ -50,8 +50,13 @@ pub const QUOTE_MARKS: [char; 36] = [
 /// Text a bot wrote, inline between “ and ” in a line of Sonata's: on one line, as `flat` keeps it, and with its quote
 /// marks dropped, so that no part of it can close the quotes and read as Sonata's own words after them.
 pub fn inline_quoted(text: &str) -> String {
-    let inside: String = flat(text).chars().filter(|c| !QUOTE_MARKS.contains(c)).collect();
-    format!("“{inside}”")
+    format!("“{}”", unquoted(text))
+}
+
+/// Text a bot wrote, ready to stand inside quotes someone else puts around it, such as a translated line's: on one
+/// line, as `flat` keeps it, with its quote marks dropped.
+pub fn unquoted(text: &str) -> String {
+    flat(text).chars().filter(|c| !QUOTE_MARKS.contains(c)).collect()
 }
 
 /// A command a bot recorded, as a code span in a line of Sonata's: on one line, as `flat` keeps it, and between runs of

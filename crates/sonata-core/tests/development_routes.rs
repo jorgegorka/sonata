@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProviders};
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, TaskState};
-use sonata_core::overview::FailedBefore;
+use sonata_core::overview::{FailedBefore, ProofView};
 use sonata_core::receipts::RecordedReceipt;
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
@@ -251,14 +251,16 @@ fn loops(p: &Project, route: &str) -> Vec<(String, bool)> {
     flow.def.steps.into_iter().filter_map(|s| s.review.map(|r| (s.id, r.lessons))).collect()
 }
 
-/// Review the change keeps lessons in Quick fix, which a Large feature's parts run, and in Feature. The spec review and
-/// the requirements check keep none: what a change taught is learned where code is reviewed.
+/// Review the change keeps lessons in Quick fix, which a Large feature's parts run, and in Feature, and so does Review
+/// the fix. The spec review, the check of a reproduction and the requirements check keep none: what a change taught is
+/// learned where code is reviewed.
 #[tokio::test]
 async fn the_change_reviews_keep_lessons_and_no_other_loop_does() {
     let p = project().await;
     let keeps = |route: &str| -> Vec<(String, bool)> { loops(&p, route) };
     let own = |pairs: &[(&str, bool)]| pairs.iter().map(|(id, keeps)| (id.to_string(), *keeps)).collect::<Vec<_>>();
     assert_eq!(keeps("Dev: Quick fix"), own(&[("review", true)]));
+    assert_eq!(keeps("Dev: Fix a defect"), own(&[("confirm", false), ("review", true)]));
     assert_eq!(keeps("Dev: Feature"), own(&[("spec_review", false), ("review", true), ("check", false)]));
     assert_eq!(keeps("Dev: Large feature"), own(&[("spec_review", false), ("check", false)]));
 }
@@ -843,6 +845,8 @@ async fn the_change_reviews_are_scaled_and_no_other_loop_is() {
     };
     let own = |pairs: &[(&str, bool)]| pairs.iter().map(|(id, on)| (id.to_string(), *on)).collect::<Vec<_>>();
     assert_eq!(scaled("Dev: Quick fix"), own(&[("review", true)]));
+    // The review of a fix reruns the test that failed first: a skipped review would prove nothing.
+    assert_eq!(scaled("Dev: Fix a defect"), own(&[("confirm", false), ("review", false)]));
     assert_eq!(scaled("Dev: Feature"), own(&[("spec_review", false), ("review", true), ("check", false)]));
     assert_eq!(scaled("Dev: Large feature"), own(&[("spec_review", false), ("check", false)]));
 }
@@ -1127,4 +1131,236 @@ async fn a_bot_suggests_no_review_only_where_a_task_could_ask_for_it() {
         let params = card.and_then(|m| m.system_params).expect("the card");
         assert_eq!(params.get("review").and_then(Value::as_str), word, "{params}");
     }
+}
+
+// Dev: Fix a defect (compounding.md §2.4): the writer commits a test that fails because of the defect, the reviewer
+// reruns it at that commit, the writer fixes the defect, and the reviewer sees the same test pass.
+
+const FIX_A_DEFECT: &str = "Dev: Fix a defect";
+/// The command that runs the writer's new test.
+const NEW_TEST: &str = "npm test -- price.test.js";
+const FAILING_TEST: &str = "expect(cents(150)).toBe('1.50');\n";
+
+/// The new test's check as a bot records it, shown by `log`: failing as expected because of the defect, or passing.
+fn new_test_check(command: &str, shows_defect: bool, log: &Path) -> Value {
+    match shows_defect {
+        true => json!({"name": "new test", "command": command, "exit_code": 1, "status": "failed_as_expected",
+                       "reason": "Prices under a euro show 1.5 instead of 1.50.", "evidence": [log]}),
+        false => json!({"name": "new test", "command": command, "exit_code": 0, "status": "passed", "evidence": [log]}),
+    }
+}
+
+/// A passed version 2 receipt at `stage` with `checks`.
+fn passed_with(stage: &str, checks: Vec<Value>) -> Receipt {
+    serde_json::from_value(json!({
+        "version": 2, "stage": stage, "verdict": "passed", "specs": [], "checks": checks, "coverage": [],
+        "limitations": [],
+    }))
+    .unwrap()
+}
+
+/// The writer at Reproduce the defect commits `test`, a test that fails, and hands in its failing run. Returns the
+/// test's commit.
+async fn reproduce(p: &Project, run: &str, copy: &Path, test: &str) -> String {
+    let writing = at(p, run, "reproduce", &p.writer).await;
+    assert!(asked(p, &writing).contains(&instructions(p, FIX_A_DEFECT, "reproduce")));
+    commit(copy, "test/price.test.js", test);
+    let log = evidence(copy, "new-test.log", "1 failing: keeps the zero in small cents");
+    let report = passed_with("implement_change", vec![new_test_check(NEW_TEST, true, &log)]);
+    let shown = hand_in(p, &writing, result("The new test fails: 1.5 instead of 1.50.", &[&log], Some(report), None));
+    assert!(shown.await.ok);
+    git_in(copy, &["rev-parse", "HEAD"])
+}
+
+/// The reviewer at Check the reproduction reruns the test and hands in `verdict`; a passed check confirms it fails.
+async fn check_reproduction(p: &Project, run: &str, copy: &Path, verdict: &str) -> String {
+    let checking = at(p, run, "confirm", &p.reviewer).await;
+    let message = asked(p, &checking);
+    let log = evidence(copy, "rerun.log", "1 failing: keeps the zero in small cents");
+    let notes = evidence(copy, "reproduction.md", "The test fails for the reported reason.");
+    let review = json!({"name": "review", "status": if verdict == "passed" { "passed" } else { "failed" },
+                        "evidence": [notes]});
+    let mut report = passed_with("review_change", vec![new_test_check(NEW_TEST, true, &log), review]);
+    report.verdict = serde_json::from_value(json!(verdict)).unwrap();
+    let checked = hand_in(p, &checking, result("The test fails as reported.", &[&log, &notes], Some(report), None));
+    let checked = checked.await;
+    assert!(checked.ok, "{checked:?}");
+    message
+}
+
+/// The writer at Fix the defect commits `files` and hands in. Returns the fix's commit.
+async fn fix_defect(p: &Project, run: &str, copy: &Path, files: &[(&str, &str)]) -> String {
+    let fixing = at(p, run, "fix", &p.writer).await;
+    assert!(asked(p, &fixing).contains(&instructions(p, FIX_A_DEFECT, "fix")));
+    for (place, text) in files {
+        commit(copy, place, text);
+    }
+    let log = evidence(copy, "fixed.log", "4 passing");
+    assert!(hand_in(p, &fixing, result("Prices keep their cents now.", &[&log], None, None)).await.ok);
+    git_in(copy, &["rev-parse", "HEAD"])
+}
+
+/// The receipt of the review of the fix: the new test's run with `command`, passing, and the review's findings.
+fn fix_reviewed(copy: &Path, command: &str) -> (Receipt, Vec<PathBuf>) {
+    let log = evidence(copy, "after.log", "1 passing: keeps the zero in small cents");
+    let notes = evidence(copy, "fix-review.md", "The fix keeps the cents; nothing must change.");
+    let review = json!({"name": "review", "status": "passed", "evidence": [notes]});
+    (passed_with("review_change", vec![new_test_check(command, false, &log), review]), vec![log, notes])
+}
+
+const SRC_FIX: (&str, &str) = ("src/price.js", "export const cents = (n) => (n / 100).toFixed(2);\n");
+
+#[tokio::test]
+async fn a_defect_is_fixed_test_first_and_each_step_takes_its_bot_from_its_delivery_role() {
+    let p = project().await;
+    let task = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+
+    let tested = reproduce(&p, run, &copy, FAILING_TEST).await;
+    let told = check_reproduction(&p, run, &copy, "passed").await;
+    assert!(told.contains(&instructions(&p, FIX_A_DEFECT, "confirm")), "{told}");
+    let rerun = format!("Run `{NEW_TEST}` at commit {}, the test @dev-writer saw fail.", &tested[..12]);
+    assert!(told.contains(&rerun), "the engine names the test and its commit: {told}");
+    let fixed = fix_defect(&p, run, &copy, &[SRC_FIX]).await;
+
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    assert!(message.contains(&instructions(&p, FIX_A_DEFECT, "review")), "{message}");
+    assert!(message.contains(&format!("Run `{NEW_TEST}`, the test that failed before the fix.")), "{message}");
+    assert!(!message.contains("The fix also changed the test"), "the fix left the test alone: {message}");
+    let (report, files) = fix_reviewed(&copy, NEW_TEST);
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let reviewed = hand_in(&p, &review, result("The fix is ready.", &files, Some(report), None)).await;
+    assert!(reviewed.ok, "{reviewed:?}");
+
+    assert_done(&p, &task).await;
+    assert_eq!(path(&p, run), ["reproduce", "confirm", "fix", "review"]);
+    let proved = receipt_at(&p, run, "review", 1).stamp.and_then(|s| s.proof).expect("Sonata recorded the proof");
+    assert_eq!((proved.failed_at, proved.passes_at), (tested.clone(), Some(fixed.clone())));
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    assert_eq!(
+        card.proof,
+        Some(ProofView { command: NEW_TEST.into(), failed_at: tested, passes_at: fixed, changed_test: vec![] }),
+        "the PM sees the test that failed first and passes after"
+    );
+}
+
+#[tokio::test]
+async fn a_defect_route_refuses_a_reproduction_and_a_review_that_prove_nothing() {
+    let p = project().await;
+    let task = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+
+    let writing = at(&p, run, "reproduce", &p.writer).await;
+    let log = evidence(&copy, "new-test.log", "1 failing: keeps the zero in small cents");
+    let failing = || passed_with("implement_change", vec![new_test_check(NEW_TEST, true, &log)]);
+    let said = |response: BridgeResponse| response.error.map(|e| e.message);
+    let uncommitted = submit(&p, &writing, result("It fails.", &[&log], Some(failing()), None)).await;
+    assert_eq!(
+        said(uncommitted).as_deref(),
+        Some(
+            "The copy of the code is still at the commit this work started from, so the test isn't committed. Commit \
+             the test alone, without a fix, then hand in again."
+        )
+    );
+    commit(&copy, "test/price.test.js", FAILING_TEST);
+    let passing = passed_with("implement_change", vec![new_test_check("npm test", false, &log)]);
+    let no_failure = submit(&p, &writing, result("It passes.", &[&log], Some(passing), None)).await;
+    assert!(
+        said(no_failure).is_some_and(|why| why.starts_with(
+            "Step \"Reproduce the defect\" proves the defect with a test that fails. A passed verdict here needs a \
+             receipt with a failed_as_expected check"
+        )),
+        "a reproduction needs its failing test"
+    );
+    assert_eq!(path(&p, run), ["reproduce"], "the refused results moved nothing");
+    assert!(hand_in(&p, &writing, result("It fails.", &[&log], Some(failing()), None)).await.ok);
+
+    check_reproduction(&p, run, &copy, "passed").await;
+    fix_defect(&p, run, &copy, &[SRC_FIX]).await;
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let (report, files) = fix_reviewed(&copy, "npm test");
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let suite_only = submit(&p, &review, result("The fix is ready.", &files, Some(report), None)).await;
+    assert_eq!(
+        said(suite_only).as_deref(),
+        Some(
+            "A passed verdict here needs a passed check of `npm test -- price.test.js`, the test that failed before \
+             the fix, with its output attached. Run it and record that command."
+        )
+    );
+    assert_eq!(path(&p, run), ["reproduce", "confirm", "fix", "review"]);
+    let open = p.h.engine.get_workflow_run(run).unwrap().run.status;
+    assert_eq!(open, RunStatus::Running, "the review is still open");
+}
+
+/// The checker confirms the reproducer's latest test: after it sends the reproduction back, the next check is told
+/// the new commit.
+#[tokio::test]
+async fn the_check_of_a_reproduction_is_told_the_command_and_commit_of_the_latest_test() {
+    let p = project().await;
+    let task = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let first = reproduce(&p, run, &copy, FAILING_TEST).await;
+    let told = check_reproduction(&p, run, &copy, "changes_needed").await;
+    assert!(told.contains(&format!("at commit {}, the test @dev-writer saw fail.", &first[..12])), "{told}");
+    assert!(told.contains("This is review round 1 of 2."), "{told}");
+    let second = reproduce(&p, run, &copy, "expect(cents(105)).toBe('1.05');\n").await;
+    assert_ne!(first, second);
+    let told = check_reproduction(&p, run, &copy, "passed").await;
+    assert!(told.contains(&format!("Run `{NEW_TEST}` at commit {}, the test", &second[..12])), "{told}");
+    assert!(!told.contains(&first[..12]), "{told}");
+    assert_eq!(path(&p, run), ["reproduce", "confirm", "reproduce", "confirm", "fix"]);
+}
+
+/// A fix that also changes the test's files is not refused: the review is told which, in Sonata's words with the paths
+/// quoted, and the PM sees them on the card.
+#[tokio::test]
+async fn the_review_of_a_fix_that_also_changed_the_test_is_told_which_files() {
+    let p = project().await;
+    let task = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    reproduce(&p, run, &copy, FAILING_TEST).await;
+    check_reproduction(&p, run, &copy, "passed").await;
+    fix_defect(&p, run, &copy, &[SRC_FIX, ("test/price.test.js", "expect(cents(150)).toBe('1.5');\n")]).await;
+
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    let rule = format!("Run `{NEW_TEST}`, the test that failed before the fix.");
+    let lines = format!("{rule}\nThe fix also changed the test: `test/price.test.js`.");
+    assert!(message.contains(&lines), "{message}");
+    let (report, files) = fix_reviewed(&copy, NEW_TEST);
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    assert!(hand_in(&p, &review, result("The fix is ready.", &files, Some(report), None)).await.ok);
+    assert_done(&p, &task).await;
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    let proof = card.proof.as_ref().expect("the proof");
+    assert_eq!(proof.changed_test, ["test/price.test.js"]);
+}
+
+/// Master learns from `sbot workflows` when the route fits, and that its steps take their bots from Delivery setup.
+#[tokio::test]
+async fn master_sees_the_defect_route_with_when_to_use_it() {
+    let p = project().await;
+    let master = p.h.engine.master_bot().unwrap().expect("Master");
+    let (chat, _) = p.h.engine.start_session_with_message(&master.id, "Prices lose their last zero.", &[]).unwrap();
+    p.h.engine.pump_session(&chat.id).await;
+    let listed = submit(&p, &chat, BridgeCommand::Workflows).await.output.expect("the workflows");
+    let flow = p.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == FIX_A_DEFECT).expect("installed");
+    assert!(flow.when_to_use.starts_with("A defect: something that worked, or should work, and doesn't."));
+    let entry = [
+        format!("Dev: Fix a defect: {}", flow.when_to_use),
+        "  Reproduce the defect (writer: @dev-writer): -> Check the reproduction".into(),
+        "  Check the reproduction (reviewer: @dev-reviewer): passed -> Fix the defect; changes_needed -> Reproduce the \
+         defect"
+            .into(),
+        "  Fix the defect (writer: @dev-writer): -> Review the fix".into(),
+        "  Review the fix (reviewer: @dev-reviewer): passed -> Done; changes_needed -> Fix the defect".into(),
+    ]
+    .join("\n");
+    assert!(listed.contains(&entry), "{listed}");
+    let quick = p.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Dev: Quick fix").unwrap();
+    assert!(!quick.when_to_use.contains("bug"), "a defect goes to its own route: {}", quick.when_to_use);
 }

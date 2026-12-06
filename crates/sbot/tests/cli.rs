@@ -54,7 +54,7 @@ async fn orchestration_track_is_hidden_and_tells_an_old_coordinator_that_deliver
     assert_eq!(
         stderr.trim_end(),
         "sbot: Sonata no longer tracks coordinator state. Dev: Deliver batch is retired; ask the user to start the \
-         work as Dev: Quick fix, Dev: Feature or Dev: Large feature."
+         work as Dev: Quick fix, Dev: Fix a defect, Dev: Feature or Dev: Large feature."
     );
     let overview = s.engine.project_overview().await.unwrap();
     assert!(overview.deliveries.is_empty() && overview.earlier.is_empty(), "nothing recorded: {overview:?}");

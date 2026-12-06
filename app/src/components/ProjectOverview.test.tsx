@@ -29,7 +29,7 @@ const FEATURE = ["Write the spec", "Review the spec", "Approve the spec", "Make 
 const steps = (at: number, names = FEATURE) => names.map((name, i) => ({ name, state: i < at ? "done" as const : i === at ? "current" as const : "ahead" as const }));
 const delivery = (id: string, extra: Partial<DeliveryGlance> = {}): DeliveryGlance => ({ task: task(id, { title: `Delivery ${id}` }),
   route: "Dev: Feature", steps: steps(0), now: { kind: "working", step: "Write the spec", round: null }, parts: null,
-  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, lessons: [], review_skipped: null, ...extra });
+  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, lessons: [], review_skipped: null, proof: null, ...extra });
 const routes = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((name, i): Workflow => ({ id: `w${i}`, project_id: "default",
   name, when_to_use: "", def: { version: 2, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" }));
 const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
@@ -420,6 +420,35 @@ describe("the overview's deliveries", () => {
     }
   });
 
+  it("says plainly that a fixed defect's test failed first and passes after, and which test files the fix changed", async () => {
+    const DEFECT = ["Reproduce the defect", "Check the reproduction", "Fix the defect", "Review the fix"];
+    const proof = { command: "npm test -- price.test.js", failed_at: "a1".repeat(20), passes_at: "b2".repeat(20), changed_test: [] };
+    data.deliveries = [
+      delivery("fixed", { route: "Dev: Fix a defect", steps: steps(4, DEFECT), now: { kind: "done", verified: null }, proof }),
+      delivery("changed", { route: "Dev: Fix a defect", steps: steps(4, DEFECT), now: { kind: "done", verified: null },
+        proof: { ...proof, changed_test: ["test/price.test.js", "test/helpers.js"] } }),
+      delivery("open", { route: "Dev: Fix a defect", steps: steps(2, DEFECT), now: { kind: "working", step: "Fix the defect", round: null } }),
+    ];
+    await render();
+    const [fixed, changed, open] = cards();
+    const said = (card: HTMLElement) => [...card.querySelectorAll(".delivery-proof")].map(p => p.textContent);
+    expect(said(fixed)).toEqual(["Test first: “npm test -- price.test.js” failed before the fix and passes after it."]);
+    expect(said(changed)).toEqual([
+      "Test first: “npm test -- price.test.js” failed before the fix and passes after it.",
+      "The fix also changed the test: test/price.test.js, test/helpers.js",
+    ]);
+    expect(said(open)).toEqual([]);
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      expect(said(cards()[1])).toEqual([
+        i18n.t("overview.testFirst", { command: "npm test -- price.test.js" }),
+        i18n.t("overview.testChanged", { files: "test/price.test.js, test/helpers.js" }),
+      ]);
+      expect(said(cards()[1])[0]).toContain("npm test -- price.test.js");
+      expect(host.textContent).not.toContain("overview.");
+    }
+  });
+
   it("marks where a cancelled delivery stopped and no step as current", async () => {
     const stoppedAt = FEATURE.map((name, i) => ({ name, state: i < 4 ? "done" as const : i === 4 ? "stopped" as const : "ahead" as const }));
     data.deliveries = [delivery("cancelled", { steps: stoppedAt, now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removed" } })];
@@ -741,6 +770,14 @@ describe("the overview's header", () => {
     expect(onNew).toHaveBeenCalledTimes(1);
     await click(buttons("Task board")[0]);
     expect(onBoard).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a new delivery with the pack's four routes, and with its earlier three until the pack is updated", async () => {
+    workflows = [...routes, { ...routes[0], id: "w3", name: "Dev: Fix a defect" }];
+    await render();
+    expect(buttons("Install development workflows")).toHaveLength(0);
+    await click(buttons("New delivery")[0]);
+    expect(onNew).toHaveBeenCalledTimes(1);
   });
 
   it("offers to install the routes when the project lacks them", async () => {

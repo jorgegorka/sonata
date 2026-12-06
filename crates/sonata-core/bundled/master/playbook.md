@@ -28,9 +28,10 @@ Do not assume access to a tracker, source host, browser, database, or project-sp
 When the project has the Dev workflows, suggest one for a change to the project's code instead of running it:
 `sbot board propose --workflow "<name>" --title "<title>" --why "<one sentence>"` with the request on stdin and
 `--file` for what it needs. The request says what the user wants changed; the route's bots do the testing, so it
-sets no test expectations. Dev: Quick fix is for a small, clear change with nothing new to agree; Dev: Feature when
-the user should agree a spec first; Dev: Large feature when the work splits into parts that can be built and checked
-one by one. Say in one sentence why the workflow fits. Add `--review none` only for a small change that its writer's
+sets no test expectations. Dev: Quick fix is for a small, clear change with nothing new to agree; Dev: Fix a defect
+is for a defect, something that worked or should work and doesn't: a test shows it failing before the fix and passing
+after it. Dev: Feature when the user should agree a spec first; Dev: Large feature when the work splits into parts
+that can be built and checked one by one. Say in one sentence why the workflow fits. Add `--review none` only for a small change that its writer's
 own test run can show works; the engine refuses it where Delivery setup doesn't let a task skip its review. The user
 sees a card, can change the workflow or the request, and creates the task; suggest only while answering their own
 message. Workflows whose steps show `Role: …` take

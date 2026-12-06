@@ -47,6 +47,21 @@ pub struct DeliveryGlance {
     /// The bot whose own test run stood in for the review the task asked to skip: its handle, from the latest review
     /// Sonata skipped. None when no review was skipped.
     pub review_skipped: Option<String>,
+    /// The defect its route proved test first (compounding.md §2.4): the test that failed before the fix and passes
+    /// after it, as Sonata recorded it when a step whose test passes after the fix passed. None until then.
+    pub proof: Option<ProofView>,
+}
+
+/// A defect proved test first, as the Overview shows it: the command that runs the test, on one line, its quote marks
+/// dropped so that it stands inside the card's quotes and cut short, since a bot recorded it; the commit where the
+/// test failed and the one where it passes; and the test's files the fix changed again, each on one line and cut
+/// short.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProofView {
+    pub command: String,
+    pub failed_at: String,
+    pub passes_at: String,
+    pub changed_test: Vec<String>,
 }
 
 /// A step whose latest result passed while some of its checks fail as they did before the change: the step's name

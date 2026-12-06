@@ -12,7 +12,7 @@ use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportPro
 use sonata_core::envelope::LINE_BREAKS;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
-use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview};
+use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview, ProofView};
 use sonata_core::runtime::{AgentState, RuntimeError, RuntimeEvent};
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
@@ -870,6 +870,72 @@ async fn a_finished_delivery_stays_done_once_its_copy_is_removed_and_the_overvie
     assert_eq!(std::fs::read_to_string(git.path().join("calls")).unwrap_or_default(), "", "no Git ran");
 }
 
+/// The new test's check of a defect, run with `command` and shown by `log`: failing as expected, or passing.
+fn new_test(command: &str, shows_defect: bool, log: &Path) -> serde_json::Value {
+    match shows_defect {
+        true => json!({"name": "new test", "command": command, "exit_code": 1, "status": "failed_as_expected",
+                       "reason": "Prices under a euro show 1.5 instead of 1.50.", "evidence": [log]}),
+        false => json!({"name": "new test", "command": command, "exit_code": 0, "status": "passed", "evidence": [log]}),
+    }
+}
+
+/// A passed version 2 receipt at `stage` with the one check `check`.
+fn passed_with(stage: &str, check: serde_json::Value) -> Receipt {
+    serde_json::from_value(json!({"version": 2, "stage": stage, "verdict": "passed", "specs": [], "checks": [check],
+                                  "coverage": [], "limitations": []}))
+    .unwrap()
+}
+
+/// A Fix a defect delivery says that its test failed first and passes after only once the review of the fix proved it,
+/// from what Sonata recorded beside the receipt: the command as one line with no quote marks of the bot's, so that it
+/// stands inside the card's quotes, and the test's files the fix changed again. It reads no Git for it.
+#[tokio::test]
+async fn a_fixed_defect_says_its_test_failed_first_and_passes_after_from_the_recorded_proof() {
+    let p = project().await;
+    let task = task(&p, "Dev: Fix a defect", "Keep the zero in small cents", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    let command = "npm test -- -t \"keeps the zero\"";
+
+    let reproduce = at(&p, &run, "reproduce").await;
+    commit(&copy, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n");
+    let tested = git_in(&copy, &["rev-parse", "HEAD"]);
+    let log = evidence(&copy, "new-test.log", "1 failing");
+    let shown = passed_with("implement_change", new_test(command, true, &log));
+    hand_in(&p, &reproduce, result("The test fails.", &[&log], Some(shown), None)).await;
+    let confirm = at(&p, &run, "confirm").await;
+    assert_eq!(card(&p, &task).await.proof, None, "nothing passes after a fix yet");
+    let rerun = evidence(&copy, "rerun.log", "1 failing");
+    let confirmed = passed_with("review_change", new_test(command, true, &rerun));
+    hand_in(&p, &confirm, result("It fails as reported.", &[&rerun], Some(confirmed), None)).await;
+
+    let fix = at(&p, &run, "fix").await;
+    commit(&copy, "src/price.js", "export const cents = (n) => (n / 100).toFixed(2);\n");
+    commit(&copy, "test/price.test.js", "expect(cents(150)).toBe('1.5');\n");
+    let fixed = git_in(&copy, &["rev-parse", "HEAD"]);
+    hand_in(&p, &fix, result("Prices keep their cents.", &[], None, None)).await;
+    let review = at(&p, &run, "review").await;
+    assert_eq!(card(&p, &task).await.proof, None, "the review has not seen the test pass");
+    let after = evidence(&copy, "after.log", "1 passing");
+    let passed = passed_with("review_change", new_test(command, false, &after));
+    hand_in(&p, &review, result("The fix is ready.", &[&after], Some(passed), None)).await;
+
+    p.h.engine.tidy_copies().unwrap();
+    let git = watched_git(&p);
+    let done = card(&p, &task).await;
+    assert_eq!(done.now, DeliveryNow::Done { verified: None });
+    assert_eq!(
+        done.proof,
+        Some(ProofView {
+            command: "npm test -- -t keeps the zero".into(),
+            failed_at: tested,
+            passes_at: fixed,
+            changed_test: vec!["test/price.test.js".into()],
+        })
+    );
+    assert_eq!(std::fs::read_to_string(git.path().join("calls")).unwrap_or_default(), "", "no Git ran");
+}
+
 /// A workflow saved under `name`, as 1.0.17's Development pack saved its stage workflows: one step with its own bot.
 fn old_workflow(h: &Harness, bot: &Bot, name: &str) -> Workflow {
     let step = Step {
@@ -949,7 +1015,8 @@ async fn earlier_deliveries_list_old_dev_tasks_and_connected_work_from_a_1_0_17_
 
 /// What the engine answers an earlier pack's coordinator that asks it to track its batch (design §4.4).
 const TRACKING_RETIRED: &str = "Sonata no longer tracks coordinator state. Dev: Deliver batch is retired; \
-                                ask the user to start the work as Dev: Quick fix, Dev: Feature or Dev: Large feature.";
+                                ask the user to start the work as Dev: Quick fix, Dev: Fix a defect, Dev: Feature or \
+                                Dev: Large feature.";
 
 #[tokio::test]
 async fn an_old_coordinator_asking_to_track_its_batch_is_refused_and_nothing_is_recorded() {
