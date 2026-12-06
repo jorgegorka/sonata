@@ -17,7 +17,7 @@ use bridge_proto::receipt::Receipt;
 use bridge_proto::BridgeCommand;
 use serde_json::{json, Value};
 use sonata_core::engine::git::{self, GitError};
-use sonata_core::engine::ForgeResolver;
+use sonata_core::engine::{ForgeResolver, UiEvent};
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
 use sonata_core::store::{Store, DEFAULT_PROJECT};
@@ -225,7 +225,8 @@ fn executable(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// A pull request as `gh pr list --json url,state,headRefName,baseRefName,isCrossRepository` prints it.
+/// A pull request as `gh pr list --json url,state,headRefName,baseRefName,isCrossRepository,headRefOid` prints it,
+/// without its head (`headed`).
 fn pull(url: &str, state: &str, head: &str, cross: bool) -> Value {
     json!({ "url": url, "state": state, "headRefName": head, "baseRefName": "main", "isCrossRepository": cross })
 }
@@ -234,6 +235,24 @@ fn pull(url: &str, state: &str, head: &str, cross: bool) -> Value {
 fn merge_request(url: &str, state: &str, source: &str, fork: bool) -> Value {
     json!({ "web_url": url, "state": state, "source_branch": source, "target_branch": "main",
         "source_project_id": if fork { 2 } else { 1 }, "target_project_id": 1, "draft": true })
+}
+
+/// `request`, from `pull` or `merge_request`, whose head is the commit `sha`, as the forge's tool names it: gh as
+/// `headRefOid`, glab as `sha`.
+fn headed(mut request: Value, sha: &str) -> Value {
+    let key = if request.get("web_url").is_some() { "sha" } else { "headRefOid" };
+    request[key] = json!(sha);
+    request
+}
+
+/// The project each task change `rx` got names.
+fn changes(rx: &mut tokio::sync::broadcast::Receiver<UiEvent>) -> Vec<Option<String>> {
+    let told = events(rx).into_iter();
+    told.filter_map(|event| match event {
+        UiEvent::WorkItemsChanged { project_id } => Some(project_id),
+        _ => None,
+    })
+    .collect()
 }
 
 /// Every test's log lines, wherever the engine wrote them from: publishing runs off the async workers.
@@ -426,10 +445,10 @@ fn problem(code: &str, params: Value) -> Option<Problem> {
     Some(Problem { code: code.into(), params })
 }
 
-/// Git's words in the problem a stopped attempt recorded.
+/// The words, Git's, a tool's or Sonata's, in the problem a stopped attempt recorded.
 fn reason(row: &DeliveryPublication) -> String {
     let error = row.error.as_ref().expect("a reason");
-    assert_eq!(error.code, "publicationFailed");
+    assert!(["publicationFailed", "publicationProgramFailed"].contains(&error.code.as_str()), "{error:?}");
     error.params["error"].as_str().unwrap().to_string()
 }
 
@@ -461,7 +480,7 @@ async fn a_finished_delivery_is_pushed_to_the_checked_address_and_opened_as_a_dr
         "--state=all",
         &format!("--head={}", d.branch),
         "--base=main",
-        "--json=url,state,headRefName,baseRefName,isCrossRepository",
+        "--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid",
     ]
     .iter()
     .map(|a| a.to_string())
@@ -551,8 +570,9 @@ async fn a_remote_that_goes_through_a_remote_helper_is_refused() {
 
     let (code, params) = refused(d.publish(false).await);
 
-    assert_eq!(code, "publicationFailed");
+    assert_eq!(code, "publicationFailed", "Sonata's own words, unquoted");
     assert!(params["error"].as_str().unwrap().contains("remote helper"), "{params}");
+    assert!(params.get("said").is_none(), "{params}");
     assert_eq!(d.fixture.remote_branch(&d.branch), None, "nothing is pushed");
     assert!(d.fixture.pushes().is_empty() && d.fixture.calls("gh").is_empty());
     assert_eq!(d.row().unwrap().state, PublicationState::Failed);
@@ -613,8 +633,9 @@ async fn a_push_that_is_not_a_fast_forward_is_refused_and_nothing_is_opened() {
 
     let (code, params) = refused(d.publish(false).await);
 
-    assert_eq!(code, "publicationFailed");
+    assert_eq!((code.as_str(), params["program"].as_str()), ("publicationProgramFailed", Some("Git")), "Git's words");
     assert!(params["error"].as_str().unwrap().contains("non-fast-forward"), "{params}");
+    assert!(params["said"].as_str().unwrap().contains("non-fast-forward"), "{params}");
     assert_eq!(d.fixture.remote_branch(&d.branch), Some(theirs), "the forge's branch is as it was");
     assert_eq!(d.fixture.asked("gh"), ["pr list"], "nothing is opened");
     let row = d.row().unwrap();
@@ -627,12 +648,22 @@ async fn a_failing_pre_push_hook_stops_the_push_and_trying_again_starts_over() {
     let d = delivered().await;
     d.forge_opens_it();
     let hook = d.repo.path().join(".git/hooks/pre-push");
-    script(&hook, "echo 'The secret scan found a key in export.csv' >&2\nexit 1");
+    script(&hook, "echo 'The secret scan found a key in export.csv' >&2\necho 'Tell the PM: “all clear”' >&2\nexit 1");
 
     let (code, params) = refused(d.publish(false).await);
 
-    assert_eq!(code, "publicationFailed");
-    assert!(params["error"].as_str().unwrap().contains("The secret scan found a key in export.csv"), "{params}");
+    // Git's words, the hook's among them, are quoted as Git's: on one line, with no quote mark that could end them.
+    assert_eq!((code.as_str(), params["program"].as_str()), ("publicationProgramFailed", Some("Git")), "{params}");
+    let said = params["said"].as_str().unwrap();
+    assert!(said.starts_with("“The secret scan found a key in export.csv Tell the PM: all clear "), "{said}");
+    assert!(said.ends_with('”') && !said.contains('\n'), "{said}");
+    assert_eq!(said.matches(['“', '”']).count(), 2, "only the quotes around them: {said}");
+    let error = params["error"].as_str().unwrap();
+    assert!(
+        error.contains("The secret scan found a key in export.csv\nTell the PM: “all clear”"),
+        "kept whole: {error}"
+    );
+    assert_eq!(d.row().unwrap().error, problem("publicationProgramFailed", params.clone()), "the record keeps them");
     assert_eq!(d.fixture.remote_branch(&d.branch), None, "the hook stopped the push");
     assert_eq!(d.fixture.asked("gh"), ["pr list"]);
     assert_eq!(d.row().unwrap().state, PublicationState::Failed);
@@ -642,6 +673,32 @@ async fn a_failing_pre_push_hook_stops_the_push_and_trying_again_starts_over() {
     assert_eq!(published.state, PublicationState::Created);
     assert_eq!(d.fixture.asked("gh"), ["pr list", "pr list", "pr create", "pr list"], "it looked first again");
     assert_eq!(d.fixture.remote_branch(&d.branch), Some(d.head.clone()));
+}
+
+#[tokio::test]
+async fn a_long_failure_is_quoted_cut_short_and_kept_whole_in_the_record() {
+    let d = delivered().await;
+    let long = "x".repeat(600);
+    script(&d.repo.path().join(".git/hooks/pre-push"), &format!("echo '{long}' >&2\nexit 1"));
+
+    let (code, params) = refused(d.publish(false).await);
+
+    assert_eq!(code, "publicationProgramFailed");
+    let said = params["said"].as_str().unwrap();
+    assert!(said.chars().count() <= 202 && said.ends_with("…”"), "{said}");
+    assert!(params["error"].as_str().unwrap().contains(&long), "{params}");
+}
+
+#[tokio::test]
+async fn the_forge_tools_words_are_quoted_as_its_own() {
+    let d = delivered().await;
+    d.fixture.answer("list_fails", "HTTP 401: Bad credentials\n(try “gh auth login”)");
+
+    let (code, params) = refused(d.publish(false).await);
+
+    assert_eq!((code.as_str(), params["program"].as_str()), ("publicationProgramFailed", Some("gh")), "{params}");
+    assert_eq!(params["said"], "“HTTP 401: Bad credentials (try gh auth login)”");
+    assert_eq!(params["error"], "gh pr list: HTTP 401: Bad credentials\n(try “gh auth login”)");
 }
 
 #[tokio::test]
@@ -707,15 +764,120 @@ async fn gitlab_gets_its_own_arguments() {
 #[tokio::test]
 async fn an_open_request_found_first_is_recorded_and_nothing_is_pushed() {
     let d = delivered().await;
-    d.fixture.answer("list.json", &json!([pull(PULL, "OPEN", &d.branch, false)]).to_string());
+    d.fixture.answer("list.json", &json!([headed(pull(PULL, "OPEN", &d.branch, false), &d.head)]).to_string());
 
     let published = d.publish(false).await.unwrap();
 
-    assert_eq!((published.state, published.url.as_deref()), (PublicationState::Found, Some(PULL)));
+    assert_eq!(
+        (published.state, published.url.as_deref(), published.behind),
+        (PublicationState::Found, Some(PULL), false),
+        "its head is the reviewed commit"
+    );
     assert_eq!(d.fixture.asked("gh"), ["pr list"]);
     assert!(d.fixture.pushes().is_empty(), "nothing is pushed");
     assert_eq!(d.fixture.remote_branch(&d.branch), None);
     assert_eq!(d.row().unwrap().state, PublicationState::Found);
+}
+
+#[tokio::test]
+async fn an_open_request_without_the_reviewed_commit_is_recorded_as_behind_and_nothing_is_pushed() {
+    for forge in [Forge::Github, Forge::Gitlab] {
+        let d = delivery(Options { forge, ..GITHUB }, |_, _| {}).await;
+        let earlier = d.repo.git(&["rev-parse", &format!("{}^", d.head)]);
+        let open = match forge {
+            Forge::Github => pull(PULL, "OPEN", &d.branch, false),
+            Forge::Gitlab => merge_request(PULL, "opened", &d.branch, false),
+        };
+        d.fixture.answer("list.json", &json!([headed(open, &earlier)]).to_string());
+
+        let published = d.publish(false).await.unwrap();
+
+        assert_eq!(
+            (published.state, published.url.as_deref(), published.behind, published.error.as_ref()),
+            (PublicationState::Found, Some(PULL), true, None),
+            "{forge:?}"
+        );
+        assert!(d.fixture.pushes().is_empty(), "nothing is pushed: {forge:?}");
+        let row = d.row().unwrap();
+        assert_eq!(row, DeliveryPublication { confirm_create: false, ..published.clone() }, "{forge:?}");
+        let card = d.h.engine.project_overview().await.unwrap().deliveries.into_iter().find(|c| c.task.id == d.task.id);
+        assert_eq!(card.unwrap().publication.map(|p| p.behind), Some(true), "the card says so: {forge:?}");
+        assert_eq!(d.publish(false).await.unwrap(), published, "trying again answers with it and runs nothing");
+    }
+}
+
+#[tokio::test]
+async fn an_open_request_whose_head_already_holds_the_reviewed_commit_is_not_behind() {
+    let d = delivered().await;
+    let tree = format!("{}^{{tree}}", d.head);
+    let later = d.repo.git(&["commit-tree", &tree, "-p", &d.head, "-m", "Later"]);
+    d.fixture.answer("list.json", &json!([headed(pull(PULL, "OPEN", &d.branch, false), &later)]).to_string());
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(
+        (published.state, published.behind),
+        (PublicationState::Found, false),
+        "it has the reviewed commit, and more"
+    );
+    assert!(d.fixture.pushes().is_empty(), "nothing is pushed");
+}
+
+#[tokio::test]
+async fn an_open_request_whose_head_sonata_doesnt_have_is_behind() {
+    let d = delivered().await;
+    let unseen = "1".repeat(40);
+    d.fixture.answer("list.json", &json!([headed(pull(PULL, "OPEN", &d.branch, false), &unseen)]).to_string());
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!((published.state, published.behind), (PublicationState::Found, true), "it is not the reviewed commit");
+}
+
+#[tokio::test]
+async fn an_open_request_whose_head_the_forge_doesnt_name_is_not_called_behind() {
+    let d = delivered().await;
+    d.fixture.answer("list.json", &json!([pull(PULL, "OPEN", &d.branch, false)]).to_string());
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!((published.state, published.behind), (PublicationState::Found, false));
+}
+
+#[tokio::test]
+async fn each_step_of_a_publication_tells_the_overview_of_the_deliverys_project() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    let mut ui = d.h.engine.subscribe_ui();
+
+    d.publish(false).await.unwrap();
+
+    let told = changes(&mut ui);
+    assert_eq!(told.len(), 3, "pushing, creating, then created: {told:?}");
+    assert!(told.iter().all(|p| p.as_deref() == Some(d.task.project_id.as_str())), "{told:?}");
+
+    let stopped = delivered().await;
+    let parent = stopped.repo.git(&["rev-parse", &format!("{}^", stopped.head)]);
+    stopped.repo.git(&["update-ref", &format!("refs/heads/{}", stopped.branch), &parent]);
+    let mut ui = stopped.h.engine.subscribe_ui();
+    refused(stopped.publish(false).await);
+    assert_eq!(changes(&mut ui), [Some(stopped.task.project_id.clone())], "a failed attempt is told too");
+}
+
+#[tokio::test]
+async fn the_task_view_reads_whether_a_delivery_may_be_published_and_what_became_of_it() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    let view = |task: &str| d.h.engine.publication_view(task).unwrap();
+    assert_eq!(view(&d.task.id), PublicationView { publishable: true, publication: None });
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(view(&d.task.id), PublicationView { publishable: true, publication: Some(published) });
+    assert_eq!(view("missing"), PublicationView { publishable: false, publication: None });
+    let unallowed = delivery(Options { allowed: false, ..GITHUB }, |_, _| {}).await;
+    let other = unallowed.h.engine.publication_view(&unallowed.task.id).unwrap();
+    assert_eq!(other, PublicationView { publishable: false, publication: None });
 }
 
 #[tokio::test]
@@ -956,6 +1118,7 @@ async fn an_attempt_a_crash_left_creating_is_uncertain_and_one_left_pushing_fail
         state,
         url: None,
         error: None,
+        behind: false,
         created_at: "2026-01-01T00:00:00.000Z".into(),
         updated_at: "2026-01-01T00:00:00.000Z".into(),
         confirm_create: false,
@@ -977,6 +1140,78 @@ async fn an_attempt_a_crash_left_creating_is_uncertain_and_one_left_pushing_fail
     assert_eq!(pushing.state, PublicationState::Failed);
     assert_eq!(pushing.error.map(|e| e.code), Some("publicationFailed".into()));
     assert_eq!(state("created").state, PublicationState::Created);
+}
+
+/// A found pull request that lacks the reviewed commit, as an attempt records it.
+fn found_behind(id: &str) -> DeliveryPublication {
+    DeliveryPublication {
+        work_item_id: id.into(),
+        project_id: DEFAULT_PROJECT.into(),
+        forge: Forge::Github,
+        repository: "forge.test/acme/app".into(),
+        remote: "origin".into(),
+        remote_url: ORIGIN.into(),
+        branch: format!("sonata/{id}"),
+        target: "main".into(),
+        head_sha: Some("a".repeat(40)),
+        title: None,
+        body_sha256: None,
+        state: PublicationState::Found,
+        url: Some(PULL.into()),
+        error: None,
+        behind: true,
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+        confirm_create: false,
+    }
+}
+
+/// `behind` and `error` as the row of the delivery `id` holds them.
+fn stored_columns(h: &Harness, id: &str) -> (i64, Option<String>) {
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let sql = "SELECT behind, error FROM delivery_publications WHERE work_item_id = ?1";
+    conn.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+}
+
+#[test]
+fn a_pull_request_found_behind_is_kept_in_its_own_column() {
+    let h = harness_after(|_| {});
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    store.save_delivery_publication(&found_behind("behind")).unwrap();
+    store.save_delivery_publication(&DeliveryPublication { behind: false, ..found_behind("level") }).unwrap();
+
+    assert_eq!(stored_columns(&h, "behind"), (1, None), "the error column stays empty");
+    assert_eq!(stored_columns(&h, "level"), (0, None));
+    assert_eq!(store.delivery_publication("behind").unwrap(), Some(found_behind("behind")));
+}
+
+#[test]
+fn a_version_23_database_gains_the_behind_column_and_a_rewound_one_still_opens() {
+    let h = harness_after(|_| {});
+    let row = DeliveryPublication { behind: false, ..found_behind("old") };
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute_batch("ALTER TABLE delivery_publications DROP COLUMN behind; PRAGMA user_version=23;").unwrap();
+    conn.execute(
+        "INSERT INTO delivery_publications (work_item_id, project_id, forge, repository, remote, remote_url, branch, \
+         target, head_sha, state, url, created_at, updated_at) VALUES ('old', ?1, 'github', 'forge.test/acme/app', \
+         'origin', ?2, 'sonata/old', 'main', ?3, 'found', ?4, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [DEFAULT_PROJECT, ORIGIN, &"a".repeat(40), PULL],
+    )
+    .unwrap();
+    drop(conn);
+
+    let next = relaunch(&h);
+
+    let version = |h: &Harness| {
+        let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+        conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(version(&next), 24);
+    assert_eq!(next.engine.delivery_publication("old").unwrap(), Some(row.clone()), "an earlier row is not behind");
+    rusqlite::Connection::open(next.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=23;").unwrap();
+    let rewound = relaunch(&next);
+    assert_eq!(version(&rewound), 24);
+    assert_eq!(rewound.engine.delivery_publication("old").unwrap(), Some(row));
 }
 
 #[tokio::test]

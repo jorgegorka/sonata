@@ -24,8 +24,8 @@ export const NEW_DELIVERY_ROUTE = "Dev: Feature";
 export const hasRoutes = (workflows: Pick<Workflow, "name">[]) =>
   ROUTES.every((route) => workflows.some((w) => w.name === route));
 
-/** The setup check's items, in the order the engine gives them. */
-export const CHECK_ITEMS: CheckItemName[] = ["repository", "copy", "roles", "publication", "tests", "browser"];
+/** The setup check's items, in the order the engine gives them. `forge`: the forge's own tool is signed in. */
+export const CHECK_ITEMS: CheckItemName[] = ["repository", "copy", "roles", "publication", "forge", "tests", "browser"];
 /** The checks a bot makes in the check task; the engine makes the others at once. */
 const BOT_CHECKS: CheckItemName[] = ["tests", "browser"];
 

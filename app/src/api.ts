@@ -273,7 +273,30 @@ export interface DeliveryGlance {
   result: { message_id: string; session_id: string } | null;
   /** The steps whose latest result passed with checks that already failed before the change; the names are the bot's. */
   failed_before: { step: string; checks: string[] }[];
+  /** Delivery setup allows draft pull requests, the delivery succeeded, and it has a branch of its own: the card may offer
+   * to open its draft pull request. The engine checks the rest when asked. */
+  publishable: boolean;
+  /** What Sonata's last attempt to open its draft pull request did; null when it never tried. */
+  publication: DeliveryPublication | null;
 }
+/** Where Sonata's attempt to open a delivery's draft pull request stands. `pushing` and `creating`: an attempt is under
+ * way. `created`: Sonata opened it. `found`: an open one was there already, and Sonata pushed nothing. `uncertain`: Sonata
+ * can't tell whether it was opened. `failed`: the attempt stopped before it opened anything. */
+export type PublicationState = "pushing" | "creating" | "created" | "found" | "uncertain" | "failed";
+/** A delivery's draft pull request, as Sonata's last attempt left it. The engine writes every field; no bot's words are in
+ * it. `repository` is the forge's `host/owner/repo`; `url` is the pull request opened or found, or the closed one that
+ * stopped the attempt; `error` is why it stopped, an `errors.<code>` text. `behind`: the open pull request Sonata found
+ * doesn't have the commit Sonata's last check passed. `confirm_create`, only in `publishDelivery`'s answer: the last
+ * attempt was uncertain, Sonata found no pull request for the branch, and opens one only when asked again with
+ * `confirmCreate`. */
+export interface DeliveryPublication {
+  work_item_id: string; project_id: string; forge: Forge; repository: string; remote: string; remote_url: string;
+  branch: string; target: string; head_sha: string | null; title: string | null; body_sha256: string | null;
+  state: PublicationState; url: string | null; error: DeliveryProblem | null; behind: boolean;
+  created_at: string; updated_at: string; confirm_create?: boolean;
+}
+/** A delivery's draft pull request as its task shows it, read as the Overview's card reads it. */
+export interface PublicationView { publishable: boolean; publication: DeliveryPublication | null }
 /** A delivery made with an earlier Development pack, to read only: its tasks, the root first. */
 export interface EarlierDelivery { title: string; root_task_id: string; tasks: WorkItem[] }
 /** `needs_you`: the tasks that wait for the user, as the board shows them, but a delivery that waits only through the part
@@ -301,7 +324,7 @@ export interface DeliverySettingsInput extends Omit<DeliverySettings, "publicati
 /** A rule of the saved settings that a later bot or workflow edit broke: an `errors.<code>` text. */
 export interface DeliveryProblem { code: string; params: Record<string, string> }
 export type SetupStatus = "not_checked" | "checking" | "passed" | "problems" | "outdated";
-export type CheckItemName = "repository" | "copy" | "roles" | "publication" | "tests" | "browser";
+export type CheckItemName = "repository" | "copy" | "roles" | "publication" | "forge" | "tests" | "browser";
 /**
  * One thing the setup check looked at. `problems` are rules it found broken (`errors.<code>` texts); `detail` is
  * Git's or the bot's own words, shown as is; `missing` means the check task did not report this check.
@@ -884,6 +907,11 @@ export function projectApi(projectId?: string) {
   saveDeliverySettings: (input: DeliverySettingsInput) => invoke<DeliveryView>("save_delivery_settings", { input }),
   /** `title` names the check task on the board, in the user's language. */
   checkDeliverySetup: (title: string) => invoke<DeliveryView>("check_delivery_setup", { title }),
+  /** Opens the finished delivery `taskId`'s draft pull request, from the PM's button. With `confirmCreate`, the PM
+   * confirmed opening one after an uncertain attempt found none. */
+  publishDelivery: (taskId: string, confirmCreate: boolean) =>
+    invoke<DeliveryPublication>("publish_delivery", { taskId, confirmCreate }),
+  getDeliveryPublication: (taskId: string) => invoke<PublicationView>("get_delivery_publication", { taskId }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),

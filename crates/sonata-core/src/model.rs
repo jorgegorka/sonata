@@ -1592,10 +1592,23 @@ pub struct DeliveryPublication {
     /// Why the attempt stopped, as a refusal's code and params for the UI to word. Git's and the forge tool's own
     /// words are in its `error` param, without credentials.
     pub error: Option<Problem>,
+    /// Only for `found`: the forge names the open pull request's head, and it is not the commit Sonata's last passed
+    /// check saw, so the pull request doesn't have the reviewed changes yet. Sonata pushed nothing to it.
+    #[serde(default)]
+    pub behind: bool,
     pub created_at: String,
     pub updated_at: String,
     /// Only in `publish_delivery`'s answer: the earlier attempt left it `uncertain`, Sonata looked again and found
     /// no pull request for the branch, and opens one only when asked again with `confirm_create`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_create: bool,
+}
+
+/// A delivery's draft pull request as its task shows it, read as the Overview's card reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicationView {
+    /// The task may offer to open its draft pull request (`DeliveryGlance::publishable`).
+    pub publishable: bool,
+    /// What Sonata's last attempt to open it did; None when it never tried.
+    pub publication: Option<DeliveryPublication>,
 }

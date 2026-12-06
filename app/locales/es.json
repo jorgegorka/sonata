@@ -898,7 +898,8 @@
     "publicationClosed": "Ya hay una pull request cerrada o fusionada para esta rama: {{url}}",
     "publicationAmbiguous": "Más de una pull request usa esta rama, así que Sonata no abrió ninguna.",
     "publicationUnderway": "Sonata ya está abriendo la pull request de esta entrega.",
-    "publicationFailed": "Sonata no pudo abrir la pull request en borrador: {{error}}"
+    "publicationFailed": "Sonata no pudo abrir la pull request en borrador: {{error}}",
+    "publicationProgramFailed": "Sonata no pudo abrir la pull request en borrador: {{program}} dijo {{said}}"
   },
   "linux": {
     "skills": {
@@ -986,7 +987,7 @@
     "remote": "Remoto",
     "target": "Rama de destino",
     "draftsOnly": "Sonata solo abre borradores. Nunca fusiona nada.",
-    "publicationLater": "Sonata usará este permiso cuando la publicación esté disponible.",
+    "publicationLater": "Quien lleva una entrega abre su pull request en borrador cuando termina.",
     "check": "Comprobar la configuración",
     "checking": "Comprobando…",
     "checkTaskTitle": "Comprobar la configuración de entrega",
@@ -1000,6 +1001,7 @@
     "item_copy": "Una copia aparte del código",
     "item_roles": "Empresas de IA de los bots",
     "item_publication": "Adónde van las pull requests",
+    "item_forge": "Inicio de sesión en {{forge}}",
     "item_tests": "Pruebas",
     "item_browser": "Pruebas en el navegador",
     "result_passed": "Correcto",
@@ -1289,5 +1291,17 @@
       "finished": "Terminada",
       "done": "Archivada"
     }
+  },
+  "publication": {
+    "open": "Abrir una pull request en borrador",
+    "opening": "Abriendo la pull request en borrador…",
+    "opened": "Pull request en borrador abierta",
+    "found": "Ya había una pull request abierta",
+    "behind": "La pull request abierta aún no tiene los cambios revisados.",
+    "view": "Verla en {{forge}}",
+    "failed": "No publicada: {{reason}}",
+    "uncertain": "Sonata no sabe si la pull request se abrió. Compruébalo en {{forge}} y vuelve a intentarlo.",
+    "tryAgain": "Volver a intentarlo",
+    "confirmCreate": "Sonata no encontró ninguna pull request para esta rama. ¿Abrir una ahora?"
   }
 }

@@ -13,8 +13,14 @@ CREATE TABLE IF NOT EXISTS delivery_publications (
   url TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 ";
 
+/// Migration 24: whether an open pull request Sonata found lacks the reviewed changes (`DeliveryPublication::behind`).
+/// It only adds the column when it is missing, so a database rewound to an older version still opens.
+pub(super) fn behind(conn: &Connection) -> rusqlite::Result<()> {
+    add_column(conn, "delivery_publications", "behind", "INTEGER NOT NULL DEFAULT 0")
+}
+
 const COLUMNS: &str = "work_item_id, project_id, forge, repository, remote, remote_url, branch, target, head_sha, \
-                       title, body_sha256, state, url, error, created_at, updated_at";
+                       title, body_sha256, state, url, error, created_at, updated_at, behind";
 
 impl Store {
     /// The publication of this project's delivery `work_item`, if Sonata ever tried to open its pull request.
@@ -39,12 +45,12 @@ impl Store {
         let forge = serde_json::to_value(publication.forge)?;
         self.conn.lock().unwrap().execute(
             &format!(
-                "INSERT INTO delivery_publications ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) \
+                "INSERT INTO delivery_publications ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) \
                  ON CONFLICT(work_item_id) DO UPDATE SET project_id = excluded.project_id, forge = excluded.forge, \
                  repository = excluded.repository, remote = excluded.remote, remote_url = excluded.remote_url, \
                  branch = excluded.branch, target = excluded.target, head_sha = excluded.head_sha, \
                  title = excluded.title, body_sha256 = excluded.body_sha256, state = excluded.state, \
-                 url = excluded.url, error = excluded.error, updated_at = excluded.updated_at"
+                 url = excluded.url, error = excluded.error, updated_at = excluded.updated_at, behind = excluded.behind"
             ),
             params![
                 publication.work_item_id,
@@ -62,7 +68,8 @@ impl Store {
                 publication.url,
                 error,
                 publication.created_at,
-                publication.updated_at
+                publication.updated_at,
+                publication.behind
             ],
         )?;
         Ok(())
@@ -112,6 +119,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<DeliveryPublication> {
         state: PublicationState::parse(&state).ok_or_else(|| bad(11, "not a publication state"))?,
         url: r.get(12)?,
         error: error.map(|e| serde_json::from_str(&e)).transpose().map_err(|_| bad(13, "not a problem"))?,
+        behind: r.get(16)?,
         created_at: r.get(14)?,
         updated_at: r.get(15)?,
         confirm_create: false,

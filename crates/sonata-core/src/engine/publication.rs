@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use super::delivery::{problem, remote_identity, BRANCHES};
 use super::git::{self, GitError, Stopped};
 use super::*;
-use crate::envelope::flat;
+use crate::envelope::{flat, inline_quoted};
 use crate::ids::now;
 use crate::receipts::RecordedReceipt;
 use crate::work_items::WorkItem;
@@ -32,6 +32,8 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 const SCRATCH: &str = "publication";
 /// The most characters of Git's or a tool's words an attempt keeps.
 const SAID_MAX: usize = 2000;
+/// The most characters of them the reason quotes.
+const QUOTED_MAX: usize = 200;
 
 /// A delivery Sonata may publish, with what it needs for it.
 struct Publishable {
@@ -74,7 +76,11 @@ enum Ended {
 /// What the forge lists for the delivery's branch into its target, from the forge's own repository only.
 enum Look {
     Nothing,
-    Open(String),
+    /// The open pull request's address, and its head commit when the forge names one.
+    Open {
+        url: String,
+        head: Option<String>,
+    },
     /// Closed or merged.
     Closed(String),
     Many,
@@ -165,6 +171,17 @@ impl Engine {
     /// What Sonata's last attempt to open the delivery `task`'s pull request did; None when it never tried.
     pub fn delivery_publication(&self, task: &str) -> Result<Option<DeliveryPublication>> {
         self.store.delivery_publication(task)
+    }
+
+    /// Whether the task `task` may offer to open its draft pull request, and what Sonata's last attempt did: the task
+    /// view's reading of what the Overview's card shows. A task that is no delivery may not, and has none.
+    pub fn publication_view(&self, task: &str) -> Result<PublicationView> {
+        let item = self.store.list_work_items()?.into_iter().find(|item| item.id == task);
+        let Some(item) = item else { return Ok(PublicationView { publishable: false, publication: None }) };
+        let engine = self.for_project(&item.project_id)?;
+        let publication = engine.store.delivery_publication(&item.id)?;
+        let publishable = engine.publishable_delivery(item)?.is_some();
+        Ok(PublicationView { publishable, publication })
     }
 
     /// At startup: an attempt an earlier run left `pushing` opened nothing, so it failed; one left `creating` may have
@@ -277,10 +294,13 @@ impl Engine {
         let first = forge.look()?;
         *looked = true;
         match first {
-            Look::Open(url) => {
+            Look::Open { url, head: open } => {
                 row.state = PublicationState::Found;
                 row.url = Some(url);
                 row.error = None;
+                // Sonata pushes nothing to a pull request it found: one without the reviewed commit is said to lack
+                // the reviewed changes. A head the forge doesn't name is not called behind.
+                row.behind = open.is_some_and(|open| self.lacks(repository, &head, &open));
                 self.record(row)?;
                 return Ok(Ended::Recorded);
             }
@@ -306,16 +326,17 @@ impl Engine {
         let created = forge.create(&title, &body);
         // (8) Look again.
         match (forge.look(), created) {
-            (Ok(Look::Open(url)), _) => {
+            (Ok(Look::Open { url, .. }), _) => {
                 row.state = PublicationState::Created;
                 (row.url, row.error) = (Some(url), None);
             }
             (again, created) => {
-                let reason = created.err().or_else(|| again.err().map(|rule| rule.to_string()));
-                tracing::warn!(task = %row.work_item_id, reason = reason.as_deref().unwrap_or("the forge doesn't list it"), "Sonata can't tell whether the draft pull request was opened");
+                let reason = created.err().or_else(|| again.err());
+                let said = reason.as_ref().map_or_else(|| "the forge doesn't list it".to_string(), ToString::to_string);
+                tracing::warn!(task = %row.work_item_id, reason = %said, "Sonata can't tell whether the draft pull request was opened");
                 row.state = PublicationState::Uncertain;
                 row.url = None;
-                row.error = reason.map(|error| problem(&Refusal::PublicationFailed { error }));
+                row.error = reason.map(|rule| problem(&rule));
             }
         }
         self.record(row)?;
@@ -377,7 +398,33 @@ impl Engine {
         match self.git(repository, &["rev-parse", "--verify", "--quiet", &reference]) {
             Ok(at) if at.trim() == head => Ok(()),
             Ok(_) | Err(GitError::Failed { code: Some(1), .. }) => Err(Refusal::PublicationBranchMoved.into()),
-            Err(error) => Err(failed(said(&error))),
+            Err(error) => Err(git_failed(&error)),
+        }
+    }
+
+    /// Whether an open pull request whose head is `open` lacks the reviewed commit `head`. When the repository has
+    /// `open`, it lacks it unless `head` is one of its ancestors; when it hasn't, or Git can't tell, unless it is `head`.
+    /// Git runs with hooks off, as always.
+    fn lacks(&self, repository: &Path, head: &str, open: &str) -> bool {
+        if open == head {
+            return false;
+        }
+        let known = format!("{open}^{{commit}}");
+        match self.git(repository, &["rev-parse", "--verify", "--quiet", &known]) {
+            Ok(_) => {}
+            Err(GitError::Failed { code: Some(1), .. }) => return true,
+            Err(error) => {
+                tracing::warn!(reason = %redact(&error.to_string()), "Sonata can't tell whether the open pull request has the reviewed commit");
+                return true;
+            }
+        }
+        match self.git(repository, &["merge-base", "--is-ancestor", head, open]) {
+            Ok(_) => false,
+            Err(GitError::Failed { code: Some(1), .. }) => true,
+            Err(error) => {
+                tracing::warn!(reason = %redact(&error.to_string()), "Sonata can't tell whether the open pull request has the reviewed commit");
+                true
+            }
         }
     }
 
@@ -398,7 +445,7 @@ impl Engine {
                 format!("remote {remote} goes through the remote helper “{helper}”, which Sonata doesn't push through");
             return Err(failed(error));
         }
-        let read = self.git(repository, &["ls-remote", "--get-url", "--", url]).map_err(|e| failed(said(&e)))?;
+        let read = self.git(repository, &["ls-remote", "--get-url", "--", url]).map_err(|e| git_failed(&e))?;
         if read.trim_end_matches('\n') != url || self.push_rewritten(repository, url)? {
             return Err(changed());
         }
@@ -413,7 +460,7 @@ impl Engine {
         match self.git(repository, &["config", "--get", key]) {
             Ok(value) => Ok(Some(value.trim_end_matches('\n').to_string()).filter(|value| !value.is_empty())),
             Err(GitError::Failed { code: Some(1), .. }) => Ok(None),
-            Err(error) => Err(failed(said(&error))),
+            Err(error) => Err(git_failed(&error)),
         }
     }
 
@@ -422,7 +469,7 @@ impl Engine {
         let rules = match self.git(repository, &["config", "-z", "--get-regexp", r"^url\..*\.pushinsteadof$"]) {
             Ok(rules) => rules,
             Err(GitError::Failed { code: Some(1), .. }) => return Ok(false),
-            Err(error) => return Err(failed(said(&error))),
+            Err(error) => return Err(git_failed(&error)),
         };
         let prefixes = rules.split('\0').filter_map(|entry| entry.split_once('\n')).map(|(_, prefix)| prefix);
         Ok(prefixes.filter(|prefix| !prefix.is_empty()).any(|prefix| url.starts_with(prefix)))
@@ -445,7 +492,7 @@ impl Engine {
         args.extend(receive_pack.as_deref());
         args.extend(["--", publication.remote_url.as_str(), refspec.as_str()]);
         let command = git::push(self.command_path().as_deref(), repository, &config, &args);
-        git::run_push(command, git::PUSH_TIMEOUT).map(drop).map_err(|error| failed(said(&error)))
+        git::run_push(command, git::PUSH_TIMEOUT).map(drop).map_err(|error| git_failed(&error))
     }
 
     /// (6) The forge's `branch`, read at the address as a fetch reads it, is at `head`: a rule that sent the push
@@ -459,7 +506,7 @@ impl Engine {
     ) -> std::result::Result<(), Stop> {
         let reference = format!("refs/heads/{branch}");
         let args = ["ls-remote", "--heads", "--", publication.remote_url.as_str(), reference.as_str()];
-        let listed = self.git_with(repository, &args, &[], git::NETWORK_TIMEOUT).map_err(|e| failed(said(&e)))?;
+        let listed = self.git_with(repository, &args, &[], git::NETWORK_TIMEOUT).map_err(|e| git_failed(&e))?;
         if listed.lines().any(|line| line.split_once('\t') == Some((head, reference.as_str()))) {
             return Ok(());
         }
@@ -550,7 +597,7 @@ impl ForgeTool<'_> {
                 "--state=all".into(),
                 format!("--head={branch}"),
                 format!("--base={target}"),
-                "--json=url,state,headRefName,baseRefName,isCrossRepository".into(),
+                "--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid".into(),
             ],
             Forge::Gitlab => vec![
                 "mr".into(),
@@ -562,20 +609,21 @@ impl ForgeTool<'_> {
                 "--output=json".into(),
             ],
         };
-        let listed = self.run(&args, LOOK_TIMEOUT).map_err(|error| Refusal::PublicationFailed { error })?;
+        let listed = self.run(&args, LOOK_TIMEOUT)?;
         let unreadable =
             || Refusal::PublicationFailed { error: format!("{} printed a list Sonata can't read", self.cli()) };
         let requests: Vec<Value> = serde_json::from_str(listed.trim()).map_err(|_| unreadable())?;
         let text = |request: &Value, key: &str| request.get(key).and_then(Value::as_str).map(str::to_string);
         let mut found = Vec::new();
         for request in &requests {
-            let (ours, open, url) = match self.forge {
+            let (ours, open, url, head) = match self.forge {
                 Forge::Github => (
                     text(request, "headRefName").as_deref() == Some(branch)
                         && text(request, "baseRefName").as_deref() == Some(target)
                         && request.get("isCrossRepository") == Some(&Value::Bool(false)),
                     text(request, "state").as_deref() == Some("OPEN"),
                     text(request, "url"),
+                    text(request, "headRefOid"),
                 ),
                 Forge::Gitlab => (
                     text(request, "source_branch").as_deref() == Some(branch)
@@ -584,28 +632,30 @@ impl ForgeTool<'_> {
                         && request.get("source_project_id") == request.get("target_project_id"),
                     text(request, "state").as_deref() == Some("opened"),
                     text(request, "web_url"),
+                    text(request, "sha"),
                 ),
             };
             if ours {
-                found.push((open, redact(&url.ok_or_else(unreadable)?)));
+                found.push((open, redact(&url.ok_or_else(unreadable)?), head.filter(|head| commit_id(head))));
             }
         }
         Ok(match found.len() {
             0 => Look::Nothing,
             1 => match found.pop() {
-                Some((true, url)) => Look::Open(url),
-                Some((false, url)) => Look::Closed(url),
+                Some((true, url, head)) => Look::Open { url, head },
+                Some((false, url, _)) => Look::Closed(url),
                 None => Look::Nothing,
             },
             _ => Look::Many,
         })
     }
 
-    /// Opens the draft, its body in a file beside the empty folder the tool runs in. Gives the tool's words when it
-    /// fails.
-    fn create(&self, title: &str, body: &str) -> std::result::Result<(), String> {
+    /// Opens the draft, its body in a file beside the empty folder the tool runs in. Gives why when it fails.
+    fn create(&self, title: &str, body: &str) -> std::result::Result<(), Refusal> {
         let file = self.scratch.dir.join("body.md");
-        std::fs::write(&file, body).map_err(|error| format!("could not write the pull request's body: {error}"))?;
+        std::fs::write(&file, body).map_err(|error| Refusal::PublicationFailed {
+            error: format!("could not write the pull request's body: {error}"),
+        })?;
         let file = file.display();
         let args: Vec<String> = match self.forge {
             Forge::Github => vec![
@@ -633,20 +683,25 @@ impl ForgeTool<'_> {
         self.run(&args, CREATE_TIMEOUT).map(drop)
     }
 
-    /// Runs the tool in its empty folder. Gives what it printed, or its words when it fails, without credentials.
-    fn run(&self, args: &[String], timeout: Duration) -> std::result::Result<String, String> {
+    /// Runs the tool in its empty folder. Gives what it printed, or why it failed: its own words, quoted as its own,
+    /// else Sonata's. Without credentials.
+    fn run(&self, args: &[String], timeout: Duration) -> std::result::Result<String, Refusal> {
         let command = self.engine.forge_command(self.forge, &self.tool, &self.scratch.run(), args);
         match git::bounded(command, timeout, true) {
             Ok(ran) if ran.status.success() => Ok(ran.stdout),
             Ok(ran) => {
                 let words = [ran.stderr.trim(), ran.stdout.trim()].into_iter().find(|words| !words.is_empty());
                 let what = format!("{} {}", self.cli(), args[..2].join(" "));
-                Err(clip(&redact(&match words {
-                    Some(words) => format!("{what}: {words}"),
-                    None => format!("{what} failed with exit code {}", ran.status.code().unwrap_or(-1)),
-                })))
+                Err(match words {
+                    Some(words) => program_said(self.cli(), words, &format!("{what}: {words}")),
+                    None => Refusal::PublicationFailed {
+                        error: format!("{what} failed with exit code {}", ran.status.code().unwrap_or(-1)),
+                    },
+                })
             }
-            Err(stopped) => Err(stopped_words(self.cli(), args, stopped, timeout)),
+            Err(stopped) => {
+                Err(Refusal::PublicationFailed { error: stopped_words(self.cli(), args, stopped, timeout) })
+            }
         }
     }
 }
@@ -698,6 +753,7 @@ fn first_row(delivery: &Publishable, before: Option<&DeliveryPublication>) -> De
         state: PublicationState::Failed,
         url: None,
         error: None,
+        behind: false,
         created_at: before.map_or_else(|| at.clone(), |before| before.created_at.clone()),
         updated_at: at,
         confirm_create: false,
@@ -735,11 +791,28 @@ fn failed(words: String) -> Stop {
     Stop::Rule(Refusal::PublicationFailed { error: clip(&redact(&words)) })
 }
 
-/// What Git said when it failed, else what became of it.
-fn said(error: &GitError) -> String {
+/// A stop on Git's failure: its own words, quoted as Git's; else what became of it, in Sonata's.
+fn git_failed(error: &GitError) -> Stop {
     match error {
-        GitError::Failed { message, .. } if !message.trim().is_empty() => message.trim().to_string(),
-        other => other.to_string(),
+        GitError::Failed { message, .. } if !message.trim().is_empty() => {
+            Stop::Rule(program_said("Git", message.trim(), message.trim()))
+        }
+        other => failed(other.to_string()),
+    }
+}
+
+/// `program` failed saying `words`: quoted, on one line and cut to `QUOTED_MAX` characters, as the program's own, and
+/// `record` kept as it is, both without credentials.
+fn program_said(program: &str, words: &str, record: &str) -> Refusal {
+    let line = flat(&redact(words)).split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut = match line.char_indices().nth(QUOTED_MAX - 1) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    };
+    Refusal::PublicationProgramFailed {
+        program: program.into(),
+        said: inline_quoted(&cut),
+        error: clip(&redact(record)),
     }
 }
 

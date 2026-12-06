@@ -3,14 +3,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  api, type DeliveryGlance, type DeliveryNow, type DeliveryView, type Message, type PartNow, type ProjectOverview as OverviewData,
-  type RunGlance, type SessionView, type UiEvent, type WorkItem, type Workflow,
+  api, type DeliveryGlance, type DeliveryNow, type DeliveryPublication, type DeliveryView, type Message, type PartNow,
+  type ProjectOverview as OverviewData, type RunGlance, type SessionView, type UiEvent, type WorkItem, type Workflow,
 } from "../api";
 import { ProjectApiContext } from "../projectContext";
 import ProjectOverview from "./ProjectOverview";
 import i18n from "../i18n";
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: async () => true }));
+const dialog = vi.hoisted(() => ({ ask: vi.fn<(...args: unknown[]) => Promise<boolean>>(), openUrl: vi.fn<(url: string) => Promise<void>>() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ ask: dialog.ask }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: dialog.openUrl }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const task = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({ id, project_id: "default", parent_id: null, title: id,
@@ -26,7 +28,7 @@ const FEATURE = ["Write the spec", "Review the spec", "Approve the spec", "Make 
 const steps = (at: number, names = FEATURE) => names.map((name, i) => ({ name, state: i < at ? "done" as const : i === at ? "current" as const : "ahead" as const }));
 const delivery = (id: string, extra: Partial<DeliveryGlance> = {}): DeliveryGlance => ({ task: task(id, { title: `Delivery ${id}` }),
   route: "Dev: Feature", steps: steps(0), now: { kind: "working", step: "Write the spec", round: null }, parts: null,
-  copy: { kind: "ready" }, result: null, failed_before: [], ...extra });
+  copy: { kind: "ready" }, result: null, failed_before: [], publishable: false, publication: null, ...extra });
 const routes = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((name, i): Workflow => ({ id: `w${i}`, project_id: "default",
   name, when_to_use: "", def: { version: 2, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "", updated_at: "" }));
 const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
@@ -50,7 +52,7 @@ const session = (id: string, waiting_question_id: string | null): SessionView =>
 
 let root: Root, host: HTMLElement, data: OverviewData, workflows: Workflow[], listener: (event: UiEvent) => void;
 let scoped: typeof api;
-const read = vi.fn(), settings = vi.fn(), approve = vi.fn(), messages = vi.fn();
+const read = vi.fn(), settings = vi.fn(), approve = vi.fn(), messages = vi.fn(), publish = vi.fn();
 const onOpen = vi.fn(), onNew = vi.fn(), onWorkflows = vi.fn(), onSetup = vi.fn(), onBoard = vi.fn();
 const buttons = (text: string, within: ParentNode = host) =>
   [...within.querySelectorAll("button")].filter(b => b.textContent?.trim() === text);
@@ -64,9 +66,11 @@ beforeEach(async () => {
   await i18n.changeLanguage("en"); data = empty(); workflows = routes;
   for (const fn of [onOpen, onNew, onWorkflows, onSetup, onBoard]) fn.mockReset();
   read.mockReset().mockImplementation(async () => data); settings.mockReset().mockResolvedValue(setUp);
-  approve.mockReset().mockResolvedValue(undefined); messages.mockReset().mockResolvedValue([]);
+  approve.mockReset().mockResolvedValue(undefined); messages.mockReset().mockResolvedValue([]); publish.mockReset();
+  dialog.ask.mockReset().mockResolvedValue(true); dialog.openUrl.mockReset().mockResolvedValue(undefined);
   scoped = { ...api, projectId: "default", projectOverview: read, getDeliverySettings: settings, answerApproval: approve,
-    getSessionMessages: messages, receiptRecords: async () => [], onUiEvent: async fn => { listener = fn; return () => {}; } };
+    getSessionMessages: messages, receiptRecords: async () => [], publishDelivery: publish,
+    onUiEvent: async fn => { listener = fn; return () => {}; } };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); });
@@ -425,6 +429,138 @@ describe("the overview's deliveries", () => {
     expect(messages).toHaveBeenCalledWith("s-check");
     expect(host.querySelector(".overview-results")?.textContent).toContain("Every requirement works.");
     expect(buttons("check.log")).toHaveLength(1);
+  });
+});
+
+describe("a finished delivery's draft pull request", () => {
+  const PR = "https://github.com/acme/shop/pull/7";
+  const record = (state: DeliveryPublication["state"], extra: Partial<DeliveryPublication> = {}): DeliveryPublication => ({
+    work_item_id: "done", project_id: "default", forge: "github", repository: "github.com/acme/shop", remote: "origin",
+    remote_url: "git@github.com:acme/shop.git", branch: "sonata/done", target: "main", head_sha: "a".repeat(40), title: "Delivery done",
+    body_sha256: null, state, url: null, error: null, behind: false, created_at: "2026-12-06T10:00:00.000Z",
+    updated_at: "2026-12-06T10:00:00.000Z", ...extra });
+  const done = (extra: Partial<DeliveryGlance> = {}) => delivery("done", { now: { kind: "done", verified: null }, steps: steps(6),
+    task: task("done", { title: "Delivery done", state: "finished", outcome: "succeeded" }), ...extra });
+  const panel = () => cards()[0].querySelector<HTMLElement>(".delivery-publication");
+  const links = () => [...cards()[0].querySelectorAll("a")];
+
+  it("offers to open one only for a delivery that may be published", async () => {
+    data.deliveries = [done({ publishable: true }), delivery("other", { now: { kind: "done", verified: null } }), delivery("working")];
+    await render();
+    const [allowed, notAllowed, working] = cards();
+    expect(buttons("Open a draft pull request", allowed)).toHaveLength(1);
+    expect(buttons("Open a draft pull request", notAllowed)).toHaveLength(0);
+    expect(buttons("Open a draft pull request", working)).toHaveLength(0);
+    expect(notAllowed.querySelector(".delivery-publication")).toBeNull();
+  });
+
+  it("opens it when the PM asks, says it is opening meanwhile, then links to it on the forge", async () => {
+    let answer!: (value: DeliveryPublication) => void;
+    publish.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    data.deliveries = [done({ publishable: true })];
+    await render();
+    await click(buttons("Open a draft pull request")[0]);
+    expect(publish).toHaveBeenCalledWith("done", false);
+    const opening = buttons("Opening the draft pull request…")[0];
+    expect(opening.disabled).toBe(true);
+    await click(opening);
+    expect(publish).toHaveBeenCalledTimes(1);
+    await act(async () => answer(record("created", { url: PR, updated_at: "2026-12-06T10:01:00.000Z" })));
+    expect(panel()?.textContent).toBe("Draft pull request openedView it on GitHub");
+    expect(buttons("Open a draft pull request")).toHaveLength(0);
+    expect(dialog.ask).not.toHaveBeenCalled();
+    const [view] = links();
+    expect(view.textContent).toBe("View it on GitHub");
+    await click(view);
+    expect(dialog.openUrl).toHaveBeenCalledWith(PR);
+  });
+
+  it("shows what the engine recorded: opened, already open, not published, or uncertain", async () => {
+    const cases: [DeliveryPublication, string][] = [
+      [record("created", { url: PR }), "Draft pull request openedView it on GitHub"],
+      [record("found", { url: PR }), "A pull request was already openView it on GitHub"],
+      [record("found", { url: PR, behind: true }),
+        "A pull request was already openThe open pull request doesn't have the reviewed changes yet.View it on GitHub"],
+      [record("failed", { error: { code: "publicationProgramFailed", params: { program: "Git", said: "“The secret scan found a key”",
+        error: "The secret scan found a key\nin export.csv" } } }),
+        "Not published: Sonata could not open the draft pull request: Git said “The secret scan found a key”Try again"],
+      [record("failed", { error: { code: "publicationBranchMoved", params: {} } }),
+        "Not published: The branch moved after Sonata's last check, so Sonata didn't publish it.Try again"],
+      [record("failed", { url: PR, error: { code: "publicationClosed", params: { url: PR } } }),
+        `Not published: A pull request for this branch was already closed or merged: ${PR}View it on GitHubTry again`],
+      [record("uncertain", { forge: "gitlab", repository: "gitlab.com/acme/shop", error: { code: "publicationFailed", params: { error: "HTTP 502" } } }),
+        "Sonata can't tell whether the pull request was opened. Check on GitLab, then try again.Try again"],
+      [record("pushing"), "Opening the draft pull request…"],
+      [record("creating"), "Opening the draft pull request…"],
+    ];
+    for (const [publication, text] of cases) {
+      await act(async () => root.unmount()); root = createRoot(host);
+      data.deliveries = [done({ publishable: true, publication })];
+      await render();
+      expect(panel()?.textContent, publication.state).toBe(text);
+      if (text.startsWith("Opening")) expect(buttons(text)[0].disabled).toBe(true);
+    }
+  });
+
+  it("shows what it recorded without Try again once Delivery setup no longer allows it", async () => {
+    data.deliveries = [done({ publication: record("failed", { error: { code: "publicationUnreviewed", params: {} } }) }),
+      delivery("old", { now: { kind: "done", verified: null }, publication: record("created", { work_item_id: "old", url: PR }) })];
+    await render();
+    const [failed, created] = cards();
+    expect(failed.querySelector(".delivery-publication")?.textContent).toBe(
+      "Not published: No check passed on a commit of this delivery with all its work committed, so Sonata didn't publish it.");
+    expect(created.querySelector(".delivery-publication")?.textContent).toBe("Draft pull request openedView it on GitHub");
+  });
+
+  it("says why the engine refused, and offers to try again", async () => {
+    publish.mockRejectedValue({ code: "publicationUnderway", params: {} });
+    data.deliveries = [done({ publishable: true })];
+    await render();
+    await click(buttons("Open a draft pull request")[0]);
+    expect(panel()?.textContent).toBe("Not published: Sonata is already opening this delivery's pull request.Try again");
+    expect(panel()?.querySelector('[role="alert"]')).not.toBeNull();
+    publish.mockReset().mockImplementation(() => new Promise(() => {}));
+    await click(buttons("Try again")[0]);
+    expect(panel()?.textContent).toBe("Opening the draft pull request…");
+  });
+
+  it("asks the PM before opening one when trying again after an uncertain attempt finds none", async () => {
+    const uncertain = record("uncertain");
+    publish.mockImplementation(async (_task: string, confirm: boolean) => confirm
+      ? record("created", { url: PR, updated_at: "2026-12-06T10:02:00.000Z" }) : { ...uncertain, confirm_create: true });
+    data.deliveries = [done({ publishable: true, publication: uncertain })];
+    dialog.ask.mockResolvedValueOnce(false);
+    await render();
+    await click(buttons("Try again")[0]);
+    expect(publish.mock.calls).toEqual([["done", false]]);
+    expect(dialog.ask).toHaveBeenCalledTimes(1);
+    expect(dialog.ask.mock.calls[0][0]).toBe("Sonata found no pull request for this branch. Open one now?");
+    expect(panel()?.textContent).toBe("Sonata can't tell whether the pull request was opened. Check on GitHub, then try again.Try again");
+
+    await click(buttons("Try again")[0]);
+    expect(dialog.ask).toHaveBeenCalledTimes(2);
+    expect(publish.mock.calls).toEqual([["done", false], ["done", false], ["done", true]]);
+    expect(panel()?.textContent).toBe("Draft pull request openedView it on GitHub");
+  });
+
+  it("opens only an https link on the forge's own host, and shows any other address as plain text", async () => {
+    for (const url of ["http://github.com/acme/shop/pull/7", "https://github.example.test/acme/shop/pull/7"]) {
+      data.deliveries = [done({ publishable: true, publication: record("created", { url }) })];
+      await render();
+      expect(links(), url).toHaveLength(0);
+      expect(buttons("View it on GitHub")).toHaveLength(0);
+      expect(panel()?.textContent).toBe(`Draft pull request opened${url}`);
+    }
+    expect(dialog.openUrl).not.toHaveBeenCalled();
+  });
+
+  it("reads again when its project's publication changes", async () => {
+    data.deliveries = [done({ publishable: true })];
+    await render();
+    data.deliveries = [done({ publishable: true, publication: record("created", { url: PR }) })];
+    vi.useFakeTimers();
+    await act(async () => { listener({ type: "work_items_changed", project_id: "default" }); await vi.advanceTimersByTimeAsync(300); });
+    expect(panel()?.textContent).toBe("Draft pull request openedView it on GitHub");
   });
 });
 

@@ -1005,7 +1005,9 @@ Sections, top to bottom:
 5. **Pull requests**: **Allow Sonata to open draft pull requests**. When ticked:
    service (GitHub/GitLab), remote (default `origin`), and into branch (default:
    the start branch). The note says Sonata only opens drafts, never merges, and
-   uses this permission once publishing is available.
+   that "The person running a delivery opens its draft pull request when it is
+   done." (the button on a finished delivery's card and task,
+   [delivery-routes.md](delivery-routes.md) §5.6; compounding.md T21).
 6. **Check**: the **Check setup** button, the status, and one line per item with
    passed/failed/skipped and its detail. A link opens the check task on the board.
    If the screen belongs to another project than the one shown, the link switches
@@ -1019,6 +1021,11 @@ Sections, top to bottom:
    - An item with `missing: true` shows `notReported`.
    - `problems` show as `errors.<code>` with their params. `detail` is shown as
      is.
+   - The `forge` item, after "Where pull requests go", reads "Sign-in to GitHub"
+     (or GitLab, the service saved). Its problems are `deliveryForgeMissing` ("gh
+     is not installed, so Sonata can't open pull requests.") and
+     `deliveryForgeSignedOut` ("gh isn't signed in to github.com. Run “gh auth
+     login” in a terminal, then check again."), worded like any other problem.
    - The call runs Git and a full checkout, up to 120 s, so the button shows a
      busy state. The screen passes the task title in the user's language.
 
@@ -1078,7 +1085,8 @@ the changed-file line. The check task is an ordinary task.
   `publicationAllow`, `forge`, `forge_github`, `forge_gitlab`, `remote`, `target`,
   `draftsOnly`, `publicationLater`, `check`, `checking`, `checkTaskTitle`,
   `checkOpenTask`, `status_{not_checked,checking,passed,problems,outdated}`,
-  `item_{repository,copy,roles,publication,tests,browser}`,
+  `item_{repository,copy,roles,publication,forge,tests,browser}` (`item_forge`:
+  "Sign-in to {{forge}}", since compounding.md T21),
   `result_{passed,failed,skipped}`, `notReported`, `running`, `save`, `saved`,
   `saveNote`, `saveFirst`. The screen also reuses `setup.projectNone` (no folder
   chosen yet) and `botForm.saving`.
@@ -1137,8 +1145,9 @@ and its per-batch QA probe until Phase 3 rebuilds it. T9 removed the freeze, so 
   Overview's delivery tracking (`engine/development.rs`); retiring the per-batch QA
   probe; parallel writers in one delivery.
 - **Phase 4:** acting on the publication permission, pushing and opening draft
-  pull requests, is in the engine since compounding.md T20 (§2.5); its button and
-  texts come with T21.
+  pull requests, is in the engine since compounding.md T20 (§2.5), and in the app
+  since T21: the PM's button on a finished delivery's card and task
+  ([delivery-routes.md](delivery-routes.md) §5.6).
 - Fetching from the remote before a delivery. The engine reaches the network only
   to publish a delivery the PM chose and for the setup check's `forge` item.
 - Copies for plain tasks assigned to a bot (§9, Q8), and getting a copy back for a

@@ -898,7 +898,8 @@
     "publicationClosed": "Ein Pull Request für diesen Branch wurde bereits geschlossen oder zusammengeführt: {{url}}",
     "publicationAmbiguous": "Mehr als ein Pull Request nutzt diesen Branch, daher hat Sonata keinen geöffnet.",
     "publicationUnderway": "Sonata öffnet den Pull Request dieser Auslieferung bereits.",
-    "publicationFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{error}}"
+    "publicationFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{error}}",
+    "publicationProgramFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{program}} meldete {{said}}"
   },
   "linux": {
     "skills": {
@@ -986,7 +987,7 @@
     "remote": "Remote",
     "target": "Ziel-Branch",
     "draftsOnly": "Sonata öffnet nur Entwürfe und führt nie etwas zusammen.",
-    "publicationLater": "Sonata nutzt diese Erlaubnis, sobald das Veröffentlichen verfügbar ist.",
+    "publicationLater": "Wer eine Auslieferung betreut, öffnet ihren Pull Request als Entwurf, wenn sie fertig ist.",
     "check": "Einrichtung prüfen",
     "checking": "Wird geprüft…",
     "checkTaskTitle": "Auslieferungs-Einrichtung prüfen",
@@ -1000,6 +1001,7 @@
     "item_copy": "Eine eigene Kopie des Codes",
     "item_roles": "KI-Unternehmen der Bots",
     "item_publication": "Wohin Pull Requests gehen",
+    "item_forge": "Anmeldung bei {{forge}}",
     "item_tests": "Tests",
     "item_browser": "Tests im Browser",
     "result_passed": "Bestanden",
@@ -1289,5 +1291,17 @@
       "finished": "Beendet",
       "done": "Archiviert"
     }
+  },
+  "publication": {
+    "open": "Pull Request als Entwurf öffnen",
+    "opening": "Pull Request als Entwurf wird geöffnet…",
+    "opened": "Pull Request als Entwurf geöffnet",
+    "found": "Ein Pull Request war bereits offen",
+    "behind": "Der offene Pull Request enthält die geprüften Änderungen noch nicht.",
+    "view": "Auf {{forge}} ansehen",
+    "failed": "Nicht veröffentlicht: {{reason}}",
+    "uncertain": "Sonata kann nicht sagen, ob der Pull Request geöffnet wurde. Prüfe es auf {{forge}} und versuche es dann erneut.",
+    "tryAgain": "Erneut versuchen",
+    "confirmCreate": "Sonata hat keinen Pull Request für diesen Branch gefunden. Jetzt einen öffnen?"
   }
 }

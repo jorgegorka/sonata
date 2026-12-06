@@ -898,7 +898,8 @@
     "publicationClosed": "Une pull request pour cette branche a déjà été fermée ou fusionnée : {{url}}",
     "publicationAmbiguous": "Plusieurs pull requests utilisent cette branche, donc Sonata n'en a ouvert aucune.",
     "publicationUnderway": "Sonata ouvre déjà la pull request de cette livraison.",
-    "publicationFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{error}}"
+    "publicationFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{error}}",
+    "publicationProgramFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{program}} a répondu {{said}}"
   },
   "linux": {
     "skills": {
@@ -986,7 +987,7 @@
     "remote": "Dépôt distant",
     "target": "Branche cible",
     "draftsOnly": "Sonata n'ouvre que des brouillons. Il ne fusionne jamais rien.",
-    "publicationLater": "Sonata utilisera cette autorisation quand la publication sera disponible.",
+    "publicationLater": "La personne qui suit une livraison ouvre sa pull request en brouillon quand elle est terminée.",
     "check": "Vérifier la configuration",
     "checking": "Vérification…",
     "checkTaskTitle": "Vérifier la configuration de la livraison",
@@ -1000,6 +1001,7 @@
     "item_copy": "Une copie à part du code",
     "item_roles": "Entreprises d'IA des bots",
     "item_publication": "Où vont les pull requests",
+    "item_forge": "Connexion à {{forge}}",
     "item_tests": "Tests",
     "item_browser": "Tests dans le navigateur",
     "result_passed": "Réussi",
@@ -1289,5 +1291,17 @@
       "finished": "Terminée",
       "done": "Archivée"
     }
+  },
+  "publication": {
+    "open": "Ouvrir une pull request en brouillon",
+    "opening": "Ouverture de la pull request en brouillon…",
+    "opened": "Pull request en brouillon ouverte",
+    "found": "Une pull request était déjà ouverte",
+    "behind": "La pull request ouverte n'a pas encore les modifications vérifiées.",
+    "view": "La voir sur {{forge}}",
+    "failed": "Non publiée : {{reason}}",
+    "uncertain": "Sonata ne sait pas si la pull request a été ouverte. Vérifiez sur {{forge}}, puis réessayez.",
+    "tryAgain": "Réessayer",
+    "confirmCreate": "Sonata n'a trouvé aucune pull request pour cette branche. En ouvrir une maintenant ?"
   }
 }

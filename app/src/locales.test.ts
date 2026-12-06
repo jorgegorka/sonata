@@ -80,7 +80,7 @@ const ERROR_CODES = [
   "deliveryTargetRequired", "deliveryCopyFailed", "deliveryNotSet", "deliveryCheckRunning", "deliveryCheckNoBot",
   "deliveryRolesBreakWorkflow", "deliveryRoleNotSet", "deliveryForgeMissing", "deliveryForgeSignedOut",
   "publicationNotAllowed", "publicationBranchMoved", "publicationUnreviewed", "publicationRemoteChanged",
-  "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed",
+  "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed", "publicationProgramFailed",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 
@@ -241,7 +241,7 @@ describe("en.json", () => {
       "companyUnknown", "publication", "publicationAllow", "forge", "forge_github", "forge_gitlab", "remote", "target",
       "draftsOnly", "publicationLater", "check", "checking", "checkTaskTitle", "checkOpenTask",
       ...["not_checked", "checking", "passed", "problems", "outdated"].map((status) => `status_${status}`),
-      ...["repository", "copy", "roles", "publication", "tests", "browser"].map((item) => `item_${item}`),
+      ...["repository", "copy", "roles", "publication", "forge", "tests", "browser"].map((item) => `item_${item}`),
       ...["passed", "failed", "skipped"].map((result) => `result_${result}`),
       "notReported", "running", "save", "saved", "saveNote", "saveFirst", "mcpServers", "mcpServer",
     ]) {
@@ -252,6 +252,27 @@ describe("en.json", () => {
     expect(en.deliverySetup.checkTaskTitle).toBe("Check delivery setup");
     expect(en.deliverySetup.saveFirst).toBe("Save your changes to check them.");
     expect(en.deliverySetup.mcpServers).toBe("Bots can also use these tools from your own setup: {{names}}");
+    expect(en.deliverySetup.item_forge).toBe("Sign-in to {{forge}}");
+    expect(en.deliverySetup.publicationLater).toBe("The person running a delivery opens its draft pull request when it is done.");
+  });
+
+  it("words a program's failure as the program's words, which the engine quotes", () => {
+    expect(en.errors.publicationProgramFailed).toBe("Sonata could not open the draft pull request: {{program}} said {{said}}");
+  });
+
+  it("has the strings of a delivery's draft pull request", () => {
+    expect(en.publication).toEqual({
+      open: "Open a draft pull request",
+      opening: "Opening the draft pull request…",
+      opened: "Draft pull request opened",
+      found: "A pull request was already open",
+      behind: "The open pull request doesn't have the reviewed changes yet.",
+      view: "View it on {{forge}}",
+      failed: "Not published: {{reason}}",
+      uncertain: "Sonata can't tell whether the pull request was opened. Check on {{forge}}, then try again.",
+      tryAgain: "Try again",
+      confirmCreate: "Sonata found no pull request for this branch. Open one now?",
+    });
   });
 
   it("has the strings of the Development pack's update", () => {

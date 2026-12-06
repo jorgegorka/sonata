@@ -723,6 +723,12 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-parts p { margin: 0; }
 .delivery-parts .delivery-part { margin-top: 4px; overflow-wrap: anywhere; }
 .delivery-card > .error, .delivery-copy { margin: 12px 0 0; font-size: 12px; }
+.delivery-publication { margin-top: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.delivery-publication p { margin: 0; }
+.delivery-publication-state.created, .delivery-publication-state.found { color: var(--ok); }
+.delivery-publication-state.failed { color: var(--error); }
+.delivery-publication-state.uncertain, .delivery-publication-behind { color: var(--waits); }
+.delivery-publication-url { font-size: 12px; }
 .delivery-card > .actions { margin-top: 16px; }
 .overview-earlier { margin-top: 24px; }
 .overview-earlier > summary { cursor: pointer; font-size: 13px; font-weight: 550; }

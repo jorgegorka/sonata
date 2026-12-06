@@ -267,10 +267,11 @@ database still opens; none takes a backup. If tasks land in another order, the n
 | Migration | Task | Change |
 |---|---|---|
 | 23 | T20 | `delivery_publications (work_item_id PK, project_id, forge, repository, remote, remote_url, branch, target, head_sha, title, body_sha256, state CHECK IN ('pushing','creating','created','found','uncertain','failed'), url, error, created_at, updated_at)` |
-| 24 | T22 | `lessons (id PK, project_id, text, author, state CHECK IN ('proposed','kept','discarded','retired'), edited, work_item_id, run_id, step_id, round, result_message, created_at, decided_at)`, index on `(project_id, state)` |
-| 25 | T24 | `work_items.review_depth TEXT` (NULL reads as `one`) |
-| 26 | T29 | `orchestration_revisions (orchestration_id, task_key, revision, before, after, by_session, at)` |
-| 27 | T30 | `workflow_visits.seat INTEGER` |
+| 24 | T21 | `delivery_publications.behind INTEGER NOT NULL DEFAULT 0` (the open pull request lacks the reviewed commit) |
+| 25 | T22 | `lessons (id PK, project_id, text, author, state CHECK IN ('proposed','kept','discarded','retired'), edited, work_item_id, run_id, step_id, round, result_message, created_at, decided_at)`, index on `(project_id, state)` |
+| 26 | T24 | `work_items.review_depth TEXT` (NULL reads as `one`) |
+| 27 | T29 | `orchestration_revisions (orchestration_id, task_key, revision, before, after, by_session, at)` |
+| 28 | T30 | `workflow_visits.seat INTEGER` |
 
 No migration: `ReviewLoop.lessons` and `.scaled`, `VerdictRule.proves` and `Step.sync_parts` live in the workflow's
 JSON (serde defaults, left out when unset, so a 1.0.17 export reads the same); `allow_no_review` and the panel bots
@@ -296,15 +297,18 @@ error and system codes. English values below.
   `lessons.retired` = "Retired"; `lessons.empty` = "No lessons yet. A reviewer suggests one when a change it asked for
   taught something.".
 - **Publication** (delivery card, task): `publication.open` = "Open a draft pull request"; `publication.opening`;
-  `publication.opened` = "Draft pull request opened"; `publication.found` = "A draft pull request was already open";
+  `publication.opened` = "Draft pull request opened"; `publication.found` = "A pull request was already open";
+  `publication.behind` = "The open pull request doesn't have the reviewed changes yet." (under `found`, when the
+  engine recorded `behind`);
   `publication.view` = "View it on {{forge}}"; `publication.failed` = "Not published: {{reason}}";
   `publication.uncertain` = "Sonata can't tell whether the pull request was opened. Check on {{forge}}, then try
   again."; `publication.tryAgain`; `publication.confirmCreate` = "Sonata found no pull request for this branch. Open
   one now?". `deliverySetup.publicationLater` changes to "The person running a delivery opens its draft pull request
   when it is done.".
-- **Delivery setup:** `deliverySetup.item_forge` = "Sign-in to {{forge}}"; `deliverySetup.forgeMissing` = "{{cli}} is
-  not installed, so Sonata can't open pull requests."; `deliverySetup.forgeSignedOut` = "{{cli}} isn't signed in to
-  {{host}}. Run “{{cli}} auth login” in a terminal, then check again."; `deliverySetup.allowNoReview` = "Tasks may skip
+- **Delivery setup:** `deliverySetup.item_forge` = "Sign-in to {{forge}}"; its problems are engine refusals, so
+  they live under `errors`: `errors.deliveryForgeMissing` = "{{cli}} is not installed, so Sonata can't open pull
+  requests."; `errors.deliveryForgeSignedOut` = "{{cli}} isn't signed in to {{host}}. Run “{{cli}} auth login” in a
+  terminal, then check again."; `deliverySetup.allowNoReview` = "Tasks may skip
   the review of small changes"; `deliverySetup.allowNoReviewHint` = "The writer's own test run then stands in for the
   review."; `deliverySetup.mcpServers` = "Bots can also use these tools from your own setup: {{names}}".
 - **Task form and chat card:** `work.reviewDepth` = "Review"; `work.reviewDepth_one` = "One reviewer";
@@ -321,8 +325,11 @@ error and system codes. English values below.
   running in the copy, not started by a bot: {{names}}. Sonata left them running."; `system.bot_programs_running` =
   "@{{bot}} left programs running in the copy: {{names}}"; `system.plan_check_skipped` = "@{{bot}} didn't check the
   plan after part {{number}}, so the next part starts as planned.".
-- **Errors:** `errors.publication_not_allowed`, `publication_branch_moved`, `publication_unreviewed` (no clean
-  stamped head), `publication_remote_changed`, `publication_closed`, `publication_ambiguous`,
+- **Errors:** `errors.publicationNotAllowed`, `publicationBranchMoved`, `publicationUnreviewed` (no clean
+  stamped head), `publicationRemoteChanged`, `publicationClosed`, `publicationAmbiguous`, `publicationUnderway`,
+  `publicationFailed` (a reason Sonata words), `publicationProgramFailed` = "Sonata could not open the draft pull
+  request: {{program}} said {{said}}" (Git's or the forge tool's output, which the engine gives already quoted with
+  `envelope::inline_quoted`, flattened and cut to 200 characters; the stored row keeps the whole output),
   `review_skip_not_allowed`, `lesson_empty`, `lesson_too_long`.
 
 Bridge refusals stay English in code (`delivery-routes.md`, §4.4): lesson, proof and plan-check refusals.
@@ -399,12 +406,13 @@ that names the URL and leaves the fixture repository's `refs/remotes/` unchanged
 `http.proxy`, `remote.origin.vcs` refused, and a URL that an `insteadOf` rule rewrites again refused. *Accept:* `cargo
 test -p sonata-core --test publication --test delivery`. Pack: no. Locales: yes (errors).
 
-**T21. Publication in the app.** *Goal:* §2.5, §4. *Depends:* T20. *Files:* Tauri commands, `app/src/api.ts`,
-`ProjectOverview.tsx`, the task view, `DeliverySetup.tsx`. *Tests first* (vitest): the button only when allowed and
+**T21. Publication in the app.** *Goal:* §2.5, §4. *Depends:* T20. *Files:* `store.rs` (migration 24), `store/publication.rs`,
+`engine/publication.rs` (`behind`), Tauri commands, `app/src/api.ts`, `ProjectOverview.tsx`, the task view,
+`DeliverySetup.tsx`. *Tests first* (vitest): the button only when allowed and
 done; each state's text and link; Try again after `uncertain` asks first. *Accept:* `npm --prefix app test`,
 `npm --prefix app run build`. Pack: no. Locales: yes.
 
-**T22. Lessons in the engine.** *Goal:* §2.1. *Depends:* none. *Files:* `store.rs` (migration 24), new
+**T22. Lessons in the engine.** *Goal:* §2.1. *Depends:* none. *Files:* `store.rs` (migration 25), new
 `store/lessons.rs`, `model.rs` (`ReviewLoop.lessons`, `Lesson`), `workflow/gates.rs` (`lesson`),
 `engine/asking.rs`, `crates/bridge-proto`, `crates/sbot` (`--lesson`), `workflow/prompts.rs`
 (`lessons_section`), `engine/workflows.rs`, `engine/orchestration.rs`. *Tests first:* each refusal; a round 2 pass
@@ -419,7 +427,7 @@ inside its quotes; the setup check gets none. *Accept:* `cargo test -p sonata-co
 delete, "Not sent"; Rust, the pack's loops carry `lessons`. *Accept:* `npm --prefix app test`, `cargo test -p
 sonata-core --test development_routes --test builtin_pack`. Pack: yes. Locales: yes.
 
-**T24. Review depth none and one.** *Goal:* §2.3. *Depends:* none. *Files:* `store.rs` (migration 25), `model.rs`
+**T24. Review depth none and one.** *Goal:* §2.3. *Depends:* none. *Files:* `store.rs` (migration 26), `model.rs`
 (`ReviewLoop.scaled`, `ReviewDepth`, `allow_no_review`), `engine/workflows.rs` (`visit_open`, the skipped visit),
 `workflow/gates.rs`, `workflow/prompts.rs` (the maker's line), `engine/overview.rs`, `WorkItemForm.tsx`,
 `DeliverySetup.tsx`, `engine/orchestration.rs` and `crates/sbot` (`propose --review`), the chat card,
@@ -448,14 +456,14 @@ roles; a scripted run passes with proof and is refused without; the card's test-
 **T28. Live run.** *Goal:* run every scenario live and record it in `live-trial.md` as earlier runs. *Depends:* T27.
 *Accept:* every check `passed` or `not_observed` with a reason; findings filed as tasks.
 
-**T29. Plan-sync (only if T28 shows the need).** *Goal:* §2.2. *Depends:* T28. *Files:* `store.rs` (migration 26),
+**T29. Plan-sync (only if T28 shows the need).** *Goal:* §2.2. *Depends:* T28. *Files:* `store.rs` (migration 27),
 `model.rs` (`Step.sync_parts`), `engine/orchestration.rs`, `store/orchestration.rs`, `engine/overview.rs`, the task
 view, `routes.json`, `steps/plan_parts.md`. *Tests first:* held after an accepted part; released by an update or at
 turn end; `add` refused during a check; revisions stored and shown. *Accept:* `cargo test -p sonata-core --test
 orchestration --test project_overview`, `npm --prefix app test`. Pack: yes. Locales: yes.
 
 **T30. A review panel of three (only if trials ask for it).** *Goal:* §2.3. *Depends:* T24, T28. *Files:* `store.rs`
-(migration 27), `model.rs`, `workflow/gates.rs`, `engine/workflows.rs`, `DeliverySetup.tsx`. *Tests first:* seats in
+(migration 28), `model.rs`, `workflow/gates.rs`, `engine/workflows.rs`, `DeliverySetup.tsx`. *Tests first:* seats in
 order; the round passes only when all pass; the next round re-runs only seats that asked; each seat independent of the
 maker. *Accept:* `cargo test -p sonata-core --test gates --test workflows`. Pack: yes. Locales: yes.
 

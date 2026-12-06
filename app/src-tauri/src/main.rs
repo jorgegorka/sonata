@@ -30,8 +30,8 @@ use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingPr
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
     ApprovalAnswer, Bot, BotView, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance, Message, NewSkill,
-    NewTask, NewWorkflow, Project, ProjectInput, Provider, RunView, SessionActivity, SessionView, Skill, SkillView,
-    Task, ThreadSummary, UsageLimitView, Workflow,
+    NewTask, NewWorkflow, Project, ProjectInput, Provider, PublicationView, RunView, SessionActivity, SessionView,
+    Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -169,14 +169,15 @@ async fn publish_delivery(
     let engine = engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?;
     Ok(engine.publish_delivery(&task_id, confirm_create).await?)
 }
-/// What Sonata's last attempt to open the delivery `task_id`'s pull request did; null when it never tried.
+/// Whether the task `task_id` may offer to open its draft pull request, and what Sonata's last attempt to open it did:
+/// the task view's reading of the Overview's card.
 #[tauri::command]
 fn get_delivery_publication(
     engine: State<'_, Engine>,
     project_id: Option<String>,
     task_id: String,
-) -> Result<Option<DeliveryPublication>, CommandError> {
-    Ok(engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?.delivery_publication(&task_id)?)
+) -> Result<PublicationView, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?.publication_view(&task_id)?)
 }
 
 #[tauri::command]

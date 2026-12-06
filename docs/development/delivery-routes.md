@@ -1390,6 +1390,12 @@ fail", marked as a notice, with "The tests run here; some already fail:
 “<reason>”. Deliveries will treat these as already failing." The check's status
 stays "The setup passed its check." when nothing else failed.
 
+Since compounding.md T21, the check lists `forge` after "Where pull requests go",
+as "Sign-in to GitHub" (or GitLab: the service Delivery setup saved). Its problems
+read as the engine words them: "gh isn't signed in to github.com. Run “gh auth
+login” in a terminal, then check again." or "glab is not installed, so Sonata can't
+open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
+
 ### 5.5 Run views (`app/src/components/WorkflowPause.tsx`, `app/src/workflows.ts`)
 
 - The approval block shows the source result by `result_message_id` and drops
@@ -1441,7 +1447,52 @@ stays "The setup passed its check." when nothing else failed.
   - "Review the change passed. 1 check already failed before this change: tests"
     for each step whose latest result passed with such checks (§3.17);
   - "Removing the copy of the code" while an ended delivery's copy is still there;
+  - its draft pull request (compounding.md §2.5, T21; `PublicationPanel.tsx`), below.
   - **Open task**, and **View result** when finished.
+- **A finished delivery's draft pull request.** The PM opens it; Sonata never does on
+  its own. The card offers **Open a draft pull request** when the engine says the
+  delivery is `publishable` (Delivery setup allows draft pull requests, the delivery
+  succeeded, and it has a branch of its own). Pressing it calls `publish_delivery`;
+  meanwhile, and while the record is `pushing` or `creating`, the button reads
+  "Opening the draft pull request…" and is disabled. Then the card shows the record
+  (`DeliveryGlance.publication`):
+  - `created`: "Draft pull request opened", with "View it on GitHub";
+  - `found`: "A pull request was already open", with the link. When the open pull
+    request lacks the commit Sonata's last check passed, the engine records `behind`
+    (its own column, migration 24) and the card adds "The open pull request doesn't
+    have the reviewed changes yet." A head that is that commit is not behind. When
+    Sonata has the head locally, it is behind only if the reviewed commit is not its
+    ancestor (`git merge-base --is-ancestor`, hooks off); a head Sonata doesn't have,
+    or one the forge didn't name, counts as behind. Sonata pushes nothing to a pull
+    request it found;
+  - `failed`: "Not published: <the refusal's text>", with the link of a closed one,
+    and **Try again**. When Git (a refused push, the `pre-push` hook) or the forge
+    tool stopped it, the text names the program and quotes its output as its own:
+    "Sonata could not open the draft pull request: Git said “…”"
+    (`publicationProgramFailed`; the engine flattens it, cuts it to 200 characters and
+    quotes it with `envelope::inline_quoted`, and the stored record keeps the whole
+    output);
+  - `uncertain`: "Sonata can't tell whether the pull request was opened. Check on
+    GitHub, then try again.", and **Try again**. When Try again finds no pull
+    request, the engine answers with the uncertain record and `confirm_create` set;
+    the app then asks "Sonata found no pull request for this branch. Open one now?"
+    (the app's confirm dialog) and calls again with `confirmCreate` only after the PM
+    confirms.
+
+  A refusal the engine records shows from its answer at once, and stays until a newer
+  record arrives. One it can't record (an attempt already under way) shows the same
+  way. **Try again** shows only while the delivery is publishable; a record shows
+  without it once Delivery setup no longer allows it. The link opens in the user's
+  browser through the opener plugin (`openUrl`), and only when it is an `https:`
+  address, without a user or password, on the host of the recorded `repository`
+  (`forgeLink`, `app/src/publication.ts`). Any other address shows as plain text.
+  Every step of an attempt writes the record and sends `WorkItemsChanged` for the
+  delivery's project, so the Overview reads again.
+- **The task view.** A finished root task that a workflow ran shows the same block in
+  its details (`WorkBoard.tsx`, `TaskPublication`), read with
+  `get_delivery_publication` (`publishable` and the record, as the card has them) and
+  again on its project's `WorkItemsChanged`. A task that is not publishable and has
+  no record shows nothing of it.
 - **Earlier deliveries:** a closed section listing old deliveries with their tasks;
   each opens its task. No actions.
 - **Side column:** Needs you (with inline pause blocks) and Waiting to start.
@@ -1614,7 +1665,8 @@ Overview; set up Delivery once per project.
 
 - A lessons store, plan-sync, risk-tiered review (0/1/3), a test-first defect route.
 - Publication: pushing branches and opening draft pull requests. Delivery setup
-  keeps the permission; Phase 4 acts on it in the engine.
+  keeps the permission; Phase 4 acts on it, in the engine since compounding.md T20
+  and with the PM's button since T21 (§5.6).
 - The live trial per route. Phase 4 builds it: see [Live route trial](live-trial.md).
 - Parts side by side in one delivery (§10, Q1): Phase 3 runs them one at a time.
 - Copies for plain tasks assigned to a bot (Phase 2 Q8).

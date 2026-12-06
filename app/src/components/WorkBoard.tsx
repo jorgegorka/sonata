@@ -11,6 +11,7 @@ import { useAct } from "./useAct";
 import TaskCard from "./TaskCard";
 import type { Props as BoardProps } from "./Board";
 import WorkItemForm from "./WorkItemForm";
+import { mayPublish, TaskPublication } from "./PublicationPanel";
 import { useBoardData } from "./useBoardData";
 import { errorMessage } from "../errors";
 
@@ -84,6 +85,7 @@ export default function WorkBoard(props: Props) {
         {item.execution.result && <><h3>{t("orchestration.result")}</h3><p className="work-instructions">{item.execution.result}</p></>}
       </details>}
       {detailed && item.result_message_id && <WorkItemReceipts key={item.result_message_id} item={item} items={items} onError={onError} />}
+      {detailed && mayPublish(item) && <TaskPublication key={item.id} item={item} onError={onError} />}
       {includeActions && actions(item)}
     </div>;
   };

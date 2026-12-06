@@ -261,7 +261,7 @@ describe("the Delivery setup screen", () => {
     current = view({ ...saved, base_branch: "develop" });
     await render();
     expect(host.textContent).toContain("Sonata only ever opens drafts. It never merges.");
-    expect(host.textContent).toContain("Sonata uses this permission once publishing is available.");
+    expect(host.textContent).toContain("The person running a delivery opens its draft pull request when it is done.");
     expect([maybeControl("Service"), maybeControl("Remote"), maybeControl("Into branch")]).toEqual([undefined, undefined, undefined]);
     await click(control("Allow Sonata to open draft pull requests"));
     expect(select("Service").value).toBe("github");
@@ -359,6 +359,41 @@ describe("the setup check", () => {
   });
 
   const engineItems = () => [item("repository", "passed"), item("copy", "passed"), item("roles", "passed"), item("publication", "skipped")];
+
+  const github = { forge: "github" as const, remote: "origin", target: "main", remote_url: "git@github.com:acme/shop.git",
+    repository: "github.com/acme/shop", allowed_at: "t" };
+
+  it("checks the sign-in to the forge after where pull requests go, and says how to sign in", async () => {
+    current = view({ ...saved, publication: github }, { check: checked("problems", [...engineItems().slice(0, 3),
+      item("publication", "passed"),
+      item("forge", "failed", { problems: [{ code: "deliveryForgeSignedOut", params: { cli: "gh", host: "github.com" } }] }),
+      item("tests", "passed")]) });
+    await render();
+    const names = [...host.querySelectorAll(".delivery-check li strong")].map((name) => name.textContent);
+    expect(names).toEqual(["Code folder and branch", "A separate copy of the code", "Bots' AI companies", "Where pull requests go",
+      "Sign-in to GitHub", "Tests"]);
+    expect(row("Sign-in to GitHub").className).toContain("failed");
+    expect(row("Sign-in to GitHub").textContent).toBe("Sign-in to GitHubFailed"
+      + "gh isn't signed in to github.com. Run “gh auth login” in a terminal, then check again.");
+  });
+
+  it("says when the forge's tool is missing, by the forge Delivery setup names", async () => {
+    current = view({ ...saved, publication: { ...github, forge: "gitlab", repository: "gitlab.com/acme/shop" } }, { check: checked("problems", [
+      ...engineItems(), item("forge", "failed", { problems: [{ code: "deliveryForgeMissing", params: { cli: "glab" } }] })]) });
+    await render();
+    expect(row("Sign-in to GitLab").textContent).toBe("Sign-in to GitLabFailedglab is not installed, so Sonata can't open pull requests.");
+  });
+
+  it("words the forge's sign-in in all supported languages", async () => {
+    current = view({ ...saved, publication: github }, { check: checked("passed", [...engineItems(), item("forge", "passed")]) });
+    for (const language of ["en", "es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const label = i18n.t("deliverySetup.item_forge", { forge: "GitHub" });
+      expect(label).toContain("GitHub");
+      expect(row(label).textContent).toBe(label + i18n.t("deliverySetup.result_passed"));
+      expect(host.textContent).not.toContain("deliverySetup.");
+    }
+  });
 
   it("shows tests that run here and already fail as a notice that deliveries rely on, not as a problem", async () => {
     current = view(saved, { check: checked("passed", [...engineItems(),

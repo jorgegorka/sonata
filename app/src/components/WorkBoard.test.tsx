@@ -8,7 +8,9 @@ import i18n from "../i18n";
 import WorkBoard from "./WorkBoard";
 import type { TaskCreation } from "./WorkItemForm";
 const calls = vi.hoisted(() => [] as [string, unknown][]);
-vi.mock("@tauri-apps/api/core", () => ({ invoke: (name: string, args: unknown) => { calls.push([name,args]); return Promise.resolve([]); } }));
+const answers = vi.hoisted(() => ({} as Record<string, unknown>));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: (name: string, args: unknown) => { calls.push([name,args]); return Promise.resolve(name in answers ? answers[name] : []); } }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,7 +20,7 @@ const item = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({ id,proj
 const data = { activity:{},glances:{},attentionSince:{} };
 let root: Root | undefined, host: HTMLDivElement;
 beforeAll(() => i18n.changeLanguage("en"));
-afterEach(async () => { if (root) await act(async () => root!.unmount()); root=undefined; host?.remove(); calls.length=0; });
+afterEach(async () => { if (root) await act(async () => root!.unmount()); root=undefined; host?.remove(); calls.length=0; for (const name in answers) delete answers[name]; });
 function BoardWithCreation({ items }: { items: WorkItem[] }) {
   const [creation, setCreation] = useState<TaskCreation | null>(null);
   return <WorkBoard items={items} bots={[bot]} sessions={items.flatMap((w) => w.session_ids.map(session))} paused={false} limits={[]}
@@ -123,4 +125,40 @@ it("loads result receipts from the detailed card drawer without a live session",
   await act(async () => button("Finished batch").click());
   expect(host.querySelector("aside")?.textContent).toContain("No structured receipt attached");
   expect(calls).toContainEqual(["receipt_records", { messageId: "aggregate" }]);
+});
+
+describe("a finished delivery's task", () => {
+  const delivery = () => item("Delivery", { state: "finished", outcome: "succeeded", workflow_run_id: "r1", primary_session_id: null,
+    session_ids: [], finished_at: "2026-11-27T10:30:00Z" });
+
+  it("offers to open its draft pull request when it may, and opens it from the task", async () => {
+    answers.get_delivery_publication = { publishable: true, publication: null };
+    answers.publish_delivery = { work_item_id: "Delivery", project_id: "default", forge: "github", repository: "github.com/acme/shop",
+      remote: "origin", remote_url: "git@github.com:acme/shop.git", branch: "sonata/delivery", target: "main", head_sha: null, title: null,
+      body_sha256: null, state: "created", url: "https://github.com/acme/shop/pull/7", error: null, behind: false,
+      created_at: "2026-11-27T11:00:00Z", updated_at: "2026-11-27T11:00:00Z" };
+    await mount([delivery()]);
+    await act(async () => button("Delivery").click());
+    expect(calls).toContainEqual(["get_delivery_publication", { taskId: "Delivery" }]);
+    const drawer = host.querySelector("aside")!;
+    expect(drawer.querySelector(".delivery-publication")?.textContent).toBe("Open a draft pull request");
+    await act(async () => button("Open a draft pull request").click());
+    expect(calls).toContainEqual(["publish_delivery", { taskId: "Delivery", confirmCreate: false }]);
+    expect(drawer.querySelector(".delivery-publication")?.textContent).toBe("Draft pull request openedView it on GitHub");
+  });
+
+  it("shows nothing of pull requests for a task that may not open one and never did", async () => {
+    answers.get_delivery_publication = { publishable: false, publication: null };
+    await mount([delivery()]);
+    await act(async () => button("Delivery").click());
+    expect(host.querySelector(".delivery-publication")).toBeNull();
+  });
+
+  it("asks only for a finished task that a workflow ran with no parent", async () => {
+    await mount([item("Plain", { state: "finished", primary_session_id: null, session_ids: [] }),
+      item("Part", { state: "finished", parent_id: "Plain", workflow_run_id: "r2", primary_session_id: null, session_ids: [] })]);
+    await act(async () => button("Plain").click());
+    await act(async () => button("Part").click());
+    expect(calls.some(([name]) => name === "get_delivery_publication")).toBe(false);
+  });
 });

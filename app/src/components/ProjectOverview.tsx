@@ -9,6 +9,7 @@ import type { Translate } from "../state";
 import { pauseText } from "../workflows";
 import { useProjectOverview } from "./useProjectOverview";
 import { Button, Icon, PageHeader } from "./ui";
+import PublicationPanel from "./PublicationPanel";
 import ReceiptDetails from "./ReceiptDetails";
 import WorkflowPause from "./WorkflowPause";
 
@@ -227,6 +228,8 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
       {copy.error && <details><summary>{t("overview.copyFailedDetails")}</summary><p className="muted">{copy.error}</p></details>}
     </>}
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
+    {/* The PM opens a finished delivery's draft pull request, never Sonata on its own. */}
+    <PublicationPanel key={task.id} taskId={task.id} publishable={delivery.publishable} publication={delivery.publication} onError={onError} />
     <div className="actions start">
       {/* The task's board card and chat already answer a bot's question, and the dialog in a bot's terminal, so the
           Overview takes the PM there; and to the task whose chat restarts a bot that can't go on. */}

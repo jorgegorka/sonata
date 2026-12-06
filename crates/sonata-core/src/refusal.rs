@@ -294,9 +294,14 @@ pub enum Refusal {
     PublicationAmbiguous,
     #[error("Sonata is already opening this delivery's pull request")]
     PublicationUnderway,
-    /// Git or the forge's tool failed; `error` is its own words, without credentials.
+    /// The attempt stopped for a reason Sonata words in `error`.
     #[error("Sonata could not open the draft pull request: {error}")]
     PublicationFailed { error: String },
+    /// `program`, Git or the forge's tool, failed in its own words, which a repository's hook may have written: `said`
+    /// quotes them (`envelope::inline_quoted`) on one line, cut short, for the sentence; `error` keeps them whole for
+    /// the record. Both without credentials.
+    #[error("Sonata could not open the draft pull request: {program} said {said}")]
+    PublicationProgramFailed { program: String, said: String, error: String },
 }
 
 impl Refusal {
@@ -446,6 +451,7 @@ impl Refusal {
             Refusal::PublicationAmbiguous => "publicationAmbiguous",
             Refusal::PublicationUnderway => "publicationUnderway",
             Refusal::PublicationFailed { .. } => "publicationFailed",
+            Refusal::PublicationProgramFailed { .. } => "publicationProgramFailed",
         }
     }
 
@@ -555,6 +561,9 @@ impl Refusal {
             Refusal::DeliveryForgeSignedOut { cli, host } => json!({ "cli": cli, "host": host }),
             Refusal::PublicationRemoteChanged { remote } => json!({ "remote": remote }),
             Refusal::PublicationClosed { url } => json!({ "url": url }),
+            Refusal::PublicationProgramFailed { program, said, error } => {
+                json!({ "program": program, "said": said, "error": error })
+            }
             _ => json!({}),
         }
     }
@@ -711,6 +720,11 @@ impl Refusal {
             Refusal::PublicationAmbiguous,
             Refusal::PublicationUnderway,
             Refusal::PublicationFailed { error: "the remote rejected the push".into() },
+            Refusal::PublicationProgramFailed {
+                program: "Git".into(),
+                said: "“The secret scan found a key”".into(),
+                error: "The secret scan found a key".into(),
+            },
         ]
     }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BotView, CheckItem, DeliverySettings, SetupCheck } from "./api";
-import { checkLines, draftOf, inputOf, roleProblems, type DeliveryDraft } from "./delivery";
+import { CHECK_ITEMS, checkLines, draftOf, inputOf, roleProblems, type DeliveryDraft } from "./delivery";
 
 type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
 const bot = (id: string, provider: BotView["provider"], model: string | null = null): RoleBot => ({ id, handle: id, provider, model });
@@ -111,15 +111,19 @@ describe("the setup check lines", () => {
   });
 
   it("show the bot's checks as running, in order, while its task runs", () => {
-    const engine = [item("repository"), item("copy"), item("roles"), item("publication", "skipped")];
+    const engine = [item("repository"), item("copy"), item("roles"), item("publication", "skipped"), item("forge", "skipped")];
     expect(checkLines(check("checking", engine)).map((line) => [line.name, line.result])).toEqual([
-      ["repository", "passed"], ["copy", "passed"], ["roles", "passed"], ["publication", "skipped"],
+      ["repository", "passed"], ["copy", "passed"], ["roles", "passed"], ["publication", "skipped"], ["forge", "skipped"],
       ["tests", "running"], ["browser", "running"],
     ]);
     const testsOnly = [...engine, item("browser", "skipped")];
     expect(checkLines(check("checking", testsOnly)).map((line) => [line.name, line.result])).toEqual([
-      ["repository", "passed"], ["copy", "passed"], ["roles", "passed"], ["publication", "skipped"],
+      ["repository", "passed"], ["copy", "passed"], ["roles", "passed"], ["publication", "skipped"], ["forge", "skipped"],
       ["tests", "running"], ["browser", "skipped"],
     ]);
+  });
+
+  it("put the forge's sign-in after where pull requests go, as Delivery setup lists them", () => {
+    expect(CHECK_ITEMS).toEqual(["repository", "copy", "roles", "publication", "forge", "tests", "browser"]);
   });
 });

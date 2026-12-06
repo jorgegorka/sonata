@@ -138,6 +138,8 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   // The rules the saved setup broke since; one the admin's choice still breaks shows once, by the bots.
   const problems = view.problems.filter((p) => !warnings.some((w) => sameProblem(w, p)));
   const lines = checkLines(view.check);
+  // The forge whose sign-in the check looked at: the one saved, which the check reads.
+  const forge = t(`deliverySetup.forge_${view.settings?.publication?.forge ?? draft.forge}`);
   const taskId = view.check.task_id;
   const mcpServers = view.check.mcp_servers ?? [];
   return <form className="editor-page delivery-setup" onSubmit={submit} aria-busy={guard.busy}>
@@ -230,7 +232,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
         </div>
         {checkError != null && <div className="error" role="alert">{errorMessage(t, checkError)}</div>}
         {lines.length > 0 && <ul>{lines.map((line) => <li key={line.name} className={`check-row ${line.result}`}>
-          <strong>{t(`deliverySetup.item_${line.name}`)}</strong>
+          <strong>{t(`deliverySetup.item_${line.name}`, { forge })}</strong>
           <span>{t(line.result === "running" ? "deliverySetup.running" : `deliverySetup.result_${line.result}`)}</span>
           {line.problems.map((p) => <span key={problemKey(p)} className="delivery-detail error-text">{word(p)}</span>)}
           {/* Tests that run and already fail are a notice: deliveries may pass while these still fail. */}
