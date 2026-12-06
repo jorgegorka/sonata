@@ -65,7 +65,7 @@ enum Command {
         options: Vec<String>,
     },
     #[command(
-        about = "Hand in the result of a request you were given. The text comes from stdin. A workflow step can add its verdict or a question for the user"
+        about = "Hand in the result of a request you were given. The text comes from stdin. A workflow step can add its verdict, a question for the user or a lesson"
     )]
     Result {
         #[arg(long, value_name = "PATH", help = "Attach a versioned JSON evidence receipt")]
@@ -87,6 +87,11 @@ enum Command {
         )]
         #[arg(long = "option", value_name = "TEXT", requires = "decision")]
         options: Vec<String>,
+        #[arg(
+            help = "At a review step that keeps lessons, with a passed verdict from round 2 on: what the change you asked for taught, in one line of up to 200 characters, for the user to keep for later work"
+        )]
+        #[arg(long, value_name = "TEXT")]
+        lesson: Option<String>,
     },
     #[command(about = "List the recurring tasks")]
     Tasks,
@@ -491,13 +496,14 @@ fn run(cli: Cli) -> Result<String, CliError> {
         Command::Send { to, files } => BridgeCommand::Send { to, files: absolute(files)?, body: read_body()? },
         Command::Bots => BridgeCommand::Bots,
         Command::Ask { files, options } => BridgeCommand::Ask { files: absolute(files)?, body: read_body()?, options },
-        Command::Result { files, outcome, receipt, verdict, decision, options } => BridgeCommand::Result {
+        Command::Result { files, outcome, receipt, verdict, decision, options, lesson } => BridgeCommand::Result {
             receipt: read_receipt(receipt)?,
             files: absolute(files)?,
             body: read_body()?,
             outcome,
             verdict: verdict.map(Verdict::from),
             decision: decision.map(|question| DecisionRequest { question, options }),
+            lesson,
         },
         Command::Bot { command } => bot_command(command, read_body)?,
         Command::Tasks => BridgeCommand::Tasks,

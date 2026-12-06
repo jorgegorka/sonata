@@ -899,7 +899,10 @@
     "publicationAmbiguous": "More than one pull request uses this branch, so Sonata opened none.",
     "publicationUnderway": "Sonata is already opening this delivery's pull request.",
     "publicationFailed": "Sonata could not open the draft pull request: {{error}}",
-    "publicationProgramFailed": "Sonata could not open the draft pull request: {{program}} said {{said}}"
+    "publicationProgramFailed": "Sonata could not open the draft pull request: {{program}} said {{said}}",
+    "lessonNotFound": "This lesson no longer exists.",
+    "lessonEmpty": "Write the lesson first.",
+    "lessonTooLong": "Keep the lesson to one line of {{max}} characters at most."
   },
   "linux": {
     "skills": {

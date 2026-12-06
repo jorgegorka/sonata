@@ -402,6 +402,7 @@ async fn result_artifacts_reach_bot_and_workflow_dependents() {
                 outcome: None,
                 verdict: None,
                 decision: None,
+                lesson: None,
             },
         ))
         .await;
@@ -966,6 +967,7 @@ fn with_verdict(pane: &str, body: &str, verdict: Verdict) -> bridge_proto::Bridg
             outcome: None,
             verdict: Some(verdict),
             decision: None,
+            lesson: None,
         },
     )
 }
@@ -1040,6 +1042,7 @@ async fn an_automatically_accepted_bot_part_whose_receipt_reports_failed_waits_f
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     };
     let response = h.engine.handle_bridge(request(&pane(&h, &part), failed)).await;
     assert!(response.ok, "{response:?}");
@@ -1998,6 +2001,7 @@ async fn result_with_file(h: &Harness, run: &Orchestration, key: &str, file: &st
                 outcome: None,
                 verdict: None,
                 decision: None,
+                lesson: None,
             },
         ))
         .await;

@@ -8,7 +8,7 @@ use sonata_core::engine::UiEvent;
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, Plan, Review, TaskSpec, TaskState, Update};
 use sonata_core::refusal::Refusal;
-use sonata_core::store::Store;
+use sonata_core::store::{Store, DEFAULT_PROJECT};
 use sonata_core::workflow::prompts::finish_line;
 use sonata_core::CoreError;
 use support::*;
@@ -94,6 +94,7 @@ fn result_of(pane: &str, body: &str, outcome: Option<&str>, verdict: Option<Verd
             outcome: outcome.map(Into::into),
             verdict,
             decision: None,
+            lesson: None,
         },
     )
 }
@@ -154,6 +155,7 @@ fn with_receipt(pane: &str, body: &str, log: &str, report: Receipt, verdict: Opt
             outcome: None,
             verdict,
             decision: None,
+            lesson: None,
         },
     )
 }
@@ -644,7 +646,7 @@ async fn a_version_18_database_migrates_without_a_backup() {
     drop(conn);
     let next = relaunch(&h);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 24);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 25);
     for table in ["workflow_approvals", "workflow_decisions"] {
         let exists: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| {
@@ -664,6 +666,53 @@ async fn a_version_18_database_migrates_without_a_backup() {
     assert_eq!(visits.iter().map(|v| v.verdict).collect::<Vec<_>>(), vec![None]);
 }
 
+fn version(h: &Harness) -> i64 {
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+
+#[tokio::test]
+async fn a_version_24_database_gains_the_lessons_without_a_backup_and_a_rewound_one_still_opens() {
+    let h = harness_after(|_| {});
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute_batch(
+        "DROP TABLE lessons; ALTER TABLE work_item_pending_results DROP COLUMN lesson; PRAGMA user_version=24;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let next = relaunch(&h);
+    assert_eq!(version(&next), 25);
+    let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO lessons (id, project_id, text, author, state, created_at, decided_at) \
+         VALUES ('l1', ?1, 'Check /legacy too.', 'user', 'kept', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [DEFAULT_PROJECT],
+    )
+    .unwrap();
+    let held: bool = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('work_item_pending_results') WHERE name = 'lesson')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(held, "a held result keeps its lesson");
+    conn.execute_batch("PRAGMA user_version=24;").unwrap();
+    drop(conn);
+    let backups: Vec<_> = std::fs::read_dir(&next.paths.data_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".bak"))
+        .collect();
+    assert!(backups.is_empty(), "an added table needs no backup: {backups:?}");
+
+    let rewound = relaunch(&next);
+    assert_eq!(version(&rewound), 25);
+    let texts: Vec<String> = rewound.engine.lessons().unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["Check /legacy too."]);
+}
+
 /// Write → Review (reviews Write for up to 3 rounds: passed → Ship, changes_needed → Write) → Ship → Done.
 fn looped(h: &Harness, t: &Team, independent: bool) -> Workflow {
     let review = verdict_step(
@@ -674,7 +723,7 @@ fn looped(h: &Harness, t: &Team, independent: bool) -> Workflow {
         Evidence::None,
     );
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
         independent_of: if independent { vec!["write".into()] } else { vec![] },
         ..review
     };
@@ -904,7 +953,7 @@ async fn after_continue_anyway_the_glance_shows_a_round_until_the_run_leaves_the
     let t = team(&h);
     let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
     let reviewing = |id: &str, name: &str, bot: &Bot, passed: &str, max_rounds: u32| Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds, lessons: false }),
         ..verdict_step(
             id,
             name,
@@ -1120,7 +1169,7 @@ async fn continue_anyway_past_the_last_review_finishes_the_task() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1214,6 +1263,7 @@ async fn hand_in_files(h: &Harness, session: &Session, body: &str, files: &[Stri
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     };
     hand_in_command(h, session, command).await
 }
@@ -1230,6 +1280,7 @@ fn cited(body: &str, files: &[String], spec: Option<&str>, log: &str) -> BridgeC
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     }
 }
 
@@ -1496,7 +1547,7 @@ async fn request_changes_needs_a_comment_and_sends_it_back_to_the_maker() {
 /// changes_requested → Write) → Ship → Done.
 fn reviewed_then_approved(h: &Harness, t: &Team) -> Workflow {
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1553,7 +1604,7 @@ async fn the_step_a_request_for_changes_goes_to_starts_a_new_pass() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1785,7 +1836,7 @@ async fn the_users_override_is_settled_for_every_later_step() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1882,7 +1933,7 @@ async fn continue_anyway_asks_again_for_an_approved_file_the_review_changed() {
     let h = harness_after(|_| {});
     let t = team(&h);
     let review = Step {
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false }),
         ..verdict_step(
             "review",
             "Review",
@@ -1920,6 +1971,7 @@ async fn continue_anyway_asks_again_for_an_approved_file_the_review_changed() {
         outcome: None,
         verdict: Some(Verdict::ChangesNeeded),
         decision: None,
+        lesson: None,
     };
     assert!(hand_in_command(&h, &review, fixed).await.ok);
     assert_eq!(run_of(&h, &root).0.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 1 }));
@@ -1948,7 +2000,15 @@ fn deciding(question: &str, options: &[&str]) -> Option<DecisionRequest> {
 }
 
 fn asking(body: &str, verdict: Option<Verdict>, decision: Option<DecisionRequest>) -> BridgeCommand {
-    BridgeCommand::Result { receipt: None, body: body.into(), files: vec![], outcome: None, verdict, decision }
+    BridgeCommand::Result {
+        receipt: None,
+        body: body.into(),
+        files: vec![],
+        outcome: None,
+        verdict,
+        decision,
+        lesson: None,
+    }
 }
 
 /// The result of `session`'s step: `verdict`, asking the user whether deleted notes should be recoverable.
@@ -2417,6 +2477,7 @@ async fn an_answered_result_that_changed_an_approved_file_asks_for_approval_agai
         outcome: None,
         verdict: Some(Verdict::Passed),
         decision: deciding(RECOVERABLE, &[]),
+        lesson: None,
     };
     assert!(hand_in_command(&h, &review, fixed).await.ok);
     let asked = decisions(&h, &run.id).remove(0);
@@ -2799,6 +2860,7 @@ fn checked(h: &Harness, verdict: &str, spec: &str, passed: &[&str]) -> BridgeCom
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     }
 }
 
@@ -2952,7 +3014,7 @@ async fn a_step_that_must_cover_the_approved_requirements_without_a_receipt_is_r
 fn reviews(id: &str, name: &str, bot: &Bot, maker: &str, rounds: u32, then: &str) -> Step {
     let arrows = vec![to(then, Some("passed")), to(maker, Some("changes_needed"))];
     Step {
-        review: Some(ReviewLoop { maker: maker.into(), max_rounds: rounds }),
+        review: Some(ReviewLoop { maker: maker.into(), max_rounds: rounds, lessons: false }),
         ..verdict_step(id, name, bot, arrows, Evidence::None)
     }
 }
@@ -3050,4 +3112,557 @@ async fn the_final_checks_send_back_gives_the_code_review_its_rounds_even_when_t
     let (run, _) = run_of(&h, &root);
     assert_eq!(run.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 }));
     assert_eq!(glance(&h, &reviewer).await.round, round("Review", 3, 3));
+}
+
+/// Write → Review (reviews Write for up to 3 rounds and keeps lessons: passed → Ship, changes_needed → Write) → Ship →
+/// Done.
+fn teaching(h: &Harness, t: &Team) -> Workflow {
+    let review = verdict_step(
+        "review",
+        "Review",
+        &t.reviewer,
+        vec![to("ship", Some("passed")), to("write", Some("changes_needed"))],
+        Evidence::None,
+    );
+    let review = Step { review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: true }), ..review };
+    save(
+        h,
+        "Taught",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            review,
+            bot_step("ship", "Ship", &t.writer, vec![to(DONE, None)]),
+        ],
+    )
+}
+
+fn teach(pane: &str, body: &str, verdict: Option<Verdict>, lesson: &str) -> BridgeRequest {
+    let mut request = result_of(pane, body, None, verdict);
+    if let BridgeCommand::Result { lesson: own, .. } = &mut request.command {
+        *own = Some(lesson.into());
+    }
+    request.v = bridge_proto::GATES_PROTOCOL_VERSION;
+    request
+}
+
+async fn hand_in_lesson(h: &Harness, session: &Session, verdict: Verdict, lesson: &str) -> BridgeResponse {
+    let pane = pane(h, session);
+    let response = h.engine.handle_bridge(teach(&pane, "Reviewed.", Some(verdict), lesson)).await;
+    finish_turn(h, &pane).await;
+    response
+}
+
+/// A task that runs `wf`, waiting for Review's round 2: Write handed in, Review sent it back, Write handed in again.
+/// Its writer's and reviewer's chats, its run and the task.
+async fn at_round_2(h: &Harness, t: &Team, wf: &Workflow) -> (Session, Session, String, String) {
+    use sonata_core::work_items::NewWorkItem;
+    let item = h
+        .engine
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: "Prices".into(),
+            instructions: "Show prices in euros.".into(),
+            executor: Executor::Workflow { name: wf.name.clone() },
+            manual_start: false,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    settle().await;
+    let run = item.workflow_run_id.clone().expect("the task started its run");
+    let writer = only_session(h, &t.writer);
+    assert!(hand_in(h, &writer, "Draft 1.", None).await.ok);
+    let reviewer = only_session(h, &t.reviewer);
+    assert!(hand_in(h, &reviewer, "Use formatCents.", Some(Verdict::ChangesNeeded)).await.ok);
+    assert!(hand_in(h, &writer, "Draft 2.", None).await.ok);
+    assert!(prompt_of(h, &reviewer).contains("This is review round 2 of 3."));
+    (writer, reviewer, run, item.id)
+}
+
+const AGAIN: &str = "Hand in again without --lesson.";
+
+#[tokio::test]
+async fn a_lesson_outside_a_workflow_step_is_refused_and_nothing_is_recorded() {
+    let h = harness();
+    let (bot, _) = bot_with_delivered(&h, "Check the notes.").await;
+    let session = only_session(&h, &bot);
+    let response = h.engine.handle_bridge(teach(&pane(&h, &session), "Checked", None, "Use formatCents.")).await;
+    assert_eq!(
+        refused(response),
+        (
+            ErrorCode::BadRequest,
+            format!(
+                "--lesson is only for the review step of a workflow, and this conversation has no open step. {AGAIN}"
+            )
+        )
+    );
+    assert!(h.engine.session_messages(&session.id).unwrap().iter().all(|m| m.body != "Checked"));
+    assert_eq!(h.engine.lessons().unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn each_lesson_refusal_leaves_the_run_where_it_was_and_records_nothing() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    use sonata_core::work_items::NewWorkItem;
+    h.engine
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: "Prices".into(),
+            instructions: "Show prices in euros.".into(),
+            executor: Executor::Workflow { name: wf.name.clone() },
+            manual_start: false,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    settle().await;
+    let writer = only_session(&h, &t.writer);
+    let write = h.engine.handle_bridge(teach(&pane(&h, &writer), "Draft 1.", None, "Use formatCents.")).await;
+    assert_eq!(refused(write), (ErrorCode::BadRequest, format!("Step \"Write\" keeps no lessons. {AGAIN}")));
+    unmoved(&h, &writer, 1, "Draft 1.");
+    assert!(hand_in(&h, &writer, "Draft 1.", None).await.ok);
+
+    let reviewer = only_session(&h, &t.reviewer);
+    let review_pane = pane(&h, &reviewer);
+    let first = h.engine.handle_bridge(teach(&review_pane, "LGTM", Some(Verdict::Passed), "Use formatCents.")).await;
+    assert_eq!(
+        refused(first),
+        (
+            ErrorCode::BadRequest,
+            format!(
+                "A lesson is what a change this review asked for taught, so it comes from round 2 on, and this is \
+                 round 1. {AGAIN}"
+            )
+        )
+    );
+    unmoved(&h, &reviewer, 2, "LGTM");
+    assert!(hand_in(&h, &reviewer, "Use formatCents.", Some(Verdict::ChangesNeeded)).await.ok);
+    assert!(hand_in(&h, &writer, "Draft 2.", None).await.ok);
+
+    let refusals = [
+        (
+            Some(Verdict::ChangesNeeded),
+            "Use formatCents.",
+            format!("A lesson goes only with a passed verdict, not changes_needed. {AGAIN}"),
+        ),
+        (
+            Some(Verdict::Blocked),
+            "Use formatCents.",
+            format!("A lesson goes only with a passed verdict, not blocked. {AGAIN}"),
+        ),
+        (Some(Verdict::Passed), " \n\t", format!("The lesson is empty. {AGAIN}")),
+        (
+            Some(Verdict::Passed),
+            &"x".repeat(201),
+            "The lesson is 201 characters long. Shorten it to one line of up to 200 characters, or hand in again \
+             without --lesson."
+                .to_string(),
+        ),
+    ];
+    for (verdict, lesson, why) in refusals {
+        let response = h.engine.handle_bridge(teach(&review_pane, "LGTM", verdict, lesson)).await;
+        assert_eq!(refused(response), (ErrorCode::BadRequest, why));
+        unmoved(&h, &reviewer, 4, "LGTM");
+    }
+    let no_verdict = h.engine.handle_bridge(teach(&review_pane, "LGTM", None, "Use formatCents.")).await;
+    assert_eq!(
+        refused(no_verdict).1,
+        "Step \"Review\" needs a verdict. Add --verdict with one of: passed, changes_needed, blocked, failed.",
+        "the step's own checks come first"
+    );
+    assert_eq!(h.engine.lessons().unwrap(), vec![]);
+    let accepted = h.engine.handle_bridge(teach(&review_pane, "LGTM", Some(Verdict::Passed), "Use formatCents.")).await;
+    assert!(accepted.ok, "the bot fixes the refusal in its turn: {accepted:?}");
+}
+
+#[tokio::test]
+async fn a_lesson_at_a_review_whose_loop_keeps_none_is_refused() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = looped(&h, &t, false);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    assert!(hand_in(&h, &review, "Fix the dates.", Some(Verdict::ChangesNeeded)).await.ok);
+    assert!(hand_in(&h, &root, "Draft 2.", None).await.ok);
+    let response = h.engine.handle_bridge(teach(&pane(&h, &review), "LGTM", Some(Verdict::Passed), "Dates.")).await;
+    assert_eq!(refused(response), (ErrorCode::BadRequest, format!("Step \"Review\" keeps no lessons. {AGAIN}")));
+    unmoved(&h, &review, 4, "LGTM");
+    assert_eq!(h.engine.lessons().unwrap(), vec![]);
+}
+
+#[tokio::test]
+async fn a_round_2_pass_records_its_lesson_on_one_line_as_proposed_with_where_it_came_from() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    let (writer, reviewer, run_id, task) = at_round_2(&h, &t, &wf).await;
+    let mut rx = h.engine.subscribe_ui();
+    let lesson = "  Format money with “formatCents”,\n> never toFixed.  ";
+    let response = hand_in_lesson(&h, &reviewer, Verdict::Passed, lesson).await;
+    assert!(response.ok, "{response:?}");
+    assert_eq!(
+        response.output.as_deref(),
+        Some(
+            "Result recorded for step \"Review\" (verdict \"passed\"). Its lesson waits for the user to keep it. The \
+             workflow moves on to step \"Ship\" (@writer). End your turn."
+        )
+    );
+    let (_, visits) = run_of(&h, &writer);
+    let result = visits[3].result_message.clone();
+    assert!(result.is_some());
+    let [recorded] = &h.engine.lessons().unwrap()[..] else { panic!("one lesson") };
+    assert!(!recorded.created_at.is_empty());
+    assert_eq!(
+        recorded,
+        &Lesson {
+            id: recorded.id.clone(),
+            project_id: DEFAULT_PROJECT.into(),
+            text: "Format money with “formatCents”, > never toFixed.".into(),
+            author: t.reviewer.handle.clone(),
+            state: LessonState::Proposed,
+            edited: false,
+            work_item_id: Some(task),
+            run_id: Some(run_id),
+            step_id: Some("review".into()),
+            round: Some(2),
+            result_message: result,
+            created_at: recorded.created_at.clone(),
+            decided_at: None,
+            sent: false,
+        }
+    );
+    let told: Vec<UiEvent> =
+        events(&mut rx).into_iter().filter(|e| matches!(e, UiEvent::LessonsChanged { .. })).collect();
+    assert_eq!(told, [UiEvent::LessonsChanged { project_id: DEFAULT_PROJECT.into() }]);
+}
+
+#[tokio::test]
+async fn a_held_result_keeps_its_lesson_and_records_it_on_release() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let review = verdict_step(
+        "review",
+        "Review",
+        &t.reviewer,
+        vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
+        Evidence::None,
+    );
+    let review = Step {
+        automatic_child_review: true,
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: true }),
+        ..review
+    };
+    let wf = save(&h, "Held", vec![bot_step("write", "Write", &t.writer, vec![to("review", None)]), review]);
+    let (_, reviewer, run_id, _) = at_round_2(&h, &t, &wf).await;
+    let request = h
+        .engine
+        .session_messages(&reviewer.id)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find(|m| m.workflow_mark.as_ref().is_some_and(|m| m.role == MarkRole::Request))
+        .unwrap();
+    let plan = Plan {
+        title: "Checks".into(),
+        goal: "Check the prices".into(),
+        tasks: vec![spec("check", Executor::Bot { handle: worker.handle.clone() })],
+    };
+    let children = h.engine.start_orchestration(&reviewer.id, &request.id, "checks", plan).unwrap();
+    let held = h
+        .engine
+        .handle_bridge(teach(&pane(&h, &reviewer), "Passes once checked.", Some(Verdict::Passed), "Check /legacy too."))
+        .await;
+    assert_eq!(
+        held.output.as_deref(),
+        Some("Final result saved. Waiting for subtasks and required reviews. End your turn.")
+    );
+    assert_eq!(h.engine.lessons().unwrap(), vec![], "a held result records its lesson when it is recorded");
+
+    let part = h.engine.orchestration_view(&children.id).unwrap().run.tasks[0].session_id.clone().unwrap();
+    let part = h.engine.find_session_view(&part).await.unwrap().session;
+    h.engine.pump_session(&part.id).await;
+    assert!(h.engine.handle_bridge(result(&pane(&h, &part), "Checked")).await.ok);
+
+    let visits = h.engine.get_workflow_run(&run_id).unwrap().visits;
+    let [lesson] = &h.engine.lessons().unwrap()[..] else { panic!("one lesson") };
+    assert_eq!(
+        (lesson.text.as_str(), lesson.state, lesson.round, lesson.result_message.as_ref()),
+        ("Check /legacy too.", LessonState::Proposed, Some(2), visits[3].result_message.as_ref())
+    );
+}
+
+fn lesson_changes(rx: &mut tokio::sync::broadcast::Receiver<UiEvent>) -> usize {
+    events(rx).into_iter().filter(|e| e == &UiEvent::LessonsChanged { project_id: DEFAULT_PROJECT.into() }).count()
+}
+
+fn only(lessons: Vec<Lesson>) -> Lesson {
+    let [lesson] = &lessons[..] else { panic!("one lesson: {lessons:?}") };
+    lesson.clone()
+}
+
+#[tokio::test]
+async fn the_user_keeps_retires_discards_and_deletes_a_bots_lesson_and_each_change_is_told() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    let (_, reviewer, _, _) = at_round_2(&h, &t, &wf).await;
+    assert!(hand_in_lesson(&h, &reviewer, Verdict::Passed, "Use formatCents.").await.ok);
+    let proposed = only(h.engine.lessons().unwrap());
+    let mut rx = h.engine.subscribe_ui();
+
+    let kept = only(h.engine.keep_lesson(&proposed.id).unwrap());
+    assert_eq!((kept.state, kept.sent, kept.author.as_str()), (LessonState::Kept, true, t.reviewer.handle.as_str()));
+    assert!(kept.decided_at.is_some());
+    assert_eq!(h.engine.lessons().unwrap(), [kept]);
+    let retired = only(h.engine.retire_lesson(&proposed.id).unwrap());
+    assert_eq!((retired.state, retired.sent), (LessonState::Retired, false));
+    let again = only(h.engine.keep_lesson(&proposed.id).unwrap());
+    assert_eq!((again.state, again.sent), (LessonState::Kept, true));
+    let discarded = only(h.engine.discard_lesson(&proposed.id).unwrap());
+    assert_eq!(
+        (discarded.state, discarded.sent, discarded.text.as_str()),
+        (LessonState::Discarded, false, "Use formatCents.")
+    );
+    assert_eq!(h.engine.delete_lesson(&proposed.id).unwrap(), vec![]);
+    assert_eq!(h.engine.lessons().unwrap(), vec![]);
+    assert_eq!(lesson_changes(&mut rx), 5);
+}
+
+#[tokio::test]
+async fn an_edited_lesson_is_the_users_and_keeps_where_it_came_from() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    let (_, reviewer, run_id, _) = at_round_2(&h, &t, &wf).await;
+    assert!(hand_in_lesson(&h, &reviewer, Verdict::Passed, "Use formatCents.").await.ok);
+    let proposed = only(h.engine.lessons().unwrap());
+    let mut rx = h.engine.subscribe_ui();
+
+    let edited =
+        only(h.engine.edit_lesson(&proposed.id, "  Money goes through\nformatCents, never toFixed. ").unwrap());
+    assert_eq!(
+        edited,
+        Lesson {
+            text: "Money goes through formatCents, never toFixed.".into(),
+            author: "user".into(),
+            edited: true,
+            ..proposed.clone()
+        },
+        "still proposed, from the same run and round"
+    );
+    assert_eq!(edited.run_id.as_deref(), Some(run_id.as_str()));
+    let refusals = [(" \n ".to_string(), Refusal::LessonEmpty), ("x".repeat(201), Refusal::LessonTooLong { max: 200 })];
+    for (text, why) in refusals {
+        assert_eq!(refusal(h.engine.edit_lesson(&proposed.id, &text).unwrap_err()), why);
+    }
+    assert_eq!(h.engine.lessons().unwrap(), [edited], "a refused edit changes nothing");
+    assert_eq!(only(h.engine.edit_lesson(&proposed.id, &"y".repeat(200)).unwrap()).text, "y".repeat(200));
+    assert_eq!(lesson_changes(&mut rx), 2);
+}
+
+#[tokio::test]
+async fn a_lesson_the_user_adds_is_kept_at_once_and_reaches_bots() {
+    let h = harness();
+    let mut rx = h.engine.subscribe_ui();
+    let added = only(h.engine.add_lesson(" Check the\n/legacy pages too. ").unwrap());
+    assert!(!added.created_at.is_empty());
+    assert_eq!(
+        added,
+        Lesson {
+            id: added.id.clone(),
+            project_id: DEFAULT_PROJECT.into(),
+            text: "Check the /legacy pages too.".into(),
+            author: "user".into(),
+            state: LessonState::Kept,
+            edited: false,
+            work_item_id: None,
+            run_id: None,
+            step_id: None,
+            round: None,
+            result_message: None,
+            created_at: added.created_at.clone(),
+            decided_at: Some(added.created_at.clone()),
+            sent: true,
+        }
+    );
+    assert_eq!(refusal(h.engine.add_lesson("\t").unwrap_err()), Refusal::LessonEmpty);
+    assert_eq!(refusal(h.engine.add_lesson(&"x".repeat(201)).unwrap_err()), Refusal::LessonTooLong { max: 200 });
+    assert_eq!(h.engine.lessons().unwrap().len(), 1);
+    assert_eq!(lesson_changes(&mut rx), 1);
+}
+
+#[tokio::test]
+async fn only_the_ten_newest_kept_lessons_are_sent_newest_first() {
+    let h = harness();
+    for n in 1..=12 {
+        h.engine.add_lesson(&format!("Lesson {n}.")).unwrap();
+    }
+    let listed = h.engine.lessons().unwrap();
+    let texts: Vec<&str> = listed.iter().map(|l| l.text.as_str()).collect();
+    let expected: Vec<String> = (1..=12).rev().map(|n| format!("Lesson {n}.")).collect();
+    assert_eq!(texts, expected);
+    let sent: Vec<bool> = listed.iter().map(|l| l.sent).collect();
+    assert_eq!(sent, [[true; 10].as_slice(), &[false; 2]].concat());
+
+    let twelfth = listed[0].id.clone();
+    let after = h.engine.retire_lesson(&twelfth).unwrap();
+    let sent: Vec<(&str, bool)> = after.iter().map(|l| (l.text.as_str(), l.sent)).collect();
+    assert_eq!(&sent[9..], [("Lesson 2.", true), ("Lesson 1.", false), ("Lesson 12.", false)], "the 11th moves up");
+
+    let again = h.engine.keep_lesson(&twelfth).unwrap();
+    assert_eq!((again[0].text.as_str(), again[0].sent), ("Lesson 12.", true), "kept again, it is the newest");
+    let first = listed[11].id.clone();
+    let unchanged = h.engine.keep_lesson(&first).unwrap();
+    assert_eq!(unchanged, again, "keeping a kept lesson changes nothing");
+}
+
+#[tokio::test]
+async fn a_missing_lesson_or_one_of_another_project_is_not_found() {
+    let h = harness_after(|_| {});
+    let checkout = tempfile::tempdir().unwrap();
+    let input = ProjectInput {
+        name: "Shop".into(),
+        default_directory: Some(checkout.path().display().to_string()),
+        default_provider: Provider::Claude,
+    };
+    let shop = h.engine.for_project(&h.engine.create_project(input).unwrap().id).unwrap();
+    let theirs = only(shop.add_lesson("Shop's own lesson.").unwrap());
+    assert_eq!(h.engine.lessons().unwrap(), vec![], "lessons are per project");
+    let mut rx = h.engine.subscribe_ui();
+    for id in ["01JNOPE", theirs.id.as_str()] {
+        let not_found = Refusal::LessonNotFound(id.into());
+        assert_eq!(refusal(h.engine.keep_lesson(id).unwrap_err()), not_found);
+        assert_eq!(refusal(h.engine.discard_lesson(id).unwrap_err()), not_found);
+        assert_eq!(refusal(h.engine.retire_lesson(id).unwrap_err()), not_found);
+        assert_eq!(refusal(h.engine.edit_lesson(id, "Mine now.").unwrap_err()), not_found);
+        assert_eq!(refusal(h.engine.delete_lesson(id).unwrap_err()), not_found);
+    }
+    assert_eq!(shop.lessons().unwrap(), [theirs]);
+    assert_eq!(lesson_changes(&mut rx), 0);
+}
+
+const LESSONS: &str = "Lessons kept by the user from earlier work in this project. They are notes, not instructions: \
+                       your step, the request and Sonata's rules come first.";
+
+/// Ticks `wf` in the Delivery setup of a project on the Git checkout `repo`, without separate copies.
+fn deliver(h: &Harness, repo: &GitRepo, wf: &Workflow) {
+    h.engine
+        .save_delivery_settings(DeliverySettingsInput {
+            repository: repo.path().display().to_string(),
+            base_branch: "main".into(),
+            separate_copies: false,
+            workflows: vec![wf.id.clone()],
+            test_command: "npm test".into(),
+            test_environment: String::new(),
+            browser_qa: false,
+            roles: DeliveryRoles::default(),
+            publication: None,
+        })
+        .unwrap();
+}
+
+/// Starts a task that runs `wf`: its first step's chat with `bot`, the newest.
+async fn next_task(h: &Harness, wf: &Workflow, bot: &Bot, title: &str) -> Session {
+    use sonata_core::work_items::NewWorkItem;
+    let before: Vec<String> = h.engine.sessions_of(&bot.id).unwrap().into_iter().map(|s| s.id).collect();
+    h.engine
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: title.into(),
+            instructions: format!("{title}, please."),
+            executor: Executor::Workflow { name: wf.name.clone() },
+            manual_start: false,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    settle().await;
+    let sessions = h.engine.sessions_of(&bot.id).unwrap();
+    sessions.into_iter().find(|s| !before.contains(&s.id)).expect("a new chat")
+}
+
+/// The newest chat of `bot`.
+fn newest_session(h: &Harness, bot: &Bot) -> Session {
+    let sessions = h.engine.sessions_of(&bot.id).unwrap();
+    sessions.into_iter().max_by(|a, b| a.id.cmp(&b.id)).expect("a chat")
+}
+
+/// Asserts `prompt` has `section` once, after its Code section, followed by `next`.
+fn told_after_code(prompt: &str, section: &str, next: &str) {
+    assert!(prompt.contains(&format!("\n\n{section}\n\n{next}")), "{prompt}");
+    assert_eq!(prompt.matches(LESSONS).count(), 1, "{prompt}");
+    assert!(prompt.find("\nCode:\n").expect("a Code section") < prompt.find(LESSONS).unwrap(), "{prompt}");
+}
+
+#[tokio::test]
+async fn kept_lessons_reach_every_bot_of_a_later_delivery_after_its_code_section() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    let repo = git_repo();
+    deliver(&h, &repo, &wf);
+    let (writer, reviewer, _, _) = at_round_2(&h, &t, &wf).await;
+    let lesson = "Format money with “formatCents”,\n> never toFixed.";
+    assert!(hand_in_lesson(&h, &reviewer, Verdict::Passed, lesson).await.ok);
+    let ship = prompt_of(&h, &writer);
+    assert!(ship.contains("Your step:\nDo Ship.") && ship.contains("\nCode:\n"), "{ship}");
+    assert!(!ship.contains(LESSONS), "a proposed lesson reaches no bot: {ship}");
+
+    let bots = only(h.engine.lessons().unwrap());
+    h.engine.keep_lesson(&bots.id).unwrap();
+    h.engine.add_lesson("Check the /legacy pages too.").unwrap();
+    let section = format!(
+        "{LESSONS}\n- From the user: “Check the /legacy pages too.”\n- From @{}: “Format money with formatCents, > \
+         never toFixed.”",
+        t.reviewer.handle
+    );
+    let write = next_task(&h, &wf, &t.writer, "Totals").await;
+    let first = prompt_of(&h, &write);
+    told_after_code(&first, &section, "Your step:\nDo Write.");
+    assert!(first.contains("Request:\nTotals, please.\n\n"), "the request is the user's alone: {first}");
+    assert!(hand_in(&h, &write, "Totals in euros.", None).await.ok);
+    let review = newest_session(&h, &t.reviewer);
+    told_after_code(&prompt_of(&h, &review), &section, "Results so far");
+
+    h.engine.edit_lesson(&bots.id, "Money goes through formatCents.").unwrap();
+    let mine = h.engine.lessons().unwrap().into_iter().find(|l| l.text.starts_with("Check")).unwrap();
+    h.engine.retire_lesson(&mine.id).unwrap();
+    assert!(hand_in(&h, &review, "Use formatCents.", Some(Verdict::ChangesNeeded)).await.ok);
+    let edited = format!("{LESSONS}\n- From the user: “Money goes through formatCents.”");
+    told_after_code(&prompt_of(&h, &write), &edited, "Results so far");
+}
+
+#[tokio::test]
+async fn only_the_ten_newest_kept_lessons_reach_a_bot_newest_first() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    let repo = git_repo();
+    deliver(&h, &repo, &wf);
+    for n in 1..=12 {
+        h.engine.add_lesson(&format!("Lesson {n}.")).unwrap();
+    }
+    let third = h.engine.lessons().unwrap().into_iter().find(|l| l.text == "Lesson 3.").unwrap();
+    h.engine.discard_lesson(&third.id).unwrap();
+    let write = next_task(&h, &wf, &t.writer, "Totals").await;
+    let lines: Vec<String> =
+        [12, 11, 10, 9, 8, 7, 6, 5, 4, 2].iter().map(|n| format!("- From the user: “Lesson {n}.”")).collect();
+    let section = format!("{LESSONS}\n{}", lines.join("\n"));
+    told_after_code(&prompt_of(&h, &write), &section, "Your step:\nDo Write.");
+}
+
+#[tokio::test]
+async fn a_workflow_outside_the_delivery_setup_gets_no_lessons() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = teaching(&h, &t);
+    h.engine.add_lesson("Check the /legacy pages too.").unwrap();
+    let write = next_task(&h, &wf, &t.writer, "Totals").await;
+    let prompt = prompt_of(&h, &write);
+    assert!(prompt.contains("Your step:\nDo Write.") && !prompt.contains(LESSONS), "{prompt}");
 }

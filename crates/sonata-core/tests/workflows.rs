@@ -142,7 +142,7 @@ fn reviewed(writer: &Bot, reviewer: &Bot) -> NewWorkflow {
     let review = &mut wf.def.steps[1];
     review.name = "Review".into();
     review.arrows = vec![named("s3", "passed"), named("s1", "changes_needed")];
-    review.review = Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 });
+    review.review = Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false });
     review.independent_of = vec!["s1".into()];
     wf.def.steps.push(Step {
         kind: StepKind::Approval,
@@ -958,6 +958,7 @@ async fn a_results_files_reach_the_next_bot() {
         outcome: Some("approved".into()),
         verdict: None,
         decision: None,
+        lesson: None,
     };
     assert!(h.engine.handle_bridge(request(&pane(&h, &review), command)).await.ok);
     settle().await;
@@ -1007,6 +1008,7 @@ async fn a_result_file_survives_source_removal_before_the_next_visit() {
                 outcome: None,
                 verdict: None,
                 decision: None,
+                lesson: None,
             },
         )
     };
@@ -1169,6 +1171,7 @@ async fn a_late_result_clears_its_steps_pause() {
             outcome: Some("approved".into()),
             verdict: None,
             decision: None,
+            lesson: None,
         };
         request(&review_pane, command)
     };
@@ -2434,6 +2437,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         outcome: Some("check".into()),
         verdict: None,
         decision: None,
+        lesson: None,
     };
     assert!(sbot(&h, &pane(&h, &step_one), first).await.ok);
     finish_turn(&h, &pane(&h, &step_one)).await;
@@ -2447,6 +2451,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     };
     assert!(sbot(&h, &pane(&h, &step_two), check).await.ok);
     finish_turn(&h, &pane(&h, &step_two)).await;
@@ -2677,7 +2682,7 @@ async fn master_creates_shows_and_edits_a_workflow_with_gates() {
     assert_eq!(saved.def.version, 2);
     let check = &saved.def.steps[1];
     assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
-    assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }));
+    assert_eq!(check.review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false }));
     assert_eq!(check.independent_of, ["s1"]);
     assert_eq!(saved.def.steps[2].kind, StepKind::Approval);
     let listed = output(sbot(&h, &mp, BridgeCommand::Workflows).await);
@@ -2691,7 +2696,7 @@ async fn master_creates_shows_and_edits_a_workflow_with_gates() {
         output(sbot(&h, &mp, BridgeCommand::WorkflowEdit { name: "Gated".into(), definition: edit.clone() }).await);
     assert_eq!(changed, edit);
     let now = h.engine.list_workflows().unwrap().into_iter().find(|w| w.id == saved.id).unwrap();
-    assert_eq!(now.def.steps[1].review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3 }));
+    assert_eq!(now.def.steps[1].review, Some(ReviewLoop { maker: "s1".into(), max_rounds: 3, lessons: false }));
     assert_eq!(now.def.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s3"]);
 
     let same_company = GATED.replace("@checker", "@review").replace("Workflow: Gated", "Workflow: Same");

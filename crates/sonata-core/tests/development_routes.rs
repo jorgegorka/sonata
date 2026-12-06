@@ -130,7 +130,7 @@ fn path(p: &Project, run_id: &str) -> Vec<String> {
 
 fn result(body: &str, files: &[&Path], receipt: Option<Receipt>, verdict: Option<Verdict>) -> BridgeCommand {
     let files = files.iter().map(|f| f.display().to_string()).collect();
-    BridgeCommand::Result { receipt, body: body.into(), files, outcome: None, verdict, decision: None }
+    BridgeCommand::Result { receipt, body: body.into(), files, outcome: None, verdict, decision: None, lesson: None }
 }
 
 /// Sends `command` from `session` within its turn, as a bot that fixes a refusal before it ends its turn.
@@ -623,8 +623,15 @@ async fn a_review_cannot_call_a_test_failed_before_unless_the_setup_check_saw_th
     report.verdict = Verdict::ChangesNeeded;
     report.checks[0].status = bridge_proto::receipt::CheckStatus::Failed;
     report.checks[1].status = bridge_proto::receipt::CheckStatus::Failed;
-    let honest =
-        BridgeCommand::Result { receipt: Some(report), files, body, outcome: None, verdict: None, decision: None };
+    let honest = BridgeCommand::Result {
+        receipt: Some(report),
+        files,
+        body,
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
     let sent_back = hand_in(&p, &review, honest).await;
     assert!(sent_back.ok, "{sent_back:?}");
     assert_eq!(path(&p, run), ["change", "review", "change"], "the failing test goes back to the writer");

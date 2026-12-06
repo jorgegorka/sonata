@@ -81,6 +81,7 @@ const ERROR_CODES = [
   "deliveryRolesBreakWorkflow", "deliveryRoleNotSet", "deliveryForgeMissing", "deliveryForgeSignedOut",
   "publicationNotAllowed", "publicationBranchMoved", "publicationUnreviewed", "publicationRemoteChanged",
   "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed", "publicationProgramFailed",
+  "lessonNotFound", "lessonEmpty", "lessonTooLong",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 

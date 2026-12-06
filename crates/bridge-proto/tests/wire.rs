@@ -155,6 +155,7 @@ fn new_commands_round_trip_and_default_their_fields() {
                 outcome: None,
                 verdict: None,
                 decision: None,
+                lesson: None,
             },
             r#""cmd":"result""#,
         ),
@@ -321,7 +322,8 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
             files: vec![],
             outcome: None,
             verdict: None,
-            decision: None
+            decision: None,
+            lesson: None
         }
     );
     assert!(!serde_json::to_string(&old).unwrap().contains("outcome"));
@@ -336,6 +338,7 @@ fn a_result_carries_its_outcome_and_one_without_leaves_it_out() {
             outcome: Some("approved".into()),
             verdict: None,
             decision: None,
+            lesson: None,
         },
     };
     let text = serde_json::to_string(&req).unwrap();
@@ -351,6 +354,7 @@ fn plain_result(verdict: Option<receipt::Verdict>) -> BridgeCommand {
         outcome: None,
         verdict,
         decision: None,
+        lesson: None,
     }
 }
 
@@ -383,6 +387,7 @@ fn with_receipt(verdict: Option<receipt::Verdict>) -> BridgeCommand {
         outcome: None,
         verdict,
         decision: None,
+        lesson: None,
     }
 }
 
@@ -416,6 +421,7 @@ fn a_version_2_receipt_needs_protocol_4_whatever_else_the_request_carries() {
         outcome: None,
         verdict,
         decision,
+        lesson: None,
     };
     assert_eq!(result(None, None).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
     assert_eq!(result(Some(receipt::Verdict::Blocked), None).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
@@ -443,6 +449,7 @@ fn asking(decision: Option<DecisionRequest>) -> BridgeCommand {
         outcome: None,
         verdict: None,
         decision,
+        lesson: None,
     }
 }
 
@@ -476,12 +483,54 @@ fn a_result_with_a_decision_needs_protocol_3() {
     assert_eq!(asking(Some(recoverable())).protocol_version(), GATES_PROTOCOL_VERSION);
     assert_eq!(asking(None).protocol_version(), PROTOCOL_VERSION);
     let both = match asking(Some(recoverable())) {
-        BridgeCommand::Result { verdict: None, decision, receipt, body, files, outcome } => {
-            BridgeCommand::Result { verdict: Some(receipt::Verdict::Blocked), decision, receipt, body, files, outcome }
+        BridgeCommand::Result { verdict: None, decision, receipt, body, files, outcome, lesson } => {
+            BridgeCommand::Result {
+                verdict: Some(receipt::Verdict::Blocked),
+                decision,
+                receipt,
+                body,
+                files,
+                outcome,
+                lesson,
+            }
         }
         other => other,
     };
     assert_eq!(both.protocol_version(), GATES_PROTOCOL_VERSION);
+}
+
+fn teaching(receipt: Option<receipt::Receipt>, lesson: Option<&str>) -> BridgeCommand {
+    BridgeCommand::Result {
+        receipt,
+        body: "Passed.".into(),
+        files: vec![],
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: lesson.map(Into::into),
+    }
+}
+
+#[test]
+fn a_result_carries_its_lesson_and_one_without_leaves_it_out() {
+    let taught = teaching(None, Some("Format money with formatCents."));
+    let text = serde_json::to_string(&taught).unwrap();
+    assert!(text.contains(r#""lesson":"Format money with formatCents.""#), "{text}");
+    assert_eq!(serde_json::from_str::<BridgeCommand>(&text).unwrap(), taught);
+    assert!(!serde_json::to_string(&teaching(None, None)).unwrap().contains("lesson"));
+    let old: BridgeCommand = serde_json::from_str(r#"{"cmd":"result","body":"Done."}"#).unwrap();
+    assert!(matches!(old, BridgeCommand::Result { lesson: None, .. }), "{old:?}");
+}
+
+/// An older app would drop the lesson and record the rest: a lesson needs the protocol of the verdict it goes with,
+/// even when the verdict comes from a version 1 receipt alone.
+#[test]
+fn a_result_with_a_lesson_needs_protocol_3() {
+    let lesson = Some("Check /legacy too.");
+    assert_eq!(teaching(None, lesson).protocol_version(), GATES_PROTOCOL_VERSION);
+    assert_eq!(teaching(Some(version_1()), lesson).protocol_version(), GATES_PROTOCOL_VERSION);
+    assert_eq!(teaching(Some(version_2()), lesson).protocol_version(), RECEIPT_V2_PROTOCOL_VERSION);
+    assert_eq!(teaching(None, None).protocol_version(), PROTOCOL_VERSION);
 }
 
 #[test]

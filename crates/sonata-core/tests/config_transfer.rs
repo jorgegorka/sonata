@@ -627,7 +627,7 @@ async fn a_workflow_with_gates_travels_in_format_3_and_imports_with_them() {
     assert_eq!(def.version, 2);
     let check = &def.steps[1];
     assert_eq!(check.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
-    assert_eq!(check.review, Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }));
+    assert_eq!(check.review, Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false }));
     assert_eq!(check.independent_of, ["write"]);
     assert_eq!((def.steps[2].kind, def.steps[2].bot.as_deref()), (StepKind::Approval, None));
     assert!(std::fs::read_to_string(&path).unwrap().contains("      name: Approve\n      bot: null\n"));

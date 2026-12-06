@@ -468,7 +468,7 @@ mod tests {
             id: "s2".into(),
             name: "Review".into(),
             verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-            review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2 }),
+            review: Some(ReviewLoop { maker: "s1".into(), max_rounds: 2, lessons: false }),
             independent_of: vec!["s1".into()],
             ..plain_step()
         };

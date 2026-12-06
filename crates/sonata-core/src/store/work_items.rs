@@ -689,7 +689,8 @@ impl Store {
             let outcome = report.and_then(|r| r.outcome.as_deref());
             let verdict = report.and_then(|r| r.verdict).map(verdict_word);
             let decision = report.and_then(|r| r.decision.as_ref()).map(serde_json::to_string).transpose()?;
-            tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts,verdict,decision) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts,verdict=excluded.verdict,decision=excluded.decision",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?,verdict,decision])?;
+            let lesson = report.and_then(|r| r.lesson.as_ref()).map(serde_json::to_string).transpose()?;
+            tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts,verdict,decision,lesson) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts,verdict=excluded.verdict,decision=excluded.decision,lesson=excluded.lesson",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?,verdict,decision,lesson])?;
         }
         tx.commit()?;
         Ok(waiting)
@@ -699,7 +700,7 @@ impl Store {
         &self,
     ) -> Result<Vec<(String, String, Vec<Attachment>, StepReport, Vec<crate::receipts::RecordedReceipt>)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts,p.verdict,p.decision FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
+        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts,p.verdict,p.decision,p.lesson FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
         let rows = stmt
             .query_map([&self.project_id], |r| {
                 Ok((
@@ -710,11 +711,12 @@ impl Store {
                     r.get::<_, String>(4)?,
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|(id, body, files, outcome, receipts, verdict, decision)| {
+            .map(|(id, body, files, outcome, receipts, verdict, decision, lesson)| {
                 // Pre-receipt held results retain their legacy, unverified paths.
                 let attachments = serde_json::from_str::<Vec<Attachment>>(&files).or_else(|_| {
                     serde_json::from_str::<Vec<String>>(&files).map(|paths| {
@@ -725,7 +727,8 @@ impl Store {
                 })?;
                 let verdict = verdict.as_deref().and_then(verdict_of);
                 let decision = decision.as_deref().map(serde_json::from_str).transpose()?;
-                let report = StepReport { outcome, verdict, decision };
+                let lesson = lesson.as_deref().map(serde_json::from_str).transpose()?;
+                let report = StepReport { outcome, verdict, decision, lesson };
                 Ok((id, body, attachments, report, serde_json::from_str(&receipts)?))
             })
             .collect()

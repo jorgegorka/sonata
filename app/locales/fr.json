@@ -899,7 +899,10 @@
     "publicationAmbiguous": "Plusieurs pull requests utilisent cette branche, donc Sonata n'en a ouvert aucune.",
     "publicationUnderway": "Sonata ouvre déjà la pull request de cette livraison.",
     "publicationFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{error}}",
-    "publicationProgramFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{program}} a répondu {{said}}"
+    "publicationProgramFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{program}} a répondu {{said}}",
+    "lessonNotFound": "Cette leçon n'existe plus.",
+    "lessonEmpty": "Écrivez d'abord la leçon.",
+    "lessonTooLong": "Gardez la leçon sur une ligne de {{max}} caractères au plus."
   },
   "linux": {
     "skills": {

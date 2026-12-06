@@ -899,7 +899,10 @@
     "publicationAmbiguous": "Más de una pull request usa esta rama, así que Sonata no abrió ninguna.",
     "publicationUnderway": "Sonata ya está abriendo la pull request de esta entrega.",
     "publicationFailed": "Sonata no pudo abrir la pull request en borrador: {{error}}",
-    "publicationProgramFailed": "Sonata no pudo abrir la pull request en borrador: {{program}} dijo {{said}}"
+    "publicationProgramFailed": "Sonata no pudo abrir la pull request en borrador: {{program}} dijo {{said}}",
+    "lessonNotFound": "Esta lección ya no existe.",
+    "lessonEmpty": "Escribe primero la lección.",
+    "lessonTooLong": "Deja la lección en una línea de {{max}} caracteres como máximo."
   },
   "linux": {
     "skills": {

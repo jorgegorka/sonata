@@ -307,6 +307,7 @@ async fn an_open_bot_request_keeps_receipt_provenance_and_cleans_unused_intermed
                     verdict: None,
                     decision: None,
                     receipt,
+                    lesson: None,
                 },
             ))
             .await;

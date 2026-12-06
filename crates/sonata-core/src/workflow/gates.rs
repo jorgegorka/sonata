@@ -6,9 +6,10 @@ use bridge_proto::DecisionRequest;
 
 use super::prompts::{Finish, Round};
 use super::{decide, step, REVIEW_ROUNDS_MAX};
+use crate::envelope::flat;
 use crate::model::{
     Approval, ApprovalStatus, Arrow, Attachment, Bot, DeliveryRoles, Evidence, IndependenceNow, PauseReason, Provider,
-    ReviewLoop, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
+    ReviewLoop, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE, LESSON_MAX,
 };
 use crate::receipts::RecordedReceipt;
 use crate::Refusal;
@@ -119,6 +120,15 @@ pub struct StepReport {
     pub verdict: Option<Verdict>,
     /// A question only the user can settle: the run waits for their answer before it routes the result.
     pub decision: Option<DecisionRequest>,
+    /// What the review taught, which Sonata records for the user to keep or discard as it records the result.
+    pub lesson: Option<ProposedLesson>,
+}
+
+/// A lesson a review step's result proposes, as `lesson` accepted it, with the round of the loop it came in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProposedLesson {
+    pub text: String,
+    pub round: u32,
 }
 
 /// Where the pipeline of `next` starts.
@@ -288,7 +298,7 @@ pub fn answered(
     let Some(step) = step(&run.def, &asked.step_id).cloned() else {
         return (Next::Pause(PauseReason::NoResult { step_id: asked.step_id.clone() }), None);
     };
-    let report = StepReport { outcome: asked.outcome.clone(), verdict: asked.verdict, decision: None };
+    let report = StepReport { outcome: asked.outcome.clone(), verdict: asked.verdict, decision: None, lesson: None };
     let handing_in: Vec<Visit> = visits
         .iter()
         .map(|v| if v.id == asked.id { Visit { result_message: None, ended_at: None, ..v.clone() } } else { v.clone() })
@@ -450,7 +460,7 @@ pub fn report(
             return Err(format!("Step \"{name}\" does not report a verdict. {finish}"));
         }
         super::follow(step, outcome.as_deref())?;
-        return Ok(StepReport { outcome, verdict: None, decision: None });
+        return Ok(StepReport { outcome, verdict: None, decision: None, lesson: None });
     }
     if outcome.is_some() {
         return Err(format!(
@@ -474,7 +484,51 @@ pub fn report(
              attachments; its verdict is the step's verdict."
         ));
     }
-    Ok(StepReport { outcome: None, verdict: Some(verdict), decision: None })
+    Ok(StepReport { outcome: None, verdict: Some(verdict), decision: None, lesson: None })
+}
+
+/// The rule for a lesson a bot hands in with its result (compounding.md §2.1), run after the step's report and
+/// coverage: only the review step of a loop that keeps lessons may send one, with a passed verdict, from round 2 of the
+/// loop on, since a lesson is what a change the review asked for taught. `step` is the step of the caller's open visit,
+/// None outside a workflow step; `round` is the loop's round of that visit (`loop_round`). Ok: the lesson as Sonata
+/// records it, on one line (`envelope::flat`) and trimmed, at most `LESSON_MAX` characters. Err: the English refusal,
+/// which tells the bot to hand in again without the lesson; the result is not recorded.
+pub fn lesson(step: Option<&Step>, round: Option<u32>, report: &StepReport, text: &str) -> Result<String, String> {
+    const AGAIN: &str = "Hand in again without --lesson.";
+    let Some(step) = step else {
+        return Err(format!(
+            "--lesson is only for the review step of a workflow, and this conversation has no open step. {AGAIN}"
+        ));
+    };
+    if !step.review.as_ref().is_some_and(|r| r.lessons) {
+        return Err(format!("Step \"{}\" keeps no lessons. {AGAIN}", flat(&step.name).trim()));
+    }
+    match report.verdict {
+        Some(Verdict::Passed) => {}
+        Some(other) => {
+            return Err(format!("A lesson goes only with a passed verdict, not {}. {AGAIN}", verdict_word(other)))
+        }
+        None => return Err(format!("A lesson goes only with a passed verdict. {AGAIN}")),
+    }
+    if round.is_none_or(|round| round < 2) {
+        return Err(format!(
+            "A lesson is what a change this review asked for taught, so it comes from round 2 on, and this is round \
+             {}. {AGAIN}",
+            round.unwrap_or(1)
+        ));
+    }
+    let text = flat(text).trim().to_string();
+    let n = text.chars().count();
+    if n == 0 {
+        return Err(format!("The lesson is empty. {AGAIN}"));
+    }
+    if n > LESSON_MAX {
+        return Err(format!(
+            "The lesson is {n} characters long. Shorten it to one line of up to {LESSON_MAX} characters, or hand in \
+             again without --lesson."
+        ));
+    }
+    Ok(text)
 }
 
 /// Check 2 reads the files the user approved for `verdict`: a passed verdict of a step that must check every
@@ -888,6 +942,76 @@ mod tests {
         assert_eq!(follow_verdict(&blocked, Verdict::Passed), None, "a labeled arrow is not the passed arrow");
     }
 
+    /// Review, reviewing Write for up to 3 rounds, keeping lessons or not.
+    fn keeping(lessons: bool) -> Step {
+        Step {
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons }),
+            ..with_arrows(vec![arrow("ship", Some("passed")), arrow("write", Some("changes_needed"))])
+        }
+    }
+
+    #[test]
+    fn a_lesson_comes_on_one_line_from_a_passed_review_from_round_2_of_a_loop_that_keeps_lessons() {
+        let (review, passed) = (keeping(true), verdict(Verdict::Passed));
+        assert_eq!(
+            lesson(Some(&review), Some(2), &passed, "  Use formatCents,\r\nnever toFixed. "),
+            Ok("Use formatCents, never toFixed.".into())
+        );
+        assert_eq!(lesson(Some(&review), Some(4), &passed, "Check /legacy too."), Ok("Check /legacy too.".into()));
+        let again = "Hand in again without --lesson.";
+        let refused = |step: Option<&Step>, round: Option<u32>, report: &StepReport, text: &str| {
+            let why = lesson(step, round, report, text).expect_err("a refusal");
+            assert!(why.ends_with(again), "{why}");
+            why
+        };
+        assert_eq!(
+            refused(None, None, &passed, "Use formatCents."),
+            format!(
+                "--lesson is only for the review step of a workflow, and this conversation has no open step. {again}"
+            )
+        );
+        let write = Step { arrows: vec![arrow("review", None)], ..Step::bot("write", "Write", "b") };
+        for step in [&keeping(false), &write] {
+            let name = &step.name;
+            assert_eq!(
+                refused(Some(step), Some(2), &passed, "Use formatCents."),
+                format!("Step \"{name}\" keeps no lessons. {again}")
+            );
+        }
+        for v in [Verdict::ChangesNeeded, Verdict::Blocked, Verdict::Failed] {
+            assert_eq!(
+                refused(Some(&review), Some(2), &verdict(v), "Use formatCents."),
+                format!("A lesson goes only with a passed verdict, not {}. {again}", verdict_word(v))
+            );
+        }
+        for round in [Some(1), None] {
+            assert_eq!(
+                refused(Some(&review), round, &passed, "Use formatCents."),
+                format!(
+                    "A lesson is what a change this review asked for taught, so it comes from round 2 on, and this \
+                     is round 1. {again}"
+                )
+            );
+        }
+        for empty in ["", "  ", "\n\u{2028}\r\n"] {
+            assert_eq!(refused(Some(&review), Some(2), &passed, empty), format!("The lesson is empty. {again}"));
+        }
+    }
+
+    #[test]
+    fn a_lesson_is_at_most_200_characters_once_on_one_line() {
+        let (review, passed) = (keeping(true), verdict(Verdict::Passed));
+        let longest = format!("{}\n{}", "é".repeat(100), "ü".repeat(99));
+        assert_eq!(lesson(Some(&review), Some(2), &passed, &longest).map(|l| l.chars().count()), Ok(200));
+        let over = format!("{longest}!");
+        assert_eq!(
+            lesson(Some(&review), Some(2), &passed, &over),
+            Err("The lesson is 201 characters long. Shorten it to one line of up to 200 characters, or hand in \
+                 again without --lesson."
+                .into())
+        );
+    }
+
     #[test]
     fn a_single_unlabeled_arrow_is_the_passed_arrow() {
         let one = with_arrows(vec![arrow("next", None)]);
@@ -919,7 +1043,7 @@ mod tests {
             Step { kind: StepKind::Approval, ..Step::bot("approve", "Approve", "") },
             Step { verdict: Some(VerdictRule::default()), ..Step::bot("review", "Review", "b") },
             Step {
-                review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3 }),
+                review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
                 ..Step::bot("review", "Review", "b")
             },
             Step { independent_of: vec!["write".into()], ..Step::bot("review", "Review", "b") },
@@ -993,7 +1117,7 @@ mod tests {
     }
 
     fn verdict(v: Verdict) -> StepReport {
-        StepReport { outcome: None, verdict: Some(v), decision: None }
+        StepReport { outcome: None, verdict: Some(v), decision: None, lesson: None }
     }
 
     const ALL: [&str; 3] = ["b-write", "b-review", "b-ship"];
@@ -1050,7 +1174,8 @@ mod tests {
     fn a_step_without_a_verdict_follows_its_outcome_as_before() {
         let mut run = gated_run();
         run.def.steps[1].verdict = None;
-        let picked = |outcome: &str| StepReport { outcome: Some(outcome.into()), verdict: None, decision: None };
+        let picked =
+            |outcome: &str| StepReport { outcome: Some(outcome.into()), verdict: None, decision: None, lesson: None };
         assert_eq!(after(&run, "review", picked(" Passed "), &["write", "review"], &ALL), visit("ship", 1));
         assert_eq!(after(&run, "write", StepReport::default(), &["write"], &ALL), visit("review", 1));
     }
@@ -1101,8 +1226,11 @@ mod tests {
         let needs =
             "Step \"Review\" needs a verdict. Add --verdict with one of: passed, changes_needed, blocked, failed.";
         assert_eq!(report(&review, None, None, None), Err(needs.into()));
-        let reviewing =
-            Step { verdict: None, review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }), ..review.clone() };
+        let reviewing = Step {
+            verdict: None,
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false }),
+            ..review.clone()
+        };
         assert_eq!(report(&reviewing, None, None, None), Err(needs.into()), "a review step reports a verdict");
         for v in VERDICTS {
             assert_eq!(
@@ -1149,7 +1277,7 @@ mod tests {
         plan.arrows = vec![arrow("write", Some("ready")), arrow("ask", Some("unclear"))];
         assert_eq!(
             report(&plan, Some("ready".into()), None, None),
-            Ok(StepReport { outcome: Some("ready".into()), verdict: None, decision: None })
+            Ok(StepReport { outcome: Some("ready".into()), verdict: None, decision: None, lesson: None })
         );
         assert_eq!(
             report(&plan, Some("maybe".into()), None, None),
@@ -1177,7 +1305,7 @@ mod tests {
 
         let mut plan = Step::bot("plan", "Plan", "b");
         plan.arrows = vec![arrow("write", Some(" Ready ")), arrow("ask", Some("unclear"))];
-        let picked = |o: &str| StepReport { outcome: Some(o.into()), verdict: None, decision: None };
+        let picked = |o: &str| StepReport { outcome: Some(o.into()), verdict: None, decision: None, lesson: None };
         assert_eq!(visit_outcome(&plan, &picked("ready")), Ok(Some("Ready".into())));
         assert!(visit_outcome(&plan, &picked("maybe")).is_err());
         plan.arrows.pop();
@@ -1219,7 +1347,7 @@ mod tests {
     /// approved → Ship, changes_requested → Write.
     fn loop_run() -> WorkflowRun {
         let mut run = gated_run();
-        run.def.steps[1].review = Some(ReviewLoop { maker: "write".into(), max_rounds: 3 });
+        run.def.steps[1].review = Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false });
         run.def.steps.push(Step {
             kind: StepKind::Approval,
             arrows: vec![arrow("ship", Some(APPROVED)), arrow("write", Some(CHANGES_REQUESTED))],
@@ -1898,7 +2026,7 @@ mod tests {
             id: "check".into(),
             name: "Check".into(),
             bot_id: "b-review".into(),
-            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }),
+            review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false }),
             ..check
         });
         run

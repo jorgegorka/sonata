@@ -108,7 +108,7 @@ pub fn gated_workflow(writer: &Bot, checker: &Bot) -> NewWorkflow {
         instructions: "Check the spec.".into(),
         arrows: vec![to("approve", "passed"), to("write", "changes_needed")],
         verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 2, lessons: false }),
         independent_of: vec!["write".into()],
         ..Step::bot("check", "Check", &checker.id)
     };
@@ -234,6 +234,7 @@ pub fn result(pane: &str, body: &str) -> BridgeRequest {
             outcome: None,
             verdict: None,
             decision: None,
+            lesson: None,
         },
     )
 }
@@ -248,6 +249,7 @@ pub fn result_with(pane: &str, body: &str, outcome: &str) -> BridgeRequest {
             outcome: Some(outcome.into()),
             verdict: None,
             decision: None,
+            lesson: None,
         },
     )
 }

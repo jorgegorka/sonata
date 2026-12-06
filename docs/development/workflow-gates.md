@@ -64,7 +64,11 @@ pub enum Evidence { #[default] None, Receipt }
 pub struct VerdictRule { #[serde(default)] pub evidence: Evidence }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewLoop { pub maker: String, pub max_rounds: u32 }   // 1..=REVIEW_ROUNDS_MAX
+pub struct ReviewLoop {
+    pub maker: String,
+    pub max_rounds: u32,                                            // 1..=REVIEW_ROUNDS_MAX
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub lessons: bool,   // compounding.md §2.1
+}
 
 pub struct Step {
     #[serde(default)] pub automatic_child_review: bool,
@@ -109,6 +113,10 @@ Example (JSON as stored in `workflows.definition` and sent by the UI):
 TypeScript (`app/src/api.ts:304-312`): add `kind?: "bot" | "approval"`,
 `verdict?: { evidence: "none" | "receipt" } | null`,
 `review?: { maker: string; max_rounds: number } | null`, `independent_of?: string[]`.
+
+`ReviewLoop.lessons` (compounding.md §2.1, migration 25) lets the loop's reviewer hand in a lesson (§3.3). It is
+false by default and left out of the JSON when false, so older definitions and exports read the same. An edit in
+the text format keeps it from the step it edits. The app carries it from T23 on.
 
 ### 2.2 Vendor detection (`workflow/gates.rs`, new)
 
@@ -282,8 +290,9 @@ pauses in one transaction, as today.
 
 **Submission checks** run in `bridge_result_inner` where `follow` runs today
 (`asking.rs:99-110`), *before* a result can be held. The bot is still in its turn
-and can fix a refusal. They produce a `StepReport { outcome, verdict, decision }`
-(§4.2). A held result stores `verdict` and `decision` in the new columns, and
+and can fix a refusal. They produce a `StepReport { outcome, verdict, decision, lesson }`
+(§4.2). A held result stores `verdict` and `decision` in the new columns, and its
+lesson in `work_item_pending_results.lesson` (migration 25, JSON), and
 `ready_work_item_results` → `finish_waiting_task` (`engine/work_items.rs:67-101`)
 passes the report to `move_on` on release.
 
@@ -355,6 +364,13 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   `ReviewRounds` as well as `VisitCap`. It adds 1 to `extra_visits[review_step]`
   and follows the loop arrow. The maker sees the reviewer's last result as it does
   today (`visit_open` "Results so far").
+- **Lessons.** When the loop has `lessons: true`, its reviewer may add
+  `sbot result --lesson "<one line>"` to a `passed` hand-in from round 2 on:
+  what the change it asked for taught (compounding.md §2.1). The lesson is
+  recorded `proposed` in the `lessons` table, with its task, run, step, round
+  and result message, in the transaction that records the result. Only the
+  lessons the user keeps reach bots. The bot is told "Its lesson waits for the
+  user to keep it." A lesson in any other case is refused (§4.2).
 - **Continue anyway** (only if Q1 is accepted) follows the `passed` arrow and
   records a `workflow_decisions` row (`kind='override'`, the user's note).
 - The review step's prompt says "This is review round 2 of 3." If it attaches a
@@ -481,8 +497,8 @@ A note given with "try again" reaches the bot as an extra `Seen` entry from
   it. The finished run reaches the parent through `collect`
   (`store/orchestration.rs:197-217`), and acceptance respects the final verdict
   (§3.2).
-- **Held results** are validated at submission, held with their verdict and
-  decision, and routed on release.
+- **Held results** are validated at submission, held with their verdict,
+  decision and lesson, and routed on release. The lesson is recorded then.
 - **Restart.** All state is in rows and there are no timers.
   `pause_runs_missing_a_session` skips approval pauses.
 - **Stop, archive, delete, cancel.** All of them reach `stop_run_conn`
@@ -525,6 +541,15 @@ approval step, a bot on an approval step) reuse `workflowBadDefinition`.
 - `--verdict` on a step without a verdict: `Step "Plan" does not report a verdict. Finish it with sbot result` + today's outcome hint (`prompts::finish_line`).
 - `--decision` outside a workflow step: `--decision is only for a workflow step. Ask the user with sbot ask instead.`
 - Option errors reuse `ask_options`.
+- `--lesson` (`gates::lesson`, after the step's own checks and coverage). Each but the last ends with `Hand in again without --lesson.`:
+  - outside a workflow step: `--lesson is only for the review step of a workflow, and this conversation has no open step.`
+  - at a step whose loop keeps no lessons, or a step without a loop: `Step "Review" keeps no lessons.`
+  - with another verdict: `A lesson goes only with a passed verdict, not changes_needed.`
+  - in round 1: `A lesson is what a change this review asked for taught, so it comes from round 2 on, and this is round 1.`
+  - empty once on one line: `The lesson is empty.`
+  - over 200 characters once on one line (`envelope::flat`): `The lesson is 201 characters long. Shorten it to one line of up to 200 characters, or hand in again without --lesson.`
+
+  A refused result is not recorded and the run stays where it was.
 
 ### 4.3 Dispatch and user actions
 
@@ -619,8 +644,10 @@ progress (`deliveryView`) is untouched until Phase 3. Native notifications
 - `BridgeCommand::Result` (`bridge-proto/src/lib.rs:91-99`) gains
   `#[serde(default, skip_serializing_if = "Option::is_none")] verdict: Option<receipt::Verdict>`
   and `decision: Option<DecisionRequest { question: String, #[serde(default)] options: Vec<String> }>`.
+  It later gained `lesson: Option<String>` (compounding.md §2.1), also left out
+  when unset.
 - **Protocol 3.** `GATES_PROTOCOL_VERSION = 3`. `protocol_version()` (`lib.rs:8-19`)
-  returns 3 when `verdict` or `decision` is set, so other calls keep 1 or 2. The
+  returns 3 when `verdict`, `decision` or `lesson` is set, so other calls keep 1 or 2. The
   engine check (`engine/messaging.rs:120`) accepts through a new
   `SUPPORTED_PROTOCOL_VERSION = 3`. This bump is required because `BridgeCommand`
   has no `deny_unknown_fields`: 1.0.17 would otherwise drop the new fields and
@@ -631,6 +658,8 @@ progress (`deliveryView`) is untouched until Phase 3. Native notifications
 - `sbot result` (`crates/sbot/src/main.rs:60-69,426-431`) gains
   `--verdict <passed|changes_needed|blocked|failed>` (clap value enum),
   `--decision <TEXT>` and `--option <TEXT>` (repeatable, only with `--decision`).
+  `--lesson <TEXT>` came with the lessons (§3.3); `sbot` sends it as written
+  and the engine checks it.
 - No command to approve, answer or override. Those exist only as Tauri commands.
 - Receipts stay at `RECEIPT_VERSION` 1. The only change is the relaxed
   `review_round` range (§3.3). `docs/development/receipt-contract.md` gets a

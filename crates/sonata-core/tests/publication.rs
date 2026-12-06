@@ -388,7 +388,7 @@ fn build_workflow(writer: &Bot, reviewer: &Bot) -> NewWorkflow {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
     let def = WorkflowDef {
@@ -421,8 +421,15 @@ async fn hand_in(h: &Harness, session: &Session, body: &str, verdict: Option<&st
         .unwrap()
     });
     let files = if receipt.is_some() { vec![log.display().to_string()] } else { vec![] };
-    let command =
-        BridgeCommand::Result { receipt, body: body.into(), files, outcome: None, verdict: None, decision: None };
+    let command = BridgeCommand::Result {
+        receipt,
+        body: body.into(),
+        files,
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
     let pane = pane(h, session);
     let response = h.engine.handle_bridge(request(&pane, command)).await;
     assert!(response.ok, "{response:?}");
@@ -1206,11 +1213,11 @@ fn a_version_23_database_gains_the_behind_column_and_a_rewound_one_still_opens()
         let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
         conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap()
     };
-    assert_eq!(version(&next), 24);
+    assert_eq!(version(&next), 25);
     assert_eq!(next.engine.delivery_publication("old").unwrap(), Some(row.clone()), "an earlier row is not behind");
     rusqlite::Connection::open(next.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=23;").unwrap();
     let rewound = relaunch(&next);
-    assert_eq!(version(&rewound), 24);
+    assert_eq!(version(&rewound), 25);
     assert_eq!(rewound.engine.delivery_publication("old").unwrap(), Some(row));
 }
 

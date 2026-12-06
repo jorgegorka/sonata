@@ -97,6 +97,7 @@ async fn receipt_results_retry_by_content_and_refuse_changed_evidence_or_reports
                 verdict: None,
                 decision: None,
                 receipt: Some(report),
+                lesson: None,
             },
         };
         let first = h.engine.handle_bridge(request(&pane(&h, &parent), command(report.clone()))).await;
@@ -137,6 +138,7 @@ async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_
         verdict: None,
         decision: None,
         receipt: Some(receipt("/missing", "/missing")),
+        lesson: None,
     };
     let mut old = request(&pane(&h, &parent), command);
     old.v = 1;
@@ -159,6 +161,7 @@ async fn receipt_commands_require_protocol_two_and_attachment_errors_keep_their_
                     verdict: None,
                     decision: None,
                     receipt: None,
+                    lesson: None,
                 },
             ))
             .await;
@@ -197,6 +200,7 @@ async fn held_receipt_preserves_copied_bytes_and_submitter_across_restart_and_ar
                 verdict: None,
                 decision: None,
                 receipt: Some(receipt(&files[0], &files[1])),
+                lesson: None,
             },
         ))
         .await;
@@ -287,6 +291,7 @@ async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
                     verdict: None,
                     decision: None,
                     receipt: Some(report),
+                    lesson: None,
                 },
             ))
             .await;
@@ -306,6 +311,7 @@ async fn unattached_evidence_and_invalid_receipts_leave_no_result_or_copies() {
                 verdict: None,
                 decision: None,
                 receipt: Some(receipt(&spec, &evidence)),
+                lesson: None,
             },
         ))
         .await;
@@ -331,7 +337,7 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
-            if blocked { 16 } else { 24 }
+            if blocked { 16 } else { 25 }
         );
         if !blocked {
             let old = rusqlite::Connection::open(&backup).unwrap();
@@ -397,6 +403,7 @@ async fn a_single_review_stage_exposes_its_receipt_to_the_parent_review() {
                 verdict: None,
                 decision: None,
                 receipt: Some(report),
+                lesson: None,
             },
         ))
         .await;
@@ -438,6 +445,7 @@ async fn submit(
                 verdict: None,
                 decision: None,
                 receipt: Some(report.clone()),
+                lesson: None,
             },
         ))
         .await
@@ -916,7 +924,7 @@ fn delivery(separate_copies: bool) -> Delivery {
         instructions: "Review the change.".into(),
         arrows: vec![to(DONE, Some("passed")), to("write", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3 }),
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false }),
         ..Step::bot("review", "Review", &reviewer.id)
     };
     let def = WorkflowDef {
@@ -994,6 +1002,7 @@ async fn hand_in_v2(h: &Harness, session: &Session, stage: &str, verdict: &str) 
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     };
     let pane = pane(h, session);
     let response = h.engine.handle_bridge(request(&pane, command)).await;
@@ -1030,6 +1039,7 @@ async fn a_version_2_receipt_needs_protocol_4_which_the_app_accepts() {
         verdict: None,
         decision: None,
         receipt: Some(v2("implement_change", "passed", &log)),
+        lesson: None,
     };
     for v in [bridge_proto::GATES_PROTOCOL_VERSION, bridge_proto::RECEIPT_V2_PROTOCOL_VERSION + 1] {
         let refused = h.engine.handle_bridge(BridgeRequest { v, ..request(&pane(&h, &parent), command.clone()) }).await;

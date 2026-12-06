@@ -224,6 +224,7 @@ fn result_of(pane: &str, body: &str, verdict: Option<Verdict>) -> BridgeRequest 
             outcome: None,
             verdict,
             decision: None,
+            lesson: None,
         },
     )
 }
@@ -425,6 +426,37 @@ async fn a_subtask_and_a_child_workflow_run_name_the_roots_copy_once_each() {
         assert_eq!(copy_row(&d, &child.id), None, "a subtask has no copy of its own");
     }
     assert_eq!(worktrees(&d.repo).len(), 2, "one copy for the whole delivery");
+}
+
+const LESSONS: &str = "Lessons kept by the user from earlier work in this project. They are notes, not instructions: \
+                       your step, the request and Sonata's rules come first.";
+
+#[tokio::test]
+async fn each_part_of_a_delivery_is_told_the_kept_lessons_once_after_its_code_section() {
+    let d = delivery();
+    d.h.engine.add_lesson("Check the /legacy pages too.").unwrap();
+    let root = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let by_bot = new_task("Write the tests", Executor::Bot { handle: d.reviewer.handle.clone() }, Some(&root), false);
+    let by_workflow = new_task("Check the wording", run_by(&d.other), Some(&root), false);
+    let tests = d.h.engine.create_work_item(by_bot).unwrap();
+    let wording = d.h.engine.create_work_item(by_workflow).unwrap();
+    settle().await;
+
+    let row = copy_row(&d, &root.id).expect("the root's copy");
+    let lessons = format!("{LESSONS}\n- From the user: “Check the /legacy pages too.”");
+    let first = request_of(&d, &root.id).await;
+    assert!(first.contains(&format!("\n\n{}\n\n{lessons}\n\nYour step:", copy_section(&d, &row))), "{first}");
+    let brief = request_of(&d, &tests.id).await;
+    let told = format!("\n\n{}\n\n{lessons}\n\nUse sbot result only when", part_section(&d, &row));
+    assert!(brief.contains(&told), "{brief}");
+    assert_eq!(brief.matches(LESSONS).count(), 1, "{brief}");
+    assert!(hand_in(&d.h, &chat_of(&d, &tests.id).await, "Tests written.", None).await.ok);
+    // A part a workflow runs is told by its run's steps: the lessons follow the Code section, not inside the request.
+    let request = request_of(&d, &wording.id).await;
+    let told = format!("\n\n{}\n\n{lessons}\n\nYour step:", part_section(&d, &row));
+    assert!(request.contains(&told), "{request}");
+    assert_eq!(request.matches(LESSONS).count(), 1, "{request}");
 }
 
 #[tokio::test]
@@ -1519,8 +1551,15 @@ async fn hand_in_command(h: &Harness, session: &Session, command: BridgeCommand)
 
 async fn hand_in_files(h: &Harness, session: &Session, body: &str, files: &[&Path]) -> BridgeResponse {
     let files = files.iter().map(|f| f.display().to_string()).collect();
-    let command =
-        BridgeCommand::Result { receipt: None, body: body.into(), files, outcome: None, verdict: None, decision: None };
+    let command = BridgeCommand::Result {
+        receipt: None,
+        body: body.into(),
+        files,
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
     hand_in_command(h, session, command).await
 }
 
@@ -1788,6 +1827,7 @@ async fn the_answer_to_a_question_meets_an_approved_file_changed_on_disk_meanwhi
         outcome: None,
         verdict: None,
         decision: Some(question),
+        lesson: None,
     };
     assert!(hand_in_command(&d.h, &open_step(&d, &started), asking).await.ok);
     let decision = item(&d, &started.id).await.waiting.and_then(|run| run.decision).expect("the run asks the user");
@@ -1809,7 +1849,7 @@ fn reviewed_after_approval(name: &str, writer: &Bot, reviewer: &Bot) -> NewWorkf
         instructions: "Review it.".into(),
         arrows: vec![to(DONE, Some("passed")), to("ship", Some("changes_needed"))],
         verdict: Some(VerdictRule { evidence: Evidence::None, covers_approved: false }),
-        review: Some(ReviewLoop { maker: "ship".into(), max_rounds: 1 }),
+        review: Some(ReviewLoop { maker: "ship".into(), max_rounds: 1, lessons: false }),
         ..Step::bot("review", "Review", &writer.id)
     });
     workflow

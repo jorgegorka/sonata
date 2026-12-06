@@ -193,6 +193,9 @@ impl Engine {
             if let Some(brief) = self.session_brief(&run.session_id)? {
                 let brief = CodeBrief { part_start: started_from.map(str::to_string), ..brief };
                 body.push_str(&format!("\n\n{}", code_section(&brief, bot_id)));
+                if let Some(lessons) = self.lessons_for(&run.project_id, &brief)? {
+                    body.push_str(&format!("\n\n{lessons}"));
+                }
             }
         }
         body.push_str("\n\nUse sbot result only when this execution is complete. Progress replies and questions do not finish this task. The parent task will review your result. You may create subtasks with sbot orchestration; wait for their results before finishing.");
@@ -676,7 +679,7 @@ impl Engine {
                         };
                     }
                     Ok(run) if run.revision == revision => {
-                        return self.bridge_result(pane, body, files, None, None, None, receipt).await
+                        return self.bridge_result(pane, body, files, None, None, None, receipt, None).await
                     }
                     Ok(_) => {
                         return refuse(ErrorCode::BadRequest, "The task changed. Read its current revision and retry.")

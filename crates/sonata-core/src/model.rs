@@ -546,6 +546,21 @@ mod tests {
     }
 
     #[test]
+    fn a_review_loop_keeps_lessons_only_when_it_says_so() {
+        let old: ReviewLoop = serde_json::from_value(json!({"maker": "write", "max_rounds": 3})).unwrap();
+        assert_eq!(old, ReviewLoop { maker: "write".into(), max_rounds: 3, lessons: false });
+        assert_eq!(
+            serde_json::to_value(&old).unwrap(),
+            json!({"maker": "write", "max_rounds": 3}),
+            "a loop without lessons is written as 1.0.17 wrote it"
+        );
+        let keeping = ReviewLoop { lessons: true, ..old };
+        let written = serde_json::to_value(&keeping).unwrap();
+        assert_eq!(written, json!({"maker": "write", "max_rounds": 3, "lessons": true}));
+        assert_eq!(serde_json::from_value::<ReviewLoop>(written).unwrap(), keeping);
+    }
+
+    #[test]
     fn a_step_with_gates_round_trips() {
         let review = json!({
             "automatic_child_review": false, "id": "review", "name": "Review spec", "bot_id": "01J",
@@ -555,7 +570,7 @@ mod tests {
         });
         let step: Step = serde_json::from_value(review.clone()).unwrap();
         assert_eq!(step.verdict, Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false }));
-        assert_eq!(step.review, Some(ReviewLoop { maker: "spec".into(), max_rounds: 3 }));
+        assert_eq!(step.review, Some(ReviewLoop { maker: "spec".into(), max_rounds: 3, lessons: false }));
         assert_eq!(serde_json::to_value(&step).unwrap(), review);
         let mut covering = review.clone();
         covering["verdict"] = json!({"evidence": "receipt", "covers_approved": true});
@@ -805,10 +820,21 @@ pub struct VerdictRule {
     pub covers_approved: bool,
 }
 
+/// The most characters a lesson takes, once on one line (`envelope::flat`).
+pub const LESSON_MAX: usize = 200;
+
+/// The most kept lessons that reach a delivery's bots: the newest, by when the user kept them.
+pub const LESSONS_SENT: usize = 10;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewLoop {
     pub maker: String,
     pub max_rounds: u32,
+    /// The review step may hand in a lesson with a passed verdict from round 2 on (`gates::lesson`): what the change
+    /// it asked for taught, for the user to keep for later work. Left out when false, so a loop without lessons is
+    /// written as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lessons: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1562,6 +1588,69 @@ impl PublicationState {
             _ => None,
         }
     }
+}
+
+/// What became of a lesson: a bot proposed it, and the user kept it, discarded it, or retired it once kept. Only kept
+/// lessons reach bots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LessonState {
+    Proposed,
+    Kept,
+    Discarded,
+    /// Kept out of the bots' messages, and still listed.
+    Retired,
+}
+
+impl LessonState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LessonState::Proposed => "proposed",
+            LessonState::Kept => "kept",
+            LessonState::Discarded => "discarded",
+            LessonState::Retired => "retired",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "proposed" => Some(LessonState::Proposed),
+            "kept" => Some(LessonState::Kept),
+            "discarded" => Some(LessonState::Discarded),
+            "retired" => Some(LessonState::Retired),
+            _ => None,
+        }
+    }
+}
+
+/// A short note for the bots of a project's later deliveries (compounding.md §2.1): what a change a review asked for
+/// taught, proposed by the review's bot, or written by the user. The user decides what is kept; the newest
+/// `LESSONS_SENT` kept lessons reach every bot visit and part of a delivery, quoted under their author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lesson {
+    pub id: String,
+    pub project_id: String,
+    /// On one line, at most `LESSON_MAX` characters: the bot's words, or the user's once `author` is `user`.
+    pub text: String,
+    /// The handle of the bot that proposed it, or `user` (`USER`) for a lesson the user wrote or edited.
+    pub author: String,
+    pub state: LessonState,
+    /// The user changed a bot's text, so the text is the user's now.
+    pub edited: bool,
+    /// Where a bot's lesson came from, so that the list links to the review that wrote it: the task whose run it was,
+    /// the run, the review step, the loop's round and the result it came with. None for a lesson the user added, and
+    /// once the task, the run or the result is deleted.
+    pub work_item_id: Option<String>,
+    pub run_id: Option<String>,
+    pub step_id: Option<String>,
+    pub round: Option<u32>,
+    pub result_message: Option<String>,
+    pub created_at: String,
+    /// When the user last kept, discarded or retired it; for a kept lesson, when it was kept, which orders what is sent.
+    pub decided_at: Option<String>,
+    /// It reaches bots now: it is kept and among the `LESSONS_SENT` newest kept. A kept lesson that is not is listed
+    /// as not sent.
+    pub sent: bool,
 }
 
 /// A delivery's draft pull request, as Sonata's last attempt to open it left it. The engine writes every field; no

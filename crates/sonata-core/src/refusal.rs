@@ -302,6 +302,13 @@ pub enum Refusal {
     /// the record. Both without credentials.
     #[error("Sonata could not open the draft pull request: {program} said {said}")]
     PublicationProgramFailed { program: String, said: String, error: String },
+    #[error("lesson {0} not found")]
+    LessonNotFound(String),
+    #[error("the lesson is empty")]
+    LessonEmpty,
+    /// Over `max` characters once on one line (`envelope::flat`).
+    #[error("a lesson is one line of at most {max} characters")]
+    LessonTooLong { max: usize },
 }
 
 impl Refusal {
@@ -452,6 +459,9 @@ impl Refusal {
             Refusal::PublicationUnderway => "publicationUnderway",
             Refusal::PublicationFailed { .. } => "publicationFailed",
             Refusal::PublicationProgramFailed { .. } => "publicationProgramFailed",
+            Refusal::LessonNotFound(_) => "lessonNotFound",
+            Refusal::LessonEmpty => "lessonEmpty",
+            Refusal::LessonTooLong { .. } => "lessonTooLong",
         }
     }
 
@@ -564,6 +574,7 @@ impl Refusal {
             Refusal::PublicationProgramFailed { program, said, error } => {
                 json!({ "program": program, "said": said, "error": error })
             }
+            Refusal::LessonTooLong { max } => json!({ "max": max.to_string() }),
             _ => json!({}),
         }
     }
@@ -725,6 +736,9 @@ impl Refusal {
                 said: "“The secret scan found a key”".into(),
                 error: "The secret scan found a key".into(),
             },
+            Refusal::LessonNotFound("01JLESSON".into()),
+            Refusal::LessonEmpty,
+            Refusal::LessonTooLong { max: 200 },
         ]
     }
 }

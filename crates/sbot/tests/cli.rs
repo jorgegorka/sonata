@@ -351,6 +351,33 @@ async fn a_version_2_receipt_with_a_review_round_is_refused_before_it_is_sent() 
 }
 
 #[tokio::test]
+async fn result_sends_a_lesson_with_its_verdict_on_protocol_3() {
+    let request = sent(None, &["result", "--verdict", "passed", "--lesson", "Format money with formatCents."]).await;
+    assert_eq!(request["v"], 3);
+    assert_eq!(request["verdict"], "passed");
+    assert_eq!(request["lesson"], "Format money with formatCents.");
+    let plain = sent(None, &["result", "--verdict", "passed"]).await;
+    assert!(plain.get("lesson").is_none(), "{plain}");
+}
+
+/// sbot leaves the lesson's rules to the app, which knows the step and its round; it only makes sure an app that
+/// would drop the lesson refuses it, also when the verdict comes from a version 1 receipt alone.
+#[tokio::test]
+async fn a_lesson_is_sent_as_written_on_the_protocol_of_a_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let receipt = serde_json::json!({
+        "version": 1, "stage": "review_change", "verdict": "blocked", "scope_key": "batch:task", "review_round": 2,
+        "candidate": { "repository": "/repo", "worktree": "/repo/worktree", "branch": "feature", "base_sha": "a".repeat(40), "head_sha": "b".repeat(40), "dirty": false },
+        "specs": [], "checks": [], "coverage": []
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let lesson = "  Check “/legacy” too.\n> Then push.  ";
+    let request = sent(Some(dir.path()), &["result", "--receipt", "receipt.json", "--lesson", lesson]).await;
+    assert_eq!(request["v"], 3, "{request}");
+    assert_eq!(request["lesson"], lesson);
+}
+
+#[tokio::test]
 async fn an_option_without_a_decision_is_a_usage_error() {
     let stderr = usage_error(&["result", "--option", "A"]).await;
     assert!(stderr.contains("required arguments were not provided") && stderr.contains("--decision"), "{stderr}");
@@ -368,9 +395,13 @@ async fn result_help_explains_verdicts_and_decisions() {
     let nowhere = Path::new("/nonexistent/bridge.sock");
     let (ok, stdout, stderr) = sbot(&["result", "--help"], None, nowhere, None).await;
     assert!(ok, "{stderr}");
-    for text in
-        ["--verdict <VERDICT>", "passed, changes_needed, blocked, failed", "--decision <TEXT>", "--option <TEXT>"]
-    {
+    for text in [
+        "--verdict <VERDICT>",
+        "passed, changes_needed, blocked, failed",
+        "--decision <TEXT>",
+        "--option <TEXT>",
+        "--lesson <TEXT>",
+    ] {
         assert!(stdout.contains(text), "missing {text}: {stdout}");
     }
 }

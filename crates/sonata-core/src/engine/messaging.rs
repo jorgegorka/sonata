@@ -168,8 +168,8 @@ impl Engine {
             BridgeCommand::Send { to, body, files } => self.bridge_send(&req.pane_id, &to, body, files).await,
             BridgeCommand::Bots => self.bridge_bots(&req.pane_id).await,
             BridgeCommand::Ask { body, files, options } => self.bridge_ask(&req.pane_id, body, files, options).await,
-            BridgeCommand::Result { body, files, outcome, verdict, decision, receipt } => {
-                self.bridge_result(&req.pane_id, body, files, outcome, verdict, decision, receipt).await
+            BridgeCommand::Result { body, files, outcome, verdict, decision, receipt, lesson } => {
+                self.bridge_result(&req.pane_id, body, files, outcome, verdict, decision, receipt, lesson).await
             }
             BridgeCommand::BotShow { handle } => self.bridge_bot_show(&req.pane_id, &handle).await,
             BridgeCommand::Skills => self.bridge_skills(&req.pane_id).await,

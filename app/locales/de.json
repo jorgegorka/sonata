@@ -899,7 +899,10 @@
     "publicationAmbiguous": "Mehr als ein Pull Request nutzt diesen Branch, daher hat Sonata keinen geöffnet.",
     "publicationUnderway": "Sonata öffnet den Pull Request dieser Auslieferung bereits.",
     "publicationFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{error}}",
-    "publicationProgramFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{program}} meldete {{said}}"
+    "publicationProgramFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{program}} meldete {{said}}",
+    "lessonNotFound": "Diese Lektion gibt es nicht mehr.",
+    "lessonEmpty": "Schreibe zuerst die Lektion.",
+    "lessonTooLong": "Halte die Lektion auf einer Zeile mit höchstens {{max}} Zeichen."
   },
   "linux": {
     "skills": {

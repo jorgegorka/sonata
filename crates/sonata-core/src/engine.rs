@@ -42,6 +42,7 @@ mod evidence;
 mod follow_up;
 mod gates;
 pub mod git;
+mod lessons;
 mod limits;
 mod master;
 mod messaging;
@@ -132,6 +133,11 @@ pub enum UiEvent {
     OrchestrationChanged {
         project_id: String,
         run_id: String,
+    },
+    /// The project's lessons changed: a bot proposed one, or the user added, kept, discarded, edited, retired or
+    /// deleted one (`Engine::lessons` lists them).
+    LessonsChanged {
+        project_id: String,
     },
     WorkflowRunChanged {
         /// The run's project. `None` when the change may touch any project.

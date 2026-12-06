@@ -337,7 +337,17 @@ impl Engine {
         let author = run.request_by.as_deref().map_or(Author::User, Author::Bot);
         let request = first_visit.then_some((run.request.as_str(), author));
         let finish = gates::finish(run, visits, step);
-        let code = ledger.workspace.as_ref().map(|brief| code_section(&brief.for_role(step.role), &bot.id));
+        // The lessons the user kept follow the Code section, for every bot of the delivery whatever its step.
+        let code = match &ledger.workspace {
+            Some(brief) => {
+                let code = code_section(&brief.for_role(step.role), &bot.id);
+                match self.lessons_for(&run.project_id, brief)? {
+                    Some(lessons) => Some(format!("{code}\n\n{lessons}")),
+                    None => Some(code),
+                }
+            }
+            None => None,
+        };
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &step.instructions, finish);
         let title = match run.request.trim() {
             "" => run.name.clone(),
@@ -534,6 +544,7 @@ impl Engine {
             outcome: outcome.clone(),
             verdict: report.verdict,
             answered,
+            lesson: report.lesson.clone(),
         };
         let moved = match self.store.advance_workflow_run(&close, &then) {
             Ok(moved) => moved,
@@ -565,7 +576,11 @@ impl Engine {
             (None, Some(o)) => format!(" (outcome \"{o}\")"),
             (None, None) => String::new(),
         };
-        let recorded = format!("Result recorded for step \"{step_name}\"{picked}.");
+        let mut recorded = format!("Result recorded for step \"{step_name}\"{picked}.");
+        if report.lesson.is_some() {
+            recorded.push_str(" Its lesson waits for the user to keep it.");
+            self.emit(UiEvent::LessonsChanged { project_id: run.project_id.clone() });
+        }
         let next = match (&moved.opened, &moved.run.status) {
             (Some(routed), _) => {
                 self.emit_routed(routed);
@@ -955,7 +970,7 @@ impl Engine {
             .filter(|body| !body.trim().is_empty())
             .unwrap_or_else(|| NO_REPLY.to_string());
         tracing::info!(bot = %sender.handle, session = session.number, workflow = %run.name, step = %step_name(&run, &visit.step_id), outcome = ?outcome, "the user picks a workflow step's outcome");
-        let report = StepReport { outcome, verdict: None, decision: None };
+        let report = StepReport { outcome, verdict: None, decision: None, lesson: None };
         self.move_on(&run, &visit, &sender, &session.id, body, Vec::new(), report, None, vec![]).map_err(
             |e| match e {
                 CoreError::Refused(Refusal::WorkflowRunNotFound(_)) => Refusal::WorkflowRunNotPaused.into(),

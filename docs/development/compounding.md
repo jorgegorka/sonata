@@ -268,7 +268,7 @@ database still opens; none takes a backup. If tasks land in another order, the n
 |---|---|---|
 | 23 | T20 | `delivery_publications (work_item_id PK, project_id, forge, repository, remote, remote_url, branch, target, head_sha, title, body_sha256, state CHECK IN ('pushing','creating','created','found','uncertain','failed'), url, error, created_at, updated_at)` |
 | 24 | T21 | `delivery_publications.behind INTEGER NOT NULL DEFAULT 0` (the open pull request lacks the reviewed commit) |
-| 25 | T22 | `lessons (id PK, project_id, text, author, state CHECK IN ('proposed','kept','discarded','retired'), edited, work_item_id, run_id, step_id, round, result_message, created_at, decided_at)`, index on `(project_id, state)` |
+| 25 | T22 | `lessons (id PK, project_id, text, author, state CHECK IN ('proposed','kept','discarded','retired'), edited, work_item_id, run_id, step_id, round, result_message, created_at, decided_at)`, index on `(project_id, state)`; `work_item_pending_results.lesson TEXT` (a held result's lesson, JSON) |
 | 26 | T24 | `work_items.review_depth TEXT` (NULL reads as `one`) |
 | 27 | T29 | `orchestration_revisions (orchestration_id, task_key, revision, before, after, by_session, at)` |
 | 28 | T30 | `workflow_visits.seat INTEGER` |

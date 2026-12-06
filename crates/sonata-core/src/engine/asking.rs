@@ -5,7 +5,7 @@ use super::messaging::{conversation_removed, file_error_code, internal, not_a_bo
 use super::*;
 use crate::receipts::Stamp;
 use crate::store::Question;
-use crate::workflow::gates::{self, StepReport};
+use crate::workflow::gates::{self, ProposedLesson, StepReport};
 
 const NO_STEP_FOR_OUTCOME: &str = "--outcome is only for a workflow step, and this conversation has no open step.";
 
@@ -74,11 +74,7 @@ impl Engine {
     fn stamp(&self, run: &WorkflowRun, visit: &Visit) -> Result<Stamp> {
         let step = crate::workflow::step(&run.def, &visit.step_id);
         let (scope_key, review_round) = match step.filter(|step| step.review.is_some()) {
-            Some(review) => {
-                let visits = self.store.run_visits(&run.id)?;
-                let round = gates::loop_round(run, &visits).filter(|(at, _)| at.id == review.id).map(|(_, r)| r.round);
-                (Some(format!("{}/{}", run.id, review.id)), round)
-            }
+            Some(review) => (Some(format!("{}/{}", run.id, review.id)), self.review_round(run, review)?),
             None => (None, None),
         };
         Ok(Stamp {
@@ -88,6 +84,16 @@ impl Engine {
             review_round,
             candidate: self.run_candidate(&run.id)?,
         })
+    }
+
+    /// The round of its loop that the review step `review` of `run` works on, as the run's glance counts it. None for
+    /// a step that reviews nothing.
+    fn review_round(&self, run: &WorkflowRun, review: &Step) -> Result<Option<u32>> {
+        if review.review.is_none() {
+            return Ok(None);
+        }
+        let visits = self.store.run_visits(&run.id)?;
+        Ok(gates::loop_round(run, &visits).filter(|(at, _)| at.id == review.id).map(|(_, r)| r.round))
     }
 
     pub(super) async fn bridge_ask(
@@ -115,6 +121,7 @@ impl Engine {
         verdict: Option<Verdict>,
         decision: Option<DecisionRequest>,
         receipt: Option<bridge_proto::receipt::Receipt>,
+        lesson: Option<String>,
     ) -> BridgeResponse {
         let Some((from, _)) = self.caller(pane_id).await else { return not_a_bot() };
         // Every hand-in, accepted or not: the live trial counts a step's hand-ins by these lines.
@@ -129,7 +136,7 @@ impl Engine {
             Err(e) => return internal(e),
         };
         let response = self
-            .bridge_result_inner(pane_id, body, &evidence.files, outcome, verdict, decision, &evidence.receipts)
+            .bridge_result_inner(pane_id, body, &evidence.files, outcome, verdict, decision, lesson, &evidence.receipts)
             .await;
         if response.ok {
             evidence.retain_referenced(&self.store);
@@ -149,6 +156,7 @@ impl Engine {
         outcome: Option<String>,
         verdict: Option<Verdict>,
         decision: Option<DecisionRequest>,
+        lesson: Option<String>,
         receipts: &[crate::receipts::RecordedReceipt],
     ) -> BridgeResponse {
         let Some((from, flight)) = self.caller(pane_id).await else { return not_a_bot() };
@@ -169,7 +177,8 @@ impl Engine {
         let mut stamped = receipts.to_vec();
         let report = match self.store.open_visit_of_session(&from.session_id) {
             Ok(Some((run, visit))) => {
-                let checked = match crate::workflow::step(&run.def, &visit.step_id) {
+                let step = crate::workflow::step(&run.def, &visit.step_id);
+                let checked = match step {
                     Some(step) => {
                         let own = receipts.iter().rev().find(|r| r.session_id == from.session_id);
                         match gates::report(step, outcome, verdict, own.map(|r| r.report.verdict)) {
@@ -180,13 +189,23 @@ impl Engine {
                             checked => checked,
                         }
                     }
-                    None => Ok(StepReport { outcome, verdict, decision: None }),
+                    None => Ok(StepReport { outcome, verdict, decision: None, lesson: None }),
                 };
                 let asked = decision.map(decision_of).transpose();
-                let report = match checked.and_then(|report| Ok(StepReport { decision: asked?, ..report })) {
+                let mut report = match checked.and_then(|report| Ok(StepReport { decision: asked?, ..report })) {
                     Ok(report) => report,
                     Err(error) => return refuse(ErrorCode::BadRequest, error),
                 };
+                if let Some(text) = lesson.as_deref() {
+                    let round = match step.map(|step| self.review_round(&run, step)).transpose() {
+                        Ok(round) => round.flatten(),
+                        Err(e) => return internal(e),
+                    };
+                    match gates::lesson(step, round, &report, text) {
+                        Ok(text) => report.lesson = round.map(|round| ProposedLesson { text, round }),
+                        Err(error) => return refuse(ErrorCode::BadRequest, error),
+                    }
+                }
                 if !stamped.is_empty() {
                     match self.stamp(&run, &visit) {
                         Ok(stamp) => stamped.iter_mut().for_each(|receipt| receipt.stamp = Some(stamp.clone())),
@@ -202,6 +221,10 @@ impl Engine {
                     ErrorCode::BadRequest,
                     "--verdict is only for a workflow step, and this conversation has no open step.",
                 )
+            }
+            _ if lesson.is_some() => {
+                let outside = gates::lesson(None, None, &StepReport::default(), "");
+                return refuse(ErrorCode::BadRequest, outside.err().unwrap_or_default());
             }
             _ => StepReport::default(),
         };

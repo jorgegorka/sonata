@@ -303,7 +303,7 @@ mod tests {
         let review = review(w);
         review.arrows = vec![arrow("approve", Some("passed")), arrow("implement", Some("changes_needed"))];
         review.verdict = Some(VerdictRule::default());
-        review.review = Some(ReviewLoop { maker: "implement".into(), max_rounds: 3 });
+        review.review = Some(ReviewLoop { maker: "implement".into(), max_rounds: 3, lessons: false });
         review.independent_of = vec!["implement".into()];
         w.def.steps.push(approval(
             "approve",
@@ -821,7 +821,7 @@ mod tests {
                 "b-review",
                 vec![arrow(next, Some("passed")), arrow("implement", Some("changes_needed"))],
             );
-            s.review = Some(ReviewLoop { maker: "implement".into(), max_rounds: *max_rounds });
+            s.review = Some(ReviewLoop { maker: "implement".into(), max_rounds: *max_rounds, lessons: false });
             w.def.steps.push(s);
         }
         w.def.steps[1].arrows = vec![arrow(&ids[0], None)];

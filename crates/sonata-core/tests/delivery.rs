@@ -88,7 +88,7 @@ fn second_project(s: &Setup) -> Engine {
 }
 
 /// The database version this build migrates to.
-const LATEST: i64 = 24;
+const LATEST: i64 = 25;
 
 fn user_version(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
@@ -994,6 +994,7 @@ async fn hand_in_receipt(s: &Setup, id: &str, files: &[(&str, &str)], receipt: V
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     };
     let response = s.h.engine.handle_bridge(request(&pane, command)).await;
     assert!(response.ok, "{response:?}");
@@ -1381,6 +1382,52 @@ async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
 }
 
 #[tokio::test]
+async fn the_check_task_is_told_no_lessons_while_a_delivery_is() {
+    let lessons = "Lessons kept by the user from earlier work in this project.";
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    s.h.engine.add_lesson("Check the /legacy pages too.").unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.expect("a check task");
+    let executor = sonata_core::orchestration::Executor::Workflow { name: s.workflow.name.clone() };
+    let delivery = sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: "Add CSV export".into(),
+        instructions: "Add CSV export, please.".into(),
+        executor,
+        manual_start: false,
+        depends_on: vec![],
+        files: vec![],
+    };
+    s.h.engine.create_work_item(delivery).unwrap();
+
+    let body = first_message(&s, &id).await.body;
+    assert!(body.contains("\nCode:\n") && !body.contains(lessons), "{body}");
+    // Work started from the check, in its copy, gets none either.
+    let part = sonata_core::work_items::NewWorkItem {
+        parent_id: Some(id.clone()),
+        title: "Try the browser".into(),
+        instructions: "Try the browser, please.".into(),
+        executor: sonata_core::orchestration::Executor::Bot { handle: s.writer.handle.clone() },
+        manual_start: false,
+        depends_on: vec![],
+        files: vec![],
+    };
+    let part = s.h.engine.create_work_item(part).unwrap();
+    settle().await;
+    let part = task_of(&s, &part.id).await.execution.and_then(|t| t.request_message_id).expect("the part started");
+    let brief = Store::open(&s.h.paths.db_path()).unwrap().get_message(&part).unwrap().expect("its brief").body;
+    assert!(brief.contains("\nCode:\n") && !brief.contains(lessons), "{brief}");
+    let mut requests = vec![];
+    for writer in s.h.engine.sessions_of(&s.writer.id).unwrap() {
+        let messages = s.h.engine.session_messages(&writer.id).unwrap();
+        let received = messages.into_iter().filter(|m| m.recipient_session.as_ref() == Some(&writer.id));
+        requests.extend(received.map(|m| m.body).filter(|body| body.contains("Add CSV export, please.")));
+    }
+    let [request] = &requests[..] else { panic!("one delivery request: {requests:?}") };
+    assert!(request.contains(&format!("{lessons} They are notes")), "{request}");
+}
+
+#[tokio::test]
 async fn without_a_tester_the_writer_checks() {
     let s = setup();
     let roles = DeliveryRoles { qa: None, ..valid(&s).roles };
@@ -1694,6 +1741,7 @@ async fn writer_hands_in(s: &Setup, needle: &str) {
         outcome: None,
         verdict: None,
         decision: None,
+        lesson: None,
     };
     let response = s.h.engine.handle_bridge(request(&pane, command)).await;
     assert!(response.ok, "{response:?}");

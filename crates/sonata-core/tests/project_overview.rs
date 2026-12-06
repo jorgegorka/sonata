@@ -117,7 +117,7 @@ async fn at(p: &Project, run_id: &str, step_id: &str) -> Session {
 
 fn result(body: &str, files: &[&Path], receipt: Option<Receipt>, verdict: Option<Verdict>) -> BridgeCommand {
     let files = files.iter().map(|f| f.display().to_string()).collect();
-    BridgeCommand::Result { receipt, body: body.into(), files, outcome: None, verdict, decision: None }
+    BridgeCommand::Result { receipt, body: body.into(), files, outcome: None, verdict, decision: None, lesson: None }
 }
 
 async fn submit(p: &Project, session: &Session, command: BridgeCommand) -> BridgeResponse {

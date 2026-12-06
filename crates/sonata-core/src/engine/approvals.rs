@@ -219,7 +219,8 @@ impl Engine {
             .ok_or_else(|| CoreError::Internal(format!("run {} has no step {}", run.id, decided.step_id)))?;
         let source = decided.source_visit_id.as_ref().and_then(|id| ledger.visits.iter().find(|v| v.id == *id));
         let mut files = self.deliverables_of(source)?;
-        let report = StepReport { outcome: Some(decided.status.as_str().into()), verdict: None, decision: None };
+        let report =
+            StepReport { outcome: Some(decided.status.as_str().into()), verdict: None, decision: None, lesson: None };
         let from = match decided.resume_to.as_deref() {
             Some(to) if decided.status == ApprovalStatus::Approved => {
                 files.extend(self.on_disk(run, &ledger.approvals, &files)?);

@@ -36,6 +36,7 @@ async fn receipt_artifact_actions_resolve_only_recorded_files_in_the_message_pro
                 outcome: None,
                 verdict: None,
                 decision: None,
+                lesson: None,
             },
         ))
         .await;

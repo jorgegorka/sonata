@@ -4,8 +4,8 @@ pub mod receipt;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const RECEIPT_PROTOCOL_VERSION: u32 = 2;
-/// A result that reports a workflow step's verdict or asks the user a decision. An older app must refuse it
-/// rather than drop either.
+/// A result that reports a workflow step's verdict, asks the user a decision or proposes a lesson. An older app must
+/// refuse it rather than drop any of them.
 pub const GATES_PROTOCOL_VERSION: u32 = 3;
 /// A result that carries a version 2 receipt, which may leave its candidate out. An older app must refuse it
 /// rather than misread it. Also the protocol of the commands added with it, such as `OrchestrationPropose`.
@@ -15,7 +15,9 @@ impl BridgeCommand {
     /// The oldest protocol that reads all this command carries: the newest of what each of its parts needs.
     pub fn protocol_version(&self) -> u32 {
         let own = match self {
-            Self::Result { verdict: Some(_), .. } | Self::Result { decision: Some(_), .. } => GATES_PROTOCOL_VERSION,
+            Self::Result { verdict: Some(_), .. }
+            | Self::Result { decision: Some(_), .. }
+            | Self::Result { lesson: Some(_), .. } => GATES_PROTOCOL_VERSION,
             Self::OrchestrationCatalog | Self::OrchestrationTrack { .. } | Self::OrchestrationLookup { .. } => {
                 RECEIPT_PROTOCOL_VERSION
             }
@@ -127,6 +129,10 @@ pub enum BridgeCommand {
         verdict: Option<receipt::Verdict>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision: Option<DecisionRequest>,
+        /// What a review that passed after changes it asked for taught, in one line, for the user to keep for later
+        /// work. Only a loop's review step that keeps lessons may send one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lesson: Option<String>,
     },
     BotShow {
         handle: String,

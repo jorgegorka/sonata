@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 mod delivery;
 mod development;
 mod gates;
+mod lessons;
 mod orchestration;
 mod projects;
 mod publication;
@@ -204,6 +205,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Code(request_authors),
     Migration::Sql(publication::SCHEMA),
     Migration::Code(publication::behind),
+    Migration::Code(lessons::migrate),
 ];
 
 const GATES_SCHEMA: &str = "
@@ -1231,6 +1233,8 @@ pub struct VisitClose {
     pub outcome: Option<String>,
     pub verdict: Option<bridge_proto::receipt::Verdict>,
     pub answered: Option<String>,
+    /// The lesson the result proposes, recorded with it (`gates::lesson`).
+    pub lesson: Option<crate::workflow::gates::ProposedLesson>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1695,6 +1699,9 @@ impl Store {
             ],
         )?;
         tx.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [&visit.session_id])?;
+        if let Some(lesson) = &close.lesson {
+            lessons::propose_conn(&tx, &run, &visit.step_id, &close.result.sender, lesson, &close.result_id)?;
+        }
         let (opened, left) = run_then_conn(&tx, run_id, then, &ended)?;
         let result = get_message_conn(&tx, &close.result_id)?;
         let run = get_run_conn(&tx, run_id)?.expect("run just moved");
