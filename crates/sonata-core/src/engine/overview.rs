@@ -1,0 +1,291 @@
+//! The project's Overview, from what Sonata recorded: tasks, workflow runs, their visits, approvals and receipts, and
+//! the delivery copies' rows. It runs no Git and reads no state file; the only files it reads are the engine's
+//! snapshots of approved files, to count the requirements a check covered (`Engine::verified`).
+use std::cmp::Reverse;
+
+use super::*;
+use crate::development::workflow_stage;
+use crate::orchestration::Assignment;
+use crate::overview::*;
+use crate::work_items::WorkItem;
+use crate::workflow::{self, gates, run_step};
+
+/// The outcomes of a delivery that ended without its work done.
+const STOPPED: [&str; 3] = ["failed", "blocked", "cancelled"];
+
+/// The workflow a root task runs: as its run's snapshot keeps it once it started, else as the task keeps it.
+struct Route {
+    workflow_id: Option<String>,
+    name: String,
+    def: WorkflowDef,
+    run: Option<WorkflowRun>,
+}
+
+impl Engine {
+    /// The project's deliveries, the earlier Development pack's, and the tasks that wait for the user or to start.
+    /// A delivery is a root task that runs a workflow with a step that takes its bot from a Delivery role, or a
+    /// workflow ticked in Delivery setup, or that has a copy of the code.
+    pub async fn project_overview(&self) -> Result<ProjectOverview> {
+        let items = self.list_work_items().await?;
+        let ticked = self.store.delivery_settings()?.map(|s| s.workflows).unwrap_or_default();
+        let copies: HashMap<String, DeliveryWorkspace> =
+            self.store.delivery_copy_rows()?.into_iter().map(|c| (c.work_item_id.clone(), c)).collect();
+        let mut deliveries = Vec::new();
+        let mut old = Vec::new();
+        for (at, root) in items.iter().enumerate().filter(|(_, w)| w.parent_id.is_none()) {
+            let Some(route) = self.route_of(root)? else { continue };
+            let roles = route.def.steps.iter().any(|s| s.role.is_some());
+            let is_ticked = route.workflow_id.as_ref().is_some_and(|id| ticked.contains(id));
+            if roles || is_ticked || copies.contains_key(&root.id) {
+                deliveries.push((at, self.delivery(root, route, &items, copies.get(&root.id))?));
+            } else if workflow_stage(&route.name).is_some() {
+                old.push(root);
+            }
+        }
+        deliveries.sort_by_key(|(at, d)| (finished(&d.now), Reverse(*at)));
+        let delivered: HashSet<&str> = deliveries.iter().map(|(_, d)| d.task.id.as_str()).collect();
+        let earlier = self.earlier(&items, &delivered, &old)?;
+        let deliveries = deliveries.into_iter().map(|(_, d)| d).collect();
+        let listed = |state: &str| items.iter().filter(|w| w.state == state).cloned().collect();
+        Ok(ProjectOverview { deliveries, earlier, needs_you: listed("needs_you"), waiting: listed("pending") })
+    }
+
+    /// The workflow the root task runs; None for a task a bot works on alone, such as a chat or the setup check.
+    fn route_of(&self, root: &WorkItem) -> Result<Option<Route>> {
+        let run = root.workflow_run_id.as_deref().map(|id| self.store.get_run(id)).transpose()?.flatten();
+        let assigned = root.execution.as_ref().and_then(|e| match &e.assignment {
+            Assignment::Workflow { workflow_id, name, definition } => Some((workflow_id, name, definition)),
+            Assignment::Bot { .. } => None,
+        });
+        Ok(match (run, assigned) {
+            (Some(run), assigned) => Some(Route {
+                workflow_id: assigned.map(|(id, ..)| id.clone()).or_else(|| run.workflow_id.clone()),
+                name: run.name.clone(),
+                def: run.def.clone(),
+                run: Some(run),
+            }),
+            (None, Some((id, name, def))) => {
+                Some(Route { workflow_id: Some(id.clone()), name: name.clone(), def: def.clone(), run: None })
+            }
+            (None, None) => None,
+        })
+    }
+
+    fn delivery(
+        &self,
+        root: &WorkItem,
+        route: Route,
+        items: &[WorkItem],
+        copy: Option<&DeliveryWorkspace>,
+    ) -> Result<DeliveryGlance> {
+        let visits = match &route.run {
+            Some(run) => self.store.run_visits(&run.id)?,
+            None => Vec::new(),
+        };
+        let now = self.now_of(root, route.run.as_ref(), &visits)?;
+        let result = if finished(&now) { last_result(&visits) } else { None };
+        Ok(DeliveryGlance {
+            task: root.clone(),
+            steps: marks(&route.def, route.run.as_ref(), &visits),
+            parts: self.parts_of(root, &route.def, &visits, items)?,
+            copy: copy_state(copy),
+            route: route.name,
+            now,
+            result,
+        })
+    }
+
+    /// Where the delivery stands: from its run's status, the step it is at and what it waits for.
+    fn now_of(&self, root: &WorkItem, run: Option<&WorkflowRun>, visits: &[Visit]) -> Result<DeliveryNow> {
+        let ended = root.outcome.as_deref().filter(|o| STOPPED.contains(o));
+        let stopped = |otherwise: &str| DeliveryNow::Stopped { outcome: ended.unwrap_or(otherwise).to_string() };
+        let Some(run) = run else {
+            return Ok(match root.state.as_str() {
+                "finished" if ended.is_none() => DeliveryNow::Done { verified: None },
+                "finished" => stopped("failed"),
+                _ if root.archived_at.is_some() => stopped("cancelled"),
+                _ => DeliveryNow::NotStarted,
+            });
+        };
+        Ok(match run.status {
+            RunStatus::Running => {
+                let at = run_step(run, visits);
+                match (at, gates::loop_round(run, visits)) {
+                    (Some(at), Some((review, round))) if review.id != at.id => {
+                        DeliveryNow::ChangesRequested { step: name(at), round: round.round, max: round.max }
+                    }
+                    (Some(at), round) => DeliveryNow::Working {
+                        step: name(at),
+                        round: round.map(|(review, r)| RoundView { step: name(review), round: r.round, max: r.max }),
+                    },
+                    (None, _) => {
+                        let last = visits.last().and_then(|v| workflow::step(&run.def, &v.step_id));
+                        DeliveryNow::Working { step: last.map(name).unwrap_or_default(), round: None }
+                    }
+                }
+            }
+            RunStatus::Paused => {
+                let glance = self.run_glance(run)?;
+                match (&glance.pause, &glance.approval) {
+                    (Some(PauseReason::Approval { .. }), Some(asked)) => DeliveryNow::Approval {
+                        step: asked.step.clone(),
+                        files: asked.artifacts.iter().map(|f| f.name.clone()).collect(),
+                        changed: !asked.changed.is_empty() || !asked.removed.is_empty(),
+                    },
+                    _ => DeliveryNow::Paused { glance },
+                }
+            }
+            RunStatus::Finished if ended.is_some() => stopped("failed"),
+            RunStatus::Finished => DeliveryNow::Done { verified: self.verified_of(run, visits)? },
+            RunStatus::Stopped => stopped("cancelled"),
+        })
+    }
+
+    /// How many approved requirements the last receipt of a step that must cover them all covered; None when the
+    /// route has no such step or it handed in no receipt.
+    fn verified_of(&self, run: &WorkflowRun, visits: &[Visit]) -> Result<Option<Verified>> {
+        let covers = |id: &str| {
+            workflow::step(&run.def, id).and_then(|s| s.verdict.as_ref()).is_some_and(|rule| rule.covers_approved)
+        };
+        let last = visits.iter().rev().filter(|v| covers(&v.step_id)).find_map(|v| v.result_message.as_deref());
+        let Some(receipt) =
+            last.map(|id| self.store.get_message(id)).transpose()?.flatten().and_then(|m| m.receipts.last().cloned())
+        else {
+            return Ok(None);
+        };
+        self.verified(&run.id, &receipt)
+    }
+
+    /// The parts the delivery's steps that run parts started: those of the plans their chats made.
+    fn parts_of(
+        &self,
+        root: &WorkItem,
+        def: &WorkflowDef,
+        visits: &[Visit],
+        items: &[WorkItem],
+    ) -> Result<Option<Parts>> {
+        let runs_parts = |id: &str| workflow::step(def, id).is_some_and(|s| s.automatic_child_review);
+        let chats: HashSet<&str> =
+            visits.iter().filter(|v| runs_parts(&v.step_id)).filter_map(|v| v.session_id.as_deref()).collect();
+        if chats.is_empty() {
+            return Ok(None);
+        }
+        let below: HashSet<&str> = items
+            .iter()
+            .filter(|w| w.parent_id.as_deref() == Some(root.id.as_str()))
+            .filter_map(|w| w.orchestration_id.as_deref())
+            .collect();
+        let mut plans = HashSet::new();
+        for id in below {
+            if chats.contains(self.store.get_orchestration(id)?.session_id.as_str()) {
+                plans.insert(id);
+            }
+        }
+        let parts: Vec<&WorkItem> =
+            items.iter().filter(|w| w.orchestration_id.as_deref().is_some_and(|id| plans.contains(id))).collect();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Parts {
+            done: parts.iter().filter(|w| w.outcome.as_deref() == Some("succeeded")).count() as u32,
+            total: parts.len() as u32,
+            waiting: parts.iter().find_map(|w| w.waiting.clone()),
+        }))
+    }
+
+    /// The earlier Development pack's deliveries that aren't deliveries now: the work a coordinator registered, and
+    /// the root tasks `old` that ran one of its workflows. Newest first.
+    fn earlier(
+        &self,
+        items: &[WorkItem],
+        delivered: &HashSet<&str>,
+        old: &[&WorkItem],
+    ) -> Result<Vec<EarlierDelivery>> {
+        let mut earlier: Vec<(usize, EarlierDelivery)> = Vec::new();
+        let mut add = |root_id: &str, title: String, ids: &[String]| {
+            let Some((at, root)) = items.iter().enumerate().find(|(_, w)| w.id == root_id) else { return };
+            if delivered.contains(root_id) || earlier.iter().any(|(_, e)| e.root_task_id == root_id) {
+                return;
+            }
+            let delivery =
+                EarlierDelivery { title, root_task_id: root.id.clone(), tasks: tasks_under(items, root, ids) };
+            earlier.push((at, delivery));
+        };
+        for link in self.store.delivery_links()? {
+            add(&link.root_task_id, link.title, &link.task_ids);
+        }
+        for root in old {
+            add(&root.id, root.title.clone(), &[]);
+        }
+        earlier.sort_by_key(|(at, _)| Reverse(*at));
+        Ok(earlier.into_iter().map(|(_, e)| e).collect())
+    }
+}
+
+fn name(step: &Step) -> String {
+    step.name.trim().to_string()
+}
+
+fn finished(now: &DeliveryNow) -> bool {
+    matches!(now, DeliveryNow::Done { .. } | DeliveryNow::Stopped { .. })
+}
+
+/// The route's steps in definition order: the step the run is at (or stopped at) is current, the steps before it
+/// that the run visited are done, and the rest are ahead. Once the run finished, every step it visited is done.
+fn marks(def: &WorkflowDef, run: Option<&WorkflowRun>, visits: &[Visit]) -> Vec<StepMark> {
+    let current = run.and_then(|run| match run.status {
+        RunStatus::Running | RunStatus::Paused => run_step(run, visits).map(|s| s.id.clone()),
+        RunStatus::Stopped => visits.last().map(|v| v.step_id.clone()),
+        RunStatus::Finished => None,
+    });
+    let at = current.and_then(|id| def.steps.iter().position(|s| s.id == id));
+    let steps = def.steps.iter().enumerate();
+    steps
+        .map(|(i, step)| {
+            let visited = visits.iter().any(|v| v.step_id == step.id);
+            let state = match at {
+                Some(at) if i == at => MarkState::Current,
+                Some(at) if i < at && visited => MarkState::Done,
+                None if visited => MarkState::Done,
+                _ => MarkState::Ahead,
+            };
+            StepMark { name: name(step), state }
+        })
+        .collect()
+}
+
+/// The last result a step of the run handed in, and its chat.
+fn last_result(visits: &[Visit]) -> Option<ResultRef> {
+    visits
+        .iter()
+        .rev()
+        .find_map(|v| Some(ResultRef { message_id: v.result_message.clone()?, session_id: v.session_id.clone()? }))
+}
+
+fn copy_state(copy: Option<&DeliveryWorkspace>) -> CopyState {
+    let Some(copy) = copy else { return CopyState::NoCopy };
+    match copy.status {
+        WorkspaceStatus::Creating => CopyState::Preparing,
+        WorkspaceStatus::Ready => CopyState::Ready,
+        WorkspaceStatus::Removed => CopyState::Removed,
+        WorkspaceStatus::Failed => CopyState::Failed { error: copy.error.clone().unwrap_or_default() },
+    }
+}
+
+/// The root first, then every task below it and below the tasks `ids`, in the board's order.
+fn tasks_under(items: &[WorkItem], root: &WorkItem, ids: &[String]) -> Vec<WorkItem> {
+    let mut within: HashSet<&str> = ids.iter().map(String::as_str).chain([root.id.as_str()]).collect();
+    loop {
+        let before = within.len();
+        for item in items {
+            if item.parent_id.as_deref().is_some_and(|parent| within.contains(parent)) {
+                within.insert(&item.id);
+            }
+        }
+        if within.len() == before {
+            break;
+        }
+    }
+    let rest = items.iter().filter(|w| w.id != root.id && within.contains(w.id.as_str()));
+    std::iter::once(root).chain(rest).cloned().collect()
+}

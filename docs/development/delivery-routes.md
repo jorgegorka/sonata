@@ -246,7 +246,10 @@ pub struct DeliveryGlance {
     pub now: DeliveryNow,
     pub parts: Option<Parts>,              // a step that runs parts: done, total, and a part waiting for you
     pub copy: CopyState,                   // preparing | ready | failed { error } | removed | none
+    pub result: Option<ResultRef>,         // the run's last result: the chat and message View result reads
 }
+
+pub struct ResultRef { pub message_id: String, pub session_id: String }
 
 pub struct StepMark { pub name: String, pub state: MarkState }   // done | current | ahead
 
@@ -267,7 +270,10 @@ pub struct EarlierDelivery { pub title: String, pub root_task_id: String, pub ta
 ```
 
 The Overview's payload has no result text. **View result** loads the result message
-on demand. This removes the O2 complaint that every result body was in the payload.
+on demand, from the chat `result` names, with its receipts. This removes the O2
+complaint that every result body was in the payload. `result` is needed because a
+route's root task points at the run's finish notice, not at the bots' result, and
+no command reads one message by its id.
 
 ### 2.7 Events (`engine.rs`)
 
@@ -753,7 +759,9 @@ too. So that the heading stays true, the user's entries (notes at **Try again** 
 database:
 
 - **Deliveries.** Root tasks that run a workflow with a role step or a workflow
-  ticked in Delivery setup, and root tasks with a `delivery_workspaces` row.
+  ticked in Delivery setup, and root tasks running a workflow that have a
+  `delivery_workspaces` row. The setup check's task has a copy but runs no
+  workflow, so it is not a delivery.
 - **Each delivery:**
   - `steps` from the run's snapshot and its visits;
   - `now` from the run's status, pause and `run_glance`
@@ -766,7 +774,8 @@ database:
   (§7).
 - **What it no longer does.** No Git, no state files, no spec hashing: the async
   `git()` in `engine/development.rs:63-71` and the reads at
-  `engine/development.rs:205-402` are deleted.
+  `engine/development.rs:205-402` are deleted. `connect_delivery` and
+  `track_development` still parse state files until T14 deletes them.
 
 How this settles O1 to O3:
 
@@ -973,7 +982,13 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   `overview.earlierHint` = "Made with an earlier version of the Development pack.
   Their tasks and results are here to read. Sonata no longer tracks their
   progress."; `overview.setupDelivery` = "Set up delivery";
-  `overview.needsSetup` = "Delivery isn't set up for this project yet.".
+  `overview.needsSetup` = "Delivery isn't set up for this project yet.";
+  `overview.needsYou` = "Needs you"; `overview.waitingToStart` = "Waiting to
+  start"; `overview.openTask` = "Open task".
+- **Overview (changed):** `overview.setup` = "Install development workflows";
+  `overview.deliveries` = "Deliveries"; `overview.emptyHint` = "Start a delivery
+  for the next change. Each delivery shows its steps and where it stands." (no
+  "connect").
 - **Pack installer:** `builtinPack.oldBatches` = "These tasks use the earlier
   pack and stop working after the update: {{tasks}}. Finish or cancel them first if
   you can."; `builtinPack.retired` = "No longer part of the pack, and removed:
@@ -987,7 +1002,9 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   `chooseState`, `removeState`, `saveConnection`, `connections`, `unconnected`,
   `continuePrompt`, `adoptPrompt`, `continueExisting`, `existingHint`,
   `existingWork`, `refresh`, `resolve`, `openDelivery`, `roadmap`, `optional`,
-  `progressHint`, `specApproved`, `specUnapproved`, `specChanged`, and the
+  `progressHint`, `specApproved`, `specUnapproved`, `specChanged`, `inProgress`,
+  `needsAttention`, `pendingWork`, `nextStep`, `deliveryComplete`,
+  `completeTitle`, `completeHint`, `dependsOn`, and the
   `overview.phase.*`, `overview.status.*` and `overview.reason.*` groups.
   `errors.deliveryWorkflowOwnCopy` stays (§3.13).
 
@@ -1074,9 +1091,10 @@ right after a Save. It counts as an unsaved edit: **Check setup** waits for
 ### 5.6 Overview (`app/src/components/ProjectOverview.tsx`, rewritten)
 
 - **Header:** **Task board**. The primary button is **New delivery**; or **Install
-  development workflows** when the routes are missing (today's check is the name
-  "Dev: Deliver batch", `ProjectOverview.tsx:40`); or **Set up delivery** when
-  Delivery setup is not saved.
+  development workflows** when any of the three routes is missing (today's check
+  is the name "Dev: Deliver batch", `ProjectOverview.tsx:40`); or **Set up
+  delivery** when Delivery setup is not saved. The Overview reads Delivery setup
+  once when it opens. **New delivery** opens the task form on "Dev: Feature".
 - **Summary:** Active deliveries · Needs you · Waiting to start.
 - **Deliveries:** one card each, unfinished first:
   - title and route ("Feature");
@@ -1091,7 +1109,9 @@ right after a Save. It counts as an unsaved edit: **Check setup** waits for
 - **Removed:** the phase roadmap, the delivery selector, "Connect existing work",
   the continue and adopt drafts (`App.tsx:415-430`), the refresh button.
 - `app/src/projectProgress.ts` and its test are deleted. `useProjectOverview.ts` is
-  rewritten (§3.12).
+  rewritten (§3.12). `ConnectDelivery.tsx` and `api.connectDelivery` are deleted
+  with them: the app type-checks every file, and the old payload types they used
+  are gone. The Tauri command stays until T14.
 
 ### 5.7 Pack installer (`app/src/components/BuiltinPackInstaller.tsx`)
 
@@ -1535,8 +1555,12 @@ WorkItemForm App.proposal locales`. Pack: no. Locales: yes.
 
 **T13. Overview from engine state.**
 *Goal:* §2.6, §3.12, §5.6. *Files:* new `engine/overview.rs`, `model.rs` or
-`overview.rs` types, `app/src-tauri/src/main.rs:121-125`, `app/src/api.ts`,
-`ProjectOverview.tsx`, `useProjectOverview.ts`, `App.tsx`, locales.
+`overview.rs` types, `store/delivery.rs` (every copy row of the project),
+`app/src-tauri/src/main.rs:121-125`, `app/src/api.ts`,
+`ProjectOverview.tsx`, `useProjectOverview.ts`, `App.tsx`, locales. It also
+deletes `ConnectDelivery.tsx`, `projectProgress.ts` and its test, and the
+continue and adopt drafts in `App.tsx`, which nothing calls once the Overview
+changes (§5.6).
 *Tests first* (rewrite `tests/project_overview.rs`):
 - each `DeliveryNow` case from a real run;
 - Verified 5/5 from a coverage receipt;
@@ -1557,8 +1581,8 @@ WorkItemForm App.proposal locales`. Pack: no. Locales: yes.
 - `engine/orchestration.rs:511-512` (Track refused), `crates/sbot/src/main.rs`
   (`track` hidden, still forwarded);
 - `app/src-tauri/src/main.rs` (`connect_delivery`);
-- `app/src/components/ConnectDelivery.tsx`, `app/src/projectProgress.ts` and its
-  test, `App.tsx:409-430`;
+- (`ConnectDelivery.tsx`, `projectProgress.ts` and its test, and the drafts in
+  `App.tsx` went in T13);
 - locales, `locales.test.ts`, `.github/workflows/checks.yml:35`;
 - `docs/development/receipt-contract.md:35-36` (the core no longer runs Git for the
   Overview).

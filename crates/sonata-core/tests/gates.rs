@@ -1769,7 +1769,7 @@ async fn a_task_whose_run_waits_for_the_user_carries_what_it_waits_for() {
     assert_eq!(waiting, glance(&h, &root).await);
     assert_eq!(waiting.approval.map(|a| a.artifacts), Some(vec![file("spec.md", "Spec v1")]));
     let overview = h.engine.project_overview().await.unwrap();
-    let shown = serde_json::to_value(&overview.items).unwrap();
+    let shown = serde_json::to_value(&overview.needs_you).unwrap();
     assert_eq!(shown[0]["waiting"]["pause"], json!({"kind": "approval", "step_id": "approve"}), "{shown}");
 
     let id = approvals(&h, &run.id).remove(0).id;

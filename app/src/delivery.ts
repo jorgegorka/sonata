@@ -16,6 +16,14 @@ import { vendorName, vendorOf } from "./workflows";
 export type Role = DeliveryRole;
 export const ROLES: Role[] = ["writer", "reviewer", "qa"];
 
+/** The Development pack's routes, by the names it installs them under. */
+export const ROUTES = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"];
+/** The route a new delivery starts with: the PM agrees the spec before the code changes. */
+export const NEW_DELIVERY_ROUTE = "Dev: Feature";
+/** Whether the project has every route of the Development pack. */
+export const hasRoutes = (workflows: Pick<Workflow, "name">[]) =>
+  ROUTES.every((route) => workflows.some((w) => w.name === route));
+
 /** The setup check's items, in the order the engine gives them. */
 export const CHECK_ITEMS: CheckItemName[] = ["repository", "copy", "roles", "publication", "tests", "browser"];
 /** The checks a bot makes in the check task; the engine makes the others at once. */

@@ -466,7 +466,7 @@ describe("Manage projects", () => {
       list_sessions: () => [], list_bot_threads: () => [], get_paused: () => false, usage_limits: () => [], detect_providers: () => [],
       list_skills: () => [], list_tasks: () => [], session_activity: () => [], session_glances: () => [],
       list_workflows: () => [workflow("build", "Build a feature"), workflow("chores", "Chores", "default")],
-      project_overview: () => ({ items: [], tasks: [], deliveries: [] }),
+      project_overview: () => ({ deliveries: [], earlier: [], needs_you: [], waiting: [] }),
       list_work_items: ({ projectId }: { projectId?: string }) => (projectId === "shop" ? [checkTask] : []),
     });
   });
@@ -483,7 +483,8 @@ describe("Manage projects", () => {
   it("opens a project's Delivery setup from its row, with that project's bots and workflows", async () => {
     await openDeliverySetup();
     expect(host.querySelector("h1")?.textContent).toBe("Delivery setup");
-    expect(calls("get_delivery_settings")).toEqual([{ projectId: "shop" }]);
+    // The Overview read the shown project's setup for its header; the page reads the chosen project's.
+    expect(calls("get_delivery_settings")).toEqual([{ projectId: "default" }, { projectId: "shop" }]);
     expect([...select("Writes the code").options].map((o) => o.textContent)).toEqual(["No bot", "Coder (Anthropic)"]);
     expect(maybeControl("Build a feature")).toBeDefined();
     expect(maybeControl("Chores")).toBeUndefined();

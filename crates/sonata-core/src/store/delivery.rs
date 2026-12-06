@@ -46,6 +46,15 @@ impl Store {
         Ok(copy_conn(&self.conn.lock().unwrap(), work_item)?)
     }
 
+    /// The copies of the code of this project's deliveries, in any state.
+    pub fn delivery_copy_rows(&self) -> Result<Vec<DeliveryWorkspace>> {
+        let conn = self.conn.lock().unwrap();
+        let mut rows =
+            conn.prepare(&format!("SELECT {COPY_COLUMNS} FROM delivery_workspaces WHERE project_id = ?1"))?;
+        let copies = rows.query_map([self.project_key()], copy_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(copies)
+    }
+
     /// Tasks of this project that have a copy of the code now.
     pub fn delivery_copies(&self) -> Result<u32> {
         Ok(self.conn.lock().unwrap().query_row(

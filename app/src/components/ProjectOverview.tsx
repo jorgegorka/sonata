@@ -1,123 +1,180 @@
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DeliveryProgress, WorkItem, Workflow } from "../api";
-import { useProject, useProjectApi } from "../projectContext";
-import { deliveryView, needsAttention, phaseOf, type DeliveryView, type PhaseProgress } from "../projectProgress";
+import type { DeliveryGlance, DeliveryNow, Message, RecordedReceipt, WorkItem, Workflow } from "../api";
+import { hasRoutes } from "../delivery";
 import { errorMessage } from "../errors";
 import { opensPrograms } from "../files";
+import { useProject, useProjectApi } from "../projectContext";
+import type { Translate } from "../state";
 import { pauseText } from "../workflows";
 import { useProjectOverview } from "./useProjectOverview";
 import { Button, Icon, PageHeader } from "./ui";
-import ConnectDelivery from "./ConnectDelivery";
-import WorkItemReceipts from "./WorkItemReceipts";
+import ReceiptDetails from "./ReceiptDetails";
 import WorkflowPause from "./WorkflowPause";
 
 interface Props {
   workflows: Workflow[];
   onBoard: () => void;
+  /** Opens the workflows page, where the Development pack is installed. */
   onWorkflows: () => void;
+  /** Opens the task form for a new delivery. */
   onNew: () => void;
+  onDeliverySetup: () => void;
   onOpenTask: (item: WorkItem) => void;
-  onContinue: (view: DeliveryView, phase: PhaseProgress | null) => void;
   onError: (e: unknown) => void;
 }
 
-export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew, onOpenTask, onContinue, onError }: Props) {
+type Api = ReturnType<typeof useProjectApi>;
+
+const MARKS = { done: "✓", current: "●", ahead: "○" } as const;
+const STOPPED = ["failed", "blocked", "cancelled"];
+const finished = (d: DeliveryGlance) => d.now.kind === "done" || d.now.kind === "stopped";
+
+/** A finished delivery's result the user opened. `message` is undefined while it loads, null when its chat no longer
+ * has it. */
+interface Opened { api: Api; delivery: DeliveryGlance; message?: Message | null; receipts: RecordedReceipt[] }
+
+/** Whether the project's Delivery setup is saved; null until it is read. A failed read counts as saved: the task form
+ * says what a route still needs. */
+function useSetUp(onError: (e: unknown) => void): boolean | null {
+  const api = useProjectApi();
+  const [saved, setSaved] = useState<{ api: Api; saved: boolean } | null>(null);
+  const errorRef = useRef(onError); errorRef.current = onError;
+  useEffect(() => {
+    let live = true;
+    api.getDeliverySettings().then(view => { if (live) setSaved({ api, saved: view?.settings != null }); })
+      .catch((e: unknown) => { if (live) { setSaved({ api, saved: true }); errorRef.current(e); } });
+    return () => { live = false; };
+  }, [api]);
+  return saved?.api === api ? saved.saved : null;
+}
+
+function nowText(now: DeliveryNow, t: Translate): string {
+  switch (now.kind) {
+    case "not_started": return t("overview.now.not_started");
+    case "working": return now.round ? t("overview.now.round", { step: now.step, round: now.round.round, max: now.round.max })
+      : t("overview.now.working", { step: now.step });
+    case "changes_requested": return t("overview.now.changes_requested", { round: now.round, max: now.max });
+    case "approval": return t(now.changed ? "overview.now.approvalChanged" : "overview.now.approval");
+    case "paused": return pauseText(now.glance, t);
+    case "done": return t("overview.now.done");
+    case "stopped": return t(`overview.now.stopped_${STOPPED.includes(now.outcome) ? now.outcome : "failed"}`);
+  }
+}
+
+/** What a task in a list is doing, in the board's words. */
+function taskStatus(item: WorkItem, t: Translate): string {
+  if (item.waiting?.pause) return pauseText(item.waiting, t);
+  if (item.waiting_turn) return t("board.waitingTurn");
+  if (item.outcome && STOPPED.includes(item.outcome)) return t(`orchestration.state.${item.outcome}`);
+  return t(`overview.taskStatus.${item.state}`);
+}
+
+export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
   const { t } = useTranslation(); const project = useProject(); const api = useProjectApi();
-  const { data, error, refreshing, reload } = useProjectOverview();
-  const [selected, setSelected] = useState<string | null>(null);
-  const [connect, setConnect] = useState<DeliveryProgress | "new" | null>(null);
-  const [result, setResult] = useState<WorkItem | null>(null);
-  const views = useMemo(() => data?.deliveries.map(d => deliveryView(d, data)) ?? [], [data]);
-  const active = views.find(v => v.delivery.link.root_task_id === selected) ?? views.find(v => !v.complete) ?? views[0];
-  const items = data?.items ?? [];
-  const resultRecord = data?.tasks.find(task => task.task_id === result?.id)?.result;
-  const existingWork = active?.items.filter(w => !phaseOf(active.records.find(r => r.task_id === w.id)?.stage ?? null)) ?? [];
-  const tracked = new Set(views.flatMap(v => v.items.map(w => w.id)));
-  const attention = [...new Map([...views.flatMap(v => v.attention), ...items.filter(w => !tracked.has(w.id) && needsAttention(w))].filter(w => !w.archived_at).map(w => [w.id, w])).values()];
-  const phaseAlerts = views.filter(v => v.current?.status === "needs_attention" && !v.current.tasks.some(w => attention.some(a => a.id === w.id)));
-  const attentionCount = attention.length + phaseAlerts.length;
-  const installed = workflows.some(w => w.name === "Dev: Deliver batch");
-  const taskStatus = (item: WorkItem) => item.waiting?.pause ? pauseText(item.waiting, t)
-    : item.execution?.state === "awaiting_review" ? t("overview.reason.awaitingReview")
-    : item.outcome && ["failed", "blocked", "cancelled"].includes(item.outcome) ? t(`orchestration.state.${item.outcome}`)
-    : t(`overview.taskStatus.${item.state}`);
+  const { data, error, reload } = useProjectOverview();
+  const setUp = useSetUp(onError);
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const shown = opened?.api === api ? opened : null;
+  const routes = hasRoutes(workflows);
+  const primary = !routes ? <Button variant="primary" onClick={onWorkflows}><Icon name="plus" />{t("overview.setup")}</Button>
+    : setUp === false ? <Button variant="primary" onClick={onDeliverySetup}><Icon name="settings" />{t("overview.setupDelivery")}</Button>
+    : setUp ? <Button variant="primary" onClick={onNew}><Icon name="plus" />{t("overview.newDelivery")}</Button> : null;
+  const openResult = (delivery: DeliveryGlance) => {
+    const ref = delivery.result;
+    if (!ref) return;
+    setOpened({ api, delivery, receipts: [] });
+    const same = (o: Opened | null) => o?.api === api && o.delivery.task.id === delivery.task.id;
+    Promise.all([api.getSessionMessages(ref.session_id), api.receiptRecords(ref.message_id)]).then(([messages, receipts]) =>
+      setOpened(o => same(o) ? { api, delivery, message: messages.find(m => m.id === ref.message_id) ?? null, receipts } : o),
+    ).catch((e: unknown) => { setOpened(o => same(o) ? null : o); onError(e); });
+  };
+  // A run that waits for the user is answered on its delivery's card; the side column only names its task.
+  const onCards = new Set(data?.deliveries.flatMap(d => [
+    d.now.kind === "approval" ? d.task.waiting?.run_id : d.now.kind === "paused" ? d.now.glance.run_id : undefined,
+    d.parts?.waiting?.run_id,
+  ]) ?? []);
   const taskRow = (item: WorkItem, resolve = false) => <li key={item.id} className="overview-task">
-    <div><button className="link-button" onClick={() => onOpenTask(item)}>{item.title}</button><span className="muted">{taskStatus(item)}</span>
-      {item.depends_on.length > 0 && <small className="muted">{t("overview.dependsOn", { tasks: item.depends_on.map(id => items.find(w => w.id === id)?.title ?? id).join(", ") })}</small>}
-      {item.execution?.review && <p className="muted">{item.execution.review}</p>}
-      {/* A run that waits for the user is resolved right here, as on its card. */}
-      {resolve && item.waiting?.pause && <WorkflowPause key={item.waiting.run_id} glance={item.waiting} onError={onError} headline={false} />}
-    </div>{item.result_message_id && <Button variant="ghost" onClick={() => setResult(item)}>{t("overview.viewResult")}</Button>}
+    <div><button className="link-button" onClick={() => onOpenTask(item)}>{item.title}</button><span className="muted">{taskStatus(item, t)}</span>
+      {resolve && item.waiting?.pause && !onCards.has(item.waiting.run_id) && <WorkflowPause key={item.waiting.run_id} glance={item.waiting} onError={onError} headline={false} />}
+    </div>
   </li>;
   return <section className="page project-overview">
     <PageHeader title={t("overview.title")} description={t("overview.intro", { project: project?.name ?? "" })} actions={<>
-      <Button variant="ghost" onClick={reload} disabled={refreshing} aria-label={t("overview.refresh")}><Icon name="reload" /></Button>
       <Button onClick={onBoard}><Icon name="board" />{t("overview.openBoard")}</Button>
-      <Button variant="primary" onClick={installed ? onNew : onWorkflows}><Icon name="plus" />{t(installed ? "overview.newDelivery" : "overview.setup")}</Button>
+      {primary}
     </>} />
+    {routes && setUp === false && <p className="overview-note muted">{t("overview.needsSetup")}</p>}
     {error != null && <div className="error" role="alert">{t("overview.loadFailed")} {errorMessage(t, error)} <button onClick={reload}>{t("work.retry")}</button></div>}
     {!data && error == null && <p role="status">{t("overview.loading")}</p>}
     {data && <>
       <div className="overview-summary" aria-label={t("overview.summary")}>
-        <div><strong>{views.filter(v => !v.complete).length}</strong><span>{t("overview.activeDeliveries")}</span></div>
-        <div><strong>{items.filter(w => w.state === "working" && !w.parent_id).length}</strong><span>{t("overview.inProgress")}</span></div>
-        <div className={attentionCount ? "has-attention" : ""}><strong>{attentionCount}</strong><span>{t("overview.needsAttention")}</span></div>
-        <div><strong>{items.filter(w => w.state === "pending").length}</strong><span>{t("overview.pendingWork")}</span></div>
+        <div><strong>{data.deliveries.filter(d => !finished(d)).length}</strong><span>{t("overview.activeDeliveries")}</span></div>
+        <div className={data.needs_you.length ? "has-attention" : ""}><strong>{data.needs_you.length}</strong><span>{t("overview.needsYou")}</span></div>
+        <div><strong>{data.waiting.length}</strong><span>{t("overview.waitingToStart")}</span></div>
       </div>
       <div className="overview-layout">
         <div className="overview-deliveries">
-          <div className="overview-section-heading"><h2>{t("overview.deliveries")}</h2><Button variant="ghost" disabled={!items.some(w => !w.parent_id)} onClick={() => setConnect("new")}>{t("overview.connect")}</Button></div>
-          {views.length > 1 && <div className="delivery-selector"><label htmlFor="delivery-select">{t("overview.chooseDelivery")}</label><select id="delivery-select" value={active?.delivery.link.root_task_id ?? ""} onChange={e => { setSelected(e.target.value); setResult(null); }}>
-            {views.map(v => <option key={v.delivery.link.root_task_id} value={v.delivery.link.root_task_id}>{v.delivery.link.title} · {t(v.complete ? "overview.status.complete" : v.untracked ? "overview.continueExisting" : `overview.phase.${v.current?.stage ?? "define_spec"}.title`)}</option>)}
-          </select></div>}
-          {!active ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p><Button variant="primary" onClick={installed ? onNew : onWorkflows}>{t(installed ? "overview.newDelivery" : "overview.setup")}</Button></div> : <>
-            <div className={`delivery-next ${active.untracked ? "untracked" : active.current?.status ?? "complete"}`}>
-              <div className="overview-eyebrow">{t(active.complete ? "overview.deliveryComplete" : "overview.nextStep")}</div>
-              <h2>{active.delivery.link.title}</h2>
-              <h3>{t(active.complete ? "overview.completeTitle" : active.untracked ? "overview.continueExisting" : `overview.phase.${active.current?.stage}.title`)}</h3>
-              <p>{t(active.complete ? "overview.completeHint" : active.untracked ? "overview.existingHint" : active.current?.reason === "ready" ? `overview.phase.${active.current.stage}.hint` : `overview.reason.${active.current?.reason}`)}</p>
-              <div className="actions start">
-                {!active.complete && <Button variant="primary" disabled={error != null} onClick={() => onContinue(active, active.current)}><Icon name="forward" />{t(active.untracked ? "overview.continueExisting" : active.current?.status === "working" ? "overview.openDelivery" : active.current?.status === "needs_attention" ? "overview.resolve" : `overview.phase.${active.current?.stage}.action`)}</Button>}
-                <Button variant="ghost" onClick={() => setConnect(active.delivery)}>{t("overview.connections")}</Button>
-              </div>
-              {!active.delivery.link.state_path && !active.untracked && <p className="overview-note muted">{t("overview.unconnected")}</p>}
-            </div>
-            {existingWork.length > 0 && <details open={active.untracked} className="overview-existing"><summary>{t("overview.existingWork")}</summary>
-              <ul className="overview-task-list">{existingWork.map(item => taskRow(item))}</ul>
-            </details>}
-            <ol className="project-roadmap" aria-label={t("overview.roadmap")}>
-              {active.phases.map((phase, index) => <li key={phase.stage} className={`roadmap-phase ${phase.status}`} aria-current={active.current?.stage === phase.stage ? "step" : undefined}>
-                <span className="roadmap-marker" aria-hidden="true">{phase.status === "complete" ? "✓" : index + 1}</span>
-                <details>
-                  <summary><span className="roadmap-label"><strong>{t(`overview.phase.${phase.stage}.title`)}</strong>{phase.optional && <small>{t("overview.optional")}</small>}</span><span className={`phase-badge ${phase.status}`}>{t(`overview.status.${phase.status}`)}</span></summary>
-                  <div className="roadmap-detail"><p className="muted">{t(`overview.phase.${phase.stage}.hint`)}</p><p>{t(`overview.reason.${phase.reason}`)}</p>
-                    {phase.stage === "review_spec" && active.delivery.specs.length > 0 && <ul className="overview-specs">{active.delivery.specs.map(spec => <li key={spec.id}><strong>{spec.id}</strong> · {t(spec.approved ? "overview.specApproved" : spec.current ? "overview.specUnapproved" : "overview.specChanged")}{spec.reference && <p className="muted">{spec.reference}</p>}</li>)}</ul>}
-                    {phase.tasks.length > 0 && <ul className="overview-task-list">{phase.tasks.map(item => taskRow(item))}</ul>}
-                    {["ready", "needs_attention", "untracked"].includes(phase.status) && <Button disabled={error != null} onClick={() => onContinue(active, phase)}>{t(phase.status === "needs_attention" ? "overview.resolve" : `overview.phase.${phase.stage}.action`)}</Button>}
-                  </div>
-                </details>
-              </li>)}
-            </ol>
-          </>}
+          <div className="overview-section-heading"><h2>{t("overview.deliveries")}</h2></div>
+          {data.deliveries.length === 0
+            ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p>{primary}</div>
+            : <ul className="delivery-list">{data.deliveries.map(d =>
+              <DeliveryCard key={d.task.id} delivery={d} onOpenTask={onOpenTask} onResult={openResult} onError={onError} />)}</ul>}
+          {data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
+            <p className="muted">{t("overview.earlierHint")}</p>
+            <ul className="overview-task-list">{data.earlier.map(earlier => {
+              const root = earlier.tasks.find(w => w.id === earlier.root_task_id);
+              return <li key={earlier.root_task_id} className="overview-task"><div>
+                {root ? <button className="link-button" onClick={() => onOpenTask(root)}>{earlier.title}</button> : <strong>{earlier.title}</strong>}
+                {root && <span className="muted">{taskStatus(root, t)}</span>}
+                <ul className="overview-task-list">{earlier.tasks.filter(w => w !== root).map(w => taskRow(w))}</ul>
+              </div></li>;
+            })}</ul>
+          </details>}
         </div>
         <aside className="overview-attention">
-          <h2>{t("overview.needsAttention")}</h2>
-          {phaseAlerts.length > 0 && <ul className="overview-task-list">{phaseAlerts.map(v => <li key={v.delivery.link.root_task_id} className="overview-task"><div><strong>{v.delivery.link.title}</strong><p>{t(`overview.reason.${v.current!.reason}`)}</p><Button disabled={error != null} onClick={() => onContinue(v, v.current)}>{t("overview.resolve")}</Button></div></li>)}</ul>}
-          {attention.length > 0 && <ul className="overview-task-list">{attention.map(item => taskRow(item, true))}</ul>}
-          {!attentionCount && <p className="muted">{t("overview.noAttention")}</p>}
-          <h2>{t("overview.pendingWork")}</h2>
-          {items.some(w => w.state === "pending") ? <ul className="overview-task-list">{items.filter(w => w.state === "pending").map(item => taskRow(item))}</ul> : <p className="muted">{t("overview.noPending")}</p>}
-          <p className="overview-note muted">{t("overview.progressHint")}</p>
+          <h2>{t("overview.needsYou")}</h2>
+          {data.needs_you.length > 0 ? <ul className="overview-task-list">{data.needs_you.map(item => taskRow(item, true))}</ul> : <p className="muted">{t("overview.noAttention")}</p>}
+          <h2>{t("overview.waitingToStart")}</h2>
+          {data.waiting.length > 0 ? <ul className="overview-task-list">{data.waiting.map(item => taskRow(item))}</ul> : <p className="muted">{t("overview.noPending")}</p>}
         </aside>
       </div>
-      {result && <section className="overview-results"><div className="overview-section-heading"><h2>{result.title}</h2><Button onClick={() => setResult(null)}>{t("board.close")}</Button></div>
-        {(resultRecord?.body || result.execution?.result) && <p className="work-instructions">{resultRecord?.body || result.execution?.result}</p>}
-        {resultRecord?.attachments.map((file, index) => <Button key={index} variant="ghost" onClick={() => void api.openAttachment(resultRecord.message_id, index, opensPrograms(file.name)).catch(onError)}><Icon name="attach" />{file.name}</Button>)}
-        <WorkItemReceipts key={result.result_message_id} item={result} items={items} onError={onError} />
-        <Button onClick={() => onOpenTask(result)}>{t("overview.openConversation")}</Button>
+      {shown && <section className="overview-results"><div className="overview-section-heading"><h2>{shown.delivery.task.title}</h2><Button onClick={() => setOpened(null)}>{t("board.close")}</Button></div>
+        {shown.message?.body && <p className="work-instructions">{shown.message.body}</p>}
+        {shown.message?.attachments.map((file, index) => <Button key={index} variant="ghost" onClick={() => void api.openAttachment(shown.message!.id, index, opensPrograms(file.name)).catch(onError)}><Icon name="attach" />{file.name}</Button>)}
+        {shown.message !== undefined && <ReceiptDetails receipts={shown.receipts} messageId={shown.delivery.result?.message_id} onError={onError} />}
+        <Button onClick={() => onOpenTask(shown.delivery.task)}>{t("overview.openConversation")}</Button>
       </section>}
-      {connect && <ConnectDelivery overview={data} delivery={connect === "new" ? undefined : connect} onClose={() => setConnect(null)} onSaved={() => { setConnect(null); reload(); }} />}
     </>}
   </section>;
+}
+
+/** A delivery: its route's steps, where it stands, and what it waits for the user to answer. */
+function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
+  delivery: DeliveryGlance; onOpenTask: (item: WorkItem) => void; onResult: (d: DeliveryGlance) => void; onError: (e: unknown) => void;
+}) {
+  const { t } = useTranslation();
+  const { task, now, parts, copy } = delivery;
+  const asks = now.kind === "approval" ? task.waiting : now.kind === "paused" ? now.glance : null;
+  return <li className="delivery-card">
+    <div className="delivery-heading"><h3>{task.title}</h3><span className="muted">{delivery.route}</span></div>
+    <ol className="delivery-steps">{delivery.steps.map((step, i) =>
+      <li key={i} className={`delivery-step ${step.state}`} aria-current={step.state === "current" ? "step" : undefined}>
+        <span aria-hidden="true">{MARKS[step.state]}</span>{step.name}
+      </li>)}
+    </ol>
+    <p className={`delivery-now ${now.kind}`}>{nowText(now, t)}
+      {now.kind === "done" && now.verified && <span> · {t("overview.now.verified", { passed: now.verified.passed, total: now.verified.total })}</span>}
+    </p>
+    {asks?.pause ? <WorkflowPause key={asks.run_id} glance={asks} onError={onError} headline={false} />
+      : now.kind === "approval" && now.files.length > 0 && <p className="muted">{now.files.join(", ")}</p>}
+    {parts && <div className="delivery-parts"><p>{t("overview.parts", { done: parts.done, total: parts.total })}</p>
+      {parts.waiting?.pause && <WorkflowPause key={parts.waiting.run_id} glance={parts.waiting} onError={onError} />}
+    </div>}
+    {copy.kind === "failed" && <p className="error">{t("overview.copyFailed", { error: copy.error })}</p>}
+    <div className="actions start">
+      <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>
+      {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}
+    </div>
+  </li>;
 }

@@ -47,6 +47,7 @@ mod limits;
 mod master;
 mod messaging;
 mod orchestration;
+mod overview;
 mod projects;
 mod proposals;
 mod receipt_view;

@@ -40,12 +40,12 @@ async fn orchestration_track_registers_the_owning_task_without_dispatching_work(
         assert!(ok, "{error}");
     }
     let overview = s.engine.project_overview().await.unwrap();
-    assert_eq!(overview.deliveries.len(), 1);
-    assert!(overview.deliveries[0].saved);
-    assert_eq!(overview.deliveries[0].link.root_task_id, before[0].id);
-    assert_eq!(overview.deliveries[0].link.title, "Notes delivery");
-    assert_eq!(overview.items.len(), before.len());
-    assert!(overview.items.iter().all(|w| w.orchestration_id.is_none()));
+    assert!(overview.deliveries.is_empty(), "the Overview no longer tracks a coordinator's batch");
+    let [earlier] = &overview.earlier[..] else { panic!("{:?}", overview.earlier) };
+    assert_eq!((earlier.root_task_id.as_str(), earlier.title.as_str()), (before[0].id.as_str(), "Notes delivery"));
+    let after = s.engine.list_work_items().await.unwrap();
+    assert_eq!(after.len(), before.len());
+    assert!(after.iter().all(|w| w.orchestration_id.is_none()));
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@ pub mod ids;
 pub mod limits;
 pub mod model;
 pub mod orchestration;
+pub mod overview;
 pub mod paths;
 mod project_error;
 pub mod provider;

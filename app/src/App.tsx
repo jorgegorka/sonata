@@ -4,7 +4,7 @@ import { useUpdates, updateIsVisible } from "./updates";
 import ProjectsView from "./components/ProjectsView";
 import DeliverySetup from "./components/DeliverySetup";
 import ProjectOverview from "./components/ProjectOverview";
-import { deliveryHandoff, type DeliveryView, type PhaseProgress } from "./projectProgress";
+import { NEW_DELIVERY_ROUTE } from "./delivery";
 import { ProjectApiContext, ProjectContext } from "./projectContext";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -415,27 +415,13 @@ export default function App() {
     setCreation({ id: ++creationSequence.current, executor: flow && { kind: "workflow", id: flow.id }, title: proposal.title,
       instructions: proposal.request, files: proposal.files, drafted: { bot: proposal.bot, workflow: proposal.workflow } });
   };
-  const beginDelivery = (instructions = "", files: string[] = []) => {
-    const flow = workflows.find(w => w.name === "Dev: Deliver batch");
+  /** Opens the task form for a new delivery on the route that agrees the spec first, found by name in this project. */
+  const beginDelivery = () => {
+    if (projectRef.current !== projectId) return;
+    const flow = workflows.find((w) => w.name === NEW_DELIVERY_ROUTE);
     if (!flow) { navigate({ kind: "workflows" }); return; }
     navigate({ kind: "board" }); setDrawer(null); setBoardItemId(null);
-    setCreation({ id: ++creationSequence.current, executor: { kind: "workflow", id: flow.id }, instructions, files });
-  };
-  const continueDelivery = (view: DeliveryView, phase: PhaseProgress | null) => {
-    const { files, results, sessionId } = deliveryHandoff(view);
-    const phaseName = phase ? t(`overview.phase.${phase.stage}.title`) : t("overview.continueExisting");
-    const context = results ? `\n\n${results}` : "";
-    const owner = state.sessions.find(s => s.id === (sessionId ?? (phase?.status === "working" ? view.delivery.owner_session_id : null)));
-    if (owner) {
-      if (phase?.status !== "working") updateDraft(owner.id, draft => draft.text ? draft : {
-        ...draft, text: t("overview.continuePrompt", { title: view.delivery.link.title, phase: phaseName }) + context,
-        files: [...new Set([...draft.files, ...files])],
-      });
-      navigate({ kind: "session", id: owner.id });
-      return;
-    }
-    const references = view.items.map(w => w.title).join("; ");
-    beginDelivery(t("overview.adoptPrompt", { title: view.delivery.link.title, tasks: references, phase: phaseName }) + context, files);
+    setCreation({ id: ++creationSequence.current, executor: { kind: "workflow", id: flow.id } });
   };
   const skillsTab: Page = { kind: "settings", tab: "skills" };
 
@@ -646,8 +632,8 @@ export default function App() {
               }} />
           ) : page?.kind === "overview" ? (
             <ProjectOverview workflows={workflows} onBoard={() => navigate({ kind: "board" })}
-              onWorkflows={() => navigate({ kind: "workflows" })} onNew={() => beginDelivery()}
-              onContinue={continueDelivery} onError={fail}
+              onWorkflows={() => navigate({ kind: "workflows" })} onNew={beginDelivery}
+              onDeliverySetup={() => navigate({ kind: "delivery", projectId })} onError={fail}
               onOpenTask={item => { navigate({ kind: "board" }); setBoardItemId(item.id); }} />
           ) : page?.kind === "board" ? (
             <Board

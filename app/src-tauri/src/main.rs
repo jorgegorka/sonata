@@ -121,7 +121,7 @@ fn finish_project_setup(engine: State<'_, Engine>, input: ProjectInput) -> Resul
 async fn project_overview(
     engine: State<'_, Engine>,
     project_id: Option<String>,
-) -> Result<sonata_core::development::ProjectOverview, CommandError> {
+) -> Result<sonata_core::overview::ProjectOverview, CommandError> {
     Ok(engine.request_project(project_id.as_deref(), &[])?.project_overview().await?)
 }
 #[tauri::command]

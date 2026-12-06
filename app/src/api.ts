@@ -234,18 +234,31 @@ export interface NewWorkItem {
   manual_start: boolean; depends_on: string[]; files?: string[];
 }
 
-export interface DeliveryLink { root_task_id: string; title: string; task_ids: string[]; state_path: string | null }
-export interface DevelopmentTask {
-  task_id: string; stage: ReceiptStage | null; receipts: RecordedReceipt[];
-  result?: { message_id: string; body: string; attachments: Attachment[] } | null;
+/** How many approved requirements a delivery's last check covered, of how many there are. */
+export interface Verified { passed: number; total: number }
+/** A step on a delivery's card: done, the one it is at, or still ahead. */
+export interface StepMark { name: string; state: "done" | "current" | "ahead" }
+/** Where a delivery stands. `paused` covers every pause but an approval; `stopped` is failed, blocked or cancelled. */
+export type DeliveryNow =
+  | { kind: "not_started" }
+  | { kind: "working"; step: string; round: RoundView | null }
+  | { kind: "changes_requested"; step: string; round: number; max: number }
+  | { kind: "approval"; step: string; files: string[]; changed: boolean }
+  | { kind: "paused"; glance: RunGlance }
+  | { kind: "done"; verified: Verified | null }
+  | { kind: "stopped"; outcome: string };
+/** The parts a delivery's step started: how many succeeded, of how many, and a part whose run waits for the user. */
+export interface Parts { done: number; total: number; waiting: RunGlance | null }
+export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removed" } | { kind: "none" };
+/** A delivery: its root task, its route's steps and where it stands. `result` names the chat and message of the last
+ * result of a finished delivery, loaded only when the user asks. */
+export interface DeliveryGlance {
+  task: WorkItem; route: string; steps: StepMark[]; now: DeliveryNow; parts: Parts | null; copy: CopyState;
+  result: { message_id: string; session_id: string } | null;
 }
-export interface DeliveryProgress {
-  link: DeliveryLink; saved: boolean; owner_session_id: string | null;
-  specs: { id: string; sha256: string; requirements: string[]; current: boolean; approved: boolean; reference: string | null }[];
-  contexts: Record<string, { stage: ReceiptStage | null; root_key: string | null; scope_key: string | null; accepted_verdict: string | null }>;
-  head_sha: string | null; settled: boolean; candidate_current: boolean; publication_requested: boolean; source_error: string | null;
-}
-export interface ProjectOverview { items: WorkItem[]; tasks: DevelopmentTask[]; deliveries: DeliveryProgress[] }
+/** A delivery made with an earlier Development pack, to read only: its tasks, the root first. */
+export interface EarlierDelivery { title: string; root_task_id: string; tasks: WorkItem[] }
+export interface ProjectOverview { deliveries: DeliveryGlance[]; earlier: EarlierDelivery[]; needs_you: WorkItem[]; waiting: WorkItem[] }
 
 /** A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result. */
 export type DeliveryRole = "writer" | "reviewer" | "qa";
@@ -837,7 +850,6 @@ export function projectApi(projectId?: string) {
   listSessions: () => invoke<SessionView[]>("list_sessions"),
   listWorkItems: () => invoke<WorkItem[]>("list_work_items"),
   projectOverview: () => invoke<ProjectOverview>("project_overview"),
-  connectDelivery: (link: DeliveryLink) => invoke<void>("connect_delivery", { link }),
   getDeliverySettings: () => invoke<DeliveryView>("get_delivery_settings"),
   saveDeliverySettings: (input: DeliverySettingsInput) => invoke<DeliveryView>("save_delivery_settings", { input }),
   /** `title` names the check task on the board, in the user's language. */

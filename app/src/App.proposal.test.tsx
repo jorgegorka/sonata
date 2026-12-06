@@ -70,7 +70,7 @@ beforeEach(() => {
     list_projects: () => [{ id: "default", name: "Default", default_directory: null, default_provider: "claude", archived_at: null }],
     get_settings: () => ({ setup_done: true, language_resolved: "en" }),
     list_bots: () => [bot("master"), bot("writer")],
-    project_overview: () => ({ items: [], tasks: [], deliveries: [] }),
+    project_overview: () => ({ deliveries: [], earlier: [], needs_you: [], waiting: [] }),
     list_work_items: () => [task],
     list_sessions: () => [chat],
     list_bot_threads: () => [], get_paused: () => false, usage_limits: () => [], detect_providers: () => [],

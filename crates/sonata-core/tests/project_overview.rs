@@ -1,414 +1,537 @@
+//! The Overview reads what Sonata recorded and nothing else: each delivery's route, where it stands and what it needs
+//! from the user, from runs of the Development pack's routes with stub bots on a real Git repository. It runs no Git,
+//! reads no state file, and keeps a finished delivery finished.
 mod support;
-use bridge_proto::{
-    receipt::{Receipt, Stage},
-    BridgeCommand,
-};
+
+use std::path::{Path, PathBuf};
+
+use bridge_proto::receipt::{Receipt, Verdict};
+use bridge_proto::{BridgeCommand, BridgeResponse};
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use sonata_core::{
-    development::DeliveryLink,
-    model::*,
-    orchestration::{Executor, Plan, TaskSpec},
-    store::Store,
-};
-use std::path::Path;
+use sonata_core::development::DeliveryLink;
+use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProviders};
+use sonata_core::model::*;
+use sonata_core::orchestration::Executor;
+use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview};
+use sonata_core::store::Store;
+use sonata_core::work_items::{NewWorkItem, WorkItem};
 use support::*;
 
-fn workflow(h: &Harness, bot: &Bot, name: &str) -> Workflow {
+use MarkState::{Ahead, Current, Done};
+
+/// A project with the Development pack installed and a Delivery setup whose roles are the pack's helpers.
+struct Project {
+    h: Harness,
+    repo: GitRepo,
+}
+
+async fn project() -> Project {
+    let h = harness_after(|_| {});
+    h.engine.finish_setup(None).unwrap();
+    let (pack, providers) = (BuiltinPack::DevelopmentDelivery, ImportProviders::new());
+    let preview = h.engine.preview_builtin_pack(pack, &providers).unwrap();
+    let installed = h.engine.install_builtin_pack(pack, &providers, ImportMode::AddNew, &preview.preview.token);
+    let BuiltinPackOutcome::Done { report, .. } = installed.unwrap() else { panic!("stale preview") };
+    assert!(report.error.is_none(), "{report:?}");
+    let bots: Vec<Bot> = h.engine.list_bots().await.unwrap().into_iter().map(|view| view.bot).collect();
+    let bot = |handle: &str| bots.iter().find(|b| b.handle == handle).cloned().expect(handle);
+    let (writer, reviewer, qa) = (bot("dev-writer"), bot("dev-reviewer"), bot("dev-qa"));
+    let repo = git_repo();
     h.engine
-        .create_workflow(NewWorkflow {
-            name: name.into(),
-            when_to_use: String::new(),
-            def: WorkflowDef {
-                version: 1,
-                start: Some("first".into()),
-                start_pos: None,
-                done_pos: None,
-                steps: vec![Step {
-                    instructions: "Do the requested work".into(),
-                    arrows: vec![Arrow { to: DONE.into(), outcome: None }],
-                    ..Step::bot("first", "Work", &bot.id)
-                }],
+        .save_delivery_settings(DeliverySettingsInput {
+            repository: repo.path().display().to_string(),
+            base_branch: "main".into(),
+            separate_copies: true,
+            workflows: vec![],
+            test_command: "npm test".into(),
+            test_environment: String::new(),
+            browser_qa: false,
+            roles: DeliveryRoles {
+                writer: Some(writer.id.clone()),
+                reviewer: Some(reviewer.id.clone()),
+                qa: Some(qa.id.clone()),
             },
-        })
-        .unwrap()
-}
-fn git(path: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "Overview test")
-        .env("GIT_AUTHOR_EMAIL", "overview@example.test")
-        .env("GIT_COMMITTER_NAME", "Overview test")
-        .env("GIT_COMMITTER_EMAIL", "overview@example.test")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-#[tokio::test]
-async fn connected_ordinary_specs_and_workflow_assessments_keep_their_actual_results_and_snapshots() {
-    let h = harness_after(|_| {});
-    let (bot, _) = bot_with_delivered(&h, "Write specifications").await;
-    let master = h.engine.sessions_of(&bot.id).unwrap().remove(0);
-    let spec = h.paths.data_dir.join("specification.md");
-    std::fs::write(&spec, "# Existing specification").unwrap();
-    let flow = workflow(&h, &bot, "Dev: Deliver batch");
-    let coordinator = h.engine.start_workflow(&flow.id, "Assess next steps", &[]).unwrap();
-    h.engine.pump_session(&coordinator.id).await;
-    for (session, body) in
-        [(&master, "The specification is approved."), (&coordinator, "Next: prepare an implementation plan.")]
-    {
-        let response = h
-            .engine
-            .handle_bridge(request(
-                &pane(&h, session),
-                BridgeCommand::Result {
-                    body: body.into(),
-                    files: vec![spec.display().to_string()],
-                    outcome: None,
-                    verdict: None,
-                    decision: None,
-                    receipt: None,
-                },
-            ))
-            .await;
-        assert!(response.ok, "{response:?}");
-    }
-    let items = h.engine.list_work_items().await.unwrap();
-    let root = items.iter().find(|w| w.primary_session_id.as_deref() == Some(&master.id)).unwrap();
-    h.engine
-        .connect_delivery(DeliveryLink {
-            root_task_id: root.id.clone(),
-            title: "Specifications".into(),
-            task_ids: items.iter().map(|w| w.id.clone()).collect(),
-            state_path: None,
+            publication: None,
         })
         .unwrap();
-    let view = h.engine.project_overview().await.unwrap();
-    assert_eq!(view.deliveries.len(), 1);
-    assert!(view.deliveries[0].specs.is_empty(), "Human reports are not hash-bound approval records");
-    for (stage, body) in
-        [(None, "The specification is approved."), (Some(Stage::DeliverBatch), "Next: prepare an implementation plan.")]
-    {
-        let task = view.tasks.iter().find(|t| t.stage == stage).unwrap();
-        assert!(task.receipts.is_empty());
-        let result = task.result.as_ref().unwrap();
-        assert_eq!(result.body, body);
-        assert_eq!(result.attachments.len(), 1);
-        assert_ne!(result.attachments[0].path, spec.display().to_string());
-        assert_eq!(std::fs::read_to_string(&result.attachments[0].path).unwrap(), "# Existing specification");
-    }
+    Project { h, repo }
 }
 
-#[tokio::test]
-async fn discovers_saved_stage_runs_and_keeps_each_delivery_separate_after_archiving() {
-    let h = harness();
-    let bot = h.engine.create_bot(claude_bot("Writer")).unwrap();
-    let flow = workflow(&h, &bot, "Dev: Define spec");
-    for name in ["Notes", "Search"] {
-        let session = h.engine.start_workflow(&flow.id, name, &[]).unwrap();
-        h.engine.pump_session(&session.id).await;
-        let spec = h.paths.data_dir.join(format!("{name}.md"));
-        std::fs::write(&spec, format!("# {name}")).unwrap();
-        let spec = spec.display().to_string();
-        let report: Receipt = serde_json::from_value(json!({"version":1,"stage":"define_spec","verdict":"passed",
-            "candidate":{"repository":"/repo","worktree":"/tree","branch":"feature","base_sha":"a".repeat(40),"head_sha":"b".repeat(40),"dirty":false},
-            "specs":[{"id":name.to_lowercase(),"file":spec}],
-            "checks":[{"name":"Spec drafted","status":"passed","evidence":[spec]}],"coverage":[],"limitations":[]})).unwrap();
-        let result = h
-            .engine
-            .handle_bridge(request(
-                &pane(&h, &session),
-                BridgeCommand::Result {
-                    body: "Draft complete".into(),
-                    files: vec![spec.clone()],
-                    outcome: None,
-                    verdict: None,
-                    decision: None,
-                    receipt: Some(report),
-                },
-            ))
-            .await;
-        assert!(result.ok, "{result:?}");
-    }
-    let overview = h.engine.project_overview().await.unwrap();
-    assert_eq!(overview.deliveries.len(), 2);
-    assert!(overview.tasks.iter().all(|t| t.stage == Some(Stage::DefineSpec) && t.receipts.len() == 1));
-    let first = &overview.deliveries[0];
-    h.engine.archive_work_item(&first.link.root_task_id, true).unwrap();
-    assert_eq!(h.engine.project_overview().await.unwrap().deliveries.len(), 2);
-    h.engine
-        .connect_delivery(DeliveryLink {
-            root_task_id: first.link.root_task_id.clone(),
-            title: "Combined feature".into(),
-            task_ids: overview.items.iter().map(|w| w.id.clone()).collect(),
-            state_path: None,
-        })
-        .unwrap();
-    let combined = h.engine.project_overview().await.unwrap();
-    assert_eq!(combined.deliveries.len(), 1);
-    assert_eq!(combined.deliveries[0].link.task_ids.len(), 2);
-    assert_eq!(combined.tasks.iter().map(|t| t.receipts.len()).sum::<usize>(), 2);
-}
-
-#[tokio::test]
-async fn coordinator_registration_survives_restart_and_checks_live_spec_and_candidate_identity() {
-    let h = harness_after(|_| {});
-    let (bot, message) = bot_with_delivered(&h, "Deliver notes").await;
-    let session = h.engine.sessions_of(&bot.id).unwrap().remove(0);
-    let run = h
-        .engine
-        .start_orchestration(
-            &session.id,
-            &message.id,
-            "notes",
-            Plan {
-                title: "Notes".into(),
-                goal: "Deliver notes".into(),
-                tasks: vec![TaskSpec {
-                    key: "draft".into(),
-                    title: "Define notes".into(),
-                    instructions: "Draft notes".into(),
-                    acceptance_criteria: vec!["Specification".into()],
-                    executor: Executor::Bot { handle: bot.handle.clone() },
-                    depends_on: vec![],
-                    files: vec![],
-                    manual_start: true,
-                }],
-            },
-        )
-        .unwrap();
-    let tree = h.paths.data_dir.join("tree");
-    std::fs::create_dir_all(tree.join(".sonata/specs")).unwrap();
-    let spec = tree.join(".sonata/specs/notes.md");
-    std::fs::write(&spec, "# Notes\nApproved specification").unwrap();
-    git(&tree, &["init", "-b", "feature"]);
-    git(&tree, &["add", "."]);
-    git(&tree, &["-c", "commit.gpgsign=false", "commit", "-m", "Spec"]);
-    let head = git(&tree, &["rev-parse", "HEAD"]);
-    let state_path = h.paths.data_dir.join("state.json");
-    let state = json!({"version":1,"config":{"title":"Notes","branch":"feature","publication":null},"worktree":tree,"head_sha":head,"orchestration_id":run.id,
-        "approvals":{"notes":{"sha256":format!("{:x}",Sha256::digest(std::fs::read(&spec).unwrap())),"reference":"User approved this snapshot"}},"contexts":{"draft":{"stage":"qa_probe","root_key":"probe"}}});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let command = BridgeCommand::OrchestrationTrack { state_path: state_path.display().to_string() };
-    let tracked = h.engine.handle_bridge(request(&pane(&h, &session), command.clone())).await;
-    assert!(tracked.ok, "{tracked:?}");
-    let tracked_again = h.engine.handle_bridge(request(&pane(&h, &session), command)).await;
-    assert!(tracked_again.ok);
-    let view = h.engine.project_overview().await.unwrap();
-    assert_eq!(view.deliveries.len(), 1);
-    let task = view.items.iter().find(|w| w.execution.as_ref().is_some_and(|e| e.spec.key == "draft")).unwrap();
-    assert_eq!(view.tasks.iter().find(|t| t.task_id == task.id).unwrap().stage, Some(Stage::QaProbe));
-    assert!(view.deliveries[0].contexts.contains_key(&task.id));
-    assert!(!view.deliveries[0].contexts.contains_key("draft"));
-    assert!(view.deliveries[0].specs[0].approved);
-    assert!(view.deliveries[0].candidate_current);
-    assert_eq!(view.deliveries[0].owner_session_id.as_deref(), Some(session.id.as_str()));
-    let resumed = relaunch(&h);
-    assert!(resumed.engine.project_overview().await.unwrap().deliveries[0].specs[0].approved);
-    std::fs::write(&spec, "Changed specification").unwrap();
-    let changed = resumed.engine.project_overview().await.unwrap();
-    assert!(!changed.deliveries[0].specs[0].approved);
-    assert!(!changed.deliveries[0].specs[0].current);
-    assert!(!changed.deliveries[0].candidate_current);
-    std::fs::remove_file(state_path).unwrap();
-    let missing = resumed.engine.project_overview().await.unwrap();
-    assert_eq!(missing.deliveries[0].source_error.as_deref(), Some("unavailable"));
-    assert!(missing.deliveries[0].specs.is_empty());
-    // The dashboard never changes the saved approval or the task graph.
-    assert_eq!(Store::open(&h.paths.db_path()).unwrap().get_orchestration(&run.id).unwrap().revision, run.revision);
-}
-
-#[tokio::test]
-async fn connections_cannot_cross_projects_or_steal_another_coordinators_state() {
-    let h = harness_after(|_| {});
-    let (bot, message) = bot_with_delivered(&h, "Owner").await;
-    let session = h.engine.sessions_of(&bot.id).unwrap().remove(0);
-    let tree = tempfile::tempdir().unwrap();
-    let other = h
-        .engine
-        .create_project(ProjectInput {
-            name: "Other".into(),
-            default_directory: Some(tree.path().display().to_string()),
-            default_provider: Provider::Claude,
-        })
-        .unwrap();
-    let second = h.engine.for_project(&other.id).unwrap();
-    let master = second.master_bot().unwrap().unwrap();
-    second.queue_user_message(&master.id, "Other task").unwrap();
-    let foreign = second.list_work_items().await.unwrap().remove(0);
-    let root = h
-        .engine
-        .list_work_items()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|w| w.primary_session_id.as_deref() == Some(&session.id))
-        .unwrap();
-    let link = DeliveryLink {
-        root_task_id: root.id.clone(),
-        title: "Owner".into(),
-        task_ids: vec![foreign.id],
-        state_path: None,
-    };
-    assert!(h.engine.connect_delivery(link).is_err());
-    assert!(second.project_overview().await.unwrap().deliveries.is_empty());
-    let run = h
-        .engine
-        .start_orchestration(
-            &session.id,
-            &message.id,
-            "owner",
-            Plan {
-                title: "Owner".into(),
-                goal: "Owner".into(),
-                tasks: vec![TaskSpec {
-                    key: "held".into(),
-                    title: "Held".into(),
-                    instructions: "Wait".into(),
-                    acceptance_criteria: vec!["Done".into()],
-                    executor: Executor::Bot { handle: bot.handle.clone() },
-                    depends_on: vec![],
-                    files: vec![],
-                    manual_start: true,
-                }],
-            },
-        )
-        .unwrap();
-    let path = h.paths.data_dir.join("state.json");
-    std::fs::write(&path,serde_json::to_vec(&json!({"version":1,"config":{"title":"Owner","branch":"feature"},"worktree":tree.path(),"head_sha":"a".repeat(40),"orchestration_id":run.id})).unwrap()).unwrap();
-    let outsider = h.engine.create_bot(claude_bot("Outsider")).unwrap();
-    h.engine.queue_user_message(&outsider.id, "Separate delivery").unwrap();
-    h.engine.pump(&outsider.id).await;
-    let outsider_session = h.engine.sessions_of(&outsider.id).unwrap().remove(0);
-    let response = h
-        .engine
-        .handle_bridge(request(
-            &pane(&h, &outsider_session),
-            BridgeCommand::OrchestrationTrack { state_path: path.display().to_string() },
-        ))
-        .await;
-    assert!(!response.ok);
-}
-
-#[tokio::test]
-async fn nested_deliveries_keep_their_own_tasks_without_double_counting_the_parent() {
-    use sonata_core::work_items::NewWorkItem;
-    let h = harness_after(|_| {});
-    let bot = h.engine.create_bot(claude_bot("Coordinator")).unwrap();
-    let make = |parent_id, title: &str| {
-        h.engine
-            .create_work_item(NewWorkItem {
-                parent_id,
-                title: title.into(),
-                instructions: title.into(),
-                executor: Executor::Bot { handle: bot.handle.clone() },
-                manual_start: true,
-                depends_on: vec![],
-                files: vec![],
-            })
-            .unwrap()
-    };
-    let parent = make(None, "Parent delivery");
-    let child = make(Some(parent.id.clone()), "Nested delivery");
-    let step = make(Some(child.id.clone()), "Nested step");
-    let store = Store::open(&h.paths.db_path()).unwrap();
-    // Coordinator registration can own a task at any depth.
-    for item in [&parent, &child] {
-        store
-            .save_delivery_link(&DeliveryLink {
-                root_task_id: item.id.clone(),
-                title: item.title.clone(),
-                task_ids: vec![item.id.clone()],
-                state_path: None,
-            })
-            .unwrap();
-    }
-    let overview = h.engine.project_overview().await.unwrap();
-    let parent_view = overview.deliveries.iter().find(|d| d.link.root_task_id == parent.id).unwrap();
-    let child_view = overview.deliveries.iter().find(|d| d.link.root_task_id == child.id).unwrap();
-    assert_eq!(parent_view.link.task_ids, vec![parent.id]);
-    assert_eq!(child_view.link.task_ids.len(), 2);
-    assert!(child_view.link.task_ids.contains(&child.id));
-    assert!(child_view.link.task_ids.contains(&step.id));
-    let mut link = child_view.link.clone();
-    link.task_ids = vec![child.id];
-    h.engine.connect_delivery(link).unwrap();
-}
-
-#[test]
-fn spec_requirements_follow_the_shared_samples() {
-    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("fixtures/spec_requirements.json")).unwrap();
-    assert!(!cases.is_empty());
-    for case in cases {
-        let name = case["name"].as_str().unwrap();
-        let parsed = sonata_core::development::requirement_ids(case["spec"].as_str().unwrap());
-        if case["error"] == json!(true) {
-            assert!(parsed.is_err(), "{name}: expected an error, got {parsed:?}");
-        } else {
-            let expected: Vec<String> = serde_json::from_value(case["requirements"].clone()).unwrap();
-            assert_eq!(parsed, Ok(expected), "{name}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_completed_delivery_keeps_its_recorded_result_after_its_worktree_is_removed() {
-    let h = harness_after(|_| {});
-    let (bot, message) = bot_with_delivered(&h, "Deliver notes").await;
-    let session = h.engine.sessions_of(&bot.id).unwrap().remove(0);
-    let task = TaskSpec {
-        key: "draft".into(),
-        title: "Define notes".into(),
-        instructions: "Draft notes".into(),
-        acceptance_criteria: vec!["Specification".into()],
-        executor: Executor::Bot { handle: bot.handle.clone() },
+/// A board task that runs `route`; it starts at once unless `manual`.
+async fn task(p: &Project, route: &str, title: &str, manual: bool) -> WorkItem {
+    let task = NewWorkItem {
+        parent_id: None,
+        title: title.into(),
+        instructions: format!("{title}, please."),
+        executor: Executor::Workflow { name: route.into() },
+        manual_start: manual,
         depends_on: vec![],
         files: vec![],
-        manual_start: false,
     };
-    let plan = Plan { title: "Notes".into(), goal: "Deliver notes".into(), tasks: vec![task] };
-    let run = h.engine.start_orchestration(&session.id, &message.id, "notes", plan).unwrap();
-    let tree = h.paths.data_dir.join("tree");
-    std::fs::create_dir_all(tree.join(".sonata/specs")).unwrap();
-    let spec = tree.join(".sonata/specs/notes.md");
-    std::fs::write(&spec, "# Notes\n\n## Acceptance Criteria\n\n- **R1:** Notes are listed.\n").unwrap();
-    git(&tree, &["init", "-b", "feature"]);
-    git(&tree, &["add", "."]);
-    git(&tree, &["-c", "commit.gpgsign=false", "commit", "-m", "Spec"]);
-    let head = git(&tree, &["rev-parse", "HEAD"]);
-    let state_path = h.paths.data_dir.join("state.json");
-    let state = json!({"version":1,"config":{"title":"Notes","branch":"feature","publication":null},"worktree":tree,"head_sha":head,"orchestration_id":run.id,
-        "approvals":{"notes":{"sha256":format!("{:x}",Sha256::digest(std::fs::read(&spec).unwrap())),"reference":"User approved this snapshot"}},"contexts":{}});
-    std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let command = BridgeCommand::OrchestrationTrack { state_path: state_path.display().to_string() };
-    assert!(h.engine.handle_bridge(request(&pane(&h, &session), command)).await.ok);
-    let child = h.engine.find_session_view(run.tasks[0].session_id.as_deref().unwrap()).await.unwrap().session;
-    h.engine.pump_session(&child.id).await;
-    let result = BridgeCommand::Result {
-        body: "Drafted".into(),
+    let task = p.h.engine.create_work_item(task).unwrap();
+    settle().await;
+    task
+}
+
+async fn item(p: &Project, id: &str) -> WorkItem {
+    p.h.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == id).expect("the task")
+}
+
+async fn run_of(p: &Project, task: &WorkItem) -> String {
+    item(p, &task.id).await.workflow_run_id.expect("a started workflow task")
+}
+
+async fn overview(p: &Project) -> ProjectOverview {
+    p.h.engine.project_overview().await.unwrap()
+}
+
+/// The Overview's card of the delivery `task`.
+async fn card(p: &Project, task: &WorkItem) -> DeliveryGlance {
+    let deliveries = overview(p).await.deliveries;
+    deliveries.into_iter().find(|d| d.task.id == task.id).expect("the task is a delivery")
+}
+
+/// The row of steps on a card, as their marks.
+fn marks(card: &DeliveryGlance) -> Vec<MarkState> {
+    card.steps.iter().map(|s| s.state).collect()
+}
+
+/// The delivery's copy of the code, where its bots work.
+fn copy_of(p: &Project, task: &WorkItem) -> PathBuf {
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    PathBuf::from(store.delivery_copy(&task.id).unwrap().expect("the delivery has a copy").path)
+}
+
+/// The step the run has open, which must be `step_id`: its conversation, ready for the result.
+async fn at(p: &Project, run_id: &str, step_id: &str) -> Session {
+    let view = p.h.engine.get_workflow_run(run_id).unwrap();
+    let Some(visit) = view.visits.iter().rev().find(|v| v.ended_at.is_none()) else {
+        panic!("no step is open at {step_id}: {:?} {:?}", view.run.status, view.run.pause)
+    };
+    assert_eq!(visit.step_id, step_id);
+    let session = p.h.engine.find_session_view(visit.session_id.as_deref().unwrap()).await.unwrap().session;
+    p.h.engine.pump_session(&session.id).await;
+    session
+}
+
+fn result(body: &str, files: &[&Path], receipt: Option<Receipt>, verdict: Option<Verdict>) -> BridgeCommand {
+    let files = files.iter().map(|f| f.display().to_string()).collect();
+    BridgeCommand::Result { receipt, body: body.into(), files, outcome: None, verdict, decision: None }
+}
+
+async fn submit(p: &Project, session: &Session, command: BridgeCommand) -> BridgeResponse {
+    p.h.engine.handle_bridge(request(&pane(&p.h, session), command)).await
+}
+
+/// Sends `command` from `session`, then ends its turn; the step must accept it.
+async fn hand_in(p: &Project, session: &Session, command: BridgeCommand) {
+    let response = submit(p, session, command).await;
+    finish_turn(&p.h, &pane(&p.h, session)).await;
+    assert!(response.ok, "{response:?}");
+}
+
+fn commit(copy: &Path, place: &str, text: &str) -> PathBuf {
+    let file = copy.join(place);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
+    git_in(copy, &["add", place]);
+    git_in(copy, &["commit", "-q", "-m", &format!("Change {place}")]);
+    file
+}
+
+fn evidence(copy: &Path, name: &str, text: &str) -> PathBuf {
+    let folder = copy.parent().unwrap().join("evidence");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(name), text).unwrap();
+    folder.join(name)
+}
+
+/// A version 2 receipt at `stage` with `verdict`, citing `specs`, covering `covered` of the first spec as passed.
+fn receipt(stage: &str, verdict: &str, specs: &[(&str, &Path)], shown: &Path, covered: &[&str]) -> Receipt {
+    let status = if verdict == "passed" { "passed" } else { "failed" };
+    let coverage: Vec<_> = covered
+        .iter()
+        .map(|id| json!({"spec_id": specs[0].0, "requirement_id": id, "status": "passed", "evidence": [shown]}))
+        .collect();
+    serde_json::from_value(json!({
+        "version": 2, "stage": stage, "verdict": verdict,
+        "specs": specs.iter().map(|(id, file)| json!({"id": id, "file": file})).collect::<Vec<_>>(),
+        "checks": [{"name": "review", "status": status, "evidence": [shown]}],
+        "coverage": coverage,
+        "limitations": [],
+    }))
+    .unwrap()
+}
+
+async fn make_change(p: &Project, run: &str, copy: &Path, place: &str, text: &str) {
+    let change = at(p, run, "change").await;
+    commit(copy, place, text);
+    let tests = evidence(copy, &format!("tests-{}.log", place.replace('/', "-")), "3 passing");
+    hand_in(p, &change, result("Made the change; the tests pass.", &[&tests], None, None)).await;
+}
+
+async fn review_change(p: &Project, run: &str, copy: &Path, verdict: &str) {
+    let review = at(p, run, "review").await;
+    let notes = evidence(copy, "review.md", &format!("Review: {verdict}."));
+    let report = receipt("review_change", verdict, &[], &notes, &[]);
+    hand_in(p, &review, result(&format!("Review: {verdict}."), &[&notes], Some(report), None)).await;
+}
+
+const SPEC: &str = "# Export notes as CSV\n\n## Acceptance Criteria\n\n\
+                    - **R1:** The notes page has an Export CSV button.\n\
+                    - **R2:** The file has one row per note.\n\
+                    - **R3:** The first row names the columns.\n\
+                    - **R4:** Notes with commas are quoted.\n\
+                    - **R5:** An empty notes page exports only the header.\n";
+const SPEC_PLACE: &str = ".sonata/specs/csv-export.md";
+const ALL: [&str; 5] = ["R1", "R2", "R3", "R4", "R5"];
+
+/// The reviewer reviews the spec in the copy and hands in `verdict`, the spec attached.
+async fn review_spec(p: &Project, run: &str, copy: &Path, verdict: &str) {
+    let review = at(p, run, "spec_review").await;
+    let spec = copy.join(SPEC_PLACE);
+    let notes = evidence(copy, "spec-review.md", &format!("Spec review: {verdict}."));
+    let report = receipt("review_spec", verdict, &[("csv-export", &spec)], &notes, &[]);
+    hand_in(p, &review, result("The spec review.", &[&spec, &notes], Some(report), None)).await;
+}
+
+async fn approve(p: &Project, task: &WorkItem) {
+    let waiting = item(p, &task.id).await.waiting.expect("the run waits for the user");
+    let approval = waiting.approval.expect("an approval");
+    p.h.engine.answer_approval(&waiting.run_id, &approval.approval_id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+}
+
+fn round(step: &str, round: u32, max: u32) -> Option<RoundView> {
+    Some(RoundView { step: step.into(), round, max })
+}
+
+#[tokio::test]
+async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_against_the_approved_spec() {
+    let p = project().await;
+    let task = task(&p, "Dev: Feature", "Export notes as CSV", true).await;
+    let waiting = card(&p, &task).await;
+    assert_eq!(waiting.route, "Dev: Feature");
+    let names: Vec<&str> = waiting.steps.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Write the spec",
+            "Review the spec",
+            "Approve the spec",
+            "Make the change",
+            "Review the change",
+            "Check the requirements"
+        ]
+    );
+    assert_eq!((&waiting.now, marks(&waiting)), (&DeliveryNow::NotStarted, vec![Ahead; 6]));
+    assert_eq!((waiting.copy, waiting.parts, waiting.result), (CopyState::NoCopy, None, None));
+    assert!(overview(&p).await.waiting.iter().any(|w| w.id == task.id), "it waits to start");
+
+    p.h.engine.start_work_item(&task.id).unwrap();
+    settle().await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    let writing = card(&p, &task).await;
+    assert_eq!(writing.now, DeliveryNow::Working { step: "Write the spec".into(), round: None });
+    assert_eq!(marks(&writing), [Current, Ahead, Ahead, Ahead, Ahead, Ahead]);
+    assert_eq!(writing.copy, CopyState::Ready);
+
+    let spec_writer = at(&p, &run, "spec").await;
+    let spec = commit(&copy, SPEC_PLACE, "# Export notes as CSV\n\nA first try.\n");
+    hand_in(&p, &spec_writer, result("A first spec.", &[&spec], None, None)).await;
+    let reviewing = card(&p, &task).await;
+    assert_eq!(
+        reviewing.now,
+        DeliveryNow::Working { step: "Review the spec".into(), round: round("Review the spec", 1, 3) }
+    );
+    assert_eq!(marks(&reviewing), [Done, Current, Ahead, Ahead, Ahead, Ahead]);
+
+    review_spec(&p, &run, &copy, "changes_needed").await;
+    let rewriting = card(&p, &task).await;
+    assert_eq!(rewriting.now, DeliveryNow::ChangesRequested { step: "Write the spec".into(), round: 2, max: 3 });
+    assert_eq!(marks(&rewriting), [Current, Ahead, Ahead, Ahead, Ahead, Ahead], "the review comes again");
+
+    let spec_writer = at(&p, &run, "spec").await;
+    let spec = commit(&copy, SPEC_PLACE, SPEC);
+    hand_in(&p, &spec_writer, result("The spec has five requirements.", &[&spec], None, None)).await;
+    review_spec(&p, &run, &copy, "passed").await;
+    let asked = card(&p, &task).await;
+    let approval =
+        DeliveryNow::Approval { step: "Approve the spec".into(), files: vec!["csv-export.md".into()], changed: false };
+    assert_eq!(asked.now, approval);
+    assert_eq!(marks(&asked), [Done, Done, Current, Ahead, Ahead, Ahead]);
+    assert!(asked.task.waiting.as_ref().is_some_and(|w| w.approval.is_some()), "the card can show the approval");
+    assert!(overview(&p).await.needs_you.iter().any(|w| w.id == task.id), "it needs the user");
+
+    approve(&p, &task).await;
+    assert_eq!(card(&p, &task).await.now, DeliveryNow::Working { step: "Make the change".into(), round: None });
+    let change = at(&p, &run, "change").await;
+    commit(&copy, "src/export.js", "export function csv(notes) {}\n");
+    commit(&copy, SPEC_PLACE, &SPEC.replace("button", "button in the toolbar"));
+    let tests = evidence(&copy, "tests.log", "3 passing");
+    hand_in(&p, &change, result("Made the change.", &[&tests], None, None)).await;
+    let again = card(&p, &task).await;
+    let approval =
+        DeliveryNow::Approval { step: "Approve the spec".into(), files: vec!["csv-export.md".into()], changed: true };
+    assert_eq!(again.now, approval, "the spec changed after the user approved it");
+
+    approve(&p, &task).await;
+    let review = card(&p, &task).await;
+    assert_eq!(
+        review.now,
+        DeliveryNow::Working { step: "Review the change".into(), round: round("Review the change", 1, 3) }
+    );
+    assert_eq!(marks(&review), [Done, Done, Done, Done, Current, Ahead]);
+    review_change(&p, &run, &copy, "passed").await;
+    assert_eq!(
+        card(&p, &task).await.now,
+        DeliveryNow::Working { step: "Check the requirements".into(), round: round("Check the requirements", 1, 2) }
+    );
+
+    let check = at(&p, &run, "check").await;
+    let spec = copy.join(SPEC_PLACE);
+    let shown = evidence(&copy, "check.log", "Exported 3 notes; every requirement holds.");
+    let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &shown, &ALL);
+    hand_in(&p, &check, result("Every requirement works.", &[&spec, &shown], Some(report), None)).await;
+
+    let done = card(&p, &task).await;
+    assert_eq!(done.now, DeliveryNow::Done { verified: Some(Verified { passed: 5, total: 5 }) });
+    assert_eq!(marks(&done), [Done; 6]);
+    let shown = done.result.expect("a finished delivery has a result to view");
+    let messages = p.h.engine.session_messages(&shown.session_id).unwrap();
+    let message = messages.into_iter().find(|m| m.id == shown.message_id).expect("the chat holds the result");
+    assert_eq!(message.body, "Every requirement works.", "the result of the step the delivery finished with");
+}
+
+#[tokio::test]
+async fn every_other_pause_shows_the_run_glance_and_a_stopped_delivery_says_so() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    assert_eq!(marks(&card(&p, &task).await), [Current, Ahead]);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, &run, &copy, "blocked").await;
+
+    let paused = card(&p, &task).await;
+    let DeliveryNow::Paused { glance } = &paused.now else { panic!("{:?}", paused.now) };
+    let blocked = PauseReason::Verdict { step_id: "review".into(), verdict: Verdict::Blocked };
+    assert_eq!((glance.run_id.as_str(), glance.pause.as_ref()), (run.as_str(), Some(&blocked)));
+    assert_eq!(glance.round, round("Review the change", 1, 3));
+    assert_eq!(marks(&paused), [Done, Current]);
+    let view = overview(&p).await;
+    let needs: Vec<&str> = view.needs_you.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(needs, [task.id.as_str()], "the board's needs-you tasks");
+    assert!(view.waiting.is_empty());
+
+    let later = self::task(&p, "Dev: Quick fix", "Fix the import button label", true).await;
+    p.h.engine.stop_run(&run).await.unwrap();
+    settle().await;
+    let view = overview(&p).await;
+    let order: Vec<(&str, &DeliveryNow)> = view.deliveries.iter().map(|d| (d.task.title.as_str(), &d.now)).collect();
+    let stopped = DeliveryNow::Stopped { outcome: "cancelled".into() };
+    assert_eq!(
+        order,
+        [("Fix the import button label", &DeliveryNow::NotStarted), ("Fix the export button label", &stopped)],
+        "unfinished deliveries come first"
+    );
+    assert_eq!(view.waiting.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), [later.id.as_str()]);
+}
+
+#[tokio::test]
+async fn a_large_feature_counts_its_parts_and_shows_the_part_that_waits_for_the_pm() {
+    let p = project().await;
+    let task = task(&p, "Dev: Large feature", "Export notes as CSV", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    let spec_writer = at(&p, &run, "spec").await;
+    let spec = commit(&copy, SPEC_PLACE, SPEC);
+    hand_in(&p, &spec_writer, result("The spec.", &[&spec], None, None)).await;
+    review_spec(&p, &run, &copy, "passed").await;
+    approve(&p, &task).await;
+    assert_eq!(card(&p, &task).await.parts, None, "no parts before the plan starts them");
+
+    let plan = at(&p, &run, "plan").await;
+    let part = |key: &str, title: &str, after: &[&str]| {
+        json!({"key": key, "title": title, "instructions": format!("{title}, from the attached spec."),
+               "acceptance_criteria": ["csv-export:R1"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"},
+               "depends_on": after, "files": [spec]})
+    };
+    let plan_json = json!({"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.",
+        "tasks": [part("button", "Add the button", &[]), part("rows", "Write the rows", &["button"])]});
+    let started =
+        submit(&p, &plan, BridgeCommand::OrchestrationStart { key: "parts".into(), body: plan_json.to_string() }).await;
+    assert!(started.ok, "{started:?}");
+    let held = submit(&p, &plan, result("Two parts.", &[], None, Some(Verdict::Passed))).await;
+    finish_turn(&p.h, &pane(&p.h, &plan)).await;
+    assert!(held.ok, "{held:?}");
+    assert_eq!(card(&p, &task).await.parts, Some(Parts { done: 0, total: 2, waiting: None }));
+
+    let part_run = |key: &'static str| {
+        let p = &p;
+        async move {
+            let items = p.h.engine.list_work_items().await.unwrap();
+            let part = items.into_iter().find(|w| w.execution.as_ref().is_some_and(|e| e.spec.key == key));
+            part.and_then(|w| w.workflow_run_id).expect("the part runs")
+        }
+    };
+    let button = part_run("button").await;
+    make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
+    review_change(&p, &button, &copy, "passed").await;
+    let rows = part_run("rows").await;
+    make_change(&p, &rows, &copy, "src/rows.js", "// rows\n").await;
+    review_change(&p, &rows, &copy, "blocked").await;
+
+    let parts = card(&p, &task).await;
+    assert_eq!(parts.now, DeliveryNow::Working { step: "Plan the parts".into(), round: None });
+    assert_eq!(marks(&parts), [Done, Done, Done, Current, Ahead]);
+    let Some(Parts { done: 1, total: 2, waiting: Some(glance) }) = &parts.parts else { panic!("{:?}", parts.parts) };
+    assert_eq!(glance.run_id, rows, "the part that waits for the user");
+    assert!(matches!(glance.pause, Some(PauseReason::Verdict { .. })));
+}
+
+#[tokio::test]
+async fn a_workflow_ticked_in_delivery_setup_makes_a_delivery_and_the_setup_check_does_not() {
+    let p = project().await;
+    let builder = p.h.engine.create_bot(codex_bot("Builder")).unwrap();
+    let step = Step {
+        instructions: "Build it.".into(),
+        arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+        ..Step::bot("build", "Build", &builder.id)
+    };
+    let def =
+        WorkflowDef { version: 1, start: Some("build".into()), start_pos: None, done_pos: None, steps: vec![step] };
+    let flow =
+        p.h.engine.create_workflow(NewWorkflow { name: "Ship".into(), when_to_use: String::new(), def }).unwrap();
+    let tick = |separate_copies: bool| {
+        let saved = p.h.engine.delivery_settings().unwrap().settings.unwrap();
+        p.h.engine
+            .save_delivery_settings(DeliverySettingsInput {
+                repository: saved.repository,
+                base_branch: saved.base_branch,
+                separate_copies,
+                workflows: vec![flow.id.clone()],
+                test_command: saved.test_command,
+                test_environment: saved.test_environment,
+                browser_qa: false,
+                roles: saved.roles,
+                publication: None,
+            })
+            .unwrap();
+    };
+    tick(true);
+    let check = p.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
+    settle().await;
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    assert!(store.delivery_copy(&check).unwrap().is_some(), "the setup check works in a copy too");
+
+    tick(false);
+    let shipped = task(&p, "Ship", "Ship the notes page", false).await;
+    let view = overview(&p).await;
+    let deliveries: Vec<&str> = view.deliveries.iter().map(|d| d.task.id.as_str()).collect();
+    assert_eq!(deliveries, [shipped.id.as_str()]);
+    assert_eq!(view.deliveries[0].copy, CopyState::NoCopy, "its bots work in the repository itself");
+    assert_eq!(view.deliveries[0].now, DeliveryNow::Working { step: "Build".into(), round: None });
+}
+
+/// The engine's Git becomes a script at `<bin>/git` that writes each command to `<bin>/calls` and fails.
+fn watched_git(p: &Project) -> tempfile::TempDir {
+    let bin = tempfile::tempdir().unwrap();
+    script(&bin.path().join("git"), &format!("echo \"$PWD $*\" >> '{}'\nexit 1", bin.path().join("calls").display()));
+    p.h.engine.set_command_path(bin.path().display().to_string());
+    bin
+}
+
+#[tokio::test]
+async fn a_finished_delivery_stays_done_once_its_copy_is_removed_and_the_overview_runs_no_git() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, &run, &copy, "passed").await;
+    p.h.engine.tidy_copies().unwrap();
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    assert_eq!(store.delivery_copy(&task.id).unwrap().unwrap().status, WorkspaceStatus::Removed);
+
+    let git = watched_git(&p);
+    std::fs::remove_dir_all(p.repo.path()).unwrap();
+    let done = card(&p, &task).await;
+    assert_eq!(done.now, DeliveryNow::Done { verified: None }, "Quick fix checks no approved requirements");
+    assert_eq!((marks(&done), done.copy), (vec![Done, Done], CopyState::Removed));
+    assert_eq!(std::fs::read_to_string(git.path().join("calls")).unwrap_or_default(), "", "no Git ran");
+}
+
+/// A workflow saved under `name`, as 1.0.17's Development pack saved its stage workflows: one step with its own bot.
+fn old_workflow(h: &Harness, bot: &Bot, name: &str) -> Workflow {
+    let step = Step {
+        instructions: "Do the stage's work".into(),
+        arrows: vec![Arrow { to: DONE.into(), outcome: None }],
+        ..Step::bot("work", "Work", &bot.id)
+    };
+    let def =
+        WorkflowDef { version: 1, start: Some("work".into()), start_pos: None, done_pos: None, steps: vec![step] };
+    h.engine.create_workflow(NewWorkflow { name: name.into(), when_to_use: String::new(), def }).unwrap()
+}
+
+fn board_task(h: &Harness, parent: Option<&WorkItem>, title: &str, executor: Executor) -> WorkItem {
+    let input = NewWorkItem {
+        parent_id: parent.map(|w| w.id.clone()),
+        title: title.into(),
+        instructions: format!("{title}."),
+        executor,
+        manual_start: true,
+        depends_on: vec![],
         files: vec![],
-        outcome: None,
-        verdict: None,
-        decision: None,
-        receipt: None,
     };
-    assert!(h.engine.handle_bridge(request(&pane(&h, &child), result)).await.ok);
-    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
-    let review =
-        sonata_core::orchestration::Review { task: "draft".into(), succeeded: true, explanation: "Checked".into() };
-    let update = sonata_core::orchestration::Update { reviews: vec![review], ..Default::default() };
-    h.engine.update_orchestration(&run.id, loaded.revision, "accept", update, None).unwrap();
-    let loaded = h.engine.orchestration_view(&run.id).unwrap().run;
-    h.engine.finish_orchestration(&run.id, loaded.revision, "Delivered notes.", &[], None).unwrap();
-    std::fs::remove_dir_all(&tree).unwrap();
-    let view = h.engine.project_overview().await.unwrap();
-    let delivery = &view.deliveries[0];
-    assert!(delivery.settled);
-    assert_eq!(delivery.source_error, None);
-    assert!(delivery.candidate_current);
-    assert!(delivery.specs[0].current && delivery.specs[0].approved);
+    h.engine.create_work_item(input).unwrap()
+}
+
+#[tokio::test]
+async fn earlier_deliveries_list_old_dev_tasks_and_connected_work_from_a_1_0_17_project() {
+    let h = harness_after(|_| {});
+    let (coordinator, _) = bot_with_delivered(&h, "Deliver the notes feature").await;
+    let chat = h.engine.list_work_items().await.unwrap().remove(0);
+    for name in ["Dev: Deliver batch", "Dev: Define spec"] {
+        old_workflow(&h, &coordinator, name);
+    }
+    let own = old_workflow(&h, &coordinator, "Weekly report");
+    let workflow = |name: &str| Executor::Workflow { name: name.into() };
+    let connected = board_task(&h, Some(&chat), "Write the notes spec", workflow("Dev: Define spec"));
+    let batch = board_task(&h, None, "Search notes", workflow("Dev: Deliver batch"));
+    let stage = board_task(&h, Some(&batch), "Define the search spec", workflow("Dev: Define spec"));
+    board_task(&h, None, "Report", workflow(&own.name));
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    let link = DeliveryLink {
+        root_task_id: chat.id.clone(),
+        title: "Notes feature".into(),
+        task_ids: vec![chat.id.clone()],
+        state_path: Some("/gone/state.json".into()),
+    };
+    store.save_delivery_link(&link).unwrap();
+
+    let reopened = relaunch(&h);
+    let view = reopened.engine.project_overview().await.unwrap();
+    assert!(view.deliveries.is_empty(), "Sonata no longer tracks them: {:?}", view.deliveries);
+    let earlier: Vec<(&str, &str, Vec<(&str, &str)>)> = view
+        .earlier
+        .iter()
+        .map(|e| {
+            let tasks = e.tasks.iter().map(|w| (w.title.as_str(), w.state.as_str())).collect();
+            (e.title.as_str(), e.root_task_id.as_str(), tasks)
+        })
+        .collect();
+    assert_eq!(
+        earlier,
+        [
+            ("Search notes", batch.id.as_str(), vec![("Search notes", "pending"), (stage.title.as_str(), "pending")]),
+            (
+                "Notes feature",
+                chat.id.as_str(),
+                vec![(chat.title.as_str(), chat.state.as_str()), (connected.title.as_str(), "pending")]
+            ),
+        ],
+        "newest first, each with its tasks"
+    );
 }
