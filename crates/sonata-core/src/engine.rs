@@ -250,6 +250,9 @@ struct Inner {
     importing: std::sync::Mutex<()>,
     /// Held by a pass that removes copies of the code, so two passes never work on the same copy.
     tidying: std::sync::Mutex<()>,
+    /// Sessions whose task's copy of the code no pass may remove yet, once per hold (`CopyHold`): a CLI of theirs
+    /// is starting, or a Cancel is still stopping them. A pass reads it without waiting for `live`.
+    kept_copies: std::sync::Mutex<Vec<String>>,
     /// The projects whose setup check is under way, so two checks never run at once in a project.
     checking: std::sync::Mutex<HashSet<String>>,
 }
@@ -357,6 +360,7 @@ impl Engine {
                 last_limit_read: std::sync::Mutex::new(None),
                 importing: std::sync::Mutex::new(()),
                 tidying: std::sync::Mutex::new(()),
+                kept_copies: std::sync::Mutex::new(Vec::new()),
                 checking: std::sync::Mutex::new(HashSet::new()),
             }),
         };
@@ -674,7 +678,7 @@ impl Engine {
         if self.held(bot.provider)? {
             return Ok(());
         }
-        let (needs_start, stale) = {
+        let (starting, stale) = {
             let mut live = self.inner.live.lock().await;
             if self.current_project()?.archived_at.is_some() {
                 return Ok(());
@@ -689,10 +693,13 @@ impl Engine {
             let edited =
                 l.started.is_some_and(|s| s.provider != bot.provider || s.config_version != bot.config_version);
             let stale = if edited { l.rt.take() } else { None };
-            if l.rt.is_none() {
+            // Kept from the moment it is Starting until its start is over, however that ends, even if cancelling a
+            // part drops it from `live` meanwhile: no pass removes its task's copy under a bot about to work in it.
+            let starting = l.rt.is_none().then(|| {
                 l.status = BotStatus::Starting;
-            }
-            (l.rt.is_none(), stale)
+                self.keep_copies(vec![session_id.to_string()])
+            });
+            (starting, stale)
         };
         if let Some(rt) = stale {
             tracing::info!(bot = %bot.handle, session = session.number, "restarting the session's CLI so it picks up the bot's new settings");
@@ -700,9 +707,12 @@ impl Engine {
                 tracing::warn!(bot = %bot.handle, session = session.number, error = %e, "could not close the session's terminal for a restart");
             }
         }
-        if needs_start {
+        if let Some(starting) = starting {
             self.emit_status(session_id).await;
-            match self.start(session_id).await {
+            let started = self.start(session_id).await;
+            drop(starting);
+            self.tidy_copies_after_start(session_id);
+            match started {
                 Ok(true) => {}
                 Ok(false) => return Ok(()),
                 Err(e) => {

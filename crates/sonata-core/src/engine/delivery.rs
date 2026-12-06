@@ -77,6 +77,23 @@ impl Drop for Underway<'_> {
     }
 }
 
+/// Keeps the copy of the code of its sessions' tasks from every pass while it lives (`Engine::keep_copies`).
+pub(super) struct CopyHold<'a> {
+    kept: &'a std::sync::Mutex<Vec<String>>,
+    sessions: Vec<String>,
+}
+
+impl Drop for CopyHold<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.kept.lock().unwrap();
+        for session in &self.sessions {
+            if let Some(at) = kept.iter().position(|kept| kept == session) {
+                kept.swap_remove(at);
+            }
+        }
+    }
+}
+
 /// What became of the setup check's task.
 enum CheckTask {
     /// It is not finished yet.
@@ -549,14 +566,15 @@ impl Engine {
         Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?, browser)))
     }
 
-    /// Removes the copies of deliveries that are over: the task is finished or gone, and nothing below it still
-    /// works. A copy's uncommitted work is saved first, under `refs/sonata/leftovers/<task>`, and a branch with
-    /// nothing on it goes too. A copy that can't be removed stays ready, with the error, and no pass tries it again
-    /// before a wait that doubles with each failure in a row (`retry_delay`). Runs no Git when no copy is due, and
-    /// one pass at a time.
+    /// Removes the copies of deliveries that are over: the task is finished or gone, nothing below it still works,
+    /// and no session of theirs is kept (`keep_copies`). A copy's uncommitted work is saved first, under
+    /// `refs/sonata/leftovers/<task>`, and a branch with nothing on it goes too. A copy that can't be removed stays
+    /// ready, with the error, and no pass tries it again before a wait that doubles with each failure in a row
+    /// (`retry_delay`). Runs no Git when no copy is due, and one pass at a time.
     pub fn tidy_copies(&self) -> Result<()> {
         let _pass = self.inner.tidying.lock().unwrap();
-        for (row, title) in self.store.delivery_copies_to_tidy(&stamp(self.now_utc()))? {
+        let kept = self.inner.kept_copies.lock().unwrap().clone();
+        for (row, title) in self.store.delivery_copies_to_tidy(&stamp(self.now_utc()), &kept)? {
             match self.remove_copy(&row, &title) {
                 Ok(()) => {
                     self.store.delivery_copy_removed(&row.work_item_id)?;
@@ -577,6 +595,29 @@ impl Engine {
     pub(super) fn tidy_copies_after(&self, change: &str) {
         if let Err(error) = self.tidy_copies() {
             tracing::error!(%error, change, "could not look for copies of the code to remove");
+        }
+    }
+
+    /// Keeps the copy of the code of the `sessions`' tasks from every pass until the hold is dropped: a bot may be
+    /// about to work in it. A pass that comes meanwhile leaves the copy for the next one.
+    pub(super) fn keep_copies(&self, sessions: Vec<String>) -> CopyHold<'_> {
+        self.inner.kept_copies.lock().unwrap().extend(sessions.iter().cloned());
+        CopyHold { kept: &self.inner.kept_copies, sessions }
+    }
+
+    /// After a CLI of `session` is done starting, however it went. While it started, its task's copy was kept. If the
+    /// task was cancelled meanwhile, `start` has closed the CLI and no other change of the task may come to remove
+    /// the copy, so this pass does, unless the Cancel still stops the task's sessions: then the Cancel's own pass does.
+    pub(super) fn tidy_copies_after_start(&self, session: &str) {
+        match self.store.work_item_cancelled_session(session) {
+            Ok(true) => {
+                self.tidy_copies_after("a cancelled task's session started");
+                self.emit_work_items();
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%error, "could not read whether the started session's task was cancelled; its copy of the code waits for a later pass")
+            }
         }
     }
 

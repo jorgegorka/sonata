@@ -56,6 +56,8 @@ impl Engine {
         } else if item.state == "pending" {
             self.store.cancel_pending_work_item(id)?;
         } else if item.primary_session_id.is_some() {
+            // Once the record says cancelled, a pass may remove the copy: none does before the sessions are stopped.
+            let stopping = self.keep_copies(item.session_ids.clone());
             self.store.cancel_work_item_record(id)?;
             let sessions = item
                 .session_ids
@@ -68,8 +70,14 @@ impl Engine {
             let runs = self.stop_runs_of_sessions(&sessions, "cancelled")?;
             self.wind_down(&runs).await;
             for session in sessions {
-                self.stop_session(&session.id).await?;
+                match self.stop_session(&session.id).await {
+                    // Its task is cancelled now, so once its CLI has started, `start` closes it without handing it
+                    // anything, and its start keeps the task's copy until then.
+                    Ok(()) | Err(CoreError::Refused(Refusal::SessionStarting)) => {}
+                    Err(e) => return Err(e),
+                }
             }
+            drop(stopping);
         }
         self.tidy_copies_after("cancel");
         self.emit_work_items();

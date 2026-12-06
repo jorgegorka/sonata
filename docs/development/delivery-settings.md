@@ -390,7 +390,19 @@ which finishes and archives the task through the trigger at
 `store/work_items.rs:53-55`. Stopping a task's own run (Stop the run, `stop_run`)
 cancels the task through `cancel_work_item`, so it counts as cancelled; a run a
 chat started is no task's, and stopping it ends only the run. One pass runs at a
-time. For each row:
+time.
+
+A copy is also kept while a session of a task in it is held in memory
+(`Engine::keep_copies`, `kept_copies`): from the moment its CLI is `Starting`
+until that start is over, and while a Cancel stops the task's sessions. Cancel
+(and so Stop) marks the task cancelled, stops its runs, then stops its sessions.
+A session still starting is not refused any more: Cancel completes, emits the
+task and run events, and leaves that session to `start`, which sees the task
+cancelled once the CLI is up, closes it and hands it nothing. The pass Cancel
+runs keeps the copy meanwhile. When the start is over, a pass runs if the
+session's task is cancelled (`tidy_copies_after_start`), so the copy goes on its
+own, with leftovers saved as below. A second Cancel on the cancelled task returns
+Ok and changes nothing. For each row:
 
 0. Nothing runs until the row names Sonata's own copy: plain `project_id` and
    `work_item_id`, `path` exactly `<canonical deliveries>/<project>/<id>/code`,
@@ -427,8 +439,9 @@ time. For each row:
 `tidy_copies` runs at the end of `reconcile_work_items`
 (`engine/work_items.rs:104-149`, which runs after every result and task change),
 after `archive_work_item`, `cancel_work_item` and `remove_session` (which does not
-reconcile), and at startup through `recover`. Its query usually returns no rows,
-and then it runs no Git at all.
+reconcile), after the start of a cancelled task's session is over, and at startup
+through `recover`. Its query usually returns no rows, and then it runs no Git at
+all.
 
 **Startup recovery** (from `recover`, before `reconcile_work_items`): each row
 left in `creating` by an earlier run (created before this engine started, so a

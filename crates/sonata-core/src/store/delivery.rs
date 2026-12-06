@@ -125,9 +125,9 @@ impl Store {
     }
 
     /// Every project's ready copies whose delivery is over and that may be tried at `now`, oldest first, each with
-    /// its task's title: the task is finished or gone, no task below it is unfinished or has a chat whose workflow
-    /// run or plan is still on, and no failed removal makes it wait past `now`.
-    pub fn delivery_copies_to_tidy(&self, now: &str) -> Result<Vec<(DeliveryWorkspace, String)>> {
+    /// its task's title: the task is finished or gone, no task below it is unfinished, has a session in `kept` or
+    /// has a chat whose workflow run or plan is still on, and no failed removal makes it wait past `now`.
+    pub fn delivery_copies_to_tidy(&self, now: &str, kept: &[String]) -> Result<Vec<(DeliveryWorkspace, String)>> {
         let conn = self.conn.lock().unwrap();
         let sql = format!(
             "{BUSY_DELIVERIES} SELECT {COPY_COLUMNS}, \
@@ -136,7 +136,9 @@ impl Store {
              AND work_item_id NOT IN (SELECT root FROM busy) ORDER BY created_at, work_item_id"
         );
         let mut statement = conn.prepare(&sql)?;
-        let rows = statement.query_map([now], |r| Ok((copy_from_row(r)?, r.get::<_, String>(COPY_COUNT)?)))?;
+        let kept = serde_json::to_string(kept)?;
+        let rows =
+            statement.query_map(params![now, kept], |r| Ok((copy_from_row(r)?, r.get::<_, String>(COPY_COUNT)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -336,13 +338,15 @@ pub(super) fn part_running_conn(conn: &Connection, root: &str, session: &str) ->
 }
 
 /// `busy(root)`: the tasks with a ready copy that still need it. Walks down `parent_id` from each: a task below it,
-/// or the task itself, is unfinished, runs a workflow run that is still on, or has a chat that started a workflow
-/// run still on or coordinates an active plan.
+/// or the task itself, is unfinished, has a session in `?2` (a JSON array of session ids), runs a workflow run that
+/// is still on, or has a chat that started a workflow run still on or coordinates an active plan.
 const BUSY_DELIVERIES: &str = "WITH RECURSIVE down(root, id) AS (\
       SELECT work_item_id, work_item_id FROM delivery_workspaces WHERE status = 'ready' \
       UNION SELECT down.root, w.id FROM work_items w JOIN down ON w.parent_id = down.id), \
     busy(root) AS (\
       SELECT down.root FROM down JOIN work_items w ON w.id = down.id WHERE w.state != 'finished' \
+      UNION SELECT down.root FROM down JOIN work_item_sessions s ON s.work_item_id = down.id \
+        WHERE s.session_id IN (SELECT value FROM json_each(?2)) \
       UNION SELECT down.root FROM down JOIN work_items w ON w.id = down.id \
         JOIN workflow_runs r ON r.id = w.workflow_run_id WHERE r.status IN ('running', 'paused') \
       UNION SELECT down.root FROM down JOIN work_item_sessions s ON s.work_item_id = down.id \

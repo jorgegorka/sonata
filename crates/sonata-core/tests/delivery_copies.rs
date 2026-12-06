@@ -819,7 +819,11 @@ async fn stopping_a_tasks_run_ends_the_task_as_cancelling_it_does_and_removes_it
     assert_eq!(ended, expected);
     assert_eq!(ended, ending(&d, &cancelled.id).await, "exactly as a cancelled task");
     assert_eq!(run_status(&d, &stopped), RunStatus::Stopped);
+    let writers = d.h.engine.sessions_of(&d.writer.id).unwrap();
+    let panes = writers.iter().map(|writer| pane(&d.h, writer)).collect();
+    assert_eq!(sorted(d.h.rt.state().stopped.clone()), sorted(panes), "both writers' CLIs are closed at once");
     assert_removed(&d, &stopped);
+    assert_removed(&d, &cancelled);
     assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), None, "its branch had nothing on it");
     assert!(told.iter().any(|e| matches!(e, UiEvent::WorkItemsChanged { .. })), "the board hears of it: {told:?}");
     let run = |e: &UiEvent| match e {
@@ -856,6 +860,154 @@ async fn stopping_a_tasks_run_saves_the_copys_uncommitted_work_under_a_leftovers
     assert_eq!(d.repo.git(&["rev-parse", &format!("{leftovers}^")]), head, "on top of the copy's last commit");
     assert_eq!(d.repo.git(&["show", &format!("{leftovers}:draft.txt")]), "half done");
     assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(head), "the branch is kept");
+}
+
+/// How long the fake CLI takes to start in the tests where the PM ends a task while its bot starts.
+const START: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A delivery task whose writer's CLI is still starting, as in the live trial: its copy is ready and its bot was
+/// handed nothing yet. The test's clock is paused, so the start lasts until `started` lets it end.
+async fn starting_task(d: &Delivery, title: &str) -> (WorkItem, Session) {
+    d.h.rt.state().start_delay = Some(START);
+    let starting = task(d, &d.code, title);
+    while d.h.rt.state().starts.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let writer = only_session(&d.h, &d.writer);
+    assert_eq!(d.h.engine.find_session_view(&writer.id).await.unwrap().status, BotStatus::Starting);
+    assert_eq!(copy_row(d, &starting.id).map(|row| row.status), Some(WorkspaceStatus::Ready));
+    (starting, writer)
+}
+
+/// Lets the CLI that is starting finish its start, and the engine act on it.
+async fn started(d: &Delivery) {
+    tokio::time::sleep(START * 2).await;
+    settle().await;
+    assert_eq!(d.h.rt.state().starts.len(), 1, "nothing started it again");
+}
+
+/// How the PM ends a task: Cancel on the board, or Stop on its run.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Cancel,
+    Stop,
+}
+
+async fn end(d: &Delivery, task: &WorkItem, how: End) {
+    match how {
+        End::Cancel => d.h.engine.cancel_work_item(&task.id).await.unwrap(),
+        End::Stop => d.h.engine.stop_run(run_id(task)).await.unwrap(),
+    }
+}
+
+/// The task ended cancelled, with its run stopped.
+async fn assert_cancelled(d: &Delivery, task: &WorkItem) {
+    let expected = ("finished".to_string(), Some("cancelled".to_string()), TaskState::Cancelled, None);
+    assert_eq!(ending(d, &task.id).await, expected);
+    assert_eq!(run_status(d, task), RunStatus::Stopped);
+}
+
+/// The board and the run's card heard that the task ended.
+fn assert_told(task: &WorkItem, told: &[UiEvent]) {
+    assert!(told.iter().any(|e| matches!(e, UiEvent::WorkItemsChanged { .. })), "the board hears of it: {told:?}");
+    let run = |e: &UiEvent| match e {
+        UiEvent::WorkflowRunChanged { project_id, run_id, status, .. } => {
+            Some((project_id.clone(), run_id.clone(), *status))
+        }
+        _ => None,
+    };
+    let runs: Vec<_> = told.iter().filter_map(run).collect();
+    let stop = (Some(task.project_id.clone()), run_id(task).to_string(), RunStatus::Stopped);
+    assert_eq!(runs, [stop], "the run's card hears of it once");
+}
+
+/// Once the writer's CLI started it was closed, and it was never handed the task: nothing was typed into it, and
+/// the run's request to it was cancelled.
+async fn assert_closed_unasked(d: &Delivery, writer: &Session) {
+    let pane = pane(&d.h, writer);
+    let s = d.h.rt.state();
+    assert_eq!(s.stopped, [pane], "its CLI is closed");
+    assert!(s.prompts.is_empty(), "it was handed nothing: {:?}", s.prompts);
+    drop(s);
+    assert_eq!(d.h.engine.find_session_view(&writer.id).await.unwrap().status, BotStatus::Offline);
+    let messages = d.h.engine.session_messages(&writer.id).unwrap();
+    let request = |m: &&Message| m.workflow_mark.as_ref().is_some_and(|mark| mark.role == MarkRole::Request);
+    let request = messages.iter().find(request).expect("the run's request");
+    assert_eq!(request.status, MessageStatus::Cancelled);
+}
+
+async fn ending_a_task_while_its_bot_starts(how: End) {
+    let d = delivery();
+    let (ended, writer) = starting_task(&d, "Add VAT note").await;
+    let made = copy_row(&d, &ended.id).unwrap();
+    let mut ui = d.h.engine.subscribe_ui();
+
+    end(&d, &ended, how).await;
+
+    assert_cancelled(&d, &ended).await;
+    assert_told(&ended, &events(&mut ui));
+    d.h.engine.tidy_copies().unwrap();
+    assert_kept(&d, &ended, "no pass removes the copy while the writer's CLI starts");
+    assert!(d.h.rt.state().stopped.is_empty(), "its CLI is still starting");
+
+    started(&d).await;
+
+    assert_closed_unasked(&d, &writer).await;
+    assert_removed(&d, &ended);
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), None, "its branch had nothing on it");
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new());
+    assert!(events(&mut ui).iter().any(|e| matches!(e, UiEvent::WorkItemsChanged { .. })), "the Overview hears it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_task_while_its_bot_starts_ends_it_and_removes_its_copy_once_the_bot_has_started() {
+    ending_a_task_while_its_bot_starts(End::Cancel).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_a_tasks_run_while_its_bot_starts_ends_it_and_removes_its_copy_once_the_bot_has_started() {
+    ending_a_task_while_its_bot_starts(End::Stop).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ending_a_task_while_its_bot_starts_saves_the_copys_uncommitted_work_under_a_leftovers_ref() {
+    for how in [End::Cancel, End::Stop] {
+        let d = delivery();
+        let (ended, writer) = starting_task(&d, "Add VAT note").await;
+        let made = copy_row(&d, &ended.id).unwrap();
+        let copy = Path::new(&made.path);
+        std::fs::write(copy.join("draft.txt"), "half done\n").unwrap();
+        let head = git_in(copy, &["rev-parse", "HEAD"]);
+
+        end(&d, &ended, how).await;
+        assert_kept(&d, &ended, "the writer's CLI still starts");
+        started(&d).await;
+
+        assert_closed_unasked(&d, &writer).await;
+        let row = assert_removed(&d, &ended);
+        let leftovers = format!("refs/sonata/leftovers/{}", ended.id);
+        assert_eq!(row.leftovers.as_deref(), Some(leftovers.as_str()), "{how:?}");
+        assert_eq!(d.repo.git(&["rev-parse", &format!("{leftovers}^")]), head, "on top of the copy's last commit");
+        assert_eq!(d.repo.git(&["show", &format!("{leftovers}:draft.txt")]), "half done");
+        assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(head), "the branch is kept");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_again_while_the_bot_starts_is_no_error_and_the_copy_still_goes() {
+    let d = delivery();
+    let (cancelled, writer) = starting_task(&d, "Add VAT note").await;
+    d.h.engine.cancel_work_item(&cancelled.id).await.unwrap();
+
+    d.h.engine.cancel_work_item(&cancelled.id).await.unwrap();
+
+    assert_cancelled(&d, &cancelled).await;
+    assert_kept(&d, &cancelled, "the writer's CLI still starts");
+    started(&d).await;
+    assert_closed_unasked(&d, &writer).await;
+    assert_removed(&d, &cancelled);
+    d.h.engine.cancel_work_item(&cancelled.id).await.unwrap();
+    assert_removed(&d, &cancelled);
 }
 
 #[tokio::test]
