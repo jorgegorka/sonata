@@ -19,7 +19,7 @@ use support::*;
 /// that writes the code at OpenAI, the bots that review it and test the result at Anthropic.
 struct Project {
     h: Harness,
-    _repo: GitRepo,
+    repo: GitRepo,
     writer: Bot,
     reviewer: Bot,
     qa: Bot,
@@ -40,25 +40,28 @@ async fn project() -> Project {
         (writer.provider, reviewer.provider, qa.provider),
         (Provider::Codex, Provider::Claude, Provider::Claude)
     );
-    let repo = git_repo();
-    h.engine
-        .save_delivery_settings(DeliverySettingsInput {
-            repository: repo.path().display().to_string(),
-            base_branch: "main".into(),
-            separate_copies: true,
-            workflows: vec![],
-            test_command: "npm test".into(),
-            test_environment: String::new(),
-            browser_qa: false,
-            roles: DeliveryRoles {
-                writer: Some(writer.id.clone()),
-                reviewer: Some(reviewer.id.clone()),
-                qa: Some(qa.id.clone()),
-            },
-            publication: None,
-        })
-        .unwrap();
-    Project { h, _repo: repo, writer, reviewer, qa }
+    let p = Project { h, repo: git_repo(), writer, reviewer, qa };
+    p.h.engine.save_delivery_settings(settings(&p)).unwrap();
+    p
+}
+
+/// The project's Delivery setup: the pack's helpers in the roles, and no browser testing.
+fn settings(p: &Project) -> DeliverySettingsInput {
+    DeliverySettingsInput {
+        repository: p.repo.path().display().to_string(),
+        base_branch: "main".into(),
+        separate_copies: true,
+        workflows: vec![],
+        test_command: "npm test".into(),
+        test_environment: String::new(),
+        browser_qa: false,
+        roles: DeliveryRoles {
+            writer: Some(p.writer.id.clone()),
+            reviewer: Some(p.reviewer.id.clone()),
+            qa: Some(p.qa.id.clone()),
+        },
+        publication: None,
+    }
 }
 
 /// A board task that runs `route` and starts at once.
@@ -354,4 +357,69 @@ async fn a_large_feature_runs_its_planned_parts_as_quick_fixes_in_order_then_che
 
     assert_done(&p, &task).await;
     assert_eq!(path(&p, run), ["spec", "spec_review", "approve", "plan", "check"]);
+}
+
+/// With browser testing on, the setup check runs and its bot, the tester, hands in that the tests and a page in its
+/// browser work. Returns the day of the check, as the bots are told it.
+async fn browser_checked(p: &Project) -> String {
+    p.h.engine.save_delivery_settings(DeliverySettingsInput { browser_qa: true, ..settings(p) }).unwrap();
+    let id = p.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
+    settle().await;
+    let task = item(p, &id).await;
+    let session = task.primary_session_id.as_deref().expect("the check task started");
+    let session = p.h.engine.find_session_view(session).await.unwrap().session;
+    assert_eq!(session.bot_id, p.qa.id, "the tester runs the check");
+    p.h.engine.pump_session(&session.id).await;
+    let copy = copy_of(p, &task);
+    let (tests, page) = (evidence(&copy, "tests.log", "3 passing"), evidence(&copy, "page.png", "the price list"));
+    let receipt = serde_json::from_value(json!({
+        "version": 2, "stage": "qa_probe", "verdict": "passed", "specs": [],
+        "checks": [{"name": "tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": [tests]},
+                   {"name": "browser", "status": "passed", "evidence": [page]}],
+        "coverage": [], "limitations": [],
+    }))
+    .unwrap();
+    let handed = result("The tests and the browser work.", &[&tests, &page], Some(receipt), None);
+    assert!(hand_in(p, &session, handed).await.ok);
+    let view = p.h.engine.delivery_settings().unwrap();
+    assert_eq!(view.check.status, SetupStatus::Passed, "{view:?}");
+    let at = chrono::DateTime::parse_from_rfc3339(view.check.checked_at.as_deref().unwrap()).unwrap();
+    at.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
+}
+
+/// A Feature run up to Check the requirements, where `tester` takes the step: what the writer was asked to write the
+/// spec, and what the tester is asked.
+async fn feature_to_check(p: &Project, title: &str, tester: &Bot) -> (WorkItem, Session, String, String) {
+    let task = start(p, "Dev: Feature", title).await;
+    let (run, copy) = (run_of(&task), copy_of(p, &task));
+    let writing = asked(p, &at(p, run, "spec", &p.writer).await);
+    spec_approved(p, &task, &copy).await;
+    make_change(p, run, &copy, "src/export.js", "export function csv(notes) {}\n").await;
+    review_change(p, run, &copy, "passed").await;
+    let check = at(p, run, "check", tester).await;
+    let checking = asked(p, &check);
+    (task, check, writing, checking)
+}
+
+#[tokio::test]
+async fn only_the_bot_the_setup_check_ran_on_is_told_browser_testing_works() {
+    let p = project().await;
+    let day = browser_checked(&p).await;
+    let (works, others) = ("Browser testing works here", "\nBrowser testing was checked only for @dev-qa. Do not open");
+
+    let (task, check, writing, checking) = feature_to_check(&p, "Export notes as CSV", &p.qa).await;
+    assert!(!writing.contains(works) && writing.contains(others), "the writer has no browser here: {writing}");
+    assert_eq!(checking.matches(&format!("\n{works} (checked on {day}).\n")).count(), 1, "{checking}");
+    let copy = copy_of(&p, &task);
+    let (spec, shown) = (copy.join(".sonata/specs/csv-export.md"), evidence(&copy, "check.log", "3 rows."));
+    let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &shown, &["R1", "R2"]);
+    assert!(hand_in(&p, &check, result("Every requirement works.", &[&spec, &shown], Some(report), None)).await.ok);
+    assert_done(&p, &task).await;
+
+    let roles = DeliveryRoles { qa: Some(p.reviewer.id.clone()), ..settings(&p).roles };
+    let moved = p.h.engine.save_delivery_settings(DeliverySettingsInput { browser_qa: true, roles, ..settings(&p) });
+    assert_eq!(moved.unwrap().check.status, SetupStatus::Outdated);
+    let (_, _, writing, checking) = feature_to_check(&p, "Import notes from CSV", &p.reviewer).await;
+    assert!(!writing.contains(works), "{writing}");
+    assert!(!checking.contains(works), "the check ran on another bot: {checking}");
 }

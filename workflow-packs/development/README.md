@@ -44,7 +44,8 @@ setup** and chooses:
   need browser testing.
 
 Then choose **Check setup**. A bot runs the tests and, if you asked for it, opens
-a page in a browser. Later tasks are told whether browser testing worked.
+a page in a browser. Later tasks are told whether browser testing worked, and only
+that bot is asked to test in a browser.
 
 The routes always work on the project's code, so they need this setup before
 they can start. The bots commit their work in the task's copy and never push.

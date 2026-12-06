@@ -1272,6 +1272,7 @@ async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
     let body = first_message(&s, &id).await.body;
     let leave = format!("\nLeave `{}` as it is: the user works in it.\n", canonical(s.repo.path()));
     assert!(body.contains(&leave) && !body.contains("Commit your changes"), "{body}");
+    assert!(body.contains(&format!("\n{OWN_DESKTOP}\n")), "the check's bot stays off the user's desktop too: {body}");
     let [writer] = &s.h.engine.sessions_of(&s.writer.id).unwrap()[..] else { panic!("one writer session") };
     let messages = s.h.engine.session_messages(&writer.id).unwrap();
     let request = messages.iter().find(|m| m.recipient_session.as_ref() == Some(&writer.id)).expect("its request");
@@ -1293,7 +1294,8 @@ async fn without_a_tester_the_writer_checks() {
         vec![task.primary_session_id.as_ref()]
     );
     let body = first_message(&s, &id).await.body;
-    assert!(body.contains("`npm test`") && !body.contains("browser"), "only the tests are asked: {body}");
+    let (asked, _) = body.split_once("\n\nCode:").expect("the Code section");
+    assert!(asked.contains("`npm test`") && !asked.contains("browser"), "only the tests are asked: {body}");
 }
 
 #[tokio::test]
@@ -1526,20 +1528,18 @@ async fn writer_hands_in(s: &Setup, needle: &str) {
     finish_turn(&s.h, &pane).await;
 }
 
-/// The day the last setup check ran, as the bots are told it.
-fn checked_on(view: &DeliveryView) -> String {
-    let at = view.check.checked_at.as_deref().expect("a check");
-    let at = chrono::DateTime::parse_from_rfc3339(at).unwrap();
-    at.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()
-}
+/// The line every Code section has, after what the setup check found about browser testing.
+const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
+                           desktop-control tool; where browser testing works, a browser tool that opens its own \
+                           browser is fine.";
 
-/// The request names the tests and says nothing about a browser.
+/// The request names the tests and says nothing of what a setup check found about browser testing.
 fn silent_on_the_browser(request: &str) -> bool {
-    request.contains("\nTests: `npm test`\n") && !request.to_lowercase().contains("browser")
+    request.contains(&format!("\nTests: `npm test`\n{OWN_DESKTOP}\n")) && !request.contains("Browser testing")
 }
 
 #[tokio::test]
-async fn deliveries_are_told_browser_testing_works_after_a_passed_check_for_the_current_settings_only() {
+async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_for_the_current_settings_only() {
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     let before = delivery_request(&s, "Add CSV export");
@@ -1554,8 +1554,9 @@ async fn deliveries_are_told_browser_testing_works_after_a_passed_check_for_the_
     let view = s.h.engine.delivery_settings().unwrap();
     assert_eq!(status(&view), "passed");
     let line = format!(
-        "\nTests: `npm test`\nBrowser testing works here (checked on {}).\nTest environment: ",
-        checked_on(&view)
+        "\nTests: `npm test`\nBrowser testing was checked only for @{}. Do not open a browser; if the change needs \
+         one, say so in your result.\n{OWN_DESKTOP}\nTest environment: ",
+        s.qa.handle
     );
     let after = delivery_request(&s, "Add XML export");
     assert_eq!(after.matches(&line).count(), 1, "{after}");
@@ -1582,8 +1583,10 @@ async fn deliveries_are_told_browser_testing_did_not_work_after_a_check_failed_i
 
     assert_eq!(word(item(&s.h.engine.delivery_settings().unwrap(), "browser").result), "failed");
     let request = delivery_request(&s, "Add CSV export");
-    let line = "\nTests: `npm test`\nBrowser testing did not work in the setup check.\nTest environment: ";
-    assert_eq!(request.matches(line).count(), 1, "{request}");
+    let line = format!(
+        "\nTests: `npm test`\nBrowser testing did not work in the setup check.\n{OWN_DESKTOP}\nTest environment: "
+    );
+    assert_eq!(request.matches(&line).count(), 1, "{request}");
 }
 
 #[tokio::test]

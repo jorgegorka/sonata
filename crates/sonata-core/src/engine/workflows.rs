@@ -335,7 +335,7 @@ impl Engine {
         let author = run.request_by.as_deref().map_or(Author::User, Author::Bot);
         let request = first_visit.then_some((run.request.as_str(), author));
         let finish = gates::finish(run, visits, step);
-        let code = ledger.workspace.as_ref().map(|brief| code_section(&brief.for_role(step.role)));
+        let code = ledger.workspace.as_ref().map(|brief| code_section(&brief.for_role(step.role), &bot.id));
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &step.instructions, finish);
         let title = match run.request.trim() {
             "" => run.name.clone(),

@@ -368,16 +368,23 @@ impl Engine {
 
     /// The last setup check as it stands: the bot's checks come from its task once the task is over.
     fn setup_check(&self, settings: &DeliverySettings) -> Result<SetupCheck> {
-        let Some(probe) = self.store.delivery_probe()? else { return Ok(SetupCheck::default()) };
+        Ok(self.last_setup_check(settings)?.0)
+    }
+
+    /// `setup_check`, and the bot that handed in the receipt its bot's checks come from, as Sonata recorded it.
+    fn last_setup_check(&self, settings: &DeliverySettings) -> Result<(SetupCheck, Option<String>)> {
+        let Some(probe) = self.store.delivery_probe()? else { return Ok((SetupCheck::default(), None)) };
         let mut items = probe.engine;
         let task = match &probe.task_id {
             Some(task) => self.check_task(task)?,
             None => CheckTask::Over(None),
         };
+        let mut checker = None;
         if let CheckTask::Over(receipt) = &task {
             let asked: Vec<&str> =
                 [TESTS, BROWSER].into_iter().filter(|name| !items.iter().any(|i| i.name == *name)).collect();
             items.extend(asked.into_iter().map(|name| reported(name, receipt.as_deref())));
+            checker = receipt.as_ref().map(|receipt| receipt.bot_id.clone());
         }
         items.sort_by_key(|item| ITEMS.iter().position(|name| *name == item.name));
         let status = if matches!(task, CheckTask::Running) {
@@ -389,14 +396,16 @@ impl Engine {
         } else {
             SetupStatus::Problems
         };
-        Ok(SetupCheck { status, checked_at: Some(probe.started_at), items, task_id: probe.task_id })
+        Ok((SetupCheck { status, checked_at: Some(probe.started_at), items, task_id: probe.task_id }, checker))
     }
 
-    /// What the last setup check of the project `project` found about browser testing, for its deliveries' bots: only
-    /// once the check is over, for the settings saved now, and when its browser check passed or failed. Nothing when
-    /// the check never ran, still runs or is outdated, or when it skipped the browser or got no word on it.
+    /// What the last setup check of the project `project` found about browser testing, for its deliveries' bots, and
+    /// the bot that checked it: only once the check is over, for the settings saved now, and when its browser check
+    /// passed or failed. Nothing when the check never ran, still runs or is outdated, when it skipped the browser or
+    /// got no word on it, or when the bot that checked it is gone. A new bot in a role outdates the check, as any
+    /// change of the settings does.
     fn browser_check(&self, project: &str, settings: &DeliverySettings) -> Result<Option<BrowserCheck>> {
-        let check = self.for_project(project)?.setup_check(settings)?;
+        let (check, checker) = self.for_project(project)?.last_setup_check(settings)?;
         if !matches!(check.status, SetupStatus::Passed | SetupStatus::Problems) {
             return Ok(None);
         }
@@ -408,7 +417,9 @@ impl Engine {
             CheckResult::Failed => false,
             CheckResult::Skipped => return Ok(None),
         };
-        Ok(check.checked_at.as_deref().and_then(local_day).map(|checked_on| BrowserCheck { works, checked_on }))
+        let Some(bot) = checker.map(|id| self.store.get_bot(&id)).transpose()?.flatten() else { return Ok(None) };
+        let Some(checked_on) = check.checked_at.as_deref().and_then(local_day) else { return Ok(None) };
+        Ok(Some(BrowserCheck { works, checked_on, bot_id: bot.id, handle: bot.handle }))
     }
 
     fn check_task(&self, task: &str) -> Result<CheckTask> {

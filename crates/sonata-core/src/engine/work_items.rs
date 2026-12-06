@@ -438,7 +438,7 @@ impl Engine {
                         attachments::copy_to_inbox(&checked, &self.inbox_bot_dir(&bot.handle)?, &new_id())
                             .map_err(Refusal::Attachment)?
                     };
-                    let code = workspace.as_ref().map(code_section);
+                    let code = workspace.as_ref().map(|brief| code_section(brief, bot_id));
                     let result = self.store.start_pending_work_item(id, Some(bot_id), None, &copies, code.as_deref());
                     if !matches!(result, Ok(Some(_))) {
                         for copy in copies {

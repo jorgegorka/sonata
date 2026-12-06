@@ -185,9 +185,9 @@ impl Engine {
             }
         }
         // A task a workflow runs is told by its run's steps, so the section is never repeated.
-        if matches!(task.assignment, Assignment::Bot { .. }) {
+        if let Assignment::Bot { bot_id } = &task.assignment {
             if let Some(brief) = self.session_brief(&run.session_id)? {
-                body.push_str(&format!("\n\n{}", code_section(&brief)));
+                body.push_str(&format!("\n\n{}", code_section(&brief, bot_id)));
             }
         }
         body.push_str("\n\nUse sbot result only when this execution is complete. Progress replies and questions do not finish this task. The parent task will review your result. You may create subtasks with sbot orchestration; wait for their results before finishing.");

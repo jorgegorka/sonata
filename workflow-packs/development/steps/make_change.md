@@ -3,6 +3,7 @@ Make the change the request asks for, in the code the Code section points to.
 - If the user approved a spec ("Settled by the user"), or the request attaches one, build what its acceptance criteria say. Do not change the spec to fit the code: if it can't be built as written, say why in your result.
 - When this step comes back to you, fix what the review or the check asked for.
 - Follow the code's conventions. Add or update tests and run them with the command under Tests in the Code section. Keep their output outside the code, in the evidence folder if the Code section names one.
+- Open a browser only when the Code section says browser testing works here. Otherwise say in your result what still needs one.
 - Commit your work if the Code section tells you to commit. Never push.
 
 Hand in: start the result with two or three plain sentences for the user on what changed, then say what you tested. Attach the test output with `--file`. No receipt and no verdict here: the next step reviews your work.

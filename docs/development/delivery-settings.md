@@ -500,7 +500,8 @@ that path instead and keep the original checkout unchanged."
 (`bundled.rs:43-47`). Claude and Codex bots run with permission bypass
 (`provider.rs:104`, `:255`), so they can work in the copy.
 
-The engine adds one section, `prompts::code_section(&CodeBrief)`:
+The engine adds one section, `prompts::code_section(&CodeBrief, bot_id)`, for the
+bot it goes to:
 
 ```
 Code:
@@ -508,12 +509,17 @@ Work in the copy of the code at `<path>`, on branch `<branch>` (from `<base_bran
 Commit your changes there and do not push. Leave `<repository>` as it is: the user works in it.
 Put logs, screenshots and other evidence in `<evidence>`, never inside the copy.
 Tests: `<test command>`
+<what the setup check found about browser testing, for this bot>
+Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool; where browser testing works, a browser tool that opens its own browser is fine.
 Test environment: <test environment>
 ```
 
 When separate copies are off, the first two lines become "The code is in
 `<repository>`. New work starts from branch `<base_branch>`." Lines whose value is
-empty are left out.
+empty are left out. The browser testing line is in
+[delivery-routes.md](delivery-routes.md) §3.10: only the bot that ran the setup
+check is told browser testing works. The line on the user's own browser, screen
+and apps is in every section, for every bot.
 
 The setup check's task changes nothing, so it gets a read-only form
 (`CodeBrief.commits` is false): its second line is only "Leave `<repository>` as

@@ -180,6 +180,11 @@ fn received(h: &Harness, bots: &[&Bot], needle: &str) -> Vec<String> {
         .collect()
 }
 
+/// The line every Code section has, before the test environment.
+const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
+                           desktop-control tool; where browser testing works, a browser tool that opens its own \
+                           browser is fine.";
+
 /// The Code section that names the task's copy, as `d`'s settings make it.
 fn copy_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
     let evidence = Path::new(&row.path).parent().unwrap().join("evidence");
@@ -187,7 +192,7 @@ fn copy_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
         "Code:\nWork in the copy of the code at `{}`, on branch `{}` (from `main`).\n\
          Commit your changes there and do not push. Leave `{}` as it is: the user works in it.\n\
          Put logs, screenshots and other evidence in `{}`, never inside the copy.\n\
-         Tests: `npm test`\nTest environment: Start Postgres first.",
+         Tests: `npm test`\n{OWN_DESKTOP}\nTest environment: Start Postgres first.",
         row.path,
         row.branch,
         canonical(d.repo.path()),
@@ -474,7 +479,7 @@ async fn with_separate_copies_off_bots_are_told_the_repository_and_no_copy_is_ma
     assert!(!task_folder(&d, &started).exists());
     assert_eq!(worktrees(&d.repo).len(), 1);
     let section = format!(
-        "Code:\nThe code is in `{}`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
+        "Code:\nThe code is in `{}`.\nNew work starts from branch `main`.\nTests: `npm test`\n{OWN_DESKTOP}\n\
          Test environment: Start Postgres first.",
         canonical(d.repo.path())
     );

@@ -227,11 +227,15 @@ pub struct CodeBrief {
     pub browser: Option<BrowserCheck>,
 }
 
-/// Whether browser testing worked in the setup check, and the day the check ran, `YYYY-MM-DD`.
+/// Whether browser testing worked in the setup check, the day the check ran, `YYYY-MM-DD`, and the bot that ran it.
+/// The check proves a browser for that bot only: another bot may have no browser tool, or one that reaches for the
+/// user's own browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserCheck {
     pub works: bool,
     pub checked_on: String,
+    pub bot_id: String,
+    pub handle: String,
 }
 
 impl CodeBrief {
@@ -255,10 +259,18 @@ pub struct CodeCopy {
     pub evidence: String,
 }
 
-/// The Code section of a delivery's messages. A line whose value is empty is left out, work that commits nothing
-/// is not asked to commit, and a bot that only reads the code is told to change no file in it. Whether browser
-/// testing worked in the setup check follows the tests, for every bot alike.
-pub fn code_section(brief: &CodeBrief) -> String {
+/// What every bot is told after the setup check's word on browser testing. In the first live trial a writer with no
+/// browser of its own reached for the user's running Chrome through a computer-use tool.
+const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
+                           desktop-control tool; where browser testing works, a browser tool that opens its own \
+                           browser is fine.";
+
+/// The Code section of a delivery's messages to the bot `bot_id`. A line whose value is empty is left out, work that
+/// commits nothing is not asked to commit, and a bot that only reads the code is told to change no file in it. After
+/// the tests comes what the setup check found about browser testing: that it works, only to the bot that checked it;
+/// that it was checked for that bot only, to the others; that it did not work, to every bot. Then every bot is kept
+/// off the user's own browser, screen and apps.
+pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
     let mut lines = vec!["Code:".to_string()];
     let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
     match &brief.copy {
@@ -291,14 +303,18 @@ pub fn code_section(brief: &CodeBrief) -> String {
         lines.push(format!("Tests: `{command}`"));
     }
     match &brief.browser {
-        Some(BrowserCheck { works: true, checked_on }) => {
-            lines.push(format!("Browser testing works here (checked on {checked_on})."))
+        Some(check) if check.works && check.bot_id == bot_id => {
+            lines.push(format!("Browser testing works here (checked on {}).", check.checked_on))
         }
-        Some(BrowserCheck { works: false, .. }) => {
-            lines.push("Browser testing did not work in the setup check.".into())
-        }
+        Some(check) if check.works => lines.push(format!(
+            "Browser testing was checked only for @{}. Do not open a browser; if the change needs one, say so in your \
+             result.",
+            check.handle
+        )),
+        Some(_) => lines.push("Browser testing did not work in the setup check.".into()),
         None => {}
     }
+    lines.push(OWN_DESKTOP.into());
     if let Some(environment) = Some(brief.test_environment.trim()).filter(|e| !e.is_empty()) {
         lines.push(format!("Test environment: {environment}"));
     }
@@ -1045,41 +1061,114 @@ mod tests {
         }
     }
 
-    /// `brief`, after a setup check for the current settings in which browser testing `works` or did not.
+    /// The bots a Code section goes to in these tests: `QA` ran the setup check.
+    const WRITER: &str = "b-writer";
+    const REVIEWER: &str = "b-reviewer";
+    const QA: &str = "b-qa";
+
+    /// The line every Code section has, whoever it goes to.
+    const GUARD: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
+                         desktop-control tool; where browser testing works, a browser tool that opens its own browser \
+                         is fine.";
+
+    /// `brief`, after a setup check for the current settings in which browser testing `works` or did not, for its
+    /// bot `QA`, `@dev-qa`.
     fn browser_checked(copy: bool, works: bool) -> CodeBrief {
-        CodeBrief { browser: Some(BrowserCheck { works, checked_on: "2026-12-04".into() }), ..brief(copy) }
+        let check = BrowserCheck { works, checked_on: "2026-12-04".into(), bot_id: QA.into(), handle: "dev-qa".into() };
+        CodeBrief { browser: Some(check), ..brief(copy) }
+    }
+
+    const WORKS: &str = "\nBrowser testing works here (checked on 2026-12-04).\n";
+    const ELSEWHERE: &str =
+        "\nBrowser testing was checked only for @dev-qa. Do not open a browser; if the change needs one, say so in \
+         your result.\n";
+    const FAILED: &str = "\nBrowser testing did not work in the setup check.\n";
+
+    fn every_role() -> [Option<DeliveryRole>; 4] {
+        [Some(DeliveryRole::Writer), Some(DeliveryRole::Reviewer), Some(DeliveryRole::Qa), None]
     }
 
     #[test]
     fn the_code_section_says_whether_browser_testing_worked_in_the_setup_check() {
         assert_eq!(
-            code_section(&browser_checked(false, true)),
-            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
-             testing works here (checked on 2026-12-04).\nTest environment: Start Postgres first.\nThen seed it."
+            code_section(&browser_checked(false, true), QA),
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
+                 testing works here (checked on 2026-12-04).\n{GUARD}\nTest environment: Start Postgres first.\nThen \
+                 seed it."
+            )
         );
         assert_eq!(
-            code_section(&browser_checked(false, false)),
-            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
-             testing did not work in the setup check.\nTest environment: Start Postgres first.\nThen seed it."
+            code_section(&browser_checked(false, true), WRITER),
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
+                 testing was checked only for @dev-qa. Do not open a browser; if the change needs one, say so in your \
+                 result.\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
+            )
+        );
+        assert_eq!(
+            code_section(&browser_checked(false, false), WRITER),
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
+                 testing did not work in the setup check.\n{GUARD}\nTest environment: Start Postgres first.\nThen seed \
+                 it."
+            )
         );
         let untested =
             CodeBrief { test_command: String::new(), test_environment: String::new(), ..browser_checked(true, true) };
-        assert!(code_section(&untested).ends_with("copy.\nBrowser testing works here (checked on 2026-12-04)."));
+        let last = format!("copy.\nBrowser testing works here (checked on 2026-12-04).\n{GUARD}");
+        assert!(code_section(&untested, QA).ends_with(&last), "{}", code_section(&untested, QA));
         for copy in [true, false] {
-            let section = code_section(&brief(copy));
-            assert!(!section.to_lowercase().contains("browser"), "no setup check to go by: {section}");
+            for bot in [WRITER, QA] {
+                let section = code_section(&brief(copy), bot);
+                assert!(!section.contains("Browser testing"), "no setup check to go by: {section}");
+            }
         }
     }
 
     #[test]
-    fn every_role_is_told_the_same_about_the_browser() {
-        for (works, line) in [
-            (true, "\nBrowser testing works here (checked on 2026-12-04).\n"),
-            (false, "\nBrowser testing did not work in the setup check.\n"),
-        ] {
-            for role in [Some(DeliveryRole::Writer), Some(DeliveryRole::Reviewer), Some(DeliveryRole::Qa), None] {
-                let section = code_section(&browser_checked(true, works).for_role(role));
-                assert_eq!(section.matches(line).count(), 1, "{role:?}: {section}");
+    fn only_the_bot_the_setup_check_ran_on_is_told_browser_testing_works() {
+        for role in every_role() {
+            for copy in [true, false] {
+                let brief = browser_checked(copy, true).for_role(role);
+                let proven = code_section(&brief, QA);
+                assert_eq!(proven.matches(WORKS).count(), 1, "{role:?}: {proven}");
+                assert!(!proven.contains("checked only for"), "{role:?}: {proven}");
+                for other in [WRITER, REVIEWER] {
+                    let section = code_section(&brief, other);
+                    assert_eq!(section.matches(ELSEWHERE).count(), 1, "{other} as {role:?}: {section}");
+                    assert!(!section.contains("works here"), "{other} as {role:?}: {section}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_bot_is_told_alike_when_browser_testing_did_not_work() {
+        let lines = format!("{FAILED}{GUARD}\n");
+        for role in every_role() {
+            for bot in [WRITER, REVIEWER, QA] {
+                let section = code_section(&browser_checked(true, false).for_role(role), bot);
+                assert_eq!(section.matches(&lines).count(), 1, "{bot} as {role:?}: {section}");
+                assert!(!section.contains("works here") && !section.contains("checked only for"), "{section}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_code_section_keeps_bots_off_the_users_own_browser_screen_and_apps() {
+        let guard = format!("\n{GUARD}");
+        for copy in [true, false] {
+            let briefs = [brief(copy), browser_checked(copy, true), browser_checked(copy, false)];
+            for brief in briefs {
+                for role in every_role() {
+                    for bot in [WRITER, REVIEWER, QA] {
+                        let section = code_section(&brief.for_role(role), bot);
+                        assert_eq!(section.matches(&guard).count(), 1, "{bot} as {role:?}: {section}");
+                    }
+                }
+                let check = CodeBrief { commits: false, ..brief };
+                assert_eq!(code_section(&check, QA).matches(&guard).count(), 1, "the setup check's own form");
             }
         }
     }
@@ -1087,11 +1176,13 @@ mod tests {
     #[test]
     fn the_code_section_names_the_copy_its_branch_and_the_evidence_folder() {
         assert_eq!(
-            code_section(&brief(true)),
-            "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-             (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user works \
-             in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never inside the \
-             copy.\nTests: `npm test`\nTest environment: Start Postgres first.\nThen seed it."
+            code_section(&brief(true), WRITER),
+            format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+                 (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
+                 works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
+                 inside the copy.\nTests: `npm test`\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
+            )
         );
     }
 
@@ -1099,65 +1190,76 @@ mod tests {
     fn a_code_section_for_work_that_changes_nothing_does_not_ask_for_commits() {
         let read_only = CodeBrief { commits: false, ..brief(true) };
         assert_eq!(
-            code_section(&read_only),
-            "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-             (from `main`).\nLeave `/code/shop` as it is: the user works in it.\nPut logs, screenshots and other \
-             evidence in `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\nTest \
-             environment: Start Postgres first.\nThen seed it."
+            code_section(&read_only, QA),
+            format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+                 (from `main`).\nLeave `/code/shop` as it is: the user works in it.\nPut logs, screenshots and other \
+                 evidence in `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
+            )
         );
         let in_place = CodeBrief { commits: false, ..brief(false) };
-        assert_eq!(code_section(&in_place), code_section(&brief(false)));
+        assert_eq!(code_section(&in_place, QA), code_section(&brief(false), QA));
     }
 
     #[test]
     fn reviewer_and_tester_steps_are_told_to_change_no_file_and_writer_steps_to_commit() {
-        let reads = "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch \
-                     `sonata/export-abc123` (from `main`).\nDo not change files in the copy. Put anything you write in \
-                     `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
-                     test`\nTest environment: Start Postgres first.\nThen seed it.";
+        let reads = format!(
+            "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+             (from `main`).\nDo not change files in the copy. Put anything you write in \
+             `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
+             test`\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
+        );
         for role in [DeliveryRole::Reviewer, DeliveryRole::Qa] {
             let brief = brief(true).for_role(Some(role));
             assert!(!brief.commits, "{role:?}");
-            assert_eq!(code_section(&brief), reads, "{role:?}");
+            assert_eq!(code_section(&brief, REVIEWER), reads, "{role:?}");
         }
         for role in [Some(DeliveryRole::Writer), None] {
             assert_eq!(brief(true).for_role(role), brief(true), "{role:?}");
         }
-        assert!(code_section(&brief(true)).contains("\nCommit your changes there and do not push. "));
+        assert!(code_section(&brief(true), WRITER).contains("\nCommit your changes there and do not push. "));
     }
 
     #[test]
     fn without_a_copy_a_reviewer_is_told_to_change_no_file_in_the_code() {
         assert_eq!(
-            code_section(&brief(false).for_role(Some(DeliveryRole::Reviewer))),
-            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nDo not change files in the \
-             code. Put anything you write in a folder outside it.\nTests: `npm test`\nTest environment: Start \
-             Postgres first.\nThen seed it."
+            code_section(&brief(false).for_role(Some(DeliveryRole::Reviewer)), REVIEWER),
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nDo not change files in the \
+                 code. Put anything you write in a folder outside it.\nTests: `npm test`\n{GUARD}\nTest environment: \
+                 Start Postgres first.\nThen seed it."
+            )
         );
     }
 
     #[test]
     fn the_setup_check_keeps_its_own_read_only_form() {
         let check = CodeBrief { commits: false, ..brief(true) };
-        assert!(!code_section(&check).contains("Do not change files"), "{}", code_section(&check));
+        assert!(!code_section(&check, QA).contains("Do not change files"), "{}", code_section(&check, QA));
     }
 
     #[test]
     fn without_a_copy_the_code_section_names_the_repository() {
         assert_eq!(
-            code_section(&brief(false)),
-            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
-             Test environment: Start Postgres first.\nThen seed it."
+            code_section(&brief(false), WRITER),
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\n{GUARD}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
+            )
         );
     }
 
     #[test]
     fn code_section_lines_without_a_value_are_left_out() {
         let bare = CodeBrief { test_command: String::new(), test_environment: " \n".into(), ..brief(false) };
-        assert_eq!(code_section(&bare), "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.");
+        assert_eq!(
+            code_section(&bare, WRITER),
+            format!("Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\n{GUARD}")
+        );
         let copy = CodeBrief { test_command: String::new(), ..brief(true) };
-        assert!(!code_section(&copy).contains("Tests:"));
-        assert!(code_section(&copy).ends_with("\nTest environment: Start Postgres first.\nThen seed it."));
+        assert!(!code_section(&copy, WRITER).contains("Tests:"));
+        assert!(code_section(&copy, WRITER).ends_with("\nTest environment: Start Postgres first.\nThen seed it."));
     }
 
     #[test]
