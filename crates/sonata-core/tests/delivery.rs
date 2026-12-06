@@ -489,12 +489,26 @@ async fn a_role_workflow_does_not_start_once_the_bot_chosen_for_its_role_left() 
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     let critique = s.h.engine.create_workflow(written_by_role(&s, "Critique", &s.reviewer)).unwrap();
+    let task =
+        s.h.engine
+            .create_work_item(sonata_core::work_items::NewWorkItem {
+                parent_id: None,
+                title: "Critique".into(),
+                instructions: "Write it.".into(),
+                executor: sonata_core::orchestration::Executor::Workflow { name: critique.name.clone() },
+                manual_start: true,
+                depends_on: vec![],
+                files: vec![],
+            })
+            .unwrap();
     s.h.engine.delete_workflow(&s.workflow.id).unwrap();
     s.h.engine.delete_bot(&s.writer.id).await.unwrap();
-    let Err(CoreError::Refused(refused)) = s.h.engine.start_workflow(&critique.id, "Write it.", &[]) else {
+    let Err(CoreError::Refused(refused)) = s.h.engine.start_work_item(&task.id) else {
         panic!("the bot that writes the code left the project")
     };
     assert_eq!(refused, sonata_core::Refusal::DeliveryRoleMissing { role: DeliveryRole::Writer });
+    let waiting = s.h.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == task.id).unwrap();
+    assert_eq!((waiting.state.as_str(), waiting.manual_start), ("pending", true), "the task still waits to start");
 }
 
 #[test]

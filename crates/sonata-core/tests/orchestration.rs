@@ -1973,3 +1973,41 @@ fn every_evidence_document_has_a_case() {
         ]
     );
 }
+
+#[tokio::test]
+async fn sbot_orchestration_start_refuses_a_role_workflow_from_a_chat_outside_a_delivery() {
+    let h = harness();
+    h.engine.finish_setup(None).unwrap();
+    let mut write = Step { instructions: "Write it.".into(), ..Step::bot("write", "Write", "") };
+    write.role = Some(DeliveryRole::Writer);
+    let routed = NewWorkflow {
+        name: "Routed".into(),
+        when_to_use: String::new(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("write".into()),
+            steps: vec![write],
+            start_pos: None,
+            done_pos: None,
+        },
+    };
+    h.engine.create_workflow(routed).unwrap();
+    let master = h.engine.master_id().unwrap().unwrap();
+    let (session, _) = h.engine.start_session_with_message(&master, "Build it in parts.", &[]).unwrap();
+    h.engine.pump_session(&session.id).await;
+    let plan = Plan {
+        title: "Parts".into(),
+        goal: "Build it in parts.".into(),
+        tasks: vec![spec("a", Executor::Workflow { name: "Routed".into() }, &[])],
+    };
+    let start = BridgeCommand::OrchestrationStart { key: "parts".into(), body: serde_json::to_string(&plan).unwrap() };
+    let response = h.engine.handle_bridge(request(&pane(&h, &session), start)).await;
+    let error = response.error.expect("refused outside a delivery");
+    assert_eq!(error.code, bridge_proto::ErrorCode::BadRequest);
+    assert_eq!(
+        error.message,
+        "\"Routed\" works on the project's code, so it runs as a task on the board. Suggest it to the user with \
+         `sbot board propose`."
+    );
+    assert!(h.engine.list_orchestrations().unwrap().is_empty());
+}

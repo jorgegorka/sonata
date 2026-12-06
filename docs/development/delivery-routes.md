@@ -152,6 +152,9 @@ because `development.rs` is retired (§3.13).
   opens; at a maker, the loop whose review step's `changes_needed` sent the work
   back, so a maker of two loops shows the round of the loop it works for. Any other
   arrow out, Continue anyway's included, leaves the loop.
+- `RunGlance` gains `role: Option<DeliveryRole>`: the role the step the run is at
+  takes its bot from. The UI offers **Check again** on a bot-missing pause only when
+  it is set (§3.2, §5.5).
 
 ### 2.4 Receipt version 2 (`bridge-proto/src/receipt.rs`, `receipts.rs`)
 
@@ -383,15 +386,23 @@ then built from the resolved copy, and every Phase 1 check runs on it as today. 
 check that every bot step's bot exists at orchestration dispatch
 (`engine/orchestration.rs:255-259`) runs after resolution.
 
+The save rules (`check_runnable`) never run on a resolved copy, which names both a
+role and a bot and so breaks `workflowStepRoleAndBot`. `start_run_by` checks the
+workflow as saved, then resolves (`startable`). Creating a task and preparing an
+orchestration task run the same check and resolution and throw the copy away, so
+they refuse at once while the task keeps the workflow as saved. `start_work_item`
+resolves before it releases the task, so a task that can't start yet still waits.
+
 **A running task keeps its bots.** Changing Delivery setup does not change the bots
 of runs already going, like copies (`deliverySetup.saveNote`). Two exceptions, both
 at the step where the run is paused:
 
 - **Paused because a step's bot was deleted** (`PauseReason::BotMissing`). Today
   nothing can resume it: `retry_step` refuses (`engine/gates.rs:16-35`). For a role
-  step, **Check again** resolves that step again from the current Delivery setup,
-  saves the new bot in the run's snapshot, and opens the step. A step with a fixed
-  bot is refused as today.
+  step, **Check again** (`retry_step`) resolves that step again from the current
+  Delivery setup, saves the new bot in the run's snapshot, and opens the step. When
+  the bot was deleted while its step was open, that visit ends and the step opens a
+  new one. A step with a fixed bot is refused as today (`workflowRunNotPaused`).
 - **Paused on independence** (`PauseReason::NotIndependent`). `check_again`
   (`engine/gates.rs:38`) first resolves the paused step again when it is a role
   step, then checks the pair as today.
@@ -399,7 +410,9 @@ at the step where the run is paused:
 Only the paused step is resolved again. The steps it must differ from keep the bots
 that did their work, so independence is checked against the bot that actually
 wrote what is under review. A new store function `set_run_step_bot(run, step, bot)`
-updates the step in `workflow_runs.definition`.
+updates the step in `workflow_runs.definition` of a paused run, and ends a visit of
+that step whose bot was deleted while it was open. A refused **Check again** on
+independence keeps the new bot, so the run view names the bot the next check uses.
 
 ### 3.3 Independence with roles
 
@@ -449,16 +462,22 @@ delivers nothing, so its bots would get no copy and no Code section.
   `$.assignment.definition.steps`. Role workflows therefore always count as
   "workflows that change code", ticked or not.
 - Starting a role workflow is refused when its root is not a delivery:
-  - `sbot workflow run` (`start_workflow`, `engine/workflows.rs:119`) from a chat
-    that is not inside a delivery;
+  - `sbot workflow run` (`bridge_workflow_run` → `start_run_by`,
+    `engine/workflows.rs`) from a chat that is not inside a delivery. The check is in
+    `start_run_by`, so it also refuses the app's `start_workflow` command, which
+    starts a run with no chat and so outside any delivery (the app no longer calls
+    it);
   - `sbot orchestration start` or `update` with a role workflow as executor
     (`prepare_orchestration_tasks`, `engine/orchestration.rs:37-48`) from a chat
     whose root is not a delivery.
 
-  Both answer in English (§4.4) and point Master to `sbot board propose`.
-  Inside a delivery both work, which is how Plan the parts runs its parts.
+  Both answer in English (§4.4) and point Master to `sbot board propose`. The
+  refusal is `CoreError::Orchestration`: the bridge answers `BadRequest` with its
+  text, and the app would show it under `errors.orchestration`. It comes before the
+  role checks. Inside a delivery both work, which is how Plan the parts runs its
+  parts.
 - Creating a board task with a role workflow is refused with `workflowNeedsDelivery`
-  when the project has no saved Delivery setup.
+  when the project has no saved Delivery setup, before the role checks.
 
 ### 3.5 Proposing a route
 
@@ -599,8 +618,12 @@ changes there and do not push", except the setup check. For role steps:
 
 - writer steps keep that line;
 - reviewer and tester steps get "Do not change files in the copy. Put anything you
-  write in `<evidence folder>`." `CodeBrief.commits` (`workflow/prompts.rs:212-220`)
-  becomes false for them.
+  write in `<evidence folder>`." in place of the commit line and the evidence line.
+  With separate copies off they get "Do not change files in the code. Put anything
+  you write in a folder outside it." `CodeBrief.commits` (`workflow/prompts.rs:212-220`)
+  becomes false for them and the new `CodeBrief.read_only` true:
+  `CodeBrief::for_role(step.role)`, applied in `visit_open`, where the step is known.
+  The setup check keeps its own form (no commit line, no "Do not change files").
 
 This replaces the skill's "Only Define spec and Implement change may edit and
 commit" rule with engine text.

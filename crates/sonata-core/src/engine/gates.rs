@@ -12,7 +12,8 @@ impl Engine {
     /// Asks a paused step again. A step whose verdict has no arrow gets one more visit, past its cap, with the
     /// user's note among the results it has not seen. A step that could not open on its bot's AI company is
     /// checked again with the bots as they are now: it opens, or the run stays paused and the refusal says
-    /// why. Refused unless the run is paused on one of these.
+    /// why. A step that takes its bot from a Delivery role and whose bot was deleted opens with the bot its role
+    /// has now. Refused unless the run is paused on one of these.
     pub fn retry_step(&self, run_id: &str, note: Option<String>) -> Result<()> {
         let run = self.run_by_id(run_id)?;
         let step_id = match (run.status, &run.pause) {
@@ -20,6 +21,12 @@ impl Engine {
             (RunStatus::Paused, Some(PauseReason::NotIndependent { step_id, .. })) => {
                 let step_id = step_id.clone();
                 return self.check_again(run, &step_id);
+            }
+            (RunStatus::Paused, Some(PauseReason::BotMissing { step_id }))
+                if workflow::step(&run.def, step_id).is_some_and(|s| s.role.is_some()) =>
+            {
+                let step_id = step_id.clone();
+                return self.bot_again(run, &step_id);
             }
             _ => return Err(Refusal::WorkflowRunNotPaused.into()),
         };
@@ -34,8 +41,10 @@ impl Engine {
     }
 
     /// Opens `step_id` once its bot and those of the steps it must differ from use different known AI
-    /// companies; until then the run stays as it is and the refusal names the pair.
+    /// companies; until then the run stays as it is and the refusal names the pair. A step that takes its bot from a
+    /// Delivery role is checked with the bot its role has now.
     fn check_again(&self, run: WorkflowRun, step_id: &str) -> Result<()> {
+        let run = self.role_again(run, step_id)?;
         let then = self.target_then(&run, step_id, None)?;
         if let RunThen::Pause(PauseReason::NotIndependent { .. }) = then {
             if let Some(step) = workflow::step(&run.def, step_id) {
@@ -45,6 +54,30 @@ impl Engine {
         let moved = self.resume(&run.id, None, then)?;
         tracing::info!(workflow = %moved.run.name, step = %step_name(&run, step_id), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user checked a workflow step's AI companies again");
         Ok(())
+    }
+
+    /// Opens the role step `step_id`, whose bot was deleted, with the bot its role has now.
+    fn bot_again(&self, run: WorkflowRun, step_id: &str) -> Result<()> {
+        let run = self.role_again(run, step_id)?;
+        let then = self.target_then(&run, step_id, None)?;
+        let moved = self.resume(&run.id, None, then)?;
+        let bot = workflow::step(&run.def, step_id).map_or_else(String::new, |s| self.handle_of(&s.bot_id));
+        tracing::info!(workflow = %moved.run.name, step = %step_name(&run, step_id), bot = %bot, status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user checked again a workflow step whose bot was deleted; its Delivery role gave it another");
+        Ok(())
+    }
+
+    /// The paused run with its step `step_id`, when the step takes its bot from a Delivery role, given the bot the
+    /// role has now. Only that step: the steps it must differ from keep the bots that did their work.
+    fn role_again(&self, run: WorkflowRun, step_id: &str) -> Result<WorkflowRun> {
+        let Some(step) = workflow::step(&run.def, step_id).filter(|s| s.kind.is_bot()) else { return Ok(run) };
+        let Some(role) = step.role else { return Ok(run) };
+        let bot = self.role_bot(role, &self.delivery_roles()?)?;
+        if bot == step.bot_id {
+            return Ok(run);
+        }
+        let run = self.store.set_run_step_bot(&run.id, step_id, &bot)?;
+        self.emit_run(&run);
+        Ok(run)
     }
 
     /// Moves a run that used its review rounds on past the reviewer, along the review step's passed arrow.

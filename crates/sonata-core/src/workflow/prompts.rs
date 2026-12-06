@@ -2,7 +2,7 @@ use bridge_proto::receipt::Verdict;
 
 use super::gates::{verdict_word, VERDICTS};
 use crate::envelope::{flat, one_line, quoted, LINE_BREAKS};
-use crate::model::{DeliverySettings, Evidence, USER};
+use crate::model::{DeliveryRole, DeliverySettings, Evidence, USER};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Seen<'a> {
@@ -215,10 +215,26 @@ pub struct CodeBrief {
     pub repository: String,
     pub base_branch: String,
     pub copy: Option<CodeCopy>,
-    /// Whether the bots commit their work in the copy: false for the setup check, which changes nothing.
+    /// Whether the bots commit their work in the copy: false for the setup check, which changes nothing, and for
+    /// the steps that only read the code.
     pub commits: bool,
+    /// Whether the bot only reads the code and changes no file in it: a reviewer or tester step.
+    pub read_only: bool,
     pub test_command: String,
     pub test_environment: String,
+}
+
+impl CodeBrief {
+    /// What a step that takes its bot from `role` is told: the bots that review or test the code change no file in
+    /// it, and the writer and a step with a bot of its own are told as before.
+    pub fn for_role(&self, role: Option<DeliveryRole>) -> CodeBrief {
+        match role {
+            Some(DeliveryRole::Reviewer | DeliveryRole::Qa) => {
+                CodeBrief { commits: false, read_only: true, ..self.clone() }
+            }
+            Some(DeliveryRole::Writer) | None => self.clone(),
+        }
+    }
 }
 
 /// A task's copy of the code, its branch, and the folder for the bots' evidence beside it.
@@ -229,24 +245,36 @@ pub struct CodeCopy {
     pub evidence: String,
 }
 
-/// The Code section of a delivery's messages. A line whose value is empty is left out, and work that commits
-/// nothing is not asked to commit.
+/// The Code section of a delivery's messages. A line whose value is empty is left out, work that commits nothing
+/// is not asked to commit, and a bot that only reads the code is told to change no file in it.
 pub fn code_section(brief: &CodeBrief) -> String {
     let mut lines = vec!["Code:".to_string()];
     let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
     match &brief.copy {
-        Some(copy) => lines.extend([
-            format!(
+        Some(copy) => {
+            lines.push(format!(
                 "Work in the copy of the code at `{}`, on branch `{}` (from `{}`).",
                 copy.path, copy.branch, brief.base_branch
-            ),
-            format!("{commit}Leave `{}` as it is: the user works in it.", brief.repository),
-            format!("Put logs, screenshots and other evidence in `{}`, never inside the copy.", copy.evidence),
-        ]),
-        None => lines.extend([
-            format!("The code is in `{}`.", brief.repository),
-            format!("New work starts from branch `{}`.", brief.base_branch),
-        ]),
+            ));
+            let leave = format!("Leave `{}` as it is: the user works in it.", brief.repository);
+            if brief.read_only {
+                lines.push(format!("Do not change files in the copy. Put anything you write in `{}`.", copy.evidence));
+                lines.push(leave);
+            } else {
+                lines.push(format!("{commit}{leave}"));
+                lines.push(format!(
+                    "Put logs, screenshots and other evidence in `{}`, never inside the copy.",
+                    copy.evidence
+                ));
+            }
+        }
+        None => {
+            lines.push(format!("The code is in `{}`.", brief.repository));
+            lines.push(format!("New work starts from branch `{}`.", brief.base_branch));
+            if brief.read_only {
+                lines.push("Do not change files in the code. Put anything you write in a folder outside it.".into());
+            }
+        }
     }
     if let Some(command) = Some(brief.test_command.trim()).filter(|c| !c.is_empty()) {
         lines.push(format!("Tests: `{command}`"));
@@ -921,6 +949,7 @@ mod tests {
                 evidence: "/data/deliveries/p/t/evidence".into(),
             }),
             commits: true,
+            read_only: false,
             test_command: "npm test".into(),
             test_environment: "Start Postgres first.\nThen seed it.".into(),
         }
@@ -949,6 +978,39 @@ mod tests {
         );
         let in_place = CodeBrief { commits: false, ..brief(false) };
         assert_eq!(code_section(&in_place), code_section(&brief(false)));
+    }
+
+    #[test]
+    fn reviewer_and_tester_steps_are_told_to_change_no_file_and_writer_steps_to_commit() {
+        let reads = "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch \
+                     `sonata/export-abc123` (from `main`).\nDo not change files in the copy. Put anything you write in \
+                     `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
+                     test`\nTest environment: Start Postgres first.\nThen seed it.";
+        for role in [DeliveryRole::Reviewer, DeliveryRole::Qa] {
+            let brief = brief(true).for_role(Some(role));
+            assert!(!brief.commits, "{role:?}");
+            assert_eq!(code_section(&brief), reads, "{role:?}");
+        }
+        for role in [Some(DeliveryRole::Writer), None] {
+            assert_eq!(brief(true).for_role(role), brief(true), "{role:?}");
+        }
+        assert!(code_section(&brief(true)).contains("\nCommit your changes there and do not push. "));
+    }
+
+    #[test]
+    fn without_a_copy_a_reviewer_is_told_to_change_no_file_in_the_code() {
+        assert_eq!(
+            code_section(&brief(false).for_role(Some(DeliveryRole::Reviewer))),
+            "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nDo not change files in the \
+             code. Put anything you write in a folder outside it.\nTests: `npm test`\nTest environment: Start \
+             Postgres first.\nThen seed it."
+        );
+    }
+
+    #[test]
+    fn the_setup_check_keeps_its_own_read_only_form() {
+        let check = CodeBrief { commits: false, ..brief(true) };
+        assert!(!code_section(&check).contains("Do not change files"), "{}", code_section(&check));
     }
 
     #[test]

@@ -39,12 +39,15 @@ impl Engine {
                             .store
                             .get_workflow_by_name(name)?
                             .ok_or_else(|| invalid(format!("Workflow {name} does not exist in this project.")))?;
+                        self.check_runs_in_delivery(&workflow.name, &workflow.def, Some(&session.id))?;
                         let input = NewWorkflow {
                             name: workflow.name.clone(),
                             when_to_use: workflow.when_to_use,
                             def: workflow.def.clone(),
                         };
-                        self.check_startable(&input)?;
+                        // Checked now; the task keeps the workflow as saved and its run takes the roles' bots when
+                        // it is dispatched.
+                        self.startable(&input)?;
                         Assignment::Workflow { workflow_id: workflow.id, name: workflow.name, definition: workflow.def }
                     }
                 };
@@ -252,6 +255,7 @@ impl Engine {
                 result
             }
             Assignment::Workflow { workflow_id, name, definition } => {
+                let definition = &self.resolve_roles(definition, &self.delivery_roles()?)?;
                 for step in definition.steps.iter().filter(|s| s.kind.is_bot()) {
                     if self.store.get_bot(&step.bot_id)?.is_none() {
                         return Err(invalid(format!("The bot for workflow step {} was deleted.", step.name)));

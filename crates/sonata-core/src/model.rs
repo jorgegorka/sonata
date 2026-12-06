@@ -1020,6 +1020,9 @@ pub struct RunGlance {
     pub approval: Option<ApprovalView>,
     /// The question a step's result asked while the run waits for the user's answer.
     pub decision: Option<DecisionView>,
+    /// The Delivery role the step the run is at takes its bot from. Check again gives such a step whose bot was
+    /// deleted the bot its role has now.
+    pub role: Option<DeliveryRole>,
 }
 
 /// A question the run waits for the user to answer: the step that asked it and its bot's handle, the

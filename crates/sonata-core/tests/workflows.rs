@@ -296,38 +296,53 @@ fn each_role_rule_refuses_on_save() {
     assert!(h.engine.list_workflows().unwrap().is_empty());
 }
 
+fn spec_task(workflow: &str) -> sonata_core::work_items::NewWorkItem {
+    sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: "Spec".into(),
+        instructions: "Write the spec.".into(),
+        executor: sonata_core::orchestration::Executor::Workflow { name: workflow.into() },
+        manual_start: false,
+        depends_on: vec![],
+        files: vec![],
+    }
+}
+
 #[tokio::test]
-async fn a_role_workflow_does_not_start_while_a_role_has_no_bot() {
+async fn a_role_workflow_runs_only_as_a_task_of_a_project_with_a_delivery_setup() {
     let h = harness();
     let any = h.engine.create_bot(claude_bot("Any")).unwrap();
     let first = h.engine.create_workflow(by_roles(&any)).unwrap();
-    let not_set = |role| Refusal::DeliveryRoleNotSet { role };
+    // Started outside a delivery, its bots would get no copy of the code.
+    let Err(CoreError::Orchestration(outside)) = h.engine.start_workflow(&first.id, "Write the spec.", &[]) else {
+        panic!("a role workflow started on its own")
+    };
     assert_eq!(
-        refusal(h.engine.start_workflow(&first.id, "Write the spec.", &[]).unwrap_err()),
-        not_set(DeliveryRole::Writer)
+        outside,
+        "\"By roles\" works on the project's code, so it runs as a task on the board. Suggest it to the user with \
+         `sbot board propose`."
     );
-    // A role step later in the run is refused before the run starts, not when the run gets there.
+    // A role step later in the run counts too.
     let mut later = by_roles(&any);
     later.name = "Later".into();
     (later.def.steps[0].bot_id, later.def.steps[0].role) = (any.id.clone(), None);
     let later = h.engine.create_workflow(later).unwrap();
-    assert_eq!(
-        refusal(h.engine.start_workflow(&later.id, "Write the spec.", &[]).unwrap_err()),
-        not_set(DeliveryRole::Reviewer)
-    );
-    let task = sonata_core::work_items::NewWorkItem {
-        parent_id: None,
-        title: "Spec".into(),
-        instructions: "Write the spec.".into(),
-        executor: sonata_core::orchestration::Executor::Workflow { name: later.name.clone() },
-        manual_start: false,
-        depends_on: vec![],
-        files: vec![],
-    };
-    assert_eq!(refusal(h.engine.create_work_item(task).unwrap_err()), not_set(DeliveryRole::Reviewer));
+    assert!(matches!(
+        h.engine.start_workflow(&later.id, "Write the spec.", &[]),
+        Err(CoreError::Orchestration(text)) if text.starts_with("\"Later\" works on the project's code")
+    ));
+    for name in ["By roles", "Later"] {
+        assert_eq!(
+            refusal(h.engine.create_work_item(spec_task(name)).unwrap_err()),
+            Refusal::WorkflowNeedsDelivery { workflow: name.into() }
+        );
+    }
     assert!(h.engine.list_work_items().await.unwrap().is_empty());
     assert!(h.engine.sessions_of(&any.id).unwrap().is_empty(), "no session is opened");
     assert!(h.rt.state().prompts.is_empty());
+
+    // A workflow without roles needs no Delivery setup.
+    h.engine.create_work_item(spec_task(&h.engine.create_workflow(flow(&[&any])).unwrap().name)).unwrap();
 }
 
 #[test]

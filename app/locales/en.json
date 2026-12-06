@@ -801,6 +801,7 @@
     "workflowSameVendor": "{{step}} and {{other}} must use different AI companies, but both bots use {{vendor}}. Choose another bot for one of them.",
     "workflowStepRoleAndBot": "Step {{step}} names a bot and a Delivery role. Choose one.",
     "workflowSameRole": "{{step}} must use a different AI company than {{other}}, but both use the bot chosen for “{{role}}” in Delivery setup.",
+    "workflowNeedsDelivery": "{{workflow}} works on the project's code. Set up delivery for this project first.",
     "workflowNotFound": "This workflow no longer exists.",
     "workflowRunNotFound": "This workflow run no longer exists.",
     "workflowRunNotPaused": "This workflow run is not waiting for a decision.",

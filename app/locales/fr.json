@@ -801,6 +801,7 @@
     "workflowSameVendor": "{{step}} et {{other}} doivent utiliser des entreprises d'IA différentes, mais les deux bots utilisent {{vendor}}. Choisissez un autre bot pour l'une des deux étapes.",
     "workflowStepRoleAndBot": "L'étape {{step}} indique un bot et un rôle de livraison. Choisissez l'un des deux.",
     "workflowSameRole": "{{step}} doit utiliser une autre entreprise d'IA que {{other}}, mais les deux utilisent le bot choisi pour « {{role}} » dans la configuration de la livraison.",
+    "workflowNeedsDelivery": "{{workflow}} travaille sur le code du projet. Configurez d'abord la livraison de ce projet.",
     "workflowNotFound": "Ce workflow n'existe plus.",
     "workflowRunNotFound": "Cette exécution du workflow n'existe plus.",
     "workflowRunNotPaused": "Cette exécution du workflow n'attend pas de décision.",

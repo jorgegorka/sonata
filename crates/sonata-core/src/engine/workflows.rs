@@ -105,18 +105,32 @@ impl Engine {
         Ok(())
     }
 
-    /// `new` is runnable, and the Delivery setup has a bot in this project for each role its steps take.
-    pub(super) fn check_startable(&self, new: &NewWorkflow) -> Result<()> {
+    /// The definition a run of `new` starts from: `new` checked as saved, then with each role step's bot as the
+    /// Delivery setup chooses it now. A task checks it when it is created and resolves its roles again at its start.
+    pub(super) fn startable(&self, new: &NewWorkflow) -> Result<WorkflowDef> {
         self.check_runnable(new)?;
-        let roles = self.delivery_roles()?;
-        let taken = new.def.steps.iter().filter(|s| s.kind.is_bot() && s.bot_id.is_empty()).filter_map(|s| s.role);
-        for role in taken {
-            let Some(id) = roles.bot(role) else { return Err(Refusal::DeliveryRoleNotSet { role }.into()) };
-            if self.project_bot(id)?.is_none() {
-                return Err(Refusal::DeliveryRoleMissing { role }.into());
+        self.resolve_roles(&new.def, &self.delivery_roles()?)
+    }
+
+    /// A copy of `def` whose role steps have the bots `roles` chose: the definition a run keeps, each role step
+    /// with its role and the bot it resolved to. Refused when a role has no bot, or its bot left the project.
+    pub(super) fn resolve_roles(&self, def: &WorkflowDef, roles: &DeliveryRoles) -> Result<WorkflowDef> {
+        let mut def = def.clone();
+        for step in def.steps.iter_mut().filter(|s| s.kind.is_bot() && s.bot_id.is_empty()) {
+            if let Some(role) = step.role {
+                step.bot_id = self.role_bot(role, roles)?;
             }
         }
-        Ok(())
+        Ok(def)
+    }
+
+    /// The bot `roles` chose for `role`, while it is in this project.
+    pub(super) fn role_bot(&self, role: DeliveryRole, roles: &DeliveryRoles) -> Result<String> {
+        let Some(id) = roles.bot(role) else { return Err(Refusal::DeliveryRoleNotSet { role }.into()) };
+        match self.project_bot(id)? {
+            Some(bot) => Ok(bot.id),
+            None => Err(Refusal::DeliveryRoleMissing { role }.into()),
+        }
     }
 
     /// The bots the project's Delivery setup chose for each role: none before it is saved.
@@ -190,15 +204,16 @@ impl Engine {
             when_to_use: workflow.when_to_use.clone(),
             def: workflow.def.clone(),
         };
-        self.check_startable(&snapshot)?;
+        self.check_runs_in_delivery(&workflow.name, &workflow.def, opener.map(|(session, _)| session))?;
+        let def = self.startable(&snapshot)?;
         attachments::check(files, Path::new("/")).map_err(Refusal::Attachment)?;
-        let first = snapshot.def.start.clone().ok_or(Refusal::WorkflowNoStart)?;
+        let first = def.start.clone().ok_or(Refusal::WorkflowNoStart)?;
         let run = WorkflowRun {
             project_id: self.store.project_key().into(),
             id: new_id(),
             workflow_id: Some(workflow.id.clone()),
             name: snapshot.name,
-            def: snapshot.def,
+            def,
             request: request.to_string(),
             request_files: files.to_vec(),
             opener_session: opener.map(|(session, _)| session.to_string()),
@@ -314,7 +329,7 @@ impl Engine {
             .collect();
         let request = first_visit.then_some(run.request.as_str());
         let finish = gates::finish(run, visits, step);
-        let code = ledger.workspace.as_ref().map(code_section);
+        let code = ledger.workspace.as_ref().map(|brief| code_section(&brief.for_role(step.role)));
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &step.instructions, finish);
         let title = match run.request.trim() {
             "" => run.name.clone(),
@@ -944,7 +959,7 @@ impl Engine {
         Ok(RunView { run, visits, overrides })
     }
 
-    fn emit_run(&self, run: &WorkflowRun) {
+    pub(super) fn emit_run(&self, run: &WorkflowRun) {
         if let Some(opener) = &run.opener_session {
             if let Ok(Some((process, _))) = self.store.orchestration_of_session(opener) {
                 self.emit_orchestration(&process);
@@ -1033,6 +1048,7 @@ impl Engine {
             independence: self.independence_of(run)?,
             approval,
             decision: self.decision_view(run, &visits)?,
+            role: step.and_then(|s| s.role),
         })
     }
 
@@ -1293,6 +1309,7 @@ impl Engine {
                 ))
             }
             Err(CoreError::Refused(Refusal::Attachment(e))) => refuse(file_error_code(&e), format!("{e}.")),
+            Err(CoreError::Orchestration(e)) => refuse(ErrorCode::BadRequest, e),
             Err(e) => bad_request(e),
         }
     }

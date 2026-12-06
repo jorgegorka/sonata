@@ -154,6 +154,9 @@ pub enum Refusal {
     /// No Delivery setup can give them bots of different AI companies.
     #[error("{step} and {other} must use different AI companies, but both use the bot of the Delivery role {}", .role.as_str())]
     WorkflowSameRole { step: String, other: String, role: DeliveryRole },
+    /// A board task with a workflow that takes its bots from Delivery roles, in a project with no Delivery setup.
+    #[error("{workflow} works on the project's code, and the project's delivery is not set up")]
+    WorkflowNeedsDelivery { workflow: String },
     #[error("workflow {0} not found")]
     WorkflowNotFound(String),
     #[error("workflow run {0} not found")]
@@ -348,6 +351,7 @@ impl Refusal {
             Refusal::WorkflowSameVendor { .. } => "workflowSameVendor",
             Refusal::WorkflowStepRoleAndBot { .. } => "workflowStepRoleAndBot",
             Refusal::WorkflowSameRole { .. } => "workflowSameRole",
+            Refusal::WorkflowNeedsDelivery { .. } => "workflowNeedsDelivery",
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
             Refusal::WorkflowRunNotFound(_) => "workflowRunNotFound",
             Refusal::WorkflowRunNotPaused => "workflowRunNotPaused",
@@ -467,6 +471,7 @@ impl Refusal {
             Refusal::WorkflowSameRole { step, other, role } => {
                 json!({ "step": step, "other": other, "role": role.as_str() })
             }
+            Refusal::WorkflowNeedsDelivery { workflow } => json!({ "workflow": workflow }),
             Refusal::WorkflowOutcomeUnknown(outcome) => json!({ "outcome": outcome }),
             Refusal::ConfigFileTooLarge { mb } => json!({ "mb": mb.to_string() }),
             Refusal::ConfigFileNotYaml { line, reason } => json!({ "line": line.to_string(), "reason": reason }),
@@ -591,6 +596,7 @@ impl Refusal {
             Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() },
             Refusal::WorkflowStepRoleAndBot { step: "Write".into() },
             Refusal::WorkflowSameRole { step: "Review".into(), other: "Write".into(), role: DeliveryRole::Writer },
+            Refusal::WorkflowNeedsDelivery { workflow: "Dev: Feature".into() },
             Refusal::WorkflowNotFound("01JWORKFLOW".into()),
             Refusal::WorkflowRunNotFound("01JRUN".into()),
             Refusal::WorkflowRunNotPaused,
@@ -740,6 +746,11 @@ mod tests {
                 json!({ "workflow": "Dev: Feature", "step": "Check", "other": "Write", "vendor": "Anthropic" }),
             ),
             (Refusal::DeliveryRoleNotSet { role: DeliveryRole::Qa }, "deliveryRoleNotSet", json!({ "role": "qa" })),
+            (
+                Refusal::WorkflowNeedsDelivery { workflow: "Dev: Feature".into() },
+                "workflowNeedsDelivery",
+                json!({ "workflow": "Dev: Feature" }),
+            ),
         ];
         let examples = Refusal::examples();
         for (refusal, code, params) in cases {

@@ -1556,6 +1556,34 @@ impl Store {
         Ok(get_run_conn(&self.conn.lock().unwrap(), id)?.filter(|row| self.includes(&row.project_id)))
     }
 
+    /// Gives the step `step` of the run `run`, paused, the bot `bot` in the definition the run keeps: a step that
+    /// takes its bot from a Delivery role, resolved again. A visit of the step whose bot was deleted while it was
+    /// open is over. Returns the run as it is now.
+    pub fn set_run_step_bot(&self, run: &str, step: &str, bot: &str) -> Result<WorkflowRun> {
+        self.check_owner("workflow_runs", run)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut found = get_run_conn(&tx, run)?.ok_or_else(|| crate::Refusal::WorkflowRunNotFound(run.to_string()))?;
+        if found.status != RunStatus::Paused {
+            return Err(crate::Refusal::WorkflowRunNotPaused.into());
+        }
+        let Some(target) = found.def.steps.iter_mut().find(|s| s.id == step) else {
+            return Err(CoreError::Internal(format!("run {run} has no step {step}")));
+        };
+        target.bot_id = bot.to_string();
+        tx.execute(
+            "UPDATE workflow_runs SET definition = ?2 WHERE id = ?1",
+            params![run, serde_json::to_string(&found.def)?],
+        )?;
+        tx.execute(
+            "UPDATE workflow_visits SET ended_at = ?3 \
+             WHERE run_id = ?1 AND step_id = ?2 AND ended_at IS NULL AND session_id IS NULL",
+            params![run, step, now()],
+        )?;
+        tx.commit()?;
+        Ok(found)
+    }
+
     pub fn run_visits(&self, run_id: &str) -> Result<Vec<Visit>> {
         self.check_owner("workflow_runs", run_id)?;
         let conn = self.conn.lock().unwrap();

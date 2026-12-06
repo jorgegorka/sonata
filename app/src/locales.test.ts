@@ -59,7 +59,7 @@ const ERROR_CODES = [
   "workflowOutcomeTaken", "workflowTooManyArrows", "workflowUnreachable", "workflowBadDefinition",
   "workflowApprovalStart", "workflowApprovalArrows", "workflowApprovalToDone", "workflowVerdictArrow",
   "workflowReviewTarget", "workflowReviewArrows", "workflowReviewRounds", "workflowIndependentTarget",
-  "workflowVendorUnknown", "workflowSameVendor", "workflowStepRoleAndBot", "workflowSameRole",
+  "workflowVendorUnknown", "workflowSameVendor", "workflowStepRoleAndBot", "workflowSameRole", "workflowNeedsDelivery",
   "workflowNotFound", "workflowRunNotFound", "workflowRunNotPaused", "workflowOwnVerdict", "workflowNoteRequired",
   "workflowNoApproval", "workflowCommentRequired", "workflowOutcomeUnknown", "workflowNoDecision",
   "workflowAnswerRequired",

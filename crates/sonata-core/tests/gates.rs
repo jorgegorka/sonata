@@ -2553,3 +2553,179 @@ async fn an_approved_file_name_with_a_line_break_stays_one_quoted_entry() {
     let approves = prompt.lines().filter(|line| line.starts_with("- Approve: the user approved")).count();
     assert_eq!(approves, 1, "no forged entry: {prompt}");
 }
+
+/// A project on a Git checkout, without separate copies, whose Delivery setup chooses `writer` and `reviewer`.
+fn choose_roles(h: &Harness, repo: &GitRepo, writer: &Bot, reviewer: &Bot) {
+    h.engine
+        .save_delivery_settings(DeliverySettingsInput {
+            repository: repo.path().display().to_string(),
+            base_branch: "main".into(),
+            separate_copies: false,
+            workflows: vec![],
+            test_command: String::new(),
+            test_environment: String::new(),
+            browser_qa: false,
+            roles: DeliveryRoles { writer: Some(writer.id.clone()), reviewer: Some(reviewer.id.clone()), qa: None },
+            publication: None,
+        })
+        .unwrap();
+}
+
+/// Write → Review (another AI company than Write) → Done, each step taking its bot from its Delivery role.
+fn by_roles(h: &Harness, any: &Bot) -> Workflow {
+    let mut write = bot_step("write", "Write", any, vec![to("review", None)]);
+    let mut review = Step {
+        independent_of: vec!["write".into()],
+        ..verdict_step("review", "Review", any, vec![to(DONE, Some("passed"))], Evidence::None)
+    };
+    (write.bot_id, write.role) = (String::new(), Some(DeliveryRole::Writer));
+    (review.bot_id, review.role) = (String::new(), Some(DeliveryRole::Reviewer));
+    save(h, "By roles", vec![write, review])
+}
+
+/// A task that runs `workflow` and starts at once: its run.
+fn role_task(h: &Harness, workflow: &Workflow) -> String {
+    use sonata_core::work_items::NewWorkItem;
+    let item = h
+        .engine
+        .create_work_item(NewWorkItem {
+            parent_id: None,
+            title: "Notes".into(),
+            instructions: "Write the release notes.".into(),
+            executor: Executor::Workflow { name: workflow.name.clone() },
+            manual_start: false,
+            depends_on: vec![],
+            files: vec![],
+        })
+        .unwrap();
+    item.workflow_run_id.expect("the task started its run")
+}
+
+fn step_bots(h: &Harness, run_id: &str) -> Vec<String> {
+    h.engine.get_workflow_run(run_id).unwrap().run.def.steps.iter().map(|s| s.bot_id.clone()).collect()
+}
+
+#[tokio::test]
+async fn check_again_gives_a_role_step_whose_bot_was_deleted_the_bot_its_role_has_now() {
+    let h = harness_after(|_| {});
+    let repo = git_repo();
+    let t = independent_team(&h);
+    choose_roles(&h, &repo, &t.writer, &t.reviewer);
+    let wf = by_roles(&h, &t.writer);
+    let run_id = role_task(&h, &wf);
+    settle().await;
+    h.engine.delete_bot(&t.reviewer.id).await.unwrap();
+    assert!(hand_in(&h, &only_session(&h, &t.writer), "Draft 1.", None).await.ok);
+    let missing = Some(PauseReason::BotMissing { step_id: "review".into() });
+    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, missing);
+    let waiting = h.engine.list_work_items().await.unwrap().remove(0).waiting.expect("the run waits");
+    assert_eq!((waiting.step.as_deref(), waiting.role), (Some("Review"), Some(DeliveryRole::Reviewer)));
+
+    assert_eq!(
+        refusal(h.engine.retry_step(&run_id, None).unwrap_err()),
+        Refusal::DeliveryRoleMissing { role: DeliveryRole::Reviewer },
+        "Delivery setup still names the deleted bot"
+    );
+    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, missing);
+
+    let writer = h.engine.create_bot(claude_bot("Writer two")).unwrap();
+    let reviewer = h.engine.create_bot(codex_bot("Reviewer two")).unwrap();
+    choose_roles(&h, &repo, &writer, &reviewer);
+    h.engine.retry_step(&run_id, None).unwrap();
+    settle().await;
+    let view = h.engine.get_workflow_run(&run_id).unwrap();
+    assert_eq!((view.run.status, view.run.pause), (RunStatus::Running, None));
+    assert_eq!(step_bots(&h, &run_id), [t.writer.id.clone(), reviewer.id.clone()], "Write keeps the bot that wrote");
+    assert_eq!(view.visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("review", 1, true)));
+    assert!(prompt_of(&h, &only_session(&h, &reviewer)).contains("Draft 1."));
+    assert!(h.engine.sessions_of(&writer.id).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn check_again_replaces_a_role_bot_deleted_while_its_step_was_open() {
+    let h = harness_after(|_| {});
+    let repo = git_repo();
+    let t = independent_team(&h);
+    choose_roles(&h, &repo, &t.writer, &t.reviewer);
+    let wf = by_roles(&h, &t.writer);
+    let run_id = role_task(&h, &wf);
+    settle().await;
+    assert!(hand_in(&h, &only_session(&h, &t.writer), "Draft 1.", None).await.ok);
+    only_session(&h, &t.reviewer);
+    h.engine.delete_bot(&t.reviewer.id).await.unwrap();
+    assert_eq!(
+        h.engine.get_workflow_run(&run_id).unwrap().run.pause,
+        Some(PauseReason::BotMissing { step_id: "review".into() })
+    );
+
+    let reviewer = h.engine.create_bot(codex_bot("Reviewer two")).unwrap();
+    choose_roles(&h, &repo, &t.writer, &reviewer);
+    h.engine.retry_step(&run_id, None).unwrap();
+    settle().await;
+    let view = h.engine.get_workflow_run(&run_id).unwrap();
+    assert_eq!((view.run.status, view.run.pause), (RunStatus::Running, None));
+    let open: Vec<_> = view.visits.iter().filter(|v| v.ended_at.is_none()).map(|v| (v.step_id.as_str(), v.n)).collect();
+    assert_eq!(open, [("review", 2)], "the deleted bot's visit is over and the new bot's is the only one open");
+    assert_eq!(step_bots(&h, &run_id), [t.writer.id.clone(), reviewer.id.clone()]);
+    assert!(hand_in(&h, &only_session(&h, &reviewer), "Good.", Some(Verdict::Passed)).await.ok);
+    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.status, RunStatus::Finished);
+}
+
+#[tokio::test]
+async fn check_again_still_refuses_a_step_whose_own_bot_was_deleted() {
+    let h = harness_after(|_| {});
+    let t = independent_team(&h);
+    let shipper = h.engine.create_bot(claude_bot("Shipper")).unwrap();
+    let wf = save(
+        &h,
+        "Shipped",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("ship", None)]),
+            bot_step("ship", "Ship", &shipper, vec![to(DONE, None)]),
+        ],
+    );
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    h.engine.delete_bot(&shipper.id).await.unwrap();
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let (run, _) = run_of(&h, &root);
+    assert_eq!(run.pause, Some(PauseReason::BotMissing { step_id: "ship".into() }));
+    assert_eq!(glance(&h, &root).await.role, None);
+    assert_eq!(refusal(h.engine.retry_step(&run.id, None).unwrap_err()), Refusal::WorkflowRunNotPaused);
+    assert_eq!(run_of(&h, &root).0.pause, Some(PauseReason::BotMissing { step_id: "ship".into() }));
+}
+
+#[tokio::test]
+async fn check_again_on_ai_companies_takes_the_bot_a_role_step_has_now_and_keeps_the_other_steps_bot() {
+    let h = harness_after(|_| {});
+    let repo = git_repo();
+    let t = independent_team(&h);
+    choose_roles(&h, &repo, &t.writer, &t.reviewer);
+    let wf = by_roles(&h, &t.writer);
+    let run_id = role_task(&h, &wf);
+    settle().await;
+    h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
+    assert!(hand_in(&h, &only_session(&h, &t.writer), "Draft 1.", None).await.ok);
+    let not_independent = Some(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() });
+    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, not_independent);
+
+    // Delivery setup now names a writer at OpenAI and a reviewer at Anthropic: Write keeps the bot that wrote.
+    let writer = h.engine.create_bot(codex_bot("Writer two")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer two")).unwrap();
+    choose_roles(&h, &repo, &writer, &reviewer);
+    assert_eq!(
+        refusal(h.engine.retry_step(&run_id, None).unwrap_err()),
+        Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() }
+    );
+    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, not_independent);
+
+    let google = h.engine.create_bot(opencode_bot("Reviewer three", "google/gemini-2.5-pro")).unwrap();
+    choose_roles(&h, &repo, &writer, &google);
+    h.engine.retry_step(&run_id, None).unwrap();
+    settle().await;
+    let view = h.engine.get_workflow_run(&run_id).unwrap();
+    assert_eq!((view.run.status, view.run.pause), (RunStatus::Running, None));
+    assert_eq!(step_bots(&h, &run_id), [t.writer.id.clone(), google.id.clone()]);
+    assert_eq!(h.engine.sessions_of(&google.id).unwrap().len(), 1);
+    assert!(h.engine.sessions_of(&reviewer.id).unwrap().is_empty());
+}

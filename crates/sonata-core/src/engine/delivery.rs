@@ -548,13 +548,37 @@ impl Engine {
             .map_err(|_| CoreError::Internal("the engine instance is not a ULID".into()))
     }
 
-    /// The root task is a delivery: it runs a workflow that the settings tick as changing code, or it is the
-    /// setup check's task.
+    /// The root task is a delivery: it runs a workflow that the settings tick as changing code or that takes a
+    /// step's bot from a Delivery role, or it is the setup check's task.
     fn delivers(&self, root: &RootTask, settings: &DeliverySettings) -> Result<bool> {
-        if root.workflow_id.as_ref().is_some_and(|id| settings.workflows.contains(id)) {
+        if root.roles || root.workflow_id.as_ref().is_some_and(|id| settings.workflows.contains(id)) {
             return Ok(true);
         }
         self.is_setup_check(root)
+    }
+
+    /// A workflow with a step that takes its bot from a Delivery role starts only from the chat `opener` of a task
+    /// inside a delivery, whose copy of the code its bots work in. Refused in English, for the bot that asked.
+    pub(super) fn check_runs_in_delivery(&self, name: &str, def: &WorkflowDef, opener: Option<&str>) -> Result<()> {
+        if def.steps.iter().all(|s| s.role.is_none()) || self.in_delivery(opener)? {
+            return Ok(());
+        }
+        Err(crate::orchestration::invalid(format!(
+            "\"{}\" works on the project's code, so it runs as a task on the board. Suggest it to the user with \
+             `sbot board propose`.",
+            crate::envelope::flat(name)
+        )))
+    }
+
+    /// The chat `session` belongs to a task inside a delivery.
+    fn in_delivery(&self, session: Option<&str>) -> Result<bool> {
+        let Some(root) = session.map(|s| self.store.root_task_of_session(s)).transpose()?.flatten() else {
+            return Ok(false);
+        };
+        match self.store.scoped(&root.project_id).delivery_settings()? {
+            Some(settings) => self.delivers(&root, &settings),
+            None => Ok(false),
+        }
     }
 
     /// The root task is the setup check's task, whose bot changes no code and commits nothing.
@@ -1201,6 +1225,7 @@ fn brief(copy: Option<&DeliveryWorkspace>, settings: &DeliverySettings, commits:
             evidence: Path::new(&row.path).with_file_name(EVIDENCE).display().to_string(),
         }),
         commits,
+        read_only: false,
         test_command: settings.test_command.clone(),
         test_environment: settings.test_environment.clone(),
     }

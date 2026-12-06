@@ -801,6 +801,7 @@
     "workflowSameVendor": "{{step}} und {{other}} müssen verschiedene KI-Unternehmen nutzen, aber beide Bots nutzen {{vendor}}. Wähle für einen der beiden Schritte einen anderen Bot.",
     "workflowStepRoleAndBot": "Schritt {{step}} nennt einen Bot und eine Auslieferungs-Rolle. Wähle eines von beiden.",
     "workflowSameRole": "{{step}} muss ein anderes KI-Unternehmen nutzen als {{other}}, aber beide nutzen den Bot, der in der Auslieferungs-Einrichtung für „{{role}}“ gewählt ist.",
+    "workflowNeedsDelivery": "{{workflow}} arbeitet am Code des Projekts. Richte zuerst die Auslieferung für dieses Projekt ein.",
     "workflowNotFound": "Diesen Workflow gibt es nicht mehr.",
     "workflowRunNotFound": "Diesen Workflow-Lauf gibt es nicht mehr.",
     "workflowRunNotPaused": "Dieser Workflow-Lauf wartet auf keine Entscheidung.",

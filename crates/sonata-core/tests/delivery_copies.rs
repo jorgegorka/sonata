@@ -1556,3 +1556,266 @@ async fn continuing_past_the_review_rounds_meets_an_approved_file_changed_on_dis
     assert_eq!(asked.artifacts[0], approved_file("spec.md", "Spec v2"));
     assert_eq!(asked.changed, ["spec.md"]);
 }
+
+/// Write → Review, where Write takes the bot that writes the code and Review the one that reviews it from the
+/// Delivery setup, and Review must use another AI company than Write. `any` only builds the steps.
+fn by_roles(name: &str, any: &Bot) -> NewWorkflow {
+    let mut workflow = write_and_review(name, any, any);
+    for (step, role) in workflow.def.steps.iter_mut().zip([DeliveryRole::Writer, DeliveryRole::Reviewer]) {
+        (step.bot_id, step.role) = (String::new(), Some(role));
+    }
+    workflow.def.steps[1].independent_of = vec!["write".into()];
+    workflow
+}
+
+fn roles(writer: &Bot, reviewer: &Bot) -> DeliveryRoles {
+    DeliveryRoles { writer: Some(writer.id.clone()), reviewer: Some(reviewer.id.clone()), qa: None }
+}
+
+/// Saves `d`'s Delivery setup again with `roles`.
+fn choose(d: &Delivery, roles: DeliveryRoles) {
+    let saved = d.h.engine.delivery_settings().unwrap().settings.expect("saved settings");
+    let input = DeliverySettingsInput {
+        repository: saved.repository,
+        base_branch: saved.base_branch,
+        separate_copies: saved.separate_copies,
+        workflows: saved.workflows,
+        test_command: saved.test_command,
+        test_environment: saved.test_environment,
+        browser_qa: saved.browser_qa,
+        roles,
+        publication: None,
+    };
+    d.h.engine.save_delivery_settings(input).unwrap();
+}
+
+/// A delivery whose Delivery setup chooses its writer and reviewer, with a role workflow nobody ticked.
+fn routed() -> (Delivery, Workflow) {
+    let d = delivery();
+    choose(&d, roles(&d.writer, &d.reviewer));
+    let workflow = d.h.engine.create_workflow(by_roles("Routed", &d.writer)).unwrap();
+    (d, workflow)
+}
+
+fn refusal_of(error: CoreError) -> Refusal {
+    match error {
+        CoreError::Refused(refusal) => refusal,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn run_bots(d: &Delivery, task: &WorkItem) -> Vec<(String, Option<DeliveryRole>)> {
+    let run = d.h.engine.get_workflow_run(run_id(task)).unwrap().run;
+    run.def.steps.iter().map(|s| (s.bot_id.clone(), s.role)).collect()
+}
+
+/// "Do not change files in the copy" with the evidence folder of the copy `row`.
+fn hands_off(row: &DeliveryWorkspace) -> String {
+    let evidence = Path::new(&row.path).parent().unwrap().join("evidence");
+    format!("\nDo not change files in the copy. Put anything you write in `{}`.\n", evidence.display())
+}
+
+#[tokio::test]
+async fn a_role_task_takes_the_bots_its_roles_have_when_it_starts_not_when_it_was_created() {
+    let (d, routed) = routed();
+    let waiting = waiting_task(&d, &routed, "Add CSV export");
+    let writer = d.h.engine.create_bot(claude_bot("Writer two")).unwrap();
+    let reviewer = d.h.engine.create_bot(codex_bot("Reviewer two")).unwrap();
+    choose(&d, roles(&writer, &reviewer));
+    d.h.engine.start_work_item(&waiting.id).unwrap();
+    settle().await;
+
+    let started = item(&d, &waiting.id).await;
+    assert_eq!(started.state, "working");
+    assert_eq!(
+        run_bots(&d, &started),
+        [(writer.id.clone(), Some(DeliveryRole::Writer)), (reviewer.id.clone(), Some(DeliveryRole::Reviewer))],
+        "the run keeps each step's role and the bot it resolved to"
+    );
+    let Some(sonata_core::orchestration::Assignment::Workflow { definition, .. }) =
+        started.execution.map(|task| task.assignment)
+    else {
+        panic!("a workflow task")
+    };
+    assert!(definition.steps.iter().all(|s| s.bot_id.is_empty()), "the task keeps the workflow as saved");
+    assert!(d.h.engine.sessions_of(&d.writer.id).unwrap().is_empty());
+    let [request] = &requests(&d.h, &only_session(&d.h, &writer))[..] else { panic!("one request") };
+    assert!(request.starts_with("Request:\nAdd CSV export, please."), "{request}");
+}
+
+#[tokio::test]
+async fn a_role_task_does_not_start_while_a_role_has_no_bot_or_its_bot_left() {
+    let (d, routed) = routed();
+    let gone = d.h.engine.create_bot(codex_bot("Gone")).unwrap();
+    let waiting = waiting_task(&d, &routed, "Add CSV export");
+    let not_started = |d: &Delivery| {
+        assert!(d.h.engine.sessions_of(&d.writer.id).unwrap().is_empty(), "no step opened");
+        assert_eq!(copy_row(d, &waiting.id), None, "no copy is made");
+    };
+
+    choose(&d, DeliveryRoles { reviewer: None, ..roles(&d.writer, &d.reviewer) });
+    let refused = refusal_of(d.h.engine.start_work_item(&waiting.id).unwrap_err());
+    assert_eq!(refused, Refusal::DeliveryRoleNotSet { role: DeliveryRole::Reviewer });
+    not_started(&d);
+
+    choose(&d, roles(&d.writer, &gone));
+    d.h.engine.delete_bot(&gone.id).await.unwrap();
+    let refused = refusal_of(d.h.engine.start_work_item(&waiting.id).unwrap_err());
+    assert_eq!(refused, Refusal::DeliveryRoleMissing { role: DeliveryRole::Reviewer });
+    not_started(&d);
+    let still = item(&d, &waiting.id).await;
+    assert_eq!((still.state.as_str(), still.manual_start), ("pending", true), "the task still waits to start");
+
+    // A task created now is refused at once, with the role named.
+    let created = d.h.engine.create_work_item(new_task("Add XLSX export", run_by(&routed), None, false));
+    assert_eq!(refusal_of(created.unwrap_err()), Refusal::DeliveryRoleMissing { role: DeliveryRole::Reviewer });
+
+    choose(&d, roles(&d.writer, &d.reviewer));
+    d.h.engine.start_work_item(&waiting.id).unwrap();
+    assert_eq!(item(&d, &waiting.id).await.state, "working", "it starts once Delivery setup is fixed");
+}
+
+#[tokio::test]
+async fn a_role_workflow_task_gets_a_copy_without_being_ticked_and_its_reviewer_changes_no_file() {
+    let (d, routed) = routed();
+    let settings = d.h.engine.delivery_settings().unwrap().settings.unwrap();
+    assert!(!settings.workflows.contains(&routed.id), "not ticked");
+    let started = task(&d, &routed, "Add CSV export");
+    settle().await;
+
+    let row = copy_row(&d, &started.id).expect("the task has a copy");
+    assert_eq!(row.status, WorkspaceStatus::Ready);
+    let [written] = &requests(&d.h, &only_session(&d.h, &d.writer))[..] else { panic!("one request") };
+    assert!(written.contains(&format!("\n\n{}\n\nYour step:", copy_section(&d, &row))), "{written}");
+    assert!(!written.contains("Do not change files"), "{written}");
+
+    assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
+    let [reviewed] = &requests(&d.h, &only_session(&d.h, &d.reviewer))[..] else { panic!("one request") };
+    assert!(reviewed.contains(&hands_off(&row)), "{reviewed}");
+    assert!(!reviewed.contains("Commit your changes"), "{reviewed}");
+    assert_eq!(reviewed.matches("Code:").count(), 1, "{reviewed}");
+    assert!(hand_in(&d.h, &only_session(&d.h, &d.reviewer), "Looks right.", Some(Verdict::Passed)).await.ok);
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+}
+
+#[tokio::test]
+async fn a_role_workflow_checks_its_ai_company_rule_on_the_bots_its_roles_resolved_to() {
+    let (d, routed) = routed();
+    let started = task(&d, &routed, "Add CSV export");
+    settle().await;
+    d.h.engine.update_bot(&d.reviewer.id, claude_bot("Reviewer")).unwrap();
+    assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
+    let run = d.h.engine.get_workflow_run(run_id(&started)).unwrap().run;
+    assert_eq!(
+        run.pause,
+        Some(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() }),
+        "the reviewer the run resolved now uses the writer's AI company"
+    );
+    assert!(d.h.engine.sessions_of(&d.reviewer.id).unwrap().is_empty(), "Review did not open");
+}
+
+const RUNS_ON_THE_BOARD: &str = "\"Routed\" works on the project's code, so it runs as a task on the board. Suggest \
+                                 it to the user with `sbot board propose`.";
+
+async fn master_of(d: &Delivery) -> Bot {
+    setup_team(&d.h, None);
+    let bots = d.h.engine.list_bots().await.unwrap();
+    bots.into_iter().map(|view| view.bot).find(|bot| bot.handle == "master").expect("a master")
+}
+
+#[tokio::test]
+async fn master_runs_a_role_workflow_only_from_inside_a_delivery() {
+    let (d, routed) = routed();
+    let master = master_of(&d).await;
+    let run =
+        || BridgeCommand::WorkflowRun { name: routed.name.clone(), body: "Check the wording.".into(), files: vec![] };
+
+    let (chat, _) = d.h.engine.start_session_with_message(&master.id, "Fix the export.", &[]).unwrap();
+    d.h.engine.pump_session(&chat.id).await;
+    let refused = d.h.engine.handle_bridge(request(&pane(&d.h, &chat), run())).await;
+    let error = refused.error.expect("refused outside a delivery");
+    assert_eq!((error.code, error.message.as_str()), (bridge_proto::ErrorCode::BadRequest, RUNS_ON_THE_BOARD));
+    assert!(d.h.engine.sessions_of(&d.writer.id).unwrap().is_empty(), "no step opened");
+
+    let root = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let planning = new_task("Plan the export", Executor::Bot { handle: master.handle.clone() }, Some(&root), false);
+    let planning = d.h.engine.create_work_item(planning).unwrap();
+    settle().await;
+    let session_id = item(&d, &planning.id).await.execution.and_then(|task| task.session_id).expect("dispatched");
+    let session = d.h.engine.sessions_of(&master.id).unwrap().into_iter().find(|s| s.id == session_id).unwrap();
+    d.h.engine.pump_session(&session.id).await;
+    let response = d.h.engine.handle_bridge(request(&pane(&d.h, &session), run())).await;
+    assert!(response.ok, "{response:?}");
+    let row = copy_row(&d, &root.id).unwrap();
+    let first: Vec<String> =
+        d.h.engine
+            .sessions_of(&d.writer.id)
+            .unwrap()
+            .iter()
+            .flat_map(|s| requests(&d.h, s))
+            .filter(|r| r.starts_with("Request:\nCheck the wording."))
+            .collect();
+    let [first] = &first[..] else { panic!("the writer of its role got the first step: {first:?}") };
+    assert!(first.contains(&format!("\n\n{}\n\nYour step:", copy_section(&d, &row))), "{first}");
+}
+
+fn part(workflow: &Workflow) -> sonata_core::orchestration::TaskSpec {
+    sonata_core::orchestration::TaskSpec {
+        key: "part-1".into(),
+        title: "Part 1".into(),
+        instructions: "Build the first part.".into(),
+        acceptance_criteria: vec!["It works.".into()],
+        executor: run_by(workflow),
+        depends_on: vec![],
+        files: vec![],
+        manual_start: false,
+    }
+}
+
+fn plan(workflow: &Workflow) -> sonata_core::orchestration::Plan {
+    sonata_core::orchestration::Plan {
+        title: "Parts".into(),
+        goal: "Build it in parts.".into(),
+        tasks: vec![part(workflow)],
+    }
+}
+
+#[tokio::test]
+async fn a_step_inside_a_delivery_plans_parts_that_run_a_role_workflow_with_its_roles_resolved() {
+    let (d, routed) = routed();
+    let root = task(&d, &routed, "Add CSV export");
+    settle().await;
+    let planner = only_session(&d.h, &d.writer);
+    let asked = d.h.engine.session_messages(&planner.id).unwrap().remove(0);
+
+    let parts = d.h.engine.start_orchestration(&planner.id, &asked.id, "parts", plan(&routed)).unwrap();
+    let parts = d.h.engine.orchestration_view(&parts.id).unwrap().run;
+    let [child] = &parts.tasks[..] else { panic!("one part") };
+    assert_eq!(child.state, sonata_core::orchestration::TaskState::Running, "{:?}", child.review);
+    let run = d.h.engine.get_workflow_run(child.workflow_run_id.as_deref().expect("its run")).unwrap().run;
+    let bots: Vec<_> = run.def.steps.iter().map(|s| (s.bot_id.clone(), s.role)).collect();
+    assert_eq!(
+        bots,
+        [(d.writer.id.clone(), Some(DeliveryRole::Writer)), (d.reviewer.id.clone(), Some(DeliveryRole::Reviewer))]
+    );
+    let section = copy_section(&d, &copy_row(&d, &root.id).unwrap());
+    let first = d.h.engine.session_messages(child.session_id.as_deref().unwrap()).unwrap().remove(0).body;
+    assert!(first.contains(&section), "the part works in the delivery's copy: {first}");
+}
+
+#[tokio::test]
+async fn a_chat_outside_a_delivery_cannot_plan_parts_that_run_a_role_workflow() {
+    let (d, routed) = routed();
+    let master = master_of(&d).await;
+    let (chat, asked) = d.h.engine.start_session_with_message(&master.id, "Fix the export.", &[]).unwrap();
+    let refused = d.h.engine.start_orchestration(&chat.id, &asked.id, "parts", plan(&routed)).unwrap_err();
+    assert_eq!(refused.to_string(), RUNS_ON_THE_BOARD);
+    assert!(d.h.engine.list_orchestrations().unwrap().is_empty());
+
+    let other = d.h.engine.start_orchestration(&chat.id, &asked.id, "notes", plan(&d.other)).unwrap();
+    let mut update = sonata_core::orchestration::Update::default();
+    update.add = vec![sonata_core::orchestration::TaskSpec { key: "part-2".into(), ..part(&routed) }];
+    let refused = d.h.engine.update_orchestration(&other.id, other.revision, "more", update, None).unwrap_err();
+    assert_eq!(refused.to_string(), RUNS_ON_THE_BOARD);
+}

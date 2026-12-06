@@ -264,7 +264,11 @@ impl Engine {
             },
             orch::Executor::Workflow { name } => {
                 let w = self.store.get_workflow_by_name(name)?.ok_or_else(|| invalid("Workflow not found."))?;
-                self.check_startable(&NewWorkflow {
+                if w.def.steps.iter().any(|s| s.role.is_some()) && self.store.delivery_settings()?.is_none() {
+                    return Err(Refusal::WorkflowNeedsDelivery { workflow: w.name }.into());
+                }
+                // Checked now; the task keeps the workflow as saved and its run takes the roles' bots at its start.
+                self.startable(&NewWorkflow {
                     name: w.name.clone(),
                     when_to_use: w.when_to_use.clone(),
                     def: w.def.clone(),
@@ -377,12 +381,21 @@ impl Engine {
             let run = self.store.release_work_item(id)?;
             self.dispatch_orchestration(&run)?;
         } else {
+            let task = item.execution.as_ref().ok_or_else(|| invalid("Task has no executor."))?;
+            // Its role steps take the bots Delivery setup chooses now. A task that can't start yet still waits.
+            let assignment = match &task.assignment {
+                Assignment::Workflow { workflow_id, name, definition } => Assignment::Workflow {
+                    workflow_id: workflow_id.clone(),
+                    name: name.clone(),
+                    definition: self.resolve_roles(definition, &self.delivery_roles()?)?,
+                },
+                bot => bot.clone(),
+            };
             self.store.release_pending_work_item(id)?;
             if self.paused()? {
                 self.emit_work_items();
                 return Ok(());
             }
-            let task = item.execution.as_ref().ok_or_else(|| invalid("Task has no executor."))?;
             let checked = attachments::check(&task.spec.files, Path::new("/")).map_err(Refusal::Attachment)?;
             let workspace = match self.ensure_copy(&item) {
                 Ok(Workspace::None) => None,
@@ -398,7 +411,7 @@ impl Engine {
                 }
                 Err(e) => return Err(e),
             };
-            let routed = match &task.assignment {
+            let routed = match &assignment {
                 Assignment::Bot { bot_id } => {
                     let bot =
                         self.store.get_bot(bot_id)?.ok_or_else(|| invalid("The assigned bot no longer exists."))?;

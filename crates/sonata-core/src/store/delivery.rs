@@ -276,14 +276,17 @@ pub(super) fn untick_workflow_conn(conn: &Connection, project: &str, id: &str) -
     Ok(())
 }
 
-/// A task with no parent: a delivery when it runs a workflow the project's settings tick. The tasks below it,
-/// and the workflow runs they start, share its copy of the code.
+/// A task with no parent: a delivery when it runs a workflow the project's settings tick, or one with a step that
+/// takes its bot from a Delivery role. The tasks below it, and the workflow runs they start, share its copy of the
+/// code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootTask {
     pub id: String,
     pub project_id: String,
     /// The workflow it runs, when a workflow runs it.
     pub workflow_id: Option<String>,
+    /// A step of the workflow it runs, as the task keeps it, takes its bot from a Delivery role.
+    pub roles: bool,
 }
 
 /// Walks up `parent_id` from the task `start` selects with `arg` to the task that has no parent.
@@ -291,11 +294,15 @@ fn root_conn(conn: &Connection, start: &str, arg: &str) -> rusqlite::Result<Opti
     let sql = format!(
         "WITH RECURSIVE up(id) AS (SELECT ({start}) \
          UNION SELECT w.parent_id FROM work_items w JOIN up ON w.id = up.id WHERE w.parent_id IS NOT NULL) \
-         SELECT w.id, w.project_id, json_extract(w.execution, '$.assignment.workflow_id') \
+         SELECT w.id, w.project_id, json_extract(w.execution, '$.assignment.workflow_id'), \
+         EXISTS (SELECT 1 FROM json_each(w.execution, '$.assignment.definition.steps') s \
+                 WHERE json_extract(s.value, '$.role') IS NOT NULL) \
          FROM up JOIN work_items w ON w.id = up.id WHERE w.parent_id IS NULL"
     );
-    conn.query_row(&sql, [arg], |r| Ok(RootTask { id: r.get(0)?, project_id: r.get(1)?, workflow_id: r.get(2)? }))
-        .optional()
+    conn.query_row(&sql, [arg], |r| {
+        Ok(RootTask { id: r.get(0)?, project_id: r.get(1)?, workflow_id: r.get(2)?, roles: r.get(3)? })
+    })
+    .optional()
 }
 
 /// `busy(root)`: the tasks with a ready copy that still need it. Walks down `parent_id` from each: a task below it,
