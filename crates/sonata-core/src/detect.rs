@@ -140,6 +140,14 @@ async fn run(exe: &Path, args: &[&str], search_path: &str) -> Option<(bool, Stri
     Some((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
+/// What `exe --help` prints, with `search_path` as its PATH; `None` when it fails or takes longer than a check may.
+pub async fn help_text(exe: &Path, search_path: &str) -> Option<String> {
+    match run(exe, &["--help"], search_path).await {
+        Some((true, out)) => Some(out),
+        _ => None,
+    }
+}
+
 fn parse_logged_in(json: &str) -> Option<bool> {
     serde_json::from_str::<serde_json::Value>(json).ok()?.get("loggedIn")?.as_bool()
 }

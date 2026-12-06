@@ -79,6 +79,9 @@ pub struct RuntimeHealth {
 #[async_trait]
 pub trait BotRuntime: Send + Sync + 'static {
     async fn health(&self) -> Result<RuntimeHealth, RuntimeError>;
+    /// What `executable --help` prints, found on the PATH the bots' terminals get; `None` when it can't be read.
+    /// Required, so that a runtime wrapping another passes it on: without it no guarded option is added.
+    async fn cli_help(&self, executable: &str) -> Option<String>;
     async fn start_bot(&self, spec: &LaunchSpec) -> Result<RuntimeBot, RuntimeError>;
     async fn prompt(&self, bot: &RuntimeBot, text: &str) -> Result<(), RuntimeError>;
     async fn inspect(&self, bot: &RuntimeBot) -> Result<Inspection, RuntimeError>;

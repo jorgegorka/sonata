@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use herdr_client::{
@@ -24,11 +25,15 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type EnvSource = Pin<Box<dyn Future<Output = Vec<(String, String)>> + Send + 'static>>;
 
+/// A CLI's `--help` by its installed copy (its real path and when that changed), so that an update is read anew.
+type HelpCache = std::sync::Mutex<HashMap<PathBuf, (Option<SystemTime>, Option<String>)>>;
+
 pub struct HerdrRuntime {
     bin: PathBuf,
     session: String,
     env: tokio::sync::OnceCell<Vec<(String, String)>>,
     env_source: Mutex<Option<EnvSource>>,
+    help: HelpCache,
     server: Mutex<Option<(HerdrServer, String)>>,
     closed: AtomicBool,
     tx: broadcast::Sender<RuntimeEvent>,
@@ -287,6 +292,7 @@ impl HerdrRuntime {
             session: session.into(),
             env: tokio::sync::OnceCell::new(),
             env_source: Mutex::new(Some(source)),
+            help: HelpCache::default(),
             server: Mutex::new(None),
             closed: AtomicBool::new(false),
             tx,
@@ -399,6 +405,28 @@ impl BotRuntime for HerdrRuntime {
         let (c, _) = self.connect(true).await?;
         let pong = c.ping().await.map_err(other)?;
         Ok(RuntimeHealth { version: pong.version, protocol: pong.protocol })
+    }
+
+    async fn cli_help(&self, executable: &str) -> Option<String> {
+        let env = self.env().await;
+        let path = match env.iter().find(|(name, _)| name == "PATH") {
+            Some((_, path)) => path.clone(),
+            None => std::env::var("PATH").unwrap_or_default(),
+        };
+        let found = crate::detect::find_executable(executable, &path)?;
+        let copy = found.canonicalize().unwrap_or_else(|_| found.clone());
+        let changed = std::fs::metadata(&copy).and_then(|meta| meta.modified()).ok();
+        if let Some((when, help)) = self.help.lock().unwrap().get(&copy) {
+            if *when == changed {
+                return help.clone();
+            }
+        }
+        let help = crate::detect::help_text(&found, &path).await;
+        if help.is_none() {
+            tracing::warn!(cli = %found.display(), "could not read the CLI's --help; its bots start without the options it may lack");
+        }
+        self.help.lock().unwrap().insert(copy, (changed, help.clone()));
+        help
     }
 
     async fn start_bot(&self, spec: &LaunchSpec) -> Result<RuntimeBot, RuntimeError> {
@@ -1009,5 +1037,31 @@ mod tests {
     async fn a_cli_past_its_sign_in_starts() {
         let h = scripted(vec![screen("› Ask Codex to do anything")]);
         refuse_sign_in(&h.client, "b", "1. Sign in with ChatGPT").await.unwrap();
+    }
+
+    fn fake_cli(path: &std::path::Path, help: &str, runs: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let body = format!("#!/bin/sh\necho \"$@\" >> '{}'\nprintf '%s\\n' '{help}'\n", runs.display());
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clis_help_is_read_on_the_bots_path_once_per_installed_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cli, runs) = (dir.path().join("claude"), dir.path().join("runs"));
+        fake_cli(&cli, "  --no-chrome  Turn off Claude in Chrome", &runs);
+        let path = vec![("PATH".to_string(), dir.path().to_string_lossy().into_owned())];
+        let rt = HerdrRuntime::new_with_env(PathBuf::from("/nonexistent/herdr"), test_session(), path);
+        let help = rt.cli_help("claude").await.expect("the bots' PATH finds it");
+        assert!(help.contains("--no-chrome"), "{help}");
+        assert_eq!(rt.cli_help("claude").await.as_deref(), Some(help.as_str()));
+        assert_eq!(std::fs::read_to_string(&runs).unwrap(), "--help\n", "read once");
+
+        fake_cli(&cli, "  --chrome  Turn on Claude in Chrome", &runs);
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&cli).unwrap().set_modified(later).unwrap();
+        assert!(!rt.cli_help("claude").await.expect("read again").contains("--no-chrome"), "an update is read anew");
+        assert_eq!(rt.cli_help("codex").await, None, "not on the bots' PATH");
     }
 }

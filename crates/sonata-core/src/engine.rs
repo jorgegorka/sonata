@@ -18,7 +18,7 @@ use crate::ids::new_id;
 use crate::limits::Skip;
 use crate::model::*;
 use crate::paths::AppPaths;
-use crate::provider::{adapter_for, ProviderAdapter};
+use crate::provider::{adapter_for, CliHelp, ProviderAdapter};
 use crate::runtime::{AgentState, BotRuntime, LaunchSpec, RuntimeBot, RuntimeError, RuntimeEvent};
 use crate::schedule::local_minute;
 use crate::store::{Route, Routed, Store};
@@ -790,16 +790,21 @@ impl Engine {
             trust: adapter.trust_prompt(),
             sign_in: adapter.sign_in_text(),
         };
+        let help = if adapter.reads_help() {
+            self.inner.runtime.cli_help(adapter.executable()).await.map(CliHelp::new).unwrap_or_default()
+        } else {
+            CliHelp::default()
+        };
         let saved = session.provider_session_id.as_deref();
         let resume = saved.filter(|_| {
             adapter.rereads_context_on_resume() || session.session_config_version == Some(bot.config_version)
         });
         let (result, resumed) = match resume {
             Some(saved) => {
-                spec.args = adapter.launch_args(&bot, Some(saved));
+                spec.args = adapter.launch_args(&bot, Some(saved), &help);
                 let resumed = self.inner.runtime.start_bot(&spec).await;
                 if matches!(resumed, Err(RuntimeError::StartFailed(_))) {
-                    let fresh = self.start_fresh(&session.id, &bot, adapter, &mut spec).await?;
+                    let fresh = self.start_fresh(&session.id, &bot, adapter, &help, &mut spec).await?;
                     if fresh.is_ok() {
                         self.notice(session_id, "session_reset", json!({}));
                     }
@@ -808,7 +813,7 @@ impl Engine {
                     (resumed, Some(saved))
                 }
             }
-            None => (self.start_fresh(&session.id, &bot, adapter, &mut spec).await?, None),
+            None => (self.start_fresh(&session.id, &bot, adapter, &help, &mut spec).await?, None),
         };
         match result {
             Ok(rt) => {
@@ -875,10 +880,11 @@ impl Engine {
         session_id: &str,
         bot: &Bot,
         adapter: &dyn ProviderAdapter,
+        help: &CliHelp,
         spec: &mut LaunchSpec,
     ) -> Result<std::result::Result<RuntimeBot, RuntimeError>> {
         let id = adapter.cli_session_id(&uuid::Uuid::new_v4().to_string());
-        spec.args = adapter.launch_args(bot, None);
+        spec.args = adapter.launch_args(bot, None, help);
         let chosen = adapter.new_session_args(&id).map(|extra| {
             spec.args.extend(extra);
             id

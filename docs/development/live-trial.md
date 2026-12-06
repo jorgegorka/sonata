@@ -71,6 +71,7 @@ Everything goes into the trial folder:
   receipt ids, file hashes); checks a mode does not run are `skipped (dry)`, `skipped (live)` or
   `skipped (not selected)`. Nothing passes by default: a correction round, for example, may be `not_observed`.
   `pauses` lists every stop by its `kind`; `observers` lists the processes the leftover check left alone.
+  `bots_started` lists every bot start with its pane and the arguments its CLI was started with.
 - `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
   reads it.
 - `receipts/`: copies of the receipts and the files they bind, and the specs the PM was asked to approve.
@@ -494,3 +495,38 @@ browser, and feature, the route with approvals. `cargo test --workspace`: 1707 p
 Herdr sessions `sonata-c434fff5` and `sonata-aa593739` stopped. No trial process is left, and nothing listens on 4178.
 Every copy was removed and no worktree is left; the practice checkouts are unchanged, with the delivered `sonata/`
 branches added. The harness's cleanup checks passed in both runs. All trial folders are kept as evidence.
+
+## Results, third run, 2026-12-06
+
+A short check that bots still start with the launch guards ([delivery-settings.md](delivery-settings.md) §3.4,
+"Launch guards"), on master at 9a6003f with the guards not yet committed. Same tools as before: Herdr 0.9.3 (protocol
+22), codex-cli 0.174.0, Claude Code 2.1.337.
+
+- Live run: `/private/tmp/sonata-flow-qa/live3-20261206-1410`, `--scenario setup --scenario quick-fix`, without
+  `--allow-pm-recovery`, 14:10:22 to 14:14:55 (4 min 33 s). 29 passed, none failed, 2 not observed, 3 skipped (live),
+  25 skipped (not selected). No bot asked the PM and no run paused.
+- Setup: the check `passed` (tests `already_failing`, browser passed in Playwright's own Chromium), `qa_probe` receipt
+  `01M95QQ56TYGRC01ESJ18KZ1PJ`.
+- Quick fix: finished, succeeded, in 2 min 50 s: task `01M95QQ93GC1F4MFPCDZZACXDH`, commit `d0846fb5` (Codex), review
+  round 1 `passed`, receipt `01M95QWAR8WPTVYMG6YME0GX9A` (Claude). Copy removed at 13:14:49 UTC.
+- Not observed: `qf_correction_round` (the review passed in round 1) and `setup_browser_line` (neither scenario has a
+  step for `dev-qa`; both other bots were told they can't use a browser).
+
+What the launch guards did, from `bots_started` in `results.json` and the bots' own transcripts, read for this trial
+only:
+
+- **Every bot started with them.** `dev-qa` and `dev-reviewer` (Claude) with `--no-chrome`, which Sonata read in the
+  installed Claude Code's `--help`; `dev-writer` (Codex) with the six `-c` keys. Each start was fresh; no resume and no
+  Master start happened in these two scenarios. `engine.log` has no warning about an unreadable `--help`.
+- **Codex: no computer-use tool, no memories.** The writer's session was offered `exec`, `wait`,
+  `request_user_input`, `sleep` and the collaboration tools; in the second run the same list also had `mcp__cua_repl`
+  (`js`, `js_reset`). Its instructions no longer mention the user's memories (15 mentions in the second run, none
+  now), and it read nothing in `~/.codex/memories`: its only `MEMORY.md` lookup was in its own bot folder. It made 8
+  `exec` calls and nothing else. Codex's instructions still name the user's own `node_repl` MCP server, as in the
+  second run, though its tools were not among those offered.
+- **Claude: no Claude in Chrome.** In the second run every Claude bot's transcript listed Claude in Chrome's tools
+  and instructions (`deferred_tools_delta`, `mcp_instructions_delta`); now neither does, and "claude-in-chrome" appears
+  only as the name of a skill in the user's skill listing. `dev-qa` used Playwright's tools, `dev-reviewer` only Bash.
+
+Herdr session `sonata-ab9a3a70` stopped; no trial process is left, nothing listens on 4178, and the practice
+checkout is unchanged with its `sonata/` branch added.

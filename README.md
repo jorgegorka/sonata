@@ -14,6 +14,9 @@ your approval.
 > with `--always-approve`, OpenCode with `--auto`), so bots run commands and read and write files
 > **without asking first, with the same access as your user account**. A bot's folder is where it
 > works, not a sandbox. Only give bots work, skills and imported configurations you trust.
+> Sonata does keep Claude Code's Claude in Chrome and Codex's computer use, browser control and
+> memories off for its bots (`--no-chrome`; `-c features.computer_use=false` and others), but
+> MCP servers you added yourself stay on.
 
 ## Features
 

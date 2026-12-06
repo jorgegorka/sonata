@@ -19,7 +19,24 @@ async fn a_codex_session_starts_with_codex_arguments_and_no_app_chosen_id() {
     assert_eq!(spec.kind, "codex");
     assert_eq!(
         spec.args,
-        ["--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c", "check_for_update_on_startup=false"]
+        [
+            "--dangerously-bypass-approvals-and-sandbox",
+            "--no-daemon",
+            "-c",
+            "check_for_update_on_startup=false",
+            "-c",
+            "features.computer_use=false",
+            "-c",
+            "features.browser_use=false",
+            "-c",
+            "features.browser_use_external=false",
+            "-c",
+            "features.in_app_browser=false",
+            "-c",
+            "features.memories=false",
+            "-c",
+            "plugins.unified-computer-use@openai-bundled.enabled=false",
+        ]
     );
     assert_eq!(spec.sign_in, Some("1. Sign in with ChatGPT"));
     assert_eq!(spec.trust, Some(TrustPrompt::Menu { option: "Trust and continue" }));

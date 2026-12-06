@@ -560,6 +560,55 @@ Where it goes:
   (`store/work_items.rs:658`) gains `code: Option<&str>`, appended to the first
   message body (`:694`).
 
+#### Launch guards (Phase 4)
+
+The Code section's line on the user's own browser, screen and apps is only an
+instruction, and the bots run with their approval prompts off. So Sonata also
+starts every Claude and Codex bot, in a delivery or not, Master included,
+without the tools that act on the user's own desktop and browser
+(`provider.rs`, `ClaudeAdapter::launch_args` and `CODEX_OFF`). The same options
+go into a fresh start and a resume.
+
+- **Claude Code: `--no-chrome`.** Claude in Chrome drives the user's real
+  Chrome, signed in as them. Claude Code refuses an option it doesn't know
+  (`error: unknown option`), and the bot would not start, so Sonata adds it only
+  when the installed Claude Code lists it in its `--help`. The runtime reads that
+  `--help` with the PATH the bots' terminals get, once per installed copy (its
+  real path and modification time, so an update is read again;
+  `BotRuntime::cli_help`). Claude in Chrome came in 2.0.72; a Claude Code without
+  the switch has none to turn off. If the `--help` can't be read, the bot starts
+  without the switch, and the log says so.
+- **Codex: `-c features.computer_use=false`, `-c features.browser_use=false`,
+  `-c features.browser_use_external=false`, `-c features.in_app_browser=false`,
+  `-c features.memories=false` and
+  `-c plugins.unified-computer-use@openai-bundled.enabled=false`.** The features
+  are the ones `codex features list` shows for computer use and browsers. The
+  memories feature points Codex at `~/.codex/memories`, the user's notes from
+  their other work, which every Codex writer read first in the second live trial.
+  The bundled `unified-computer-use` plugin serves the `cua_repl` tools, which
+  the first trial's writer used on the user's Chrome, even with those features
+  off; turning off that one plugin leaves every other plugin, and the `plugins`
+  feature, on. They are `-c` keys rather than `--disable <feature>`: Codex
+  0.174.0 stops on an unknown feature name (`Error: Unknown feature flag`) but
+  ignores a `-c` key it doesn't know, so an older or newer Codex still starts.
+
+Not covered:
+
+- MCP servers the user added. For Codex, `-c mcp_servers.<name>.enabled=false`
+  for a server the user hasn't configured stops Codex (`failed to load bootstrap
+  configuration`), so Sonata can't name one. The ChatGPT app, for example, adds
+  a `node_repl` server to Codex's configuration that offers browser and computer
+  use. Codex still names it in its instructions, though its tools were not among
+  those the trials' Codex sessions were offered.
+- Codex's other bundled plugins (`browser`, `chrome`, `computer-use`) stay on;
+  they add skills, and their tools come from the features and servers above.
+- If OpenAI renames the `unified-computer-use` plugin, its `-c` key is ignored
+  and `cua_repl` comes back. The Code section's line still applies.
+- Claude Code's own computer use, an MCP server the user turns on in `/mcp`, has
+  no per-session switch in 2.1.337's `--help`.
+- A shell command can still open apps or a browser: the bots run commands without
+  asking. Only the instruction line covers that.
+
 ### 3.5 The main-checkout guard: dropped
 
 The roadmap offers a cheap guard (HEAD and branch of the main checkout unchanged)

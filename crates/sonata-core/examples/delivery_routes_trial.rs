@@ -1039,6 +1039,10 @@ impl BotRuntime for TrialRuntime {
         self.herdr.health().await
     }
 
+    async fn cli_help(&self, executable: &str) -> Option<String> {
+        self.herdr.cli_help(executable).await
+    }
+
     async fn start_bot(&self, spec: &LaunchSpec) -> Result<RuntimeBot, RuntimeError> {
         if self.dry {
             self.starts
@@ -1048,10 +1052,9 @@ impl BotRuntime for TrialRuntime {
             return Err(RuntimeError::StartFailed("the dry trial starts no bot".into()));
         }
         let bot = self.herdr.start_bot(spec).await?;
-        self.starts
-            .lock()
-            .unwrap()
-            .push(json!({"handle": spec.handle, "agent": spec.agent, "pane": bot.pane_id, "at": now_stamp()}));
+        self.starts.lock().unwrap().push(json!({
+            "handle": spec.handle, "agent": spec.agent, "pane": bot.pane_id, "args": spec.args, "at": now_stamp(),
+        }));
         Ok(bot)
     }
 

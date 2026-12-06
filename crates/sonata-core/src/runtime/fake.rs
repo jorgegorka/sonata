@@ -34,6 +34,8 @@ pub struct FakeState {
     pub snapshots: u32,
     pub shutdown_called: bool,
     pub shutdown_error: Option<RuntimeError>,
+    /// What each CLI's `--help` prints, by executable; a CLI missing here can't be read.
+    pub help: HashMap<String, String>,
     next_pane: u32,
 }
 
@@ -83,6 +85,7 @@ impl FakeRuntime {
                 snapshots: 0,
                 shutdown_called: false,
                 shutdown_error: None,
+                help: HashMap::new(),
                 next_pane: 0,
             }),
             tx,
@@ -102,6 +105,10 @@ impl FakeRuntime {
 impl BotRuntime for FakeRuntime {
     async fn health(&self) -> Result<RuntimeHealth, RuntimeError> {
         self.state().health.clone()
+    }
+
+    async fn cli_help(&self, executable: &str) -> Option<String> {
+        self.state().help.get(executable).cloned()
     }
 
     async fn start_bot(&self, spec: &LaunchSpec) -> Result<RuntimeBot, RuntimeError> {

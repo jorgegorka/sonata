@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sonata_core::engine::{Engine, EngineConfig};
 use sonata_core::model::*;
 use sonata_core::paths::AppPaths;
-use sonata_core::provider::{ClaudeAdapter, CodexAdapter, GrokAdapter, ProviderAdapter};
+use sonata_core::provider::{ClaudeAdapter, CliHelp, CodexAdapter, GrokAdapter, ProviderAdapter};
 use sonata_core::runtime::herdr::HerdrRuntime;
 use sonata_core::runtime::{BotRuntime, Inspection, LaunchSpec, RuntimeBot, RuntimeError, RuntimeEvent, RuntimeHealth};
 use sonata_core::store::Store;
@@ -182,6 +182,9 @@ impl BotRuntime for WithoutUserSettings {
     async fn health(&self) -> Result<RuntimeHealth, RuntimeError> {
         self.0.health().await
     }
+    async fn cli_help(&self, executable: &str) -> Option<String> {
+        self.0.cli_help(executable).await
+    }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
         self.0.subscribe()
     }
@@ -224,6 +227,9 @@ impl BotRuntime for WithoutHerdrSessionIds {
     }
     async fn health(&self) -> Result<RuntimeHealth, RuntimeError> {
         self.0.health().await
+    }
+    async fn cli_help(&self, executable: &str) -> Option<String> {
+        self.0.cli_help(executable).await
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<RuntimeEvent> {
         self.0.subscribe()
@@ -1236,7 +1242,7 @@ async fn start_codex(
             label: "codex-probe".into(),
             kind: "codex".into(),
             cwd,
-            args: CodexAdapter.launch_args(&bot, None),
+            args: CodexAdapter.launch_args(&bot, None, &CliHelp::default()),
             env,
             path_prefix: sbot_dir(),
             trust: CodexAdapter.trust_prompt(),

@@ -16,6 +16,22 @@ fn model_of(bot: &Bot) -> Option<&str> {
     bot.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
 }
 
+/// What the installed CLI's `--help` lists, read once per installed copy (`BotRuntime::cli_help`). An option it
+/// doesn't list is left out of the launch: a CLI refuses an option it doesn't know, and the bot would not start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliHelp(String);
+
+impl CliHelp {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// Whether `option` appears as a word of its own, so `--chrome` is not read as `--no-chrome`.
+    pub fn lists(&self, option: &str) -> bool {
+        self.0.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|word| word == option)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginCheck {
     Json(&'static [&'static str]),
@@ -30,7 +46,11 @@ pub trait ProviderAdapter: Send + Sync {
         None
     }
     fn herdr_kind(&self) -> &'static str;
-    fn launch_args(&self, bot: &Bot, resume: Option<&str>) -> Vec<String>;
+    /// Whether some launch options depend on what the installed CLI lists in its `--help`.
+    fn reads_help(&self) -> bool {
+        false
+    }
+    fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String>;
     fn new_session_args(&self, _session_id: &str) -> Option<Vec<String>> {
         None
     }
@@ -99,7 +119,11 @@ impl ProviderAdapter for ClaudeAdapter {
         "claude"
     }
 
-    fn launch_args(&self, bot: &Bot, resume: Option<&str>) -> Vec<String> {
+    fn reads_help(&self) -> bool {
+        true
+    }
+
+    fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String> {
         let mut args = vec![
             "--dangerously-skip-permissions".to_string(),
             "--settings".to_string(),
@@ -107,6 +131,11 @@ impl ProviderAdapter for ClaudeAdapter {
             "--disallowedTools".to_string(),
             "AskUserQuestion".to_string(),
         ];
+        // Claude in Chrome acts in the user's own Chrome, signed in as them. A Claude Code without it refuses the
+        // switch, and has nothing to turn off.
+        if help.lists("--no-chrome") {
+            args.push("--no-chrome".into());
+        }
         if let Some(model) = model_of(bot) {
             args.push("--model".into());
             args.push(model.into());
@@ -223,6 +252,21 @@ fn is_shell_count(part: &str) -> bool {
     }
 }
 
+/// What Codex bots start without: computer use and browser control, which reach the user's own desktop and Chrome,
+/// and the memories feature, which points the bot at the user's notes from their other work in `~/.codex/memories`.
+/// The bundled `unified-computer-use` plugin serves the `cua_repl` tools even with those features off; turning off
+/// that one plugin leaves every other plugin on. Each goes in as a `-c` key, which a Codex that doesn't know it
+/// ignores, where `--disable <feature>` would stop it from starting. An MCP server can't be turned off this way: a
+/// `-c mcp_servers.<name>` key for a server the user hasn't configured stops Codex too.
+const CODEX_OFF: [&str; 6] = [
+    "features.computer_use=false",
+    "features.browser_use=false",
+    "features.browser_use_external=false",
+    "features.in_app_browser=false",
+    "features.memories=false",
+    "plugins.unified-computer-use@openai-bundled.enabled=false",
+];
+
 pub struct CodexAdapter;
 
 impl ProviderAdapter for CodexAdapter {
@@ -246,7 +290,7 @@ impl ProviderAdapter for CodexAdapter {
         "codex"
     }
 
-    fn launch_args(&self, bot: &Bot, resume: Option<&str>) -> Vec<String> {
+    fn launch_args(&self, bot: &Bot, resume: Option<&str>, _help: &CliHelp) -> Vec<String> {
         let mut args = Vec::new();
         if let Some(id) = resume {
             args.extend(["resume".to_string(), id.to_string()]);
@@ -255,6 +299,9 @@ impl ProviderAdapter for CodexAdapter {
             ["--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c", "check_for_update_on_startup=false"]
                 .map(String::from),
         );
+        for off in CODEX_OFF {
+            args.extend(["-c".to_string(), off.to_string()]);
+        }
         if let Some(model) = model_of(bot) {
             args.extend(["-m".to_string(), model.to_string()]);
         }
@@ -328,7 +375,7 @@ impl ProviderAdapter for GrokAdapter {
         "grok"
     }
 
-    fn launch_args(&self, bot: &Bot, resume: Option<&str>) -> Vec<String> {
+    fn launch_args(&self, bot: &Bot, resume: Option<&str>, _help: &CliHelp) -> Vec<String> {
         let mut args = vec!["--always-approve".to_string()];
         if let Some(model) = model_of(bot) {
             args.extend(["-m".to_string(), model.to_string()]);
@@ -473,7 +520,7 @@ impl ProviderAdapter for OpencodeAdapter {
         "opencode"
     }
 
-    fn launch_args(&self, _bot: &Bot, resume: Option<&str>) -> Vec<String> {
+    fn launch_args(&self, _bot: &Bot, resume: Option<&str>, _help: &CliHelp) -> Vec<String> {
         let mut args = vec!["--standalone".to_string(), "--auto".to_string()];
         if let Some(id) = resume {
             args.extend(["-s".to_string(), id.to_string()]);
@@ -578,15 +625,54 @@ mod tests {
 
     #[test]
     fn claude_runs_autonomously_by_default() {
-        assert_eq!(ClaudeAdapter.launch_args(&test_bot("x", None), None), AUTONOMOUS.to_vec());
+        assert_eq!(ClaudeAdapter.launch_args(&test_bot("x", None), None, &CliHelp::default()), AUTONOMOUS.to_vec());
     }
 
     #[test]
     fn claude_passes_model_and_resume() {
         let mut expected = AUTONOMOUS.to_vec();
         expected.extend(["--model", "sonnet", "--resume", "abc-123"]);
-        assert_eq!(ClaudeAdapter.launch_args(&test_bot("x", Some(" sonnet ")), Some("abc-123")), expected);
-        assert_eq!(ClaudeAdapter.launch_args(&test_bot("x", Some("  ")), None), AUTONOMOUS.to_vec());
+        assert_eq!(
+            ClaudeAdapter.launch_args(&test_bot("x", Some(" sonnet ")), Some("abc-123"), &CliHelp::default()),
+            expected
+        );
+        assert_eq!(
+            ClaudeAdapter.launch_args(&test_bot("x", Some("  ")), None, &CliHelp::default()),
+            AUTONOMOUS.to_vec()
+        );
+    }
+
+    /// The options part of `claude --help`, as Claude Code 2.1.337 prints it, and as an older one would.
+    const CLAUDE_HELP: &str = "Options:\n  --chrome                              Turn on Claude in Chrome\n  --no-chrome                           Turn off Claude in Chrome\n";
+    const OLDER_CLAUDE_HELP: &str = "Options:\n  --dangerously-skip-permissions        Bypass all permission checks.\n";
+
+    #[test]
+    fn claude_keeps_off_the_users_chrome_only_when_its_cli_lists_the_switch() {
+        assert!(ClaudeAdapter.reads_help());
+        let help = CliHelp::new(CLAUDE_HELP);
+        let mut expected = AUTONOMOUS.to_vec();
+        expected.push("--no-chrome");
+        assert_eq!(ClaudeAdapter.launch_args(&test_bot("x", None), None, &help), expected);
+        expected.extend(["--model", "sonnet", "--resume", "abc-123"]);
+        assert_eq!(ClaudeAdapter.launch_args(&test_bot("x", Some("sonnet")), Some("abc-123"), &help), expected);
+        for older in [CliHelp::new(OLDER_CLAUDE_HELP), CliHelp::default()] {
+            for resume in [None, Some("abc-123")] {
+                let args = ClaudeAdapter.launch_args(&test_bot("x", None), resume, &older);
+                assert!(!args.contains(&"--no-chrome".to_string()), "an older claude refuses it: {args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_lists_an_option_only_as_a_word_of_its_own() {
+        let help = CliHelp::new(format!("{CLAUDE_HELP}  --disallowedTools, --disallowed-tools <tools...>\n"));
+        assert!(help.lists("--no-chrome") && help.lists("--chrome"));
+        assert!(help.lists("--disallowedTools") && help.lists("--disallowed-tools"));
+        assert!(!CliHelp::new("  --chrome  Turn on Claude in Chrome\n").lists("--no-chrome"));
+        assert!(!CliHelp::new("  --no-chrome-tabs  Something else\n").lists("--no-chrome"));
+        assert!(!CliHelp::new("Start with claude --no-chromeless").lists("--no-chrome"));
+        assert!(CliHelp::new("start with claude --chrome or claude --no-chrome.").lists("--no-chrome"));
+        assert!(!CliHelp::default().lists("--no-chrome"));
     }
 
     #[test]
@@ -630,9 +716,9 @@ mod tests {
     #[test]
     fn grok_runs_autonomously_with_model_resume_and_its_trust_answer() {
         use crate::runtime::TrustPrompt;
-        assert_eq!(GrokAdapter.launch_args(&test_bot("x", None), None), vec!["--always-approve"]);
+        assert_eq!(GrokAdapter.launch_args(&test_bot("x", None), None, &CliHelp::default()), vec!["--always-approve"]);
         assert_eq!(
-            GrokAdapter.launch_args(&test_bot("x", Some(" grok-4 ")), Some("abc")),
+            GrokAdapter.launch_args(&test_bot("x", Some(" grok-4 ")), Some("abc"), &CliHelp::default()),
             vec!["--always-approve", "-m", "grok-4", "--resume", "abc"]
         );
         assert_eq!(GrokAdapter.new_session_args("u-1"), Some(vec!["-s".to_string(), "u-1".to_string()]));
@@ -875,15 +961,56 @@ mod tests {
         assert!(!GrokAdapter.background_work(include_str!("../tests/fixtures/screens/grok-working.txt")));
     }
 
-    const CODEX: [&str; 4] =
-        ["--dangerously-bypass-approvals-and-sandbox", "--no-daemon", "-c", "check_for_update_on_startup=false"];
+    const CODEX: [&str; 16] = [
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon",
+        "-c",
+        "check_for_update_on_startup=false",
+        "-c",
+        "features.computer_use=false",
+        "-c",
+        "features.browser_use=false",
+        "-c",
+        "features.browser_use_external=false",
+        "-c",
+        "features.in_app_browser=false",
+        "-c",
+        "features.memories=false",
+        "-c",
+        "plugins.unified-computer-use@openai-bundled.enabled=false",
+    ];
+
+    #[test]
+    fn codex_keeps_off_computer_use_browsers_and_the_users_memories_in_a_form_every_version_takes() {
+        assert!(!CodexAdapter.reads_help());
+        for resume in [None, Some("01a143db-8973-7a12-837a-0d8dc3e76759")] {
+            let args = CodexAdapter.launch_args(&test_bot("x", Some("gpt-6-astra")), resume, &CliHelp::default());
+            let configs: Vec<&str> = args.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].as_str()).collect();
+            for off in [
+                "features.computer_use=false",
+                "features.browser_use=false",
+                "features.browser_use_external=false",
+                "features.in_app_browser=false",
+                "features.memories=false",
+                "plugins.unified-computer-use@openai-bundled.enabled=false",
+            ] {
+                assert!(configs.contains(&off), "{off} missing: {args:?}");
+            }
+            assert!(!args.iter().any(|a| a == "--disable" || a == "--enable"), "refused when unknown: {args:?}");
+            assert!(!configs.iter().any(|c| c.starts_with("features.plugins")), "plugins stay on: {args:?}");
+            assert!(!configs.iter().any(|c| c.starts_with("mcp_servers.")), "refused when unconfigured: {args:?}");
+        }
+    }
 
     #[test]
     fn codex_runs_autonomously_without_the_shared_daemon() {
-        assert_eq!(CodexAdapter.launch_args(&test_bot("x", None), None), CODEX.to_vec());
+        assert_eq!(CodexAdapter.launch_args(&test_bot("x", None), None, &CliHelp::default()), CODEX.to_vec());
         let mut expected = CODEX.to_vec();
         expected.extend(["-m", "gpt-6-astra"]);
-        assert_eq!(CodexAdapter.launch_args(&test_bot("x", Some(" gpt-6-astra ")), None), expected);
+        assert_eq!(
+            CodexAdapter.launch_args(&test_bot("x", Some(" gpt-6-astra ")), None, &CliHelp::default()),
+            expected
+        );
     }
 
     #[test]
@@ -891,7 +1018,11 @@ mod tests {
         let mut expected = vec!["resume", "01a143db-8973-7a12-837a-0d8dc3e76759"];
         expected.extend(CODEX);
         assert_eq!(
-            CodexAdapter.launch_args(&test_bot("x", None), Some("01a143db-8973-7a12-837a-0d8dc3e76759")),
+            CodexAdapter.launch_args(
+                &test_bot("x", None),
+                Some("01a143db-8973-7a12-837a-0d8dc3e76759"),
+                &CliHelp::default()
+            ),
             expected
         );
     }
@@ -934,8 +1065,11 @@ mod tests {
     #[test]
     fn opencode_runs_standalone_and_autonomous() {
         let bot = test_bot("x", Some(" opencode-go/kimi-k3 "));
-        assert_eq!(OpencodeAdapter.launch_args(&bot, None), vec!["--standalone", "--auto"]);
-        assert_eq!(OpencodeAdapter.launch_args(&bot, Some("ses_abc")), vec!["--standalone", "--auto", "-s", "ses_abc"]);
+        assert_eq!(OpencodeAdapter.launch_args(&bot, None, &CliHelp::default()), vec!["--standalone", "--auto"]);
+        assert_eq!(
+            OpencodeAdapter.launch_args(&bot, Some("ses_abc"), &CliHelp::default()),
+            vec!["--standalone", "--auto", "-s", "ses_abc"]
+        );
     }
 
     #[test]

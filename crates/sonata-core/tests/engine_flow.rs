@@ -93,6 +93,29 @@ async fn the_engine_chosen_session_is_resumed_after_an_exit() {
 }
 
 #[tokio::test]
+async fn claude_starts_and_resumes_off_the_users_chrome_only_when_its_cli_lists_the_switch() {
+    let h = harness();
+    let no_chrome = "--no-chrome".to_string();
+    h.rt.state().help.insert("claude".into(), "  --chrome  Turn on Claude in Chrome\n".into());
+    let older = h.engine.create_bot(claude_bot("Older")).unwrap();
+    h.engine.queue_user_message(&older.id, "hello").unwrap();
+    h.engine.pump(&older.id).await;
+    assert!(!h.rt.state().starts[0].args.contains(&no_chrome), "an older claude refuses it");
+
+    h.rt.state().help.insert("claude".into(), "  --no-chrome  Turn off Claude in Chrome\n".into());
+    let (bot, _) = bot_with_delivered(&h, "hello").await;
+    let chosen = saved_session(&h, &bot.id).await.expect("id stored once the start succeeded");
+    h.engine.on_runtime_event(RuntimeEvent::Exited { pane_id: "w1:p2".into() }).await;
+    settle().await;
+    h.engine.queue_user_message(&bot.id, "again").unwrap();
+    h.engine.pump(&bot.id).await;
+    let s = h.rt.state();
+    assert!(s.starts[1].args.contains(&no_chrome), "{:?}", s.starts[1].args);
+    assert!(s.starts[2].args.contains(&no_chrome), "{:?}", s.starts[2].args);
+    assert!(s.starts[2].args.ends_with(&["--resume".to_string(), chosen]), "{:?}", s.starts[2].args);
+}
+
+#[tokio::test]
 async fn reply_then_idle_ends_turn_without_fallback() {
     let h = harness();
     let (bot, msg) = bot_with_delivered(&h, "hello").await;
