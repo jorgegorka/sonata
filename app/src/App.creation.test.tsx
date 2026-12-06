@@ -124,7 +124,7 @@ describe("one task creation interface", () => {
     await fill(host.querySelector<HTMLInputElement>('form.editor-page input')!, "new-bot");
     await act(async () => host.querySelector("form.editor-page")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(form().querySelector("select")?.value).toBe("bot:new-bot");
-    expect(calls("send_message")).toEqual([]); expect(calls("start_workflow")).toEqual([]);
+    expect(calls("send_message")).toEqual([]);
   });
 
   it("opens the task form on Dev: Feature from the installed Development pack's Start", async () => {

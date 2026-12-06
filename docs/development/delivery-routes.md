@@ -314,7 +314,7 @@ already has it (`engine.rs:125-128`).
   ship with this phase, so it needs no number of its own. An app that predates the
   command can't read it at all and answers `BadRequest` whatever the number.
 
-### 2.9 Database: migration 21 (index 20)
+### 2.9 Database: migrations 21 and 22 (indexes 20 and 21)
 
 `MIGRATIONS` (`store.rs:34-202`) has 20 entries; the last is
 `Migration::Sql(delivery::SCHEMA)` (`store.rs:201`). Migration 21 is a
@@ -327,7 +327,14 @@ ALTER TABLE delivery_workspaces ADD COLUMN retry_at TEXT;
 ```
 
 It only adds columns, so it takes no backup (the Phase 2 rule for additive
-migrations). Nothing else in this phase needs storage: roles, coverage and stamps
+migrations).
+
+Migration 22 (`request_authors`) adds `workflow_runs.request_by TEXT`, who wrote
+the run's request (§3.11), the same way. It fills the new column for earlier runs:
+the handle of the `opener_session` bot where that chat still resolves, `''` where
+it no longer does, and NULL where the run had no opener. A run whose opener was
+deleted before the update has a NULL opener already and so reads as the user's;
+nothing tells it apart. Nothing else in this phase needs storage: roles, coverage and stamps
 live in JSON columns; proposals are messages; `project_deliveries`
 (`store/development.rs`, migration 18) stays for read-only use and is no longer
 written.
@@ -499,8 +506,8 @@ delivers nothing, so its bots would get no copy and no Code section.
 - Starting a role workflow is refused when its root is not a delivery:
   - `sbot workflow run` (`bridge_workflow_run` → `start_run_by`,
     `engine/workflows.rs`) from a chat that is not inside a delivery. The check is in
-    `start_run_by`, so it also refuses the app's `start_workflow` command, which
-    starts a run with no chat and so outside any delivery (the app no longer calls
+    `start_run_by`, so it also refuses `Engine::start_workflow`, which starts a run
+    with no chat and so outside any delivery (the app no longer has a command for
     it);
   - `sbot orchestration start` or `update` with a role workflow as executor
     (`prepare_orchestration_tasks`, `engine/orchestration.rs:37-48`) from a chat
@@ -532,8 +539,11 @@ creates.
   - the workflow exists in the project (by name, as the store matches names,
     without case; the card carries the name as saved);
   - title, why and request are not empty. A board task has no length limits
-    (only its instructions are required), so there are none to reuse; files pass the
-    checks every attachment passes (they exist, are files, at most 100 MB).
+    (only its instructions are required), so there are none to reuse: the card has
+    its own, counted in characters and checked before anything is kept. A title
+    takes at most 200, the why 2,000, the request 20,000, and the card at most 20
+    files. Files pass the checks every attachment passes (they exist, are files, at
+    most 100 MB).
 
   It then posts a `delivery_proposal` message to the user in that chat (§2.5), with
   the files snapshotted as a result's are (`prepare_evidence`, under
@@ -753,6 +763,15 @@ too. So that the heading stays true, the user's entries (notes at **Try again** 
 **Continue anyway**, and approval answers) come after it, under "From the user
 (quoted):", and their label says "(the user)" instead of "(@user)".
 
+The request is quoted too when a bot's chat started the run (`opener_session`):
+Master's `sbot workflow run`, and the parts and subtasks an orchestration starts.
+Its heading becomes "Request (quoted; sent by @handle, not by the user):". A task
+the user created, also from a bot's suggestion, keeps "Request:" with their words
+as they wrote them. The run stores that bot's handle when it starts
+(`request_by`, migration 22), because deleting the bot deletes its chat and clears
+`opener_session` while the run goes on; a later visit still quotes the request.
+An empty handle reads "sent by a bot".
+
 ### 3.12 Overview from engine state only
 
 `project_overview` moves to a new `engine/overview.rs`. It reads only the
@@ -944,7 +963,9 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
 - `sbot board propose`: "Suggest a task only while answering the user's own
   message." (`ErrorCode::NotAllowed`, as every other refusal for want of the
   user's message) / "There is no workflow named \"X\" in this project." / "A suggested
-  task needs a title, a reason and a request."
+  task needs a title, a reason and a request." / "The --title is 201 characters
+  long; keep it to 200." (also `--why` and the request) / "A suggestion takes at
+  most 20 files; you gave 21."
 
 ### 4.5 Locale keys (en, es, de, fr)
 
@@ -975,7 +996,13 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   different ones. Choose a model for @{{bot}}, or another bot, then Check again.";
   `board.workflowPaused_bot_missing_role` = "The bot chosen for “{{role}}” was
   removed. Choose another in Delivery setup, then Check again." (`{{role}}` as in
-  §4.1); `board.waitingTurn` = "Waits for its turn: parts of one delivery run one at a
+  §4.1), also when Sonata can't tell a removed role bot's company, and the
+  desktop notification `notifications.workflowPaused_bot_missing_role` says the
+  same; `board.workflowPaused_not_independent_removed` = "The bot for {{step}} was
+  removed, so this run can't go on. Stop it, then start the task again once
+  {{step}} has a bot." for any other removed bot, whose card offers only Stop the
+  run (Check again asks only for the paused step's role bot);
+  `board.waitingTurn` = "Waits for its turn: parts of one delivery run one at a
   time because they share one copy of the code."; `receipt.recorded` = "Recorded by
   Sonata"; `receipt.reported` = "Reported by the bot".
 - **Overview (new):** `overview.now.not_started` = "Waiting for you to start it";
@@ -988,8 +1015,11 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   `overview.now.stopped_failed` = "Stopped: a step failed";
   `overview.now.stopped_blocked` = "Stopped: a step couldn't go on";
   `overview.now.stopped_cancelled` = "Cancelled"; `overview.parts` = "Parts:
-  {{done}} of {{total}} done"; `overview.copyFailed` = "Sonata could not prepare
-  a copy of the code: {{error}}"; `overview.earlier` = "Earlier deliveries";
+  {{done}} of {{total}} done"; `overview.copyFailed` = "Sonata couldn't prepare
+  the code for this task. Ask whoever set up this project to check Delivery
+  setup.", with Sonata's error folded under `overview.copyFailedDetails` =
+  "Details" (a failed copy is not tried again: §3.14's retries are for removing
+  copies); `overview.earlier` = "Earlier deliveries";
   `overview.earlierHint` = "Made with an earlier version of the Development pack.
   Their tasks and results are here to read. Sonata no longer tracks their
   progress."; `overview.setupDelivery` = "Set up delivery";
@@ -1037,8 +1067,8 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   engine, which refuses too (§4.3) through the form's error line.
 - **Workflows page.** Its **Run** opens this form with the workflow selected, so a
   role workflow run from there is a board task, a delivery, like any other. The
-  app has no direct run (`api.startWorkflow` is unused). The page's "has no bot"
-  line skips role steps, as it skips approval steps.
+  app has no direct run (its `start_workflow` command is removed). The page's
+  "has no bot" line skips role steps, as it skips approval steps.
 - **From a suggestion.** The form opens filled in, with `work.drafted` above the
   request and "Suggested: Feature" next to the select. Every field stays editable.
   `TaskCreation` gains `title` and `drafted: { bot, workflow }`; `App.tsx` finds the
@@ -1274,8 +1304,9 @@ with `scripts/coordinator.py` (§3.13). This is the same answer as in Phase 2.
 The new routes need the pack update, so these projects see "Install development
 workflows" on the Overview until they update.
 
-**Database.** Migration 21 only adds columns. `project_deliveries` stays and is
-read only. No data is rewritten.
+**Database.** Migrations 21 and 22 only add columns; 22 fills its new column for
+earlier runs (§2.9). `project_deliveries` stays and is read only. No existing data
+is rewritten.
 
 **Release notes** must say: the Development pack changed; update it from Workflows
 once running batches have finished; earlier deliveries are read-only on the

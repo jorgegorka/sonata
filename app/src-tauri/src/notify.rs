@@ -85,13 +85,23 @@ pub fn notice_for(
                 body: t("notifications.attentionBody", &[]),
             })
         }
-        UiEvent::WorkflowRunChanged { name, status: RunStatus::Paused, pause: Some(pause), step, question, .. } => {
+        UiEvent::WorkflowRunChanged {
+            name,
+            status: RunStatus::Paused,
+            pause: Some(pause),
+            step,
+            question,
+            role,
+            ..
+        } => {
             if window_in_front() {
                 return None;
             }
             let kind = match pause {
                 PauseReason::VisitCap { .. } => "visit_cap",
                 PauseReason::NoResult { .. } => "no_result",
+                // As on the board: a step that takes its bot from Delivery setup gets another there.
+                PauseReason::BotMissing { .. } if role.is_some() => "bot_missing_role",
                 PauseReason::BotMissing { .. } => "bot_missing",
                 PauseReason::Verdict { .. } => "verdict",
                 PauseReason::ReviewRounds { .. } => "review_rounds",
@@ -108,8 +118,10 @@ pub fn notice_for(
                 _ => String::new(),
             };
             let question = question.as_deref().map_or_else(String::new, |q| cut(&one_line(q), BODY_CHARS));
+            let role = role.map_or_else(String::new, |role| t(&format!("deliverySetup.{}", role.as_str()), &[]));
             let step = step.as_deref().unwrap_or(name);
-            let params = [("step", step), ("verdict", &verdict), ("rounds", &rounds), ("question", &question)];
+            let params =
+                [("step", step), ("verdict", &verdict), ("rounds", &rounds), ("question", &question), ("role", &role)];
             Some(Notice {
                 title: t("notifications.workflowPausedTitle", &[("name", name)]),
                 body: t(&format!("notifications.workflowPaused_{kind}"), &params),
@@ -142,7 +154,7 @@ pub fn send(app: &AppHandle, notice: &Notice) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonata_core::model::{Attachment, Message, MessageStatus, Provider, Session, SessionView};
+    use sonata_core::model::{Attachment, DeliveryRole, Message, MessageStatus, Provider, Session, SessionView};
     use sonata_core::workflow::gates::verdict_of;
 
     fn message(sender: &str, recipient: &str, kind: MessageKind, body: &str, files: usize) -> Message {
@@ -395,6 +407,7 @@ mod tests {
             step: step.map(String::from),
             session_ids: vec![],
             question: None,
+            role: None,
         }
     }
 
@@ -403,7 +416,11 @@ mod tests {
         let cap = run_changed(RunStatus::Paused, Some(PauseReason::VisitCap { step_id: "a".into() }), Some("Review"));
         let notice = notice_for(&cap, || false, names).unwrap();
         assert_eq!(notice.title, "Ticket to MR needs you");
-        assert_eq!(notice.body, "Review already ran 3 times.");
+        assert_eq!(notice.body, "Review has run as many times as it can.");
+        for (code, _) in crate::locale::FILES {
+            let text = crate::locale::t_in(code, "notifications.workflowPaused_visit_cap", &[("step", "Review")]);
+            assert!(!text.contains(char::is_numeric), "the cap differs from step to step, so no number: {text}");
+        }
         assert_eq!(notice_for(&cap, || true, names), None);
         let none = run_changed(RunStatus::Paused, Some(PauseReason::NoResult { step_id: "a".into() }), Some("Review"));
         assert_eq!(notice_for(&none, || false, names).unwrap().body, "Review ended without choosing an outcome.");
@@ -412,6 +429,26 @@ mod tests {
         let blocked = PauseReason::Verdict { step_id: "a".into(), verdict: verdict_of("blocked").unwrap() };
         let blocked = run_changed(RunStatus::Paused, Some(blocked), Some("Implement"));
         assert_eq!(notice_for(&blocked, || false, names).unwrap().body, "Implement reported Blocked.");
+    }
+
+    #[test]
+    fn a_role_step_whose_bot_was_removed_names_the_role_and_delivery_setup() {
+        let missing = |role: Option<DeliveryRole>| {
+            let mut event = run_changed(
+                RunStatus::Paused,
+                Some(PauseReason::BotMissing { step_id: "write".into() }),
+                Some("Write"),
+            );
+            if let UiEvent::WorkflowRunChanged { role: at, .. } = &mut event {
+                *at = role;
+            }
+            notice_for(&event, || false, names).unwrap().body
+        };
+        assert_eq!(
+            missing(Some(DeliveryRole::Writer)),
+            "The bot chosen for “Writes the code” was removed. Choose another in Delivery setup, then Check again."
+        );
+        assert_eq!(missing(None), "Step Write has no bot.", "a step with its own bot");
     }
 
     #[test]

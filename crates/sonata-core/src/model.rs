@@ -999,6 +999,10 @@ pub struct WorkflowRun {
     pub request: String,
     pub request_files: Vec<String>,
     pub opener_session: Option<String>,
+    /// The handle of the bot whose chat started the run, kept from the start because that chat goes when the bot
+    /// is deleted; empty when the bot was already gone, none when the request is the user's own.
+    #[serde(default)]
+    pub request_by: Option<String>,
     pub root_session: Option<String>,
     pub status: RunStatus,
     pub pause: Option<PauseReason>,

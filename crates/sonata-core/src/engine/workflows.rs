@@ -10,7 +10,7 @@ use super::*;
 use crate::ids::now;
 use crate::store::{CreationKind, DecisionOpen, NewCreation, NewRun, RunMoved, RunThen, VisitClose, VisitOpen};
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
-use crate::workflow::prompts::{code_section, finished_body, latest_results, reminder_body, visit_body, Seen};
+use crate::workflow::prompts::{code_section, finished_body, latest_results, reminder_body, visit_body, Author, Seen};
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, run_step, with_role_bots};
 
@@ -217,6 +217,7 @@ impl Engine {
             request: request.to_string(),
             request_files: files.to_vec(),
             opener_session: opener.map(|(session, _)| session.to_string()),
+            request_by: opener.map(|(_, handle)| handle.to_string()),
             root_session: None,
             status: RunStatus::Running,
             pause: None,
@@ -234,6 +235,7 @@ impl Engine {
             request: run.request.clone(),
             request_files: run.request_files.clone(),
             opener_session: run.opener_session.clone(),
+            request_by: run.request_by.clone(),
         };
         let moved = match self.store.start_workflow_run(&new, &open) {
             Ok(moved) => moved,
@@ -327,7 +329,11 @@ impl Engine {
             })
             .chain(extra)
             .collect();
-        let request = first_visit.then_some(run.request.as_str());
+        // A run started from a bot's chat has that bot's words in its request, also when a subtask the user added
+        // reaches it through the bot's plan; only the run of a task the user created has nothing but theirs. The run
+        // keeps who that was, as the chat goes when its bot is deleted while the run goes on.
+        let author = run.request_by.as_deref().map_or(Author::User, Author::Bot);
+        let request = first_visit.then_some((run.request.as_str(), author));
         let finish = gates::finish(run, visits, step);
         let code = ledger.workspace.as_ref().map(|brief| code_section(&brief.for_role(step.role)));
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &step.instructions, finish);
@@ -1002,16 +1008,17 @@ impl Engine {
         });
         match read {
             Ok((visits, session_ids, question)) => {
-                let step = run_step(run, &visits).map(|s| s.name.trim().to_string());
+                let at = run_step(run, &visits);
                 self.emit(UiEvent::WorkflowRunChanged {
                     project_id: Some(run.project_id.clone()),
                     run_id: run.id.clone(),
                     name: run.name.clone(),
                     status: run.status,
                     pause: run.pause.clone(),
-                    step,
+                    step: at.map(|s| s.name.trim().to_string()),
                     session_ids,
                     question,
+                    role: at.and_then(|s| s.role),
                 });
             }
             Err(e) => {

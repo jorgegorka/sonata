@@ -644,7 +644,7 @@ async fn a_version_18_database_migrates_without_a_backup() {
     drop(conn);
     let next = relaunch(&h);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 21);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 22);
     for table in ["workflow_approvals", "workflow_decisions"] {
         let exists: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| {
@@ -2615,11 +2615,18 @@ async fn check_again_gives_a_role_step_whose_bot_was_deleted_the_bot_its_role_ha
     let run_id = role_task(&h, &wf);
     settle().await;
     h.engine.delete_bot(&t.reviewer.id).await.unwrap();
+    let mut ui = h.engine.subscribe_ui();
     assert!(hand_in(&h, &only_session(&h, &t.writer), "Draft 1.", None).await.ok);
     let missing = Some(PauseReason::BotMissing { step_id: "review".into() });
     assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, missing);
     let waiting = h.engine.list_work_items().await.unwrap().remove(0).waiting.expect("the run waits");
     assert_eq!((waiting.step.as_deref(), waiting.role), (Some("Review"), Some(DeliveryRole::Reviewer)));
+    // The desktop's notice names the role too.
+    let told = events(&mut ui).into_iter().find_map(|e| match e {
+        UiEvent::WorkflowRunChanged { pause, role, .. } if pause == missing => Some(role),
+        _ => None,
+    });
+    assert_eq!(told, Some(Some(DeliveryRole::Reviewer)));
 
     assert_eq!(
         refusal(h.engine.retry_step(&run_id, None).unwrap_err()),

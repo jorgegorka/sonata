@@ -86,7 +86,7 @@ fn second_project(s: &Setup) -> Engine {
 }
 
 /// The database version this build migrates to.
-const LATEST: i64 = 21;
+const LATEST: i64 = 22;
 
 fn user_version(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()

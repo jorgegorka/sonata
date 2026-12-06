@@ -171,7 +171,11 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
     {parts && <div className="delivery-parts"><p>{t("overview.parts", { done: parts.done, total: parts.total })}</p>
       {parts.waiting?.pause && <WorkflowPause key={parts.waiting.run_id} glance={parts.waiting} onError={onError} />}
     </div>}
-    {copy.kind === "failed" && <p className="error">{t("overview.copyFailed", { error: copy.error })}</p>}
+    {copy.kind === "failed" && <>
+      <p className="error">{t("overview.copyFailed")}</p>
+      {/* Sonata's own error names folders and Git; it stays for whoever sets up the project to read. */}
+      {copy.error && <details><summary>{t("overview.copyFailedDetails")}</summary><p className="muted">{copy.error}</p></details>}
+    </>}
     <div className="actions start">
       <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>
       {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}

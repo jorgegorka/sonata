@@ -522,7 +522,7 @@ describe("the pause buttons call their commands", () => {
 
   it("visit cap: Another round and Stop the run", async () => {
     await mount(run({ status: "paused", pause: { kind: "visit_cap", step_id: "s2" }, visit: 3, holder: "t" }));
-    expect(host.textContent).toContain("Review already ran 3 times");
+    expect(host.textContent).toContain("Review has run as many times as it can");
     expect(pauseButtons().map((b) => b.textContent)).toEqual(["Another round", "Stop the run"]);
     await press("Another round");
     await press("Stop the run");

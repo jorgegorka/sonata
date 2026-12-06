@@ -296,6 +296,11 @@ impl Engine {
                         return Err(invalid(format!("The bot for workflow step {} was deleted.", step.name)));
                     }
                 }
+                // The plan's bot writes the brief, also for a subtask the user added; the run keeps which bot.
+                let coordinator = match self.store.get_session(&run.session_id)? {
+                    Some(session) => self.store.get_bot(&session.bot_id)?.map_or_else(String::new, |bot| bot.handle),
+                    None => String::new(),
+                };
                 let workflow = WorkflowRun {
                     project_id: run.project_id.clone(),
                     id: new_id(),
@@ -305,6 +310,7 @@ impl Engine {
                     request: body,
                     request_files: files,
                     opener_session: Some(run.session_id.clone()),
+                    request_by: Some(coordinator),
                     root_session: None,
                     status: RunStatus::Running,
                     pause: None,

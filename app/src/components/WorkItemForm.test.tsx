@@ -123,6 +123,11 @@ describe("the task form", () => {
     expect([...select().querySelectorAll("optgroup")].map((g) => g.label)).toEqual(["Bots", "Workflows"]);
   });
 
+  it("shows no empty Workflows group when every workflow takes its bots from Delivery setup", async () => {
+    await mount([feature], "feature");
+    expect([...select().querySelectorAll("optgroup")].map((g) => g.label)).toEqual(["Change the code", "Bots"]);
+  });
+
   it("asks for Delivery setup when the project has none", async () => {
     await mount([feature], "feature", view(null));
     await describeTask("Add dark mode");

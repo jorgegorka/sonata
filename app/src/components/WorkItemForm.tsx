@@ -167,7 +167,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
               {!selectedBot && !selectedWorkflow && <option value={executor}>{t("work.selectExecutor")}</option>}
               {routes.length > 0 && <optgroup label={t("work.routeGroup")}>{routes.map(workflowOption)}</optgroup>}
               <optgroup label={t("board.pickBots")}>{bots.map((b) => <option key={b.id} value={`bot:${b.id}`}>{b.display_name}</option>)}</optgroup>
-              <optgroup label={t("board.pickWorkflows")}>{otherWorkflows.map(workflowOption)}</optgroup>
+              {otherWorkflows.length > 0 && <optgroup label={t("board.pickWorkflows")}>{otherWorkflows.map(workflowOption)}</optgroup>}
             </select>
           </label>
           {creation.drafted && <span className="work-suggested">{t("proposal.suggested", { workflow: creation.drafted.workflow })}</span>}

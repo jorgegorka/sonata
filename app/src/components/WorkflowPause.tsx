@@ -5,7 +5,7 @@ import type { ApprovalView, DecisionView, Message, RunGlance } from "../api";
 import { opensPrograms } from "../files";
 import { useProjectApi } from "../projectContext";
 import type { Translate } from "../state";
-import { pauseText } from "../workflows";
+import { checksAgain, pauseText } from "../workflows";
 import { Icon } from "./ui";
 import { useAct } from "./useAct";
 
@@ -75,9 +75,11 @@ export default function WorkflowPause({ glance, onError, headline = true }: Prop
     case "not_independent":
       body = (
         <div className="task-actions">
-          <button className="primary" disabled={busy} onClick={() => act(() => api.retryStep(run, null))}>
-            {t("board.workflowCheckAgain")}
-          </button>
+          {checksAgain(glance) && (
+            <button className="primary" disabled={busy} onClick={() => act(() => api.retryStep(run, null))}>
+              {t("board.workflowCheckAgain")}
+            </button>
+          )}
           {stop}
         </div>
       );

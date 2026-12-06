@@ -1388,6 +1388,39 @@ async fn a_suggestion_names_a_workflow_of_the_project_and_fills_every_field() {
 }
 
 #[tokio::test]
+async fn a_suggestion_past_its_limits_is_refused_before_anything_is_kept() {
+    let h = harness();
+    setup_team(&h, None);
+    let plan = bot(&h, "plan").await;
+    route(&h, "Dev: Feature", &plan);
+    let (_, mp) = master_session(&h, "Let people export their notes as CSV.").await;
+    let refused = |r: BridgeResponse, message: &str| {
+        let e = r.error.expect("refused");
+        assert_eq!((e.code, e.message.as_str()), (ErrorCode::BadRequest, message));
+    };
+    // Characters count, not bytes: "é" takes two.
+    let long = |n: usize| "é".repeat(n);
+    let cases = [
+        (long(201), WHY.to_string(), "Export it.".to_string(), "The --title is 201 characters long; keep it to 200."),
+        ("Export".into(), long(2001), "Export it.".into(), "The --why is 2001 characters long; keep it to 2000."),
+        ("Export".into(), WHY.into(), long(20_001), "The request is 20001 characters long; keep it to 20000."),
+    ];
+    for (title, why, body, message) in cases {
+        refused(h.engine.handle_bridge(request(&mp, propose("Dev: Feature", &title, &why, &body, &[]))).await, message);
+    }
+    // Paths that don't exist: the count is refused before any file is read.
+    let paths: Vec<PathBuf> = (0..21).map(|i| h.paths.bot_dir("master").join(format!("gone-{i}.md"))).collect();
+    let many: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let files = propose("Dev: Feature", "Export", WHY, "Export it.", &many);
+    refused(h.engine.handle_bridge(request(&mp, files)).await, "A suggestion takes at most 20 files; you gave 21.");
+    assert!(cards(&h).await.is_empty());
+
+    let full = propose("Dev: Feature", &long(200), &long(2000), &long(20_000), &[]);
+    assert!(h.engine.handle_bridge(request(&mp, full)).await.ok);
+    assert_eq!(cards(&h).await.len(), 1);
+}
+
+#[tokio::test]
 async fn a_suggestion_waits_for_the_users_own_message() {
     let h = harness();
     setup_team(&h, None);

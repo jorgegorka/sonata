@@ -32,6 +32,7 @@ import {
   needsLayout,
   newStepId,
   pauseText,
+  checksAgain,
   placeMissing,
   removeArrow,
   removeStep,
@@ -297,7 +298,6 @@ describe("workflowProblems", () => {
       stepName: 40,
       arrows: 6,
       outcome: 60,
-      visitCap: 3,
       reviewRounds: 5,
     });
   });
@@ -1528,6 +1528,31 @@ describe("pauseText", () => {
     );
   });
 
+  it("says the bot was removed when Sonata can't tell a company because the bot is gone", () => {
+    const gone = (removed: Partial<IndependenceView>, role: RunGlance["role"] = null) =>
+      paused(
+        { kind: "not_independent", step_id: "review", other_step_id: "write" },
+        { independence: { ...pair({ kind: "unknown", bot: "" }), ...removed }, role },
+      );
+    // Check again gives a new bot only to the paused step, and only through its role: else the run can only stop.
+    const stuck = (step: string) =>
+      `The bot for ${step} was removed, so this run can't go on. Stop it, then start the task again once ${step} has a bot.`;
+    expect(pauseText(gone({ bot: "" }), t)).toBe(stuck("Review"));
+    expect(pauseText(gone({ bot: "" }), tEs)).toBe(
+      "Se eliminó el bot de Review, así que esta ejecución no puede continuar. Detenla y vuelve a iniciar la tarea cuando Review tenga un bot.",
+    );
+    expect(pauseText(gone({ other_bot: "" }), t)).toBe(stuck("Write"));
+    expect(pauseText(gone({ other_bot: "" }, "reviewer"), t)).toBe(stuck("Write"));
+    expect(pauseText(gone({ bot: "" }, "reviewer"), t)).toBe(
+      "The bot chosen for “Reviews the code” was removed. Choose another in Delivery setup, then Check again.",
+    );
+    const all = [gone({ bot: "" }), gone({ other_bot: "" }), gone({ other_bot: "" }, "reviewer"), gone({ bot: "" }, "reviewer")];
+    for (const text of all.map((g) => pauseText(g, t))) expect(text).not.toContain("@");
+    expect(all.map(checksAgain)).toEqual([false, false, false, true]);
+    const same = { ...gone({}), independence: pair({ kind: "same_company", vendor: "Anthropic" }) };
+    expect(checksAgain(same)).toBe(true);
+  });
+
   it("tells the user to choose another bot in Delivery setup when a role step's bot was removed", () => {
     const missing = paused(
       { kind: "bot_missing", step_id: "write" },
@@ -1550,7 +1575,7 @@ describe("pauseText", () => {
   it("keeps the texts of the earlier pauses, and says nothing while the run goes on", () => {
     expect(
       pauseText(paused({ kind: "visit_cap", step_id: "review" }), t),
-    ).toBe("Review already ran 3 times");
+    ).toBe("Review has run as many times as it can");
     expect(
       pauseText(paused({ kind: "no_result", step_id: "review" }), t),
     ).toBe("Review ended without choosing an outcome");

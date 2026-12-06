@@ -142,6 +142,9 @@ pub enum UiEvent {
         /// The question the run waits for the user to answer.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<String>,
+        /// The Delivery role `step` takes its bot from, so that a notice can say where to choose another.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        role: Option<DeliveryRole>,
     },
     BotAdded {
         bot: BotView,

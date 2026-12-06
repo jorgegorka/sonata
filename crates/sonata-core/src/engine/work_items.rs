@@ -449,6 +449,7 @@ impl Engine {
                         request: task.spec.instructions.clone(),
                         request_files: task.spec.files.clone(),
                         opener_session: None,
+                        request_by: None,
                         root_session: None,
                         status: RunStatus::Running,
                         pause: None,
@@ -473,6 +474,7 @@ impl Engine {
                         request: run.request,
                         request_files: run.request_files,
                         opener_session: None,
+                        request_by: None,
                     };
                     let result = self.store.start_pending_work_item(id, None, Some((&new, &first)), &[], None);
                     if !matches!(result, Ok(Some(_))) {

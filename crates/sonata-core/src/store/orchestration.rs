@@ -559,9 +559,9 @@ impl Store {
         open_session_conn(&tx, &run.session_id)?;
         // The assigned snapshot remains runnable if the reusable workflow is subsequently edited/deleted.
         let source = workflow.workflow_id.as_ref().filter(|id| get_workflow_conn(&tx, id).ok().flatten().is_some());
-        tx.execute("INSERT INTO workflow_runs (id, workflow_id, name, definition, request, request_files, opener_session, status, created_at, project_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?9)",
+        tx.execute("INSERT INTO workflow_runs (id, workflow_id, name, definition, request, request_files, opener_session, status, created_at, project_id, request_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, ?9, ?10)",
             params![workflow.id, source, workflow.name, serde_json::to_string(&workflow.def)?, workflow.request,
-                serde_json::to_string(&workflow.request_files)?, run.session_id, now(), run.project_id])?;
+                serde_json::to_string(&workflow.request_files)?, run.session_id, now(), run.project_id, workflow.request_by])?;
         let opened = open_visit_conn(&tx, &workflow.id, 1, first)?;
         let task = &mut run.tasks[pos];
         task.session_id = Some(opened.session.id.clone());

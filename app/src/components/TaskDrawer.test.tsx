@@ -309,6 +309,7 @@ describe("a workflow run in the drawer", () => {
       request: "TASK-1",
       request_files: [],
       opener_session: null,
+      request_by: null,
       root_session: "m",
       status: "running",
       pause: null,

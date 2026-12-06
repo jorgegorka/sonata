@@ -200,6 +200,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Code(workflow_gates),
     Migration::Sql(delivery::SCHEMA),
     Migration::Code(delivery::copy_retries),
+    Migration::Code(request_authors),
 ];
 
 const GATES_SCHEMA: &str = "
@@ -241,6 +242,17 @@ fn workflow_gates(conn: &Connection) -> rusqlite::Result<()> {
         add_column(conn, table, column, "TEXT")?;
     }
     conn.execute_batch(GATES_SCHEMA)
+}
+
+/// Migration 22 keeps with each run who wrote its request, as the chat that started it goes when its bot is
+/// deleted. A run started from a chat gets that chat's bot, or an empty handle when the bot is already gone; a run
+/// started from no chat stays the user's.
+fn request_authors(conn: &Connection) -> rusqlite::Result<()> {
+    add_column(conn, "workflow_runs", "request_by", "TEXT")?;
+    conn.execute_batch(
+        "UPDATE workflow_runs SET request_by = COALESCE((SELECT b.handle FROM sessions s JOIN bots b ON b.id = s.bot_id \
+         WHERE s.id = workflow_runs.opener_session), '') WHERE opener_session IS NOT NULL AND request_by IS NULL;",
+    )
 }
 
 /// Adds `column` to `table` unless a database rewound to an older version has it already.
@@ -351,7 +363,7 @@ const TASK_COLUMNS: &str = "id, name, bot_id, prompt, every_days, at_time, start
      last_run_at, last_run_session, skipped_at, created_at, updated_at, project_id";
 const WORKFLOW_COLUMNS: &str = "id, name, when_to_use, definition, created_at, updated_at, project_id";
 const RUN_COLUMNS: &str = "id, workflow_id, name, definition, request, request_files, opener_session, root_session, \
-     status, pause, extra_visits, created_at, ended_at, project_id";
+     status, pause, extra_visits, created_at, ended_at, project_id, request_by";
 const VISIT_COLUMNS: &str = "id, run_id, ord, step_id, n, session_id, request_message, result_message, outcome, \
      reminded, started_at, ended_at, verdict";
 const SKILL_COLUMNS: &str = "id, slug, name, description, source, created_at, updated_at";
@@ -607,6 +619,7 @@ fn run_from_row(r: &Row) -> rusqlite::Result<WorkflowRun> {
         request: r.get(4)?,
         request_files: from_json("request_files", &r.get::<_, String>(5)?)?,
         opener_session: r.get(6)?,
+        request_by: r.get(14)?,
         root_session: r.get(7)?,
         status: RunStatus::parse(&status).ok_or_else(|| bad_value("status", &status))?,
         pause: r.get::<_, Option<String>>(9)?.map(|p| from_json("pause", &p)).transpose()?,
@@ -1178,6 +1191,7 @@ pub struct NewRun {
     pub request: String,
     pub request_files: Vec<String>,
     pub opener_session: Option<String>,
+    pub request_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1533,7 +1547,8 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO workflow_runs (id, workflow_id, name, definition, request, request_files, opener_session, \
-             status, created_at, project_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT project_id FROM workflows WHERE id = ?2))",
+             status, created_at, project_id, request_by) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT project_id FROM workflows WHERE id = ?2), ?10)",
             params![
                 run.id,
                 run.workflow_id,
@@ -1543,7 +1558,8 @@ impl Store {
                 serde_json::to_string(&run.request_files)?,
                 run.opener_session,
                 RunStatus::Running.as_str(),
-                now()
+                now(),
+                run.request_by
             ],
         )?;
         let opened = open_visit_conn(&tx, &run.id, 1, first)?;
@@ -2809,6 +2825,30 @@ mod tests {
             let store = Store::open(&path).unwrap();
             assert_eq!(store.get_setting("onboarding_pending").unwrap().as_deref(), Some(expected));
         }
+    }
+
+    #[test]
+    fn an_earlier_run_keeps_who_wrote_its_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("previous.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        apply_first(&conn, 21);
+        // A chat that no longer resolves takes a database once written without foreign keys.
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        conn.execute_batch(r##"
+INSERT INTO bots (id,handle,display_name,color,provider,instructions,created_at,updated_at,project_id) VALUES ('b','master','Master','#123456','claude','','old','old','default');
+INSERT INTO sessions (id,bot_id,number,created_at,last_activity_at) VALUES ('s','b',1,'old','old');
+INSERT INTO workflow_runs (id,name,definition,request,opener_session,status,created_at) VALUES
+  ('masters','Flow','{"version":1,"start":null,"steps":[]}','Build it.','s','running','old'),
+  ('lost','Flow','{"version":1,"start":null,"steps":[]}','Build it.','gone','running','old'),
+  ('users','Flow','{"version":1,"start":null,"steps":[]}','Build it.',NULL,'running','old');
+"##).unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let by = |id: &str| store.get_run(id).unwrap().unwrap().request_by;
+        assert_eq!(by("masters").as_deref(), Some("master"));
+        assert_eq!(by("lost").as_deref(), Some(""), "a bot wrote it, though which one is no longer known");
+        assert_eq!(by("users"), None);
     }
 
     fn session(s: &Store, bot: &Bot) -> Session {

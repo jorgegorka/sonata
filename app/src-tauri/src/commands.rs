@@ -459,16 +459,6 @@ pub fn delete_workflow(engine: &Engine, workflow_id: &str) -> Result<(), Command
     Ok(())
 }
 
-pub async fn start_workflow(
-    engine: &Engine,
-    workflow_id: &str,
-    body: &str,
-    files: &[String],
-) -> Result<SessionView, CommandError> {
-    let session = engine.start_workflow(workflow_id, body, files)?;
-    Ok(engine.find_session_view(&session.id).await?)
-}
-
 pub fn get_workflow_run(engine: &Engine, run_id: &str) -> Result<RunView, CommandError> {
     Ok(engine.get_workflow_run(run_id)?)
 }
@@ -762,9 +752,9 @@ mod tests {
         let edited = update_workflow(&engine, &wf.id, new_workflow("Draft it", &bot.id)).unwrap();
         assert_eq!(edited.name, "Draft it");
 
-        let session = start_workflow(&engine, &wf.id, "Write a poem", &[]).await.unwrap();
-        assert_eq!(session.session.bot_id, bot.id);
-        let activity = engine.session_activity(std::slice::from_ref(&session.session.id)).await.unwrap();
+        let session = engine.start_workflow(&wf.id, "Write a poem", &[]).unwrap();
+        assert_eq!(session.bot_id, bot.id);
+        let activity = engine.session_activity(std::slice::from_ref(&session.id)).await.unwrap();
         let run_id = activity[0].workflow.as_ref().expect("the session is in a run").run_id.clone();
         let view = get_workflow_run(&engine, &run_id).unwrap();
         assert_eq!(view.run.request, "Write a poem");
@@ -780,8 +770,8 @@ mod tests {
         let (engine, _rt, _tmp) = setup();
         let bot = create_bot(&engine, input("Writer")).unwrap();
         let wf = create_workflow(&engine, new_workflow("Draft", &bot.id)).unwrap();
-        let session = start_workflow(&engine, &wf.id, "Write a poem", &[]).await.unwrap();
-        let activity = engine.session_activity(std::slice::from_ref(&session.session.id)).await.unwrap();
+        let session = engine.start_workflow(&wf.id, "Write a poem", &[]).unwrap();
+        let activity = engine.session_activity(std::slice::from_ref(&session.id)).await.unwrap();
         let run_id = activity[0].workflow.as_ref().expect("the session is in a run").run_id.clone();
 
         let retried = retry_step(&engine, &run_id, Some("Try a sonnet".into())).unwrap_err();

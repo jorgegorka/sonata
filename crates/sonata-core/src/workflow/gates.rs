@@ -885,6 +885,7 @@ mod tests {
             request: "Go.".into(),
             request_files: vec![],
             opener_session: None,
+            request_by: None,
             root_session: None,
             status: crate::model::RunStatus::Running,
             pause: None,

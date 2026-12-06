@@ -150,7 +150,6 @@ describe("the Workflows page", () => {
     expect(rows()[0].textContent).not.toContain("has no bot");
     await click(buttonIn(rows()[0], "Run"));
     expect(handlers.onRun).toHaveBeenCalledWith("w4");
-    expect(tauri.invoked.map(([command]) => command)).not.toContain("start_workflow");
   });
 
   it("it lists the rows", async () => {

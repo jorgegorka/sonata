@@ -26,7 +26,6 @@ export const LIMITS = {
   stepName: 40,
   arrows: 6,
   outcome: 60,
-  visitCap: 3,
   reviewRounds: 5,
 };
 
@@ -1105,6 +1104,21 @@ const verdictWord = (verdict: Verdict, t: Translate) =>
   t(`verdict.${verdict}`);
 
 /** What a paused run waits for, in the user's words; "" while it goes on. */
+/** The step of two that must use different AI companies whose bot was removed, if one was: the bot is gone,
+ * not of an unknown company. `stuck` when Check again can't give it a bot: it asks again only for the paused step's
+ * own bot, and only a step that takes its bot from a Delivery role gets another. */
+function removedBot(g: RunGlance): { step: string; stuck: boolean } | null {
+  const pair = g.independence;
+  if (pair === null || pair.now.kind !== "unknown" || pair.now.bot !== "") return null;
+  const own = pair.bot === "";
+  return { step: own ? pair.step : pair.other, stuck: !(own && g.role) };
+}
+
+/** Whether Check again can still move on a run that waits on two steps' AI companies. */
+export function checksAgain(g: RunGlance): boolean {
+  return !removedBot(g)?.stuck;
+}
+
 export function pauseText(g: RunGlance, t: Translate): string {
   const { pause } = g;
   if (pause === null) return "";
@@ -1141,6 +1155,15 @@ export function pauseText(g: RunGlance, t: Translate): string {
         });
       if (now?.kind === "fixed")
         return t("board.workflowPaused_not_independent_fixed", names);
+      const removed = removedBot(g);
+      if (removed?.stuck)
+        return t("board.workflowPaused_not_independent_removed", {
+          step: removed.step,
+        });
+      if (removed && g.role)
+        return t("board.workflowPaused_bot_missing_role", {
+          role: t(`deliverySetup.${g.role}`),
+        });
       return t("board.workflowPaused_not_independent_unknown", {
         ...names,
         bot: now?.bot ?? "",
@@ -1153,9 +1176,6 @@ export function pauseText(g: RunGlance, t: Translate): string {
         });
       return t("board.workflowPaused_bot_missing", { step });
     default:
-      return t(`board.workflowPaused_${pause.kind}`, {
-        step,
-        count: LIMITS.visitCap,
-      });
+      return t(`board.workflowPaused_${pause.kind}`, { step });
   }
 }

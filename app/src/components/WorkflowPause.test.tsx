@@ -378,6 +378,40 @@ describe("a paused run's block", () => {
       expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
     });
 
+    it("offers only Stop when a bot of the pair was removed and Check again can't give it one", async () => {
+      const gone = (removed: { bot?: string; other_bot?: string }, role: RunGlance["role"] = null) =>
+        paused(
+          { kind: "not_independent", step_id: "review", other_step_id: "write" },
+          {
+            step: "Review",
+            role,
+            independence: {
+              step: "Review",
+              other: "Write",
+              bot: "reviewer",
+              other_bot: "writer",
+              now: { kind: "unknown", bot: "" },
+              ...removed,
+            },
+          },
+        );
+      await mount(gone({ other_bot: "" }, "reviewer"));
+      expect(host.textContent).toContain(
+        "The bot for Write was removed, so this run can't go on. Stop it, then start the task again once Write has a bot.",
+      );
+      expect(buttons().map((b) => b.textContent)).toEqual(["Stop the run"]);
+      const remount = async (glance: RunGlance) => {
+        await act(async () => root.unmount());
+        host.remove();
+        await mount(glance);
+      };
+      await remount(gone({ bot: "" }));
+      expect(buttons().map((b) => b.textContent)).toEqual(["Stop the run"]);
+      await remount(gone({ bot: "" }, "reviewer"));
+      expect(host.textContent).toContain("Choose another in Delivery setup, then Check again.");
+      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+    });
+
     it("hands a refusal to onError", async () => {
       const refusal = { code: "workflowSameVendor", params: { step: "Review", other: "Write", vendor: "Anthropic" } };
       tauri.refusal = refusal;

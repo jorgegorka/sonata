@@ -724,6 +724,7 @@ mod tests {
             request: "TASK-1".into(),
             request_files: vec![],
             opener_session: None,
+            request_by: None,
             root_session: None,
             status: RunStatus::Running,
             pause: None,

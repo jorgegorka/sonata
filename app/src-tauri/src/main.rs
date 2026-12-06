@@ -597,18 +597,6 @@ async fn delete_workflow(
 }
 
 #[tauri::command]
-async fn start_workflow(
-    engine: State<'_, Engine>,
-    workflow_id: String,
-    body: String,
-    files: Vec<String>,
-    project_id: Option<String>,
-) -> Result<SessionView, CommandError> {
-    let engine = engine.request_project(project_id.as_deref(), &[("workflows", workflow_id.as_str())])?;
-    commands::start_workflow(&engine, &workflow_id, &body, &files).await
-}
-
-#[tauri::command]
 async fn get_workflow_run(
     engine: State<'_, Engine>,
     run_id: String,
@@ -1310,7 +1298,6 @@ fn main() {
             create_workflow,
             update_workflow,
             delete_workflow,
-            start_workflow,
             get_workflow_run,
             another_round,
             pick_outcome,

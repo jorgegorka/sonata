@@ -15,6 +15,26 @@ pub(super) struct Suggestion {
     pub files: Vec<String>,
 }
 
+/// The most a card takes, so that a bot can't fill the user's chat. Nothing else limits a bot's text or files, so these
+/// are the card's own: a title is a line, the reason a sentence or two, the request the task's description.
+const TITLE_MAX: usize = 200;
+const WHY_MAX: usize = 2_000;
+const REQUEST_MAX: usize = 20_000;
+const FILES_MAX: usize = 20;
+
+/// The first limit the suggestion is past, in the words of its `sbot board propose` flag.
+fn past_limits(title: &str, why: &str, request: &str, files: usize) -> Option<String> {
+    for (field, text, max) in
+        [("The --title", title, TITLE_MAX), ("The --why", why, WHY_MAX), ("The request", request, REQUEST_MAX)]
+    {
+        let n = text.chars().count();
+        if n > max {
+            return Some(format!("{field} is {n} characters long; keep it to {max}."));
+        }
+    }
+    (files > FILES_MAX).then(|| format!("A suggestion takes at most {FILES_MAX} files; you gave {files}."))
+}
+
 impl Engine {
     pub(super) async fn bridge_propose(&self, pane: &str, suggestion: Suggestion) -> BridgeResponse {
         let Some((caller, flight)) = self.caller(pane).await else { return not_a_bot() };
@@ -24,6 +44,9 @@ impl Engine {
         let (title, why, request) = (suggestion.title.trim(), suggestion.why.trim(), suggestion.request.trim_end());
         if title.is_empty() || why.is_empty() || request.trim().is_empty() {
             return refuse(ErrorCode::BadRequest, "A suggested task needs a title, a reason and a request.");
+        }
+        if let Some(past) = past_limits(title, why, request, suggestion.files.len()) {
+            return refuse(ErrorCode::BadRequest, past);
         }
         let named = suggestion.workflow.trim();
         let workflow = match self.store.get_workflow_by_name(named) {

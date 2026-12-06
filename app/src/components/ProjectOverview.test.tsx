@@ -33,6 +33,7 @@ const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "mai
   test_environment: "", browser_qa: false, roles: { writer: "w", reviewer: "r", qa: "q" } }, problems: [],
   check: { status: "not_checked", checked_at: null, items: [], task_id: null }, copies: 0 };
 const empty = (): OverviewData => ({ deliveries: [], earlier: [], needs_you: [], waiting: [] });
+const COPY_FAILED = "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.";
 
 let root: Root, host: HTMLElement, data: OverviewData, workflows: Workflow[], listener: (event: UiEvent) => void;
 let scoped: typeof api;
@@ -80,7 +81,7 @@ describe("the overview's deliveries", () => {
     expect(large.textContent).toContain("Dev: Large feature");
     expect(large.textContent).toContain("Parts: 2 of 5 done");
     expect(waiting.textContent).toContain("Waiting for you to start it");
-    expect(waiting.textContent).toContain("Sonata could not prepare a copy of the code: the base branch is gone");
+    expect(waiting.querySelector(".error")?.textContent).toBe(COPY_FAILED);
     expect(done.textContent).toContain("Verified: 5/5 requirements");
     expect(stopped.textContent).toContain("Stopped: a step failed");
     expect(cards().map(c => buttons("View result", c).length)).toEqual([0, 0, 0, 0, 1, 0]);
@@ -88,6 +89,19 @@ describe("the overview's deliveries", () => {
     expect(onOpen).toHaveBeenCalledWith(data.deliveries[1].task);
     expect(host.querySelector(".overview-summary")?.textContent).toContain("4Active deliveries");
     expect(host.textContent).not.toMatch(/\/repo|worktree|state\.json|branch sonata/);
+  });
+
+  it("says in plain words that the code couldn't be prepared, and keeps Sonata's error folded under Details", async () => {
+    const error = "git worktree add /Users/pm/Library/Sonata/copies/export failed: fatal: invalid reference: main";
+    data.deliveries = [delivery("broken", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "failed", error } })];
+    await render();
+    const [card] = cards();
+    expect(card.querySelector(".error")?.textContent).toBe(COPY_FAILED);
+    const details = card.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Details");
+    expect(details.textContent).toContain(error);
+    expect(card.textContent?.replace(details.textContent ?? "", "")).not.toMatch(/\/Users|worktree|fatal/);
   });
 
   it("lets the user approve a spec right on its card, once, and says when it changed since they approved it", async () => {

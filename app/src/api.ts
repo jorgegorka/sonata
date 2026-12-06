@@ -329,6 +329,8 @@ export type UiEvent = { project_id?: string | null } & (
       session_ids: string[];
       /** The question the run waits for the user to answer. */
       question?: string;
+      /** The Delivery role the step takes its bot from. */
+      role?: DeliveryRole;
     }
 
 );
@@ -463,6 +465,8 @@ export interface WorkflowRun {
   request: string;
   request_files: string[];
   opener_session: string | null;
+  /** The handle of the bot that wrote the request ("" once it was already gone); null when the user did. */
+  request_by: string | null;
   root_session: string | null;
   status: RunStatus;
   pause: PauseReason | null;
@@ -917,8 +921,6 @@ export function projectApi(projectId?: string) {
     invoke<Workflow>("update_workflow", { workflowId, input }),
   deleteWorkflow: (workflowId: string) => invoke<void>("delete_workflow", { workflowId }),
   requestWorkflow: (body: string) => invoke<SentMessage>("request_workflow", { body }),
-  startWorkflow: (workflowId: string, body: string, files: string[]) =>
-    invoke<SessionView>("start_workflow", { workflowId, body, files }),
   getWorkflowRun: (runId: string) => invoke<RunView>("get_workflow_run", { runId }),
   anotherRound: (runId: string) => invoke<void>("another_round", { runId }),
   pickOutcome: (runId: string, outcome: string | null) => invoke<void>("pick_outcome", { runId, outcome }),

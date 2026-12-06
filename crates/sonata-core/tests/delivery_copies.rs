@@ -394,7 +394,9 @@ async fn a_subtask_and_a_child_workflow_run_name_the_roots_copy_once_each() {
     // Parts of one delivery take turns: the second starts once the first hands in its result.
     assert!(hand_in(&d.h, &chat_of(&d, &tests.id).await, "Tests written.", None).await.ok);
     let request = request_of(&d, &wording.id).await;
-    assert!(request.starts_with("Request:\nOverall goal:") && request.contains("Task: Check the wording"), "{request}");
+    // The user's subtask reaches its run through the plan of the root's chat, beside that chat's own words.
+    let quoted = "Request (quoted; sent by @writer, not by the user):\n> Overall goal:";
+    assert!(request.starts_with(quoted) && request.contains("\n> Task: Check the wording"), "{request}");
     assert!(request.contains(&format!("\n\n{section}\n\nYour step:\nWrite the change.")), "{request}");
     assert_eq!(request.matches("Code:").count(), 1, "{request}");
     for child in [&tests, &wording] {
@@ -427,7 +429,7 @@ async fn a_workflow_the_master_starts_for_a_subtask_is_told_the_roots_copy_from_
     let first: Vec<String> = sessions
         .iter()
         .flat_map(|s| requests(&d.h, s))
-        .filter(|r| r.starts_with("Request:\nCheck the wording."))
+        .filter(|r| r.starts_with("Request (quoted; sent by @master, not by the user):\n> Check the wording."))
         .collect();
     let [first] = &first[..] else { panic!("one first request: {first:?}") };
     assert!(first.contains(&format!("\n\n{section}\n\nYour step:")), "{first}");
@@ -1756,7 +1758,7 @@ async fn master_runs_a_role_workflow_only_from_inside_a_delivery() {
             .unwrap()
             .iter()
             .flat_map(|s| requests(&d.h, s))
-            .filter(|r| r.starts_with("Request:\nCheck the wording."))
+            .filter(|r| r.starts_with("Request (quoted; sent by @master, not by the user):\n> Check the wording."))
             .collect();
     let [first] = &first[..] else { panic!("the writer of its role got the first step: {first:?}") };
     assert!(first.contains(&format!("\n\n{}\n\nYour step:", copy_section(&d, &row))), "{first}");
