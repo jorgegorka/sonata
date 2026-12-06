@@ -225,6 +225,9 @@ pub struct CodeBrief {
     /// What the last setup check found about browser testing, when it is for the current settings and its browser
     /// check passed or failed.
     pub browser: Option<BrowserCheck>,
+    /// The reason the last setup check's bot gave for the tests it reported `failed`, when the check is over and for
+    /// the current settings: that bot's words, on one line and cut short.
+    pub already_failing: Option<String>,
 }
 
 /// Whether browser testing worked in the setup check, the day the check ran, `YYYY-MM-DD`, and the bot that ran it.
@@ -266,10 +269,11 @@ const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for
                            browser is fine.";
 
 /// The Code section of a delivery's messages to the bot `bot_id`. A line whose value is empty is left out, work that
-/// commits nothing is not asked to commit, and a bot that only reads the code is told to change no file in it. After
-/// the tests comes what the setup check found about browser testing: that it works, only to the bot that checked it;
-/// that it was checked for that bot only, to the others; that it did not work, to every bot. Then every bot is kept
-/// off the user's own browser, screen and apps.
+/// commits nothing is not asked to commit, and a bot that only reads the code is told to change no file in it. The
+/// tests are followed by the ones the setup check saw already failing, quoted as its bot's words, so that no bot
+/// takes them for its own doing. Then comes what the setup check found about browser testing: that it works, only to
+/// the bot that checked it; that it was checked for that bot only, to the others; that it did not work, to every bot.
+/// Then every bot is kept off the user's own browser, screen and apps.
 pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
     let mut lines = vec!["Code:".to_string()];
     let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
@@ -301,6 +305,9 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
     }
     if let Some(command) = Some(brief.test_command.trim()).filter(|c| !c.is_empty()) {
         lines.push(format!("Tests: `{command}`"));
+        if let Some(reason) = &brief.already_failing {
+            lines.push(format!("The setup check saw these already failing: “{reason}”."));
+        }
     }
     match &brief.browser {
         Some(check) if check.works && check.bot_id == bot_id => {
@@ -1066,6 +1073,7 @@ mod tests {
             test_command: "npm test".into(),
             test_environment: "Start Postgres first.\nThen seed it.".into(),
             browser: None,
+            already_failing: None,
         }
     }
 
@@ -1094,6 +1102,47 @@ mod tests {
 
     fn every_role() -> [Option<DeliveryRole>; 4] {
         [Some(DeliveryRole::Writer), Some(DeliveryRole::Reviewer), Some(DeliveryRole::Qa), None]
+    }
+
+    /// `brief`, after a setup check for the current settings whose bot reported the tests `failed`, with its reason.
+    fn tests_already_failing(copy: bool) -> CodeBrief {
+        CodeBrief {
+            already_failing: Some("1 of 4 tests fails: 'keeps the zero in small cents'.".into()),
+            ..brief(copy)
+        }
+    }
+
+    const ALREADY_FAILING: &str = "\nTests: `npm test`\nThe setup check saw these already failing: “1 of 4 tests \
+                                   fails: 'keeps the zero in small cents'.”.\n";
+
+    #[test]
+    fn every_bot_is_told_which_tests_the_setup_check_saw_failing_right_after_the_tests() {
+        assert_eq!(
+            code_section(&tests_already_failing(false), WRITER),
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nThe setup \
+                 check saw these already failing: “1 of 4 tests fails: 'keeps the zero in small cents'.”.\n{GUARD}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
+            )
+        );
+        for role in every_role() {
+            for copy in [true, false] {
+                for bot in [WRITER, REVIEWER, QA] {
+                    let section = code_section(&tests_already_failing(copy).for_role(role), bot);
+                    assert_eq!(section.matches(ALREADY_FAILING).count(), 1, "{bot} as {role:?}: {section}");
+                }
+            }
+        }
+        let browser = CodeBrief { browser: browser_checked(true, true).browser, ..tests_already_failing(true) };
+        let section = code_section(&browser, QA);
+        assert!(section.contains("small cents'.”.\nBrowser testing works here"), "before the browser: {section}");
+        for copy in [true, false] {
+            let section = code_section(&brief(copy), WRITER);
+            assert!(!section.contains("already failing"), "no failing tests to go by: {section}");
+        }
+        let untested = CodeBrief { test_command: " ".into(), ..tests_already_failing(true) };
+        let section = code_section(&untested, WRITER);
+        assert!(!section.contains("Tests:") && !section.contains("already failing"), "no tests line: {section}");
     }
 
     #[test]

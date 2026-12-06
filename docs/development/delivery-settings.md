@@ -512,6 +512,7 @@ Work in the copy of the code at `<path>`, on branch `<branch>` (from `<base_bran
 Commit your changes there and do not push. Leave `<repository>` as it is: the user works in it.
 Put logs, screenshots and other evidence in `<evidence>`, never inside the copy.
 Tests: `<test command>`
+The setup check saw these already failing: “<the setup check bot's reason>”.
 <what the setup check found about browser testing, for this bot>
 Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool; where browser testing works, a browser tool that opens its own browser is fine.
 Test environment: <test environment>
@@ -519,7 +520,10 @@ Test environment: <test environment>
 
 When separate copies are off, the first two lines become "The code is in
 `<repository>`. New work starts from branch `<base_branch>`." Lines whose value is
-empty are left out. The browser testing line is in
+empty are left out. The line on the tests that already fail follows the tests line
+only when the latest setup check, over and for the current settings, had its bot
+report `tests` as `failed` with a reason; every bot gets it
+([delivery-routes.md](delivery-routes.md) §3.17). The browser testing line is in
 [delivery-routes.md](delivery-routes.md) §3.10: only the bot that ran the setup
 check is told browser testing works. The line on the user's own browser, screen
 and apps is in every section, for every bot.

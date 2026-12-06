@@ -8,9 +8,11 @@ use std::time::Duration;
 use bridge_proto::receipt::{Candidate, CheckStatus as Reported, Stage};
 use sha2::{Digest, Sha256};
 
+use super::board::preview;
 use super::git::{self, GitError};
 use super::tasks::stamp;
 use super::*;
+use crate::envelope::flat;
 use crate::ids::now;
 use crate::orchestration::Executor;
 use crate::receipts::RecordedReceipt;
@@ -51,6 +53,9 @@ const PUBLICATION: &str = "publication";
 const TESTS: &str = "tests";
 const BROWSER: &str = "browser";
 const ITEMS: [&str; 6] = [REPOSITORY, COPY, ROLES, PUBLICATION, TESTS, BROWSER];
+/// How much of the setup check's reason for the tests that already fail a delivery's bots are told: enough to name
+/// the failing tests, not a whole test report.
+const ALREADY_FAILING_MAX: usize = 300;
 /// The state of a task that is over: Done, failed or cancelled.
 const FINISHED: &str = "finished";
 /// After the first failed removal of a copy, the next pass waits this many minutes; each failure in a row doubles
@@ -443,6 +448,17 @@ impl Engine {
         })
     }
 
+    /// What the latest setup check of the project `project` said of the tests it saw fail, for its deliveries' bots:
+    /// the reason its bot gave for a `tests` check it reported `failed`, on one line and cut short. Read from the same
+    /// record that a `failed_before` check is held against (`setup_record`), so only once the check is over and for
+    /// the Delivery setup saved now. Nothing when the tests passed or could not run, or the bot gave no reason.
+    fn already_failing(&self, project: &str) -> Result<Option<String>> {
+        let SetupRecord::Checked(checks) = self.for_project(project)?.setup_record()? else { return Ok(None) };
+        let tests = checks.iter().rev().find(|check| check.name.trim().eq_ignore_ascii_case(TESTS));
+        let reason = tests.filter(|check| check.status == Reported::Failed).and_then(|check| check.reason.as_deref());
+        Ok(reason.map(|reason| preview(&flat(reason), ALREADY_FAILING_MAX)).filter(|reason| !reason.is_empty()))
+    }
+
     fn check_task(&self, task: &str) -> Result<CheckTask> {
         let message = match self.store.work_item_result(task)? {
             Some((state, _)) if state != FINISHED => return Ok(CheckTask::Running),
@@ -470,8 +486,9 @@ impl Engine {
         }
         let commits = !self.is_setup_check(&root)?;
         let browser = self.browser_check(&root.project_id, &settings)?;
+        let failing = self.already_failing(&root.project_id)?;
         if !settings.separate_copies {
-            return Ok(Workspace::Ready(brief(None, &settings, commits, browser)));
+            return Ok(Workspace::Ready(brief(None, &settings, commits, browser, failing)));
         }
         let claim = self.copy_claim(item, &settings).map_err(|error| Refusal::DeliveryCopyFailed { error })?;
         let made = match self.store.claim_delivery_copy(&claim)? {
@@ -492,7 +509,7 @@ impl Engine {
             },
         };
         match made {
-            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings, commits, browser))),
+            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings, commits, browser, failing))),
             Err(error) => Err(Refusal::DeliveryCopyFailed { error }.into()),
         }
     }
@@ -595,7 +612,8 @@ impl Engine {
             _ => return Ok(None),
         };
         let browser = self.browser_check(&root.project_id, &settings)?;
-        Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?, browser)))
+        let failing = self.already_failing(&root.project_id)?;
+        Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?, browser, failing)))
     }
 
     /// Removes the copies of deliveries that are over: the task is finished or gone, nothing below it still works,
@@ -1360,12 +1378,13 @@ fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
 }
 
 /// What a delivery's bots are told: the task's `copy` when it has one, else the settings' repository, to commit
-/// their work when it `commits`, and what the setup check found about browser testing.
+/// their work when it `commits`, what the setup check found about browser testing, and the tests it saw `failing`.
 fn brief(
     copy: Option<&DeliveryWorkspace>,
     settings: &DeliverySettings,
     commits: bool,
     browser: Option<BrowserCheck>,
+    failing: Option<String>,
 ) -> CodeBrief {
     let (repository, base_branch) = match copy {
         Some(row) => (row.repository.clone(), row.base_branch.clone()),
@@ -1384,6 +1403,7 @@ fn brief(
         test_command: settings.test_command.clone(),
         test_environment: settings.test_environment.clone(),
         browser,
+        already_failing: failing,
     }
 }
 

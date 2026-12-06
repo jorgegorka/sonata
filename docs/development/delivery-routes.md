@@ -767,7 +767,8 @@ works until the check runs again. It also says nothing when the browser item was
 skipped (browser testing is off in the settings) or not reported (`missing`). A
 browser check the bot reported as `failed`, `blocked` or `skipped` reads as
 failed, as the setup check shows it. Tests are read differently since Phase 4
-(§3.17): `failed` tests ran and some fail, which is a notice, not a problem.
+(§3.17): `failed` tests ran and some fail, which is a notice, not a problem, and
+the line after the tests quotes the bot's reason for them.
 
 The setup check's own instructions show a version 2 `qa_probe` receipt without a
 candidate (§3.9), and the engine reads its `tests` and `browser` checks as before.
@@ -988,6 +989,17 @@ provisional until the product owner confirms it (§10, Q10).
   fail: “<reason>”. Deliveries will treat these as already failing." as a notice.
   `blocked`, `skipped` and missing tests stay a problem, and so does a failed
   browser check.
+- **What the bots are told.** The Code section follows the tests line with "The
+  setup check saw these already failing: “<reason>”." (`code_section`,
+  `workflow/prompts.rs`), for every bot whatever its role. The writer then knows
+  those failures are not its own doing, and the reviewer and the tester know which
+  failure Sonata may accept as `failed_before`. The reason is the setup check bot's
+  words: flattened to one line (`envelope::flat`), cut to 300 characters
+  (`preview`) and quoted. `CodeBrief.already_failing` carries it, filled by
+  `Engine::already_failing` (`engine/delivery.rs`) from the record a
+  `failed_before` check is held against (`setup_record`): the check must be over
+  and for the Delivery setup saved now, and its bot must have reported `tests` as
+  `failed` with a reason. Nothing is said when the tests passed or could not run.
 - **What the PM sees.** `DeliveryGlance.failed_before` lists the steps that report
   a verdict whose latest result passed with `failed_before` checks in their own
   receipt, with those checks' names flattened and cut to 60 characters. The card

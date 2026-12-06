@@ -532,6 +532,47 @@ async fn a_review_cannot_call_a_test_failed_before_unless_the_setup_check_saw_th
     assert_eq!(path(&p, run), ["change", "review", "change"], "the failing test goes back to the writer");
 }
 
+/// The lines a step's bot reads after a setup check whose tester said, in `reason`, which tests already fail.
+fn told_failing(reason: &str) -> String {
+    format!("\nTests: `npm test`\nThe setup check saw these already failing: “{reason}”.\n")
+}
+
+/// What the writer of a new Quick fix task called `title` is asked.
+async fn writer_asked(p: &Project, title: &str) -> String {
+    let task = start(p, "Dev: Quick fix", title).await;
+    asked(p, &at(p, run_of(&task), "change", &p.writer).await)
+}
+
+#[tokio::test]
+async fn the_bots_are_told_which_tests_the_setup_check_saw_failing_and_only_then() {
+    let p = project().await;
+    let two_lines = json!({"name": "tests", "command": "npm test", "exit_code": 1, "status": "failed",
+                           "reason": "1 of 4 tests fails:\n'keeps the zero in small cents' (test/price.test.js:17)."});
+    setup_checked(&p, settings(&p), "failed", vec![two_lines]).await;
+    let told = told_failing("1 of 4 tests fails: 'keeps the zero in small cents' (test/price.test.js:17).");
+    let task = start(&p, "Dev: Quick fix", "Show the total on the price list").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let writing = asked(&p, &at(&p, run, "change", &p.writer).await);
+    assert_eq!(writing.matches(&told).count(), 1, "the tester's words, on one line: {writing}");
+    make_change(&p, run, &copy, "src/total.js", "export const total = (prices) => prices.length;\n").await;
+    let reviewing = asked(&p, &at(&p, run, "review", &p.reviewer).await);
+    assert_eq!(reviewing.matches(&told).count(), 1, "the reviewer too: {reviewing}");
+
+    let long = json!({"name": "tests", "command": "npm test", "exit_code": 1, "status": "failed",
+                      "reason": "The price test fails. ".repeat(40)});
+    setup_checked(&p, settings(&p), "failed", vec![long]).await;
+    let writing = writer_asked(&p, "Round the prices").await;
+    let quoted = writing.split("already failing: “").nth(1).and_then(|rest| rest.split("”.\n").next()).unwrap();
+    assert!(quoted.ends_with('…') && quoted.chars().count() <= 300, "cut short: {quoted}");
+
+    for (verdict, status) in [("passed", "passed"), ("blocked", "blocked")] {
+        setup_checked(&p, settings(&p), verdict, vec![tests_check("npm test", status)]).await;
+        let writing = writer_asked(&p, &format!("After a {verdict} setup check")).await;
+        assert!(writing.contains("\nTests: `npm test`\n"), "{writing}");
+        assert!(!writing.contains("already failing"), "the tests {status}: {writing}");
+    }
+}
+
 #[tokio::test]
 async fn the_requirements_check_covers_each_requirement_as_passed_never_as_failed_before() {
     let p = project().await;

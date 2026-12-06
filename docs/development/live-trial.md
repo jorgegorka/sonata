@@ -46,8 +46,14 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live [--scenario q
 ```
 
 Options: `--scenario <name>` (repeatable; default all), `--timeout-minutes <n>` or `<scenario>=<n>` (defaults:
-setup 15, quick-fix 40, feature 60, suggestion 15), `--port <n>` (default 4178) and `--allow-pm-recovery`.
+setup 15, quick-fix 40, feature 60, suggestion 15), `--port <n>` (default 4178), `--allow-pm-recovery` and, only
+with it, `--answer "<text>"`: what the PM answers a bot's question, once per scenario. Give `--answer` once.
 `SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not `target/debug`.
+
+```sh
+cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario feature \
+  --allow-pm-recovery --answer "Leave the known failing test as it is and finish the review."
+```
 
 **Costs.** Live mode starts real provider sessions: Codex writes, Claude reviews and tests, and Master runs on
 Claude. Every scenario spends tokens; with the default timeouts a full run may take up to two hours.
@@ -64,7 +70,9 @@ Everything goes into the trial folder:
 - `results.json`: every check as `passed`, `failed` or `not_observed`, with its evidence (ids, commit SHAs,
   receipt ids, file hashes); checks a mode does not run are `skipped (dry)`, `skipped (live)` or
   `skipped (not selected)`. Nothing passes by default: a correction round, for example, may be `not_observed`.
-- `overview/*.json`: the Overview at each pause and at the end of each scenario, raw and as the PM reads it.
+  `pauses` lists every stop by its `kind`; `observers` lists the processes the leftover check left alone.
+- `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
+  reads it.
 - `receipts/`: copies of the receipts and the files they bind, and the specs the PM was asked to approve.
 - `engine.log`: the engine's own log.
 
@@ -73,9 +81,44 @@ scenario; the next one goes on. With `--allow-pm-recovery` the harness may answe
 or Check again), at most twice per scenario, and logs each answer as unplanned. A scenario that runs out of time is
 stopped so it spends nothing more.
 
+A bot's question to the PM (`sbot ask`) is a stop too. It pauses no run, so the harness reads it where the Overview
+does: the waiting question of the open step's chat, then of the task's other chats. It logs who asks and the question
+on one line, records a pause of kind `question` with the Overview's words for it, and snapshots the Overview
+(`<scenario>-question`). With `--allow-pm-recovery` and `--answer` the PM answers it once per scenario, as the task
+card's answer box does (the `send_message` command into the question's chat), and the scenario goes on; the answer
+is logged as unplanned and counts as one of the scenario's two. Otherwise the harness stops the task at once and the
+scenario ends as `stopped: waiting for the PM's answer`, as does a second question after the one answer. This holds
+in the setup scenario too.
+
 At the end, and on Ctrl-C, the harness stops the runtime and every pane, checks that no trial process is left and
 that nothing listens on the port, and compares the practice repository's checkout with its baseline: the same HEAD,
 branch and status, refs added only under `refs/heads/sonata/` and `refs/sonata/leftovers/`, and no stash.
+
+The trial's processes are those whose command names its Herdr session, or whose working folder is in its `data`,
+`bots` or `fixture` folder. The harness stops those its bots and runtime started (the session's, and those in `data`
+or `bots`); one in `fixture` is reported and left alone. Any other process that names the trial folder or works
+elsewhere in it, such as someone's `tail -f trial.log` or a loop that waits on it, is an observer: listed under
+`observers`, never counted and never stopped.
+
+## What it checks
+
+Besides the checks of the trial's own setup and cleanup above, by scenario:
+
+- `setup`: the check finishes; the engine's items pass (publication skipped); the QA bot hands in a `qa_probe`
+  receipt. The practice repository's one failing test reads as planned: the tests item is `already_failing` and the
+  bot's own `tests` check `failed` (`setup_tests`); the browser item `passed` (`setup_browser`). After every
+  scenario, `setup_browser_line` reads each delivery step's request as its bot got it: only `dev-qa`, which the setup
+  check proved a browser for, is told "Browser testing works here", and every other bot that it was checked only for
+  `@dev-qa`. It is `not_observed` when no step went to `dev-qa` or the check proved no browser.
+- `quick-fix` and `feature`: the task, its copy, commits, review rounds and the finish, as above. `qf_copy_removed`
+  and `ft_copy_removed` wait up to three minutes for the copy to go once the task finished, once the harness stopped
+  it (its time ran out, or its bot waits for the PM's answer), or when it ended cancelled; a stopped task's copy goes
+  only after a bot that was still starting is closed.
+- `feature`: besides the spec's two approvals, the reviews and the requirements check, `ft_failed_before` looks for
+  an accepted review or requirements receipt with a `failed_before` check. It passes when each such check stands on
+  the setup check's record (the same check, reported `failed`, with the same command), fails when one doesn't, and is
+  `not_observed` when no bot used `failed_before`. A refused receipt is never recorded, so a refusal is not seen here.
+- `suggestion`: the card, the task created from it, its copy, the Stop and the copy's removal.
 
 ## Results, 2026-12-06
 

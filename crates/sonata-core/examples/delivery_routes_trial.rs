@@ -11,7 +11,7 @@
 //! only as the PM and as the admin who sets the project up, through the engine methods the app's commands call; it
 //! never acts as a bot and never writes to the database.
 use async_trait::async_trait;
-use bridge_proto::receipt::Stage;
+use bridge_proto::receipt::{Check, CheckStatus, Stage};
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -75,6 +75,10 @@ const COPY_REMOVAL_WAIT: Duration = Duration::from_secs(180);
 const REPLY_GRACE: Duration = Duration::from_secs(60);
 /// Unplanned PM actions per scenario, with --allow-pm-recovery.
 const MAX_RECOVERIES: u32 = 2;
+/// How a scenario ends when a bot waits for an answer the PM won't give.
+const WAITING_FOR_ANSWER: &str = "waiting for the PM's answer";
+/// How much of a bot's question the trial logs: as much as the Overview shows of it.
+const QUESTION_SHOWN: usize = 280;
 
 const PROJECT_NAME: &str = "Price list trial";
 const QUICK_FIX_TITLE: &str = "Fix prices that lose a zero";
@@ -98,10 +102,11 @@ title that says \"Prices include VAT.\". Please suggest it as a task on the boar
 starts, and don't change the code yourself.";
 
 const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name>]... \
-[--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery] [--port <n>]
+[--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery [--answer <text>]] [--port <n>]
 
   scenarios: setup, quick-fix, feature, suggestion (default: all, in this order; --dry runs none of them)
   timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15 minutes unless given
+  answer:    the PM's answer to one bot question per scenario; without it a question stops the scenario
 
 SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
 and SONATA_HERDR_BIN must name herdr. SONATA_TRIAL_SBOT_DIR names the folder with sbot (default: target/debug).";
@@ -161,6 +166,8 @@ struct Args {
     scenarios: Vec<Scenario>,
     minutes: BTreeMap<Scenario, u64>,
     allow_pm_recovery: bool,
+    /// What the PM answers a bot's question, once per scenario; only with --allow-pm-recovery.
+    answer: Option<String>,
     port: u16,
 }
 
@@ -172,7 +179,7 @@ impl Args {
 
 fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
     let (mut mode, mut scenarios, mut minutes, mut all_minutes) = (None, Vec::new(), BTreeMap::new(), None);
-    let (mut allow_pm_recovery, mut port) = (false, DEFAULT_PORT);
+    let (mut allow_pm_recovery, mut answer, mut port) = (false, None, DEFAULT_PORT);
     let mut args = args.into_iter();
     let scenario = |name: &str| Scenario::parse(name.trim()).ok_or_else(|| format!("unknown scenario \"{name}\""));
     let count = |text: &str| match text.trim().parse::<u64>() {
@@ -203,6 +210,12 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
                 }
             }
             "--allow-pm-recovery" => allow_pm_recovery = true,
+            "--answer" => {
+                let text = args.next().filter(|t| !t.trim().is_empty()).ok_or("--answer needs the PM's answer")?;
+                if answer.replace(text).is_some() {
+                    return Err("give --answer once: the PM answers one question per scenario".into());
+                }
+            }
             "--port" => {
                 let value = args.next().ok_or("--port needs a number")?;
                 port = value.parse::<u16>().ok().filter(|p| *p >= 1024).ok_or(format!("bad --port \"{value}\""))?;
@@ -211,6 +224,10 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
         }
     }
     let mode = mode.ok_or("choose --dry or --live")?;
+    // An answer is an unplanned PM action, as the answers to pauses are.
+    if answer.is_some() && !allow_pm_recovery {
+        return Err("--answer needs --allow-pm-recovery".into());
+    }
     if scenarios.is_empty() {
         scenarios = Scenario::ALL.to_vec();
     }
@@ -221,7 +238,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
         .into_iter()
         .map(|s| (s, minutes.get(&s).copied().or(all_minutes).unwrap_or(s.default_minutes())))
         .collect();
-    Ok(Args { mode, scenarios, minutes, allow_pm_recovery, port })
+    Ok(Args { mode, scenarios, minutes, allow_pm_recovery, answer, port })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -354,20 +371,31 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Dry, TRIAL, "no_bot_started", "No bot was started"),
     check(Runs::Both, TRIAL, "baseline", "The practice checkout is as it was; only sonata/ refs added; no stash"),
     check(Runs::Both, TRIAL, "runtime_stopped", "The runtime stopped cleanly"),
-    check(Runs::Both, TRIAL, "no_process_left", "No trial process is left"),
+    check(Runs::Both, TRIAL, "no_process_left", "No trial process is left; observers are only listed"),
     check(Runs::Both, TRIAL, "port_free_at_end", "Nothing listens on the page's port after the trial"),
     check(Runs::Live, "setup", "setup_finished", "The setup check finished"),
     check(Runs::Live, "setup", "setup_engine_items", "Repository, copy, roles and publication pass"),
     check(Runs::Live, "setup", "setup_qa_probe", "The QA bot handed in a qa_probe receipt"),
-    check(Runs::Live, "setup", "setup_tests", "The tests item reports the practice repository's known failing test"),
-    check(Runs::Live, "setup", "setup_browser", "Browser testing works"),
+    check(
+        Runs::Live,
+        "setup",
+        "setup_tests",
+        "The tests item shows the known failing test as already failing; the QA bot reported it failed",
+    ),
+    check(Runs::Live, "setup", "setup_browser", "The browser item passed"),
+    check(
+        Runs::Live,
+        "setup",
+        "setup_browser_line",
+        "The delivery steps tell only the QA bot that browser testing works; the others keep off a browser",
+    ),
     check(Runs::Live, "quick-fix", "qf_started", "The Quick fix task was created and started"),
     check(Runs::Live, "quick-fix", "qf_copy", "Its copy is under the data folder, on a sonata/* branch"),
     check(Runs::Live, "quick-fix", "qf_commits", "The writer committed on the copy's branch"),
     check(Runs::Live, "quick-fix", "qf_reviews", "Every review round handed in a verdict; the last one passed"),
     check(Runs::Live, "quick-fix", "qf_correction_round", "A review asked for changes and a later round passed"),
     check(Runs::Live, "quick-fix", "qf_finished", "The task finished and succeeded"),
-    check(Runs::Live, "quick-fix", "qf_copy_removed", "The copy was removed after the task finished"),
+    check(Runs::Live, "quick-fix", "qf_copy_removed", "The copy was removed after the task finished or was stopped"),
     check(Runs::Live, "feature", "ft_started", "The Feature task was created and started"),
     check(Runs::Live, "feature", "ft_spec_review", "The spec review passed before the approval"),
     check(Runs::Live, "feature", "ft_first_approval", "The run asked the PM to approve the spec file"),
@@ -381,9 +409,15 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Live, "feature", "ft_correction_round", "A review or check asked for changes and a later round passed"),
     check(Runs::Live, "feature", "ft_final_check", "The requirements check passed"),
     check(Runs::Live, "feature", "ft_coverage", "Every requirement of the approved spec is covered and passed"),
+    check(
+        Runs::Live,
+        "feature",
+        "ft_failed_before",
+        "A review or requirements receipt calling a check failed before was accepted on the setup check's record",
+    ),
     check(Runs::Live, "feature", "ft_note_in_code", "The currency symbol the note asked for is in the change"),
     check(Runs::Live, "feature", "ft_finished", "The task finished and succeeded"),
-    check(Runs::Live, "feature", "ft_copy_removed", "The copy was removed after the task finished"),
+    check(Runs::Live, "feature", "ft_copy_removed", "The copy was removed after the task finished or was stopped"),
     check(Runs::Live, "suggestion", "sg_card", "Master answered with a task suggestion card"),
     check(Runs::Live, "suggestion", "sg_route", "The card suggests an existing Development route"),
     check(Runs::Live, "suggestion", "sg_route_quick_fix", "The card suggests Dev: Quick fix for a one-line change"),
@@ -455,6 +489,8 @@ struct Results {
     scenario_ends: BTreeMap<&'static str, String>,
     bots_started: Vec<Value>,
     cleanup: serde_json::Map<String, Value>,
+    /// Processes that only name the trial folder, such as someone watching its log: listed, never counted or stopped.
+    observers: Vec<Value>,
     outcome: String,
     complete: bool,
 }
@@ -488,7 +524,7 @@ impl Results {
             "trial": self.head, "complete": self.complete, "outcome": self.outcome, "summary": summary,
             "checks": checks, "scenarios": self.scenario_ends, "actions": self.actions, "pauses": self.pauses,
             "overview_snapshots": self.snapshots, "receipts": self.receipts, "bots_started": self.bots_started,
-            "cleanup": self.cleanup,
+            "cleanup": self.cleanup, "observers": self.observers,
         })
     }
 
@@ -1157,10 +1193,32 @@ struct Proc {
     cwd: Option<String>,
 }
 
-/// Processes that belong to the trial: named after its Herdr session or folder, or working inside the folder. The
-/// harness and the processes that started it are left out: a shell that ran it may name the trial folder.
-fn trial_processes(root: &Path, session: &str) -> Vec<Proc> {
-    let root_text = root.display().to_string();
+/// The processes that name the trial or work in its folder, as `sort_processes` sorts them.
+#[derive(Debug, Default)]
+struct Processes {
+    /// The trial's own: in its Herdr session, or working in its data, bots or practice folder.
+    trial: Vec<Proc>,
+    /// The rest that name the trial folder or work elsewhere in it, such as someone's `tail -f` of `trial.log` or a
+    /// loop that waits on it: listed, never counted as the trial's, never stopped.
+    observers: Vec<Proc>,
+}
+
+impl Processes {
+    /// The trial's processes the harness may stop: those its bots and runtime started, in the Herdr session or working
+    /// in the data or bots folder. A shell someone opened in the practice repository is reported and left alone.
+    fn stoppable(&self, layout: &Layout, session: &str) -> Vec<u32> {
+        let started = |p: &&Proc| {
+            p.command.contains(session)
+                || p.cwd
+                    .as_deref()
+                    .is_some_and(|c| Path::new(c).starts_with(&layout.data) || Path::new(c).starts_with(&layout.bots))
+        };
+        self.trial.iter().filter(started).map(|p| p.pid).collect()
+    }
+}
+
+/// The trial's processes and its observers, from `ps` and the working folders `lsof` gives.
+fn trial_processes(layout: &Layout, session: &str) -> Processes {
     let mut cwds: BTreeMap<u32, String> = BTreeMap::new();
     if let Ok(output) = Command::new("lsof").args(["-nP", "-d", "cwd", "-Fpn"]).stderr(Stdio::null()).output() {
         let mut pid = 0;
@@ -1172,7 +1230,9 @@ fn trial_processes(root: &Path, session: &str) -> Vec<Proc> {
             }
         }
     }
-    let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output() else { return vec![] };
+    let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output() else {
+        return Processes::default();
+    };
     let listed: Vec<(u32, u32, String)> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
@@ -1181,27 +1241,58 @@ fn trial_processes(root: &Path, session: &str) -> Vec<Proc> {
             Some((pid, parent, parts.collect::<Vec<_>>().join(" ")))
         })
         .collect();
-    let mut ancestors = BTreeSet::from([std::process::id()]);
-    let mut at = std::process::id();
+    sort_processes(&listed, &cwds, layout, session, std::process::id())
+}
+
+/// Sorts the processes `listed` as (pid, parent, command), with their working folders `cwds`. The trial's own run in
+/// its Herdr session (`session` in the command) or work in its data, bots or practice folder. A process that only
+/// names the trial folder, or works elsewhere in it, is an observer: in the first live trial an observer's `tail -f`
+/// of `trial.log` and a wait loop failed the leftover check. The harness (`me`), the processes that started it and
+/// the `ps` and `lsof` it runs are left out: a shell that ran it may name the trial folder.
+fn sort_processes(
+    listed: &[(u32, u32, String)],
+    cwds: &BTreeMap<u32, String>,
+    layout: &Layout,
+    session: &str,
+    me: u32,
+) -> Processes {
+    let mut ancestors = BTreeSet::from([me]);
+    let mut at = me;
     while let Some(&(_, parent, _)) = listed.iter().find(|(pid, ..)| *pid == at) {
         if parent <= 1 || !ancestors.insert(parent) {
             break;
         }
         at = parent;
     }
-    listed
-        .into_iter()
-        .filter(|(pid, _, command)| {
-            !ancestors.contains(pid) && !command.starts_with("ps ") && !command.starts_with("lsof ")
-        })
-        .filter_map(|(pid, _, command)| {
-            let cwd = cwds.get(&pid).cloned();
-            let ours = command.contains(&root_text)
-                || command.contains(session)
-                || cwd.as_deref().is_some_and(|c| Path::new(c).starts_with(root));
-            ours.then_some(Proc { pid, command, cwd })
-        })
-        .collect()
+    let fixture = layout.fixture();
+    let own = [layout.data.as_path(), layout.bots.as_path(), fixture.as_path()];
+    let mut found = Processes::default();
+    for (pid, _, command) in listed {
+        if ancestors.contains(pid) || command.starts_with("ps ") || command.starts_with("lsof ") {
+            continue;
+        }
+        let cwd = cwds.get(pid).cloned();
+        let within = |dir: &Path| cwd.as_deref().is_some_and(|c| Path::new(c).starts_with(dir));
+        let trial = command.contains(session) || own.into_iter().any(within);
+        let observer = !trial && (names(command, &layout.root) || within(&layout.root));
+        let found_in = if trial {
+            &mut found.trial
+        } else if observer {
+            &mut found.observers
+        } else {
+            continue;
+        };
+        found_in.push(Proc { pid: *pid, command: command.clone(), cwd });
+    }
+    found
+}
+
+/// Whether `command` names the folder `dir` or something in it, not another folder whose name starts the same.
+fn names(command: &str, dir: &Path) -> bool {
+    let dir = dir.display().to_string();
+    command
+        .match_indices(&dir)
+        .any(|(at, _)| !command[at + dir.len()..].starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1218,7 +1309,8 @@ enum Plan {
     Planned,
     /// An unplanned PM answer to a pause, only with --allow-pm-recovery.
     Recovery,
-    /// A stop so a run that ran out of time spends nothing more.
+    /// A stop so a task the scenario leaves spends nothing more: its time ran out, or its bot waits for an answer
+    /// the PM won't give.
     Safety,
 }
 
@@ -1620,6 +1712,8 @@ impl Trial {
             reader: Store::open(&paths.db_path()).map_err(why)?,
             db: paths.db_path(),
             recoveries: Mutex::new(BTreeMap::new()),
+            answered: Mutex::new(BTreeMap::new()),
+            tasks: Mutex::new(Vec::new()),
         };
         ctx.set_up().await?;
         match self.args.mode {
@@ -1650,30 +1744,26 @@ impl Trial {
             None => {}
         }
         let session = AppPaths::new(&self.layout.data, &self.layout.bots).herdr_session();
-        let mut left = trial_processes(&self.layout.root, &session);
-        if !left.is_empty() {
-            // Stops only what the trial's bots and runtime started; a shell the user opened elsewhere in the trial
-            // folder, such as in the practice repository, is reported and left alone.
-            let ours = |p: &Proc| {
-                p.command.contains(&session)
-                    || p.cwd.as_deref().is_some_and(|c| {
-                        Path::new(c).starts_with(&self.layout.data) || Path::new(c).starts_with(&self.layout.bots)
-                    })
-            };
-            let stopped: Vec<u32> = left.iter().filter(|p| ours(p)).map(|p| p.pid).collect();
+        let mut found = trial_processes(&self.layout, &session);
+        if !found.trial.is_empty() {
+            let stopped = found.stoppable(&self.layout, &session);
             for pid in &stopped {
                 let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
             }
-            self.say(format!("left after the runtime stopped: {left:?}; sent TERM to {stopped:?}"));
+            self.say(format!("left after the runtime stopped: {:?}; sent TERM to {stopped:?}", found.trial));
             self.cleanup_note("terminated", json!(stopped));
             std::thread::sleep(Duration::from_secs(2));
-            left = trial_processes(&self.layout.root, &session);
+            found = trial_processes(&self.layout, &session);
         }
+        if !found.observers.is_empty() {
+            self.say(format!("observers of the trial folder, left alone: {:?}", found.observers));
+        }
+        self.results.lock().unwrap().observers = found.observers.iter().map(|p| json!(p)).collect();
         self.passed_if(
             "no_process_left",
-            left.is_empty(),
-            format!("{} trial process(es) left", left.len()),
-            json!(left),
+            found.trial.is_empty(),
+            format!("{} trial process(es) left; {} observer(s) left alone", found.trial.len(), found.observers.len()),
+            json!({"trial": found.trial, "observers": found.observers}),
         );
         let port = self.args.port;
         let listeners = port_listeners(port);
@@ -1714,8 +1804,160 @@ enum Ended {
     Finished,
     /// At an expected pause.
     Paused(RunGlance),
-    /// The scenario stops here, for the reason given.
+    /// The harness stopped the task and the scenario ends, for the reason given: its time ran out, or its bot waits
+    /// for an answer the PM won't give.
+    Stopped(String),
+    /// The scenario stops here, for the reason given; the task stays as it is.
     GaveUp(String),
+}
+
+/// Whether the task's copy of the code should go once its scenario ended: Sonata removes the copy of a task that
+/// finished, that the harness stopped or that ended cancelled (`tidy_copies`). After a stop the copy may go a little
+/// later: a bot that was still starting is closed first (20edeba), so `check_copy_removed` waits for it.
+fn copy_due(ended: &Ended, outcome: Option<&str>) -> bool {
+    matches!(ended, Ended::Finished | Ended::Stopped(_)) || outcome == Some("cancelled")
+}
+
+/// A question a bot of the task asked the PM with `sbot ask`, which no answer has closed yet.
+#[derive(Debug, Clone)]
+struct Asked {
+    session: String,
+    bot: String,
+    handle: String,
+    /// The question's message.
+    message: String,
+    /// Its words, on one line and cut short.
+    question: String,
+    /// The step the bot works on, or the task's title outside a workflow step.
+    step: String,
+}
+
+/// What the PM does about a bot's question.
+#[derive(Debug, PartialEq)]
+enum Reply {
+    Answer(String),
+    /// The scenario stops, for the reason given.
+    Stop(&'static str),
+}
+
+/// The PM answers a bot's question once per scenario, with the text --answer gives and only with
+/// --allow-pm-recovery, while the scenario has recoveries left. Otherwise the scenario stops at once: the bot would
+/// wait for the PM until the scenario's time ran out, as the Feature task did for 46 minutes in the first live trial.
+fn reply(args: &Args, answered: bool, used: u32) -> Reply {
+    match &args.answer {
+        _ if !args.allow_pm_recovery => Reply::Stop("--allow-pm-recovery with --answer lets the harness answer it"),
+        None => Reply::Stop("no --answer was given to answer it with"),
+        Some(_) if answered => Reply::Stop("the harness answers one question per scenario"),
+        Some(_) if used >= MAX_RECOVERIES => Reply::Stop("this scenario has no recoveries left"),
+        Some(text) => Reply::Answer(text.clone()),
+    }
+}
+
+/// A bot's words as the trial logs them: on one line, cut short as the Overview cuts a bot's question.
+fn one_line(text: &str, max: usize) -> String {
+    let line = sonata_core::envelope::flat(text).trim().to_string();
+    if line.chars().count() <= max {
+        return line;
+    }
+    line.chars().take(max - 1).chain(['…']).collect()
+}
+
+/// A bot's question as `results.json` lists it among the pauses: of kind `question`, with who asks, the question
+/// and what the Overview said meanwhile (`shown`).
+fn question_pause(scenario: Scenario, asked: &Asked, shown: Option<String>) -> Value {
+    json!({
+        "at": now_stamp(), "scenario": scenario.name(), "step": asked.step, "kind": "question", "who": asked.handle,
+        "question": asked.question, "text": shown, "session": asked.session, "message": asked.message,
+    })
+}
+
+/// Whether the setup check's item `name`, with its `result` and the status the bot's own check reported (`bot`), reads
+/// as the practice repository plans: its tests run and one fails on purpose, which the QA bot reports `failed` and
+/// Delivery setup shows as already failing, a notice (60e7dc0); and the browser works.
+fn as_planned(name: &str, result: &str, bot: Option<&str>) -> bool {
+    match name {
+        "tests" => result == "already_failing" && bot == Some("failed"),
+        "browser" => result == "passed",
+        _ => false,
+    }
+}
+
+/// What a step's message says about browser testing (`code_section`).
+fn browser_word(body: &str) -> &'static str {
+    if body.contains("\nBrowser testing works here") {
+        "works"
+    } else if body.contains(&format!("\nBrowser testing was checked only for @{QA}.")) {
+        "only_for_qa"
+    } else if body.contains("\nBrowser testing did not work") {
+        "did_not_work"
+    } else {
+        "none"
+    }
+}
+
+/// Whether the delivery steps' messages, `told` as each one's bot and its `browser_word`, said browser testing works
+/// to the QA bot only. The setup check proves a browser for its own bot (abaa5be): once it has (`proven`), the QA bot
+/// is told it works and every other bot that it was checked for the QA bot only. Passed only when the QA bot was
+/// told and no other bot was.
+fn browser_lines(told: &[(String, &str)], proven: bool) -> (Status, String) {
+    let (qa, others): (Vec<_>, Vec<_>) = told.iter().partition(|(bot, _)| bot == QA);
+    if let Some((bot, _)) = others.iter().find(|(_, line)| *line == "works") {
+        return (Status::Failed, format!("@{bot} was told browser testing works"));
+    }
+    if proven {
+        if let Some((bot, line)) = others.iter().find(|(_, line)| *line != "only_for_qa") {
+            return (Status::Failed, format!("@{bot} was not told to keep off a browser (its line: {line})"));
+        }
+        if let Some((_, line)) = qa.iter().find(|(_, line)| *line != "works") {
+            return (Status::Failed, format!("@{QA} was not told browser testing works (its line: {line})"));
+        }
+    }
+    match (qa.len(), proven) {
+        (0, _) => (
+            Status::NotObserved,
+            format!("no step message went to @{QA}; none of the {} to other bots says it works", others.len()),
+        ),
+        (_, false) => (Status::NotObserved, "the setup check proved no browser; no bot was told it works".into()),
+        (n, true) => (
+            Status::Passed,
+            format!(
+                "@{QA} told it works in {n} step message(s); {} to other bots keep them off a browser",
+                others.len()
+            ),
+        ),
+    }
+}
+
+/// Whether each `failed_before` check that an accepted receipt made, `used` as (receipt, check), stands on the setup
+/// check's record `setup`, as Sonata's rule asks (`gates::failed_before`): the setup check's bot reported a check of
+/// the same name `failed`, with the same command. Not observed when no bot used `failed_before`: a refused receipt
+/// is never recorded, so the harness sees only the accepted ones.
+fn failed_before_status(used: &[(String, Check)], setup: Option<&[Check]>) -> (Status, String) {
+    if used.is_empty() {
+        return (Status::NotObserved, "no accepted review or requirements receipt called a check failed before".into());
+    }
+    let command = |check: &Check| check.command.as_deref().unwrap_or_default().trim().to_string();
+    for (receipt, check) in used {
+        let name = check.name.trim();
+        let seen = setup.and_then(|checks| checks.iter().rev().find(|c| c.name.trim().eq_ignore_ascii_case(name)));
+        let same = |c: &&Check| {
+            c.status == CheckStatus::Failed && command(c).split_whitespace().eq(command(check).split_whitespace())
+        };
+        if seen.filter(same).is_none() {
+            let saw = match (setup, seen) {
+                (None, _) => "nothing: the trial found no setup check for the current settings".to_string(),
+                (Some(_), None) => format!("no `{name}` check"),
+                (Some(_), Some(c)) => format!("`{name}` as {} with `{}`", word(&c.status), command(c)),
+            };
+            let detail = format!(
+                "receipt {receipt} calls `{name}` (`{}`) failed before, but the setup check recorded {saw}",
+                command(check)
+            );
+            return (Status::Failed, detail);
+        }
+    }
+    let shown: Vec<String> = used.iter().map(|(r, c)| format!("`{}` (`{}`) in {r}", c.name, command(c))).collect();
+    (Status::Passed, format!("accepted: {}; the setup check saw the same command fail", shown.join(", ")))
 }
 
 struct Ctx<'t> {
@@ -1726,6 +1968,10 @@ struct Ctx<'t> {
     reader: Store,
     db: PathBuf,
     recoveries: Mutex<BTreeMap<Scenario, u32>>,
+    /// The question each scenario's PM answered, by its message.
+    answered: Mutex<BTreeMap<Scenario, String>>,
+    /// The tasks the scenarios created, in order.
+    tasks: Mutex<Vec<String>>,
 }
 
 impl Ctx<'_> {
@@ -1961,6 +2207,10 @@ impl Ctx<'_> {
             self.t.results.lock().unwrap().scenario_ends.insert(scenario.name(), end);
             self.snapshot(&format!("{scenario}-end")).await;
         }
+        // Read once every delivery scenario sent its steps' messages.
+        if self.t.args.scenarios.contains(&Scenario::Setup) {
+            self.browser_line().await;
+        }
         Ok(())
     }
 
@@ -1975,14 +2225,19 @@ impl Ctx<'_> {
         Ok(Seen { item, run })
     }
 
+    /// The task's delivery card on the Overview, as the app gets it.
+    async fn card(&self, task: &str) -> Option<Value> {
+        let view = self.scoped(&[]).ok()?.project_overview().await.ok()?;
+        serde_json::to_value(view.deliveries.into_iter().find(|d| d.task.id == task)?).ok()
+    }
+
+    /// What the Overview says the task's delivery does now, in the PM's words.
+    async fn now_shown(&self, task: &str) -> Option<String> {
+        Some(now_text(&self.card(task).await?["now"], &self.t.words))
+    }
+
     async fn heartbeat(&self, scenario: Scenario, since: Instant, seen: &Seen) {
-        let now = match self.scoped(&[]) {
-            Ok(engine) => engine.project_overview().await.ok().and_then(|view| {
-                let card = view.deliveries.into_iter().find(|d| d.task.id == seen.item.id)?;
-                Some(now_text(&serde_json::to_value(&card.now).ok()?, &self.t.words))
-            }),
-            Err(_) => None,
-        };
+        let now = self.now_shown(&seen.item.id).await;
         let run = seen.run.as_ref().map_or("not started".to_string(), |r| word(&r.run.status));
         let step = seen.run.as_ref().and_then(|r| {
             let open = r.visits.iter().rev().find(|v| v.ended_at.is_none())?;
@@ -1998,7 +2253,8 @@ impl Ctx<'_> {
     }
 
     /// Waits for the task to finish or pause, with a heartbeat each minute. A pause in `expect` comes back to the
-    /// scenario; any other is logged and stops the scenario, unless --allow-pm-recovery lets the PM answer it.
+    /// scenario; any other is logged and stops the scenario, unless --allow-pm-recovery lets the PM answer it. A bot's
+    /// question stops the task and the scenario, unless the PM answers it (`question`).
     async fn drive(&self, scenario: Scenario, task: &str, deadline: Instant, expect: &[&str]) -> Ended {
         let (since, mut beat, mut errors) = (Instant::now(), Instant::now(), 0);
         loop {
@@ -2031,9 +2287,17 @@ impl Ctx<'_> {
                 tokio::time::sleep(POLL).await;
                 continue;
             }
+            // A bot that asks the PM leaves the run working and pauses nothing: the task waits for the answer.
+            if let Some(asked) = self.open_question(scenario, &seen) {
+                if !self.question(scenario, &seen.item, &asked).await {
+                    return Ended::Stopped(WAITING_FOR_ANSWER.into());
+                }
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
             if Instant::now() >= deadline {
                 self.safety_stop(scenario, &seen.item, "the scenario's time ran out").await;
-                return Ended::GaveUp(format!("timed out after {} minutes", since.elapsed().as_secs() / 60));
+                return Ended::Stopped(format!("timed out after {} minutes", since.elapsed().as_secs() / 60));
             }
             if beat.elapsed() >= HEARTBEAT {
                 self.heartbeat(scenario, since, &seen).await;
@@ -2050,8 +2314,8 @@ impl Ctx<'_> {
         let step = glance.step.clone().unwrap_or_default();
         self.t.say(format!("[{scenario}] unexpected pause at \"{step}\": {words} {}", raw["pause"]));
         self.t.results.lock().unwrap().pauses.push(json!({
-            "at": now_stamp(), "scenario": scenario.name(), "step": step, "reason": raw["pause"]["kind"],
-            "text": words, "raw": raw,
+            "at": now_stamp(), "scenario": scenario.name(), "step": step, "kind": raw["pause"]["kind"],
+            "reason": raw["pause"]["kind"], "text": words, "raw": raw,
         }));
         self.t.save();
         if !self.t.args.allow_pm_recovery {
@@ -2079,7 +2343,83 @@ impl Ctx<'_> {
         self.pm(scenario, action, Plan::Recovery, detail, result.map_err(why)).is_ok()
     }
 
-    /// Stops what a task still runs, so a scenario that ran out of time spends nothing more.
+    /// The question a bot of the task asked the PM and no answer has closed yet, read where the Overview reads it
+    /// (`DeliveryNow::Question`, `question_of`): the session's waiting question, the open step's chat first, then the
+    /// task's other chats.
+    fn asked(&self, seen: &Seen) -> Option<Asked> {
+        let open = seen.run.as_ref().and_then(|view| {
+            let visit = view.visits.iter().rev().find(|v| v.ended_at.is_none())?;
+            Some((visit.session_id.clone()?, step_name(view, &visit.step_id)))
+        });
+        let step = open.as_ref().map_or_else(|| seen.item.title.clone(), |(_, step)| step.clone());
+        let chats = open.map(|(session, _)| session).into_iter();
+        let chats = chats.chain(seen.item.primary_session_id.clone()).chain(seen.item.session_ids.iter().cloned());
+        let store = self.store();
+        for id in chats {
+            let Some(session) = store.get_session(&id).ok().flatten() else { continue };
+            let Some(message) = session.waiting_question_id.as_deref() else { continue };
+            let Some(question) = store.get_message(message).ok().flatten() else { continue };
+            let handle = store.get_bot(&session.bot_id).ok().flatten().map_or(session.bot_id.clone(), |b| b.handle);
+            return Some(Asked {
+                session: id,
+                bot: session.bot_id,
+                handle,
+                message: question.id,
+                question: one_line(&question.body, QUESTION_SHOWN),
+                step,
+            });
+        }
+        None
+    }
+
+    /// `asked`, unless it is the question this scenario's PM answered: storing the answer closes the question, but a
+    /// look in between may still show it.
+    fn open_question(&self, scenario: Scenario, seen: &Seen) -> Option<Asked> {
+        let asked = self.asked(seen)?;
+        let answered = self.answered.lock().unwrap().get(&scenario).is_some_and(|message| *message == asked.message);
+        (!answered).then_some(asked)
+    }
+
+    /// A bot of the task asked the PM a question: logs who asks and what, records it as a pause of kind `question`
+    /// and snapshots the Overview. The PM answers it as `reply` allows; otherwise the harness stops the task, which
+    /// would wait for the PM until its time ran out. Returns whether the PM answered and the task goes on.
+    async fn question(&self, scenario: Scenario, item: &WorkItem, asked: &Asked) -> bool {
+        let answered = self.answered.lock().unwrap().contains_key(&scenario);
+        self.t.say(format!("[{scenario}] @{} asks the PM at \"{}\": \"{}\"", asked.handle, asked.step, asked.question));
+        let shown = self.now_shown(&item.id).await;
+        self.t.results.lock().unwrap().pauses.push(question_pause(scenario, asked, shown));
+        self.t.save();
+        self.snapshot(&format!("{scenario}-question")).await;
+        let used = *self.recoveries.lock().unwrap().entry(scenario).or_default();
+        let why = match reply(&self.t.args, answered, used) {
+            Reply::Answer(body) => {
+                *self.recoveries.lock().unwrap().entry(scenario).or_default() += 1;
+                self.answered.lock().unwrap().insert(scenario, asked.message.clone());
+                let detail = json!({"to": asked.handle, "session": asked.session, "question": asked.message,
+                                    "asked": asked.question, "body": body});
+                let sent = self.answer(asked, &body);
+                if self.pm(scenario, "send_message", Plan::Recovery, detail, sent).is_ok() {
+                    return true;
+                }
+                "the PM's answer was refused"
+            }
+            Reply::Stop(why) => why,
+        };
+        self.t.say(format!("[{scenario}] stopping this scenario: {why}"));
+        self.safety_stop(scenario, item, "its bot waits for the PM's answer").await;
+        false
+    }
+
+    /// The PM's answer, sent as the task card's answer box sends it (`TaskCard.tsx` QuestionBody, the `send_message`
+    /// command with the question's chat): queued in that chat and delivered in the background.
+    fn answer(&self, asked: &Asked, body: &str) -> Res<()> {
+        let engine = self.scoped(&[("bots", &asked.bot), ("sessions", &asked.session)])?;
+        engine.queue_user_message_to_session(&asked.session, body, &[]).map_err(why)?;
+        tokio::spawn(engine.pump_session(&asked.session));
+        Ok(())
+    }
+
+    /// Stops what a task still runs, so a task its scenario leaves spends nothing more.
     async fn safety_stop(&self, scenario: Scenario, item: &WorkItem, reason: &str) {
         let result = match item.workflow_run_id.as_deref() {
             Some(run) => match self.scoped(&[("workflow_runs", run)]) {
@@ -2113,7 +2453,9 @@ impl Ctx<'_> {
         let detail = json!({"title": input.title, "route": route_of(&input), "manual_start": input.manual_start,
                             "files": input.files, "how": how});
         let created = self.scoped(&[]).and_then(|engine| engine.create_work_item(input).map_err(why));
-        self.pm(scenario, "create_work_item", Plan::Planned, detail, created)
+        let item = self.pm(scenario, "create_work_item", Plan::Planned, detail, created)?;
+        self.tasks.lock().unwrap().push(item.id.clone());
+        Ok(item)
     }
 
     fn receipts(&self, message: &str) -> Vec<RecordedReceipt> {
@@ -2257,12 +2599,26 @@ impl Ctx<'_> {
             if view.check.status != SetupStatus::Checking {
                 break view;
             }
+            let seen = match &task {
+                Some(id) => self.look(id).await.ok(),
+                None => None,
+            };
+            // The QA bot may ask the PM too, which would leave the check waiting until its time ran out.
+            if let Some((seen, asked)) =
+                seen.as_ref().and_then(|seen| Some((seen, self.open_question(scenario, seen)?)))
+            {
+                if !self.question(scenario, &seen.item, &asked).await {
+                    let detail = format!("@{} asked the PM: \"{}\"", asked.handle, asked.question);
+                    let evidence = json!({"task": task, "question": asked.message});
+                    self.t.check("setup_finished", Status::Failed, detail, evidence);
+                    return Err(WAITING_FOR_ANSWER.into());
+                }
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
             if Instant::now() >= deadline {
-                if let Some(item) = match &task {
-                    Some(id) => self.look(id).await.ok().map(|s| s.item),
-                    None => None,
-                } {
-                    self.safety_stop(scenario, &item, "the setup check's time ran out").await;
+                if let Some(seen) = &seen {
+                    self.safety_stop(scenario, &seen.item, "the setup check's time ran out").await;
                 }
                 self.t.check(
                     "setup_finished",
@@ -2273,10 +2629,7 @@ impl Ctx<'_> {
                 return Err("timed out".into());
             }
             if beat.elapsed() >= HEARTBEAT {
-                let state = match &task {
-                    Some(id) => self.look(id).await.map(|s| s.item.state).unwrap_or_default(),
-                    None => String::new(),
-                };
+                let state = seen.as_ref().map(|s| s.item.state.as_str()).unwrap_or_default();
                 self.t.say(format!("[{scenario}] {} min: checking, task {state}", since.elapsed().as_secs() / 60));
                 beat = Instant::now();
             }
@@ -2322,13 +2675,16 @@ impl Ctx<'_> {
         // The practice repository has one failing test on purpose: a truthful test run reports it as failed, and
         // the engine shows tests that ran with failures as already failing, while one that could not run is failed.
         // The bot's own check is read as well.
-        let ran = probes
-            .last()
-            .and_then(|probe| probe.report.checks.iter().rev().find(|c| c.name.trim().eq_ignore_ascii_case("tests")));
+        let bot_check = |name: &str| {
+            probes
+                .last()
+                .and_then(|probe| probe.report.checks.iter().rev().find(|c| c.name.trim().eq_ignore_ascii_case(name)))
+        };
+        let ran = bot_check("tests");
         match item("tests") {
             Some(tests) => self.t.passed_if(
                 "setup_tests",
-                word(&tests.result) == "already_failing" && ran.is_some_and(|c| word(&c.status) == "failed"),
+                as_planned("tests", &word(&tests.result), ran.map(|c| word(&c.status)).as_deref()),
                 format!(
                     "{} (the bot: {}): {}",
                     word(&tests.result),
@@ -2339,12 +2695,13 @@ impl Ctx<'_> {
             ),
             None => self.t.check("setup_tests", Status::NotObserved, "no tests item", Value::Null),
         }
+        let opened = bot_check("browser");
         match item("browser") {
             Some(browser) => self.t.passed_if(
                 "setup_browser",
-                word(&browser.result) == "passed",
+                as_planned("browser", &word(&browser.result), opened.map(|c| word(&c.status)).as_deref()),
                 format!("{}: {}", word(&browser.result), browser.detail.clone().unwrap_or_default()),
-                json!(browser),
+                json!({"item": browser, "bot_check": opened}),
             ),
             None => self.t.check("setup_browser", Status::NotObserved, "no browser item", Value::Null),
         }
@@ -2393,15 +2750,16 @@ impl Ctx<'_> {
             &[("review", &rounds)],
             matches!(ended, Ended::Finished),
         );
+        let removed = copy_due(&ended, seen.item.outcome.as_deref());
         match ended {
             Ended::Finished => {
                 self.check_finished("qf_finished", &seen.item);
                 self.check_copy_removed("qf_copy_removed", &item.id).await;
                 Ok(format!("finished: {:?}", seen.item.outcome))
             }
-            Ended::Paused(_) | Ended::GaveUp(_) => {
+            Ended::Paused(_) | Ended::Stopped(_) | Ended::GaveUp(_) => {
                 let reason = match ended {
-                    Ended::GaveUp(reason) => reason,
+                    Ended::Stopped(reason) | Ended::GaveUp(reason) => reason,
                     _ => "paused".into(),
                 };
                 self.t.check(
@@ -2410,6 +2768,9 @@ impl Ctx<'_> {
                     format!("did not finish: {reason}"),
                     json!({"task": item.id}),
                 );
+                if removed {
+                    self.check_copy_removed("qf_copy_removed", &item.id).await;
+                }
                 Err(reason)
             }
         }
@@ -2599,15 +2960,17 @@ impl Ctx<'_> {
                 Err(_) => {}
             }
         }
+        self.failed_before(view, &item.id).await;
+        let removed = copy_due(&ended, seen.item.outcome.as_deref());
         match ended {
             Ended::Finished => {
                 self.check_finished("ft_finished", &seen.item);
                 self.check_copy_removed("ft_copy_removed", &item.id).await;
                 Ok(format!("finished: {:?}", seen.item.outcome))
             }
-            Ended::Paused(_) | Ended::GaveUp(_) => {
+            Ended::Paused(_) | Ended::Stopped(_) | Ended::GaveUp(_) => {
                 let reason = match ended {
-                    Ended::GaveUp(reason) => reason,
+                    Ended::Stopped(reason) | Ended::GaveUp(reason) => reason,
                     _ => "paused".into(),
                 };
                 self.t.check(
@@ -2616,24 +2979,93 @@ impl Ctx<'_> {
                     format!("did not finish: {reason}"),
                     json!({"task": item.id}),
                 );
+                if removed {
+                    self.check_copy_removed("ft_copy_removed", &item.id).await;
+                }
                 Err(reason)
             }
         }
     }
 
     async fn feature_cut_short(&self, scenario: Scenario, item: &WorkItem, ended: Ended, when: &str) -> Res<String> {
+        let seen = self.look(&item.id).await.ok();
+        let removed = copy_due(&ended, seen.as_ref().and_then(|s| s.item.outcome.as_deref()));
         let reason = match ended {
-            Ended::GaveUp(reason) => reason,
+            Ended::Stopped(reason) | Ended::GaveUp(reason) => reason,
             Ended::Finished => "the task finished without asking for the spec's approval".into(),
             Ended::Paused(_) => "paused".into(),
         };
-        if let Ok(seen) = self.look(&item.id).await {
-            if let Some(view) = &seen.run {
-                let _ = self.visits(scenario, view);
-            }
+        if let Some(view) = seen.as_ref().and_then(|s| s.run.as_ref()) {
+            let _ = self.visits(scenario, view);
         }
         self.t.check("ft_finished", Status::Failed, format!("stopped {when}: {reason}"), json!({"task": item.id}));
+        if removed {
+            self.check_copy_removed("ft_copy_removed", &item.id).await;
+        }
         Err(format!("{reason} ({when})"))
+    }
+
+    /// Records whether a review or requirements receipt that called a check failed before the change was accepted,
+    /// and on the setup check's record. A refused receipt is never recorded, so only accepted ones can be seen.
+    async fn failed_before(&self, view: &RunView, task: &str) {
+        let (mut used, mut shown) = (Vec::new(), Vec::new());
+        for visit in &view.visits {
+            let Some(message) = visit.result_message.as_deref() else { continue };
+            for receipt in self.receipts(message) {
+                if !matches!(receipt.report.stage, Stage::ReviewChange | Stage::VerifyCompletion) {
+                    continue;
+                }
+                for check in receipt.report.checks.iter().filter(|c| c.status == CheckStatus::FailedBefore) {
+                    shown.push(json!({"step": visit.step_id, "visit": visit.n, "receipt": receipt.id,
+                                      "stage": receipt.report.stage, "verdict": receipt.report.verdict, "check": check}));
+                    used.push((receipt.id.clone(), check.clone()));
+                }
+            }
+        }
+        let setup = self.setup_checks().await;
+        let (status, detail) = failed_before_status(&used, setup.as_deref());
+        let tests = setup.iter().flatten().rev().find(|c| c.name.trim().eq_ignore_ascii_case("tests"));
+        let card = self.card(task).await.map(|card| card["failed_before"].clone());
+        let evidence = json!({"used": shown, "setup_tests": tests, "overview_failed_before": card});
+        self.t.check("ft_failed_before", status, detail, evidence);
+    }
+
+    /// The checks the setup check's bot handed in, from its `qa_probe` receipt, when the check is over and for the
+    /// current settings: the record Sonata holds a `failed_before` check against.
+    async fn setup_checks(&self) -> Option<Vec<Check>> {
+        let view = self.scoped(&[]).ok()?.delivery_settings().ok()?;
+        if !matches!(view.check.status, SetupStatus::Passed | SetupStatus::Problems) {
+            return None;
+        }
+        let seen = self.look(view.check.task_id.as_deref()?).await.ok()?;
+        let records = self.receipts(seen.item.result_message_id.as_deref()?);
+        records.into_iter().rev().find(|r| r.report.stage == Stage::QaProbe).map(|r| r.report.checks)
+    }
+
+    /// Records whether the delivery steps' messages told only the QA bot that browser testing works, read from each
+    /// step's request as the bot got it. Only the setup check proves a browser, for its own bot (abaa5be).
+    async fn browser_line(&self) {
+        let checked = self.scoped(&[]).and_then(|engine| engine.delivery_settings().map_err(why));
+        let proven = checked.is_ok_and(|view| {
+            matches!(view.check.status, SetupStatus::Passed | SetupStatus::Problems)
+                && view.check.items.iter().any(|i| i.name == "browser" && word(&i.result) == "passed")
+        });
+        let tasks = self.tasks.lock().unwrap().clone();
+        let (store, mut told, mut seen) = (self.store(), Vec::new(), Vec::new());
+        for task in tasks {
+            let Some(view) = self.look(&task).await.ok().and_then(|s| s.run) else { continue };
+            for visit in &view.visits {
+                let Some(message) = store.get_message(&visit.request_message).ok().flatten() else { continue };
+                let bot = store.get_bot(&message.recipient).ok().flatten();
+                let handle = bot.map_or_else(|| message.recipient.clone(), |b| b.handle);
+                let line = browser_word(&message.body);
+                seen.push(json!({"task": task, "step": visit.step_id, "visit": visit.n, "message": message.id,
+                                 "bot": handle, "line": line}));
+                told.push((handle, line));
+            }
+        }
+        let (status, detail) = browser_lines(&told, proven);
+        self.t.check("setup_browser_line", status, detail, json!({"browser_proven": proven, "messages": seen}));
     }
 
     /// The file an approval pause asks the PM to approve, from the engine's record of the approval: its snapshot,
@@ -2962,7 +3394,7 @@ async fn main() -> ExitCode {
         "mode": if args.mode == Mode::Dry { "dry" } else { "live" },
         "scenarios": args.scenarios.iter().map(|s| s.name()).collect::<Vec<_>>(),
         "timeout_minutes": args.minutes.iter().map(|(s, m)| (s.name(), *m)).collect::<BTreeMap<_, _>>(),
-        "allow_pm_recovery": args.allow_pm_recovery, "port": args.port,
+        "allow_pm_recovery": args.allow_pm_recovery, "answer": args.answer, "port": args.port,
         "root": layout.root, "data_dir": layout.data, "bots_root": layout.bots, "fixture": layout.fixture(),
         "providers": {"writer": "codex", "reviewer": "claude", "qa": "claude", "master": "claude", "model": null},
         "started_at": now_stamp(),
@@ -2981,6 +3413,7 @@ async fn main() -> ExitCode {
         scenario_ends: BTreeMap::new(),
         bots_started: vec![],
         cleanup: serde_json::Map::new(),
+        observers: vec![],
         outcome: "running".into(),
         complete: false,
     };
@@ -3042,6 +3475,164 @@ mod tests {
         ] {
             assert!(args(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_pm_gives_one_answer_and_only_with_pm_recovery() {
+        let parsed = args(&["--live", "--allow-pm-recovery", "--answer", "Leave the known test as it is."]).unwrap();
+        assert_eq!(parsed.answer.as_deref(), Some("Leave the known test as it is."));
+        assert_eq!(args(&["--live", "--allow-pm-recovery"]).unwrap().answer, None);
+        for bad in [
+            &["--live", "--answer", "Yes"][..],
+            &["--live", "--allow-pm-recovery", "--answer"],
+            &["--live", "--allow-pm-recovery", "--answer", "  "],
+            &["--live", "--allow-pm-recovery", "--answer", "Yes", "--answer", "No"],
+        ] {
+            assert!(args(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_bots_question_is_answered_once_per_scenario_or_stops_it() {
+        let answering = args(&["--live", "--allow-pm-recovery", "--answer", "Keep it."]).unwrap();
+        assert_eq!(reply(&answering, false, 0), Reply::Answer("Keep it.".into()));
+        assert_eq!(reply(&answering, false, MAX_RECOVERIES - 1), Reply::Answer("Keep it.".into()));
+        assert!(matches!(reply(&answering, true, 1), Reply::Stop(_)), "one answer per scenario");
+        assert!(matches!(reply(&answering, false, MAX_RECOVERIES), Reply::Stop(_)), "no recoveries left");
+        for silent in [&["--live"][..], &["--live", "--allow-pm-recovery"]] {
+            assert!(matches!(reply(&args(silent).unwrap(), false, 0), Reply::Stop(_)), "{silent:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_is_recorded_as_a_pause_of_kind_question_in_the_bots_words_on_one_line() {
+        assert_eq!(one_line("  Keep the known\r\ntest\nas it is?  ", 280), "Keep the known test as it is?");
+        let long = one_line(&"Why? ".repeat(100), 280);
+        assert_eq!((long.chars().count(), long.ends_with('…')), (280, true));
+        let asked = Asked {
+            session: "s1".into(),
+            bot: "b1".into(),
+            handle: REVIEWER.into(),
+            message: "m1".into(),
+            question: "Keep the known test?".into(),
+            step: "Review the change".into(),
+        };
+        let shown = "Waiting for your answer · Review the change · round 1 of 3".to_string();
+        let pause = question_pause(Scenario::Feature, &asked, Some(shown.clone()));
+        assert_eq!((pause["kind"].as_str(), pause["scenario"].as_str()), (Some("question"), Some("feature")));
+        assert_eq!((pause["who"].as_str(), pause["question"].as_str()), (Some(REVIEWER), Some("Keep the known test?")));
+        assert_eq!((pause["step"].as_str(), pause["text"].as_str()), (Some("Review the change"), Some(shown.as_str())));
+        assert_eq!((pause["session"].as_str(), pause["message"].as_str()), (Some("s1"), Some("m1")));
+    }
+
+    #[test]
+    fn a_copy_is_checked_after_the_task_finished_was_stopped_or_ended_cancelled() {
+        assert!(copy_due(&Ended::Finished, Some("succeeded")));
+        assert!(copy_due(&Ended::Stopped("timed out after 60 minutes".into()), None));
+        assert!(copy_due(&Ended::Stopped(WAITING_FOR_ANSWER.into()), Some("cancelled")));
+        assert!(copy_due(&Ended::GaveUp("paused: Review the change reported Blocked".into()), Some("cancelled")));
+        assert!(!copy_due(&Ended::GaveUp("paused: Review the change reported Blocked".into()), None), "still paused");
+        assert!(!copy_due(&Ended::GaveUp("could not read the task".into()), None));
+    }
+
+    #[test]
+    fn only_the_trials_own_processes_count_and_observers_are_listed_and_left_alone() {
+        let root = format!("{ISOLATION}/t1");
+        let layout = layout_of(Path::new(&format!("{root}/data")), Path::new(&format!("{root}/bots"))).unwrap();
+        let session = "sonata-7468577d";
+        let listed: Vec<(u32, u32, String)> = vec![
+            (10, 1, format!("/opt/herdr server --session {session}")),
+            (11, 10, "claude --dangerously-skip-permissions".into()),
+            (12, 11, "node server.js".into()),
+            (13, 1, "node server.js".into()),
+            (20, 5, format!("tail -f {root}/trial.log")),
+            (21, 5, format!("zsh -c while ! grep -q 'Trial over' {root}/trial.log; do sleep 5; done")),
+            (22, 5, "less results.json".into()),
+            (23, 5, format!("tail -f {root}0/trial.log")),
+            (24, 5, "vim notes.md".into()),
+            (30, 31, "target/debug/examples/delivery_routes_trial --live".into()),
+            (31, 32, "cargo run -p sonata-core --example delivery_routes_trial -- --live".into()),
+            (32, 1, format!("zsh -c SONATA_DATA_DIR={root}/data cargo run")),
+            (40, 30, "ps -axo pid=,ppid=,command=".into()),
+            (41, 30, "lsof -nP -d cwd -Fpn".into()),
+        ];
+        let cwds: BTreeMap<u32, String> = [
+            (11, format!("{root}/bots/dev-qa")),
+            (12, format!("{root}/data/deliveries/p/t/code")),
+            (13, format!("{root}/fixture")),
+            (22, root.clone()),
+            (24, "/Users/me".into()),
+            (32, format!("{root}/data")),
+        ]
+        .into_iter()
+        .collect();
+        let found = sort_processes(&listed, &cwds, &layout, session, 30);
+        let pids = |list: &[Proc]| list.iter().map(|p| p.pid).collect::<Vec<_>>();
+        assert_eq!(pids(&found.trial), [10, 11, 12, 13], "the session, and work in data, bots and the fixture");
+        assert_eq!(pids(&found.observers), [20, 21, 22], "they only name the trial folder or look into it");
+        assert_eq!(found.stoppable(&layout, session), [10, 11, 12], "the practice folder's own shell is left alone");
+        assert!(sort_processes(&[], &BTreeMap::new(), &layout, session, 30).trial.is_empty());
+    }
+
+    #[test]
+    fn the_setup_check_reads_as_planned_for_the_practice_repository() {
+        assert!(as_planned("tests", "already_failing", Some("failed")));
+        assert!(!as_planned("tests", "failed", Some("failed")), "the reading before failed_before");
+        assert!(!as_planned("tests", "already_failing", Some("blocked")), "the bot says the tests could not run");
+        assert!(!as_planned("tests", "already_failing", None));
+        assert!(!as_planned("tests", "passed", Some("passed")), "the practice repository has a failing test");
+        assert!(as_planned("browser", "passed", Some("passed")));
+        for result in ["failed", "skipped", "already_failing"] {
+            assert!(!as_planned("browser", result, Some("passed")), "{result}");
+        }
+    }
+
+    #[test]
+    fn only_the_qa_bot_is_told_browser_testing_works() {
+        let body = |line: &str| format!("Code:\nTests: `npm test`\n{line}\nNever use the user's own browser.");
+        assert_eq!(browser_word(&body("Browser testing works here (checked on 2026-12-06).")), "works");
+        assert_eq!(
+            browser_word(&body("Browser testing was checked only for @dev-qa. Do not open a browser; say so.")),
+            "only_for_qa"
+        );
+        assert_eq!(browser_word(&body("Browser testing did not work in the setup check.")), "did_not_work");
+        assert_eq!(browser_word(&body("Test environment: Node.js only.")), "none");
+
+        let lines = |told: &[(&str, &'static str)], proven: bool| {
+            let told: Vec<(String, &str)> = told.iter().map(|(bot, line)| (bot.to_string(), *line)).collect();
+            browser_lines(&told, proven).0
+        };
+        let others = [(WRITER, "only_for_qa"), (REVIEWER, "only_for_qa")];
+        assert_eq!(lines(&[others[0], others[1], (QA, "works")], true), Status::Passed);
+        assert_eq!(lines(&[(WRITER, "works"), (QA, "works")], true), Status::Failed, "a writer told it works");
+        assert_eq!(lines(&[(REVIEWER, "works")], false), Status::Failed, "told it works with nothing proven");
+        assert_eq!(lines(&[(WRITER, "none"), (QA, "works")], true), Status::Failed, "not told to keep off");
+        assert_eq!(lines(&[others[0], (QA, "none")], true), Status::Failed, "the QA bot was not told");
+        assert_eq!(lines(&others, true), Status::NotObserved, "no step went to the QA bot");
+        assert_eq!(lines(&[(WRITER, "none"), (QA, "none")], false), Status::NotObserved, "no browser proven");
+        assert_eq!(lines(&[], true), Status::NotObserved);
+    }
+
+    #[test]
+    fn a_failed_before_check_stands_only_on_the_setup_checks_record() {
+        let check = |status: &str, command: &str| -> Check {
+            serde_json::from_value(json!({"name": "tests", "command": command, "exit_code": 1, "status": status,
+                                          "reason": "1 of 4 tests fails"}))
+            .unwrap()
+        };
+        let setup = [check("failed", "npm test")];
+        assert_eq!(failed_before_status(&[], Some(&setup)).0, Status::NotObserved, "no bot used it");
+        let used = [("r1".to_string(), check("failed_before", "npm  test"))];
+        assert_eq!(failed_before_status(&used, Some(&setup)).0, Status::Passed);
+        for (setup, why) in [
+            (vec![check("passed", "npm test")], "the setup check saw it pass"),
+            (vec![check("blocked", "npm test")], "the setup check could not run it"),
+            (vec![check("failed", "npm run test:all")], "another command"),
+            (vec![], "no such check"),
+        ] {
+            assert_eq!(failed_before_status(&used, Some(&setup)).0, Status::Failed, "{why}");
+        }
+        assert_eq!(failed_before_status(&used, None).0, Status::Failed, "no setup check to stand on");
     }
 
     #[test]
@@ -3150,6 +3741,7 @@ mod tests {
             scenario_ends: BTreeMap::new(),
             bots_started: vec![],
             cleanup: serde_json::Map::new(),
+            observers: vec![json!({"pid": 20, "command": "tail -f trial.log", "cwd": null})],
             outcome: "finished".into(),
             complete: true,
         };
@@ -3171,6 +3763,7 @@ mod tests {
         assert_eq!(status("no_bot_started"), "skipped (live)");
         assert_eq!(json["summary"]["failed"], 1);
         assert_eq!(results.failed(), ["qf_finished"]);
+        assert_eq!(json["observers"][0]["command"], "tail -f trial.log", "listed, not counted");
     }
 
     #[test]
