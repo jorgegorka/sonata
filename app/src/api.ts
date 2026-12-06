@@ -726,6 +726,12 @@ export interface BuiltinPackPreview {
     changed_files: string[];
     affected_projects: string[];
   }[];
+  /** Workflows of an earlier version of the pack in this project, which installing removes. */
+  retired: string[];
+  /** Handles of an earlier version's helpers that the pack no longer uses; they are kept, with their chats. */
+  unused: string[];
+  /** Unfinished tasks that run the retired workflows; `project` names another project that shares the skill. */
+  old_tasks: { id: string; title: string; project: string | null }[];
   workflow_id: string | null;
 }
 export type BuiltinPackOutcome =

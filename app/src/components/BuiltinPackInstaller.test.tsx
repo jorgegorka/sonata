@@ -18,10 +18,20 @@ const initial: BuiltinPackPreview = {
     providers: [{ handle: "dev-writer", provider: "codex", model: null }, { handle: "dev-reviewer", provider: "claude", model: null }],
     bots: [{ name: "dev-writer", target: "dev-writer", status: { kind: "new" } }],
     skills: [{ name: "dev-delivery", target: "dev-delivery", status: { kind: "new" } }],
-    workflows: [{ name: "Dev: Deliver batch", target: "Dev: Deliver batch", status: { kind: "new" } }],
-  }, changes: [], workflow_id: null,
+    workflows: ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map(name => ({ name, target: name, status: { kind: "new" } as const })),
+  }, changes: [], retired: [], unused: [], old_tasks: [], workflow_id: null,
 };
-const done: BuiltinPackOutcome = { outcome: "done", preview: { ...initial, workflow_id: "batch-id" }, report: { written: [{ kind: "workflow", name: "Dev: Deliver batch", replaced: false }], error: null, backup: null } };
+const done: BuiltinPackOutcome = { outcome: "done", preview: { ...initial, workflow_id: "feature-id" }, report: { written: [{ kind: "workflow", name: "Dev: Feature", replaced: false }], error: null, backup: null } };
+/** The update of a project that installed the pack's earlier version, with a delivery still running here and one in
+ * another project that shares the skill. */
+const update: BuiltinPackPreview = {
+  ...initial,
+  preview: { ...initial.preview, token: "update", can_add_new: false },
+  changes: [{ kind: "skill", name: "dev-delivery", changed_fields: [], changed_files: ["scripts/coordinator.py"], affected_projects: ["Shop", "Blog"] }],
+  retired: ["Dev: Define spec", "Dev: Deliver batch"],
+  unused: ["dev-coordinator"],
+  old_tasks: [{ id: "t1", title: "Ship the export", project: null }, { id: "t2", title: "Fix the login", project: "Blog" }],
+};
 function Panel() {
   const [busy, setBusy] = useState(false);
   return <BuiltinPackInstaller disabled={busy} onBusy={setBusy} onImported={mocks.imported} onRun={mocks.run} />;
@@ -54,18 +64,44 @@ it("opens the embedded preview with suggested providers and installs only on con
   expect(mocks.run).not.toHaveBeenCalled();
   expect(mocks.imported).toHaveBeenCalledOnce();
   await click("Start a development task");
-  expect(mocks.run).toHaveBeenCalledWith("batch-id");
+  expect(mocks.run).toHaveBeenCalledWith("feature-id");
+});
+
+it("lists the earlier workflows it removes, the helper it keeps and the tasks that stop, and still updates", async () => {
+  mocks.preview.mockResolvedValue(update);
+  await open();
+  expect(host.textContent).toContain("No longer part of the pack, and removed: Dev: Define spec, Dev: Deliver batch");
+  expect(host.textContent).toContain("No longer used by the pack, and kept with its chats: @dev-coordinator");
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+    "These tasks use the earlier pack and stop working after the update: Ship the export, Fix the login (Blog). Finish or cancel them first if you can.");
+  expect(button("Replace listed components").disabled).toBe(false);
+  await click("Replace listed components");
+  expect(mocks.install).toHaveBeenCalledExactlyOnceWith("development-delivery", "add_and_replace", "update", providers);
+});
+
+it("removes earlier workflows even when nothing else changed", async () => {
+  mocks.preview.mockResolvedValue({ ...initial, retired: ["Dev: Deliver batch"] });
+  await open();
+  expect(host.textContent).toContain("No longer part of the pack, and removed: Dev: Deliver batch");
+  expect(host.textContent).not.toContain("These tasks use the earlier pack");
+  await click("Install");
+  expect(mocks.install).toHaveBeenCalledExactlyOnceWith("development-delivery", "add_new", "fresh", providers);
+});
+
+it("no longer says a coordinator checks the browser tools", async () => {
+  await open();
+  expect(host.textContent).not.toMatch(/coordinator/i);
 });
 
 it("cancels without changes and recognizes an existing complete installation", async () => {
   await open();
   await click("Cancel");
   expect(mocks.install).not.toHaveBeenCalled();
-  mocks.preview.mockResolvedValue({ ...initial, workflow_id: "existing-batch" });
+  mocks.preview.mockResolvedValue({ ...initial, workflow_id: "existing-feature" });
   await open();
   expect(host.textContent).toContain("already installed");
   await click("Start a development task");
-  expect(mocks.run).toHaveBeenCalledWith("existing-batch");
+  expect(mocks.run).toHaveBeenCalledWith("existing-feature");
   expect(mocks.install).not.toHaveBeenCalled();
 });
 

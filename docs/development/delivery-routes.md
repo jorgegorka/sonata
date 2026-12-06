@@ -950,7 +950,11 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
 - **Pack installer:** `builtinPack.oldBatches` = "These tasks use the earlier
   pack and stop working after the update: {{tasks}}. Finish or cancel them first if
   you can."; `builtinPack.retired` = "No longer part of the pack, and removed:
-  {{workflows}}".
+  {{workflows}}"; `builtinPack.unused` = "No longer used by the pack, and kept with
+  its chats: {{bots}}". `builtinPack.requirements` changes to "Three helpers write,
+  review and test the code. Sign in to their coding tools in Settings, and give the
+  reviewer and the tester a different AI company than the writer. Then fill in this
+  project's Delivery setup once, in Manage projects." (no coordinator).
 - **Removed:** `overview.connect`, `connectHint`, `chooseDelivery`, `ownerTask`,
   `chooseTask`, `deliveryName`, `relatedTasks`, `coordinatorState`, `stateHint`,
   `chooseState`, `removeState`, `saveConnection`, `connections`, `unconnected`,
@@ -1003,7 +1007,11 @@ with a receipt verdict gets a checkbox "Must check every requirement you approve
 In "Workflows that change code", workflows with role steps are ticked, disabled, and
 marked "Uses the bots chosen below". The role pickers default to `dev-writer`,
 `dev-reviewer` and `dev-qa` when those bots exist and no role is chosen yet (a
-suggestion in the form, saved only with **Save**).
+suggestion in the form, saved only with **Save**). The suggestion is made when the
+screen opens (`withPackHelpers`, `app/src/delivery.ts`), for each of those handles
+the project has, and only while all three roles are unset; it is not made again
+right after a Save. It counts as an unsaved edit: **Check setup** waits for
+**Save**, and **Back** asks first.
 
 ### 5.5 Run views (`app/src/components/WorkflowPause.tsx`, `app/src/workflows.ts`)
 
@@ -1049,10 +1057,14 @@ suggestion in the form, saved only with **Save**).
 
 ### 5.7 Pack installer (`app/src/components/BuiltinPackInstaller.tsx`)
 
-- **Start a development task** opens the form with Dev: Feature
-  (`engine/config_transfer/builtin.rs:212-213` returns the Deliver batch id today).
-- The preview lists the retired workflows it will remove (§6) and any unfinished
-  tasks that use them (§7).
+- **Start a development task** opens the form with Dev: Feature: the preview's
+  `workflow_id` is its id once the pack is complete (`START`,
+  `engine/config_transfer/builtin.rs`).
+- The preview lists the retired workflows it will remove (`retired`,
+  `builtinPack.retired`), the earlier helpers it keeps (`unused`,
+  `builtinPack.unused`, §6) and any unfinished tasks that use the retired
+  workflows (`old_tasks`, `builtinPack.oldBatches`, §7). The tasks are a warning:
+  **Install** or **Replace listed components** stays enabled.
 
 ## 6. Pack changes (`workflow-packs/development/`)
 
@@ -1114,17 +1126,23 @@ suggestion in the form, saved only with **Save**).
 `tests/development_pack.rs:27-33` fails until it is rebuilt, and asserts version 3
 instead of 2. `tests/builtin_pack.rs:217-236`
 (`the_pack_plans_every_item_new_and_installs_without_gates`) becomes a test that the
-pack installs with gates and roles before Delivery setup exists. Until T11b:
+pack installs with gates and roles before Delivery setup exists. T11b settled the
+two gaps T11a left:
 
-- the preview's `workflow_id` (the **Start** button, `builtin.rs:212-213`) is
-  `None` even after a complete install, since it looks up "Dev: Deliver batch", so
-  the installer reports "Some components still need attention". T11a's
-  `builtin_pack.rs` checks completeness through the items' statuses instead.
-- `builtin_file` finds a helper that the installer renamed around Master's handle
-  only through installed workflow steps that name it (`builtin.rs:47-70`). Role
-  steps name none, so a reinstall adds another `dev-writer`.
-  `a_master_handle_collision_keeps_its_identity_and_reuses_the_mapped_helper` is
-  ignored until T11b finds the helper another way.
+- the preview's `workflow_id` (the **Start** button) is Dev: Feature's id after a
+  complete install; `builtin_pack.rs`'s `install` helper checks it. A complete
+  install now also means no retired workflow is left in the project.
+- A helper the installer renamed around Master's handle (`dev-writer-2`) used to be
+  found only through installed workflow steps that name it. Role steps name none.
+  Now every helper the built-in install writes is recorded in the settings table
+  under `development_pack_helper:<project>:<handle in the pack>` with its bot id,
+  in the same transaction that creates the bot (`BotStep.record`,
+  `insert_bot_recorded_as`). `installed_helper` looks for the helper in this order:
+  the non-Master bot with the pack's handle; the recorded bot, if it is still in the
+  project and isn't Master; for a 1.0.16/1.0.17 install, which recorded nothing, the
+  bot a retired workflow's step names (`RETIRED_STEPS`: Define spec's `define_spec`
+  is the writer, and so on) when its handle is `<pack handle>-<n>`. The same lookup
+  finds a renamed `dev-coordinator` for the "no longer used" line.
 
 **Upgrade** goes through the built-in update preview
 (`engine/config_transfer/builtin.rs`):
@@ -1134,11 +1152,17 @@ pack installs with gates and roles before Delivery setup exists. Until T11b:
 - the three routes show as new workflows;
 - new in the plan: the 8 retired `Dev:` workflows (Define spec, Review spec, Break
   down spec, Implement change, Review change, Verify completion, Prepare PR, Deliver
-  batch) are listed for removal. The installer never deleted anything before. It
-  removes only those exact names. Tasks that ran them keep their snapshots
-  (`store/orchestration.rs:545-546`);
+  batch) are listed for removal (`RETIRED_WORKFLOWS`). The installer never deleted
+  anything before. It removes only those exact names (case included: names are
+  looked up without case, then compared exactly), in the project it installs in,
+  and only those present. They go after everything else was written without an
+  error; a failed removal becomes the install's error, and the next preview lists
+  what is left. They are part of the confirmation token. Tasks that ran them keep
+  their snapshots (`store/orchestration.rs:545-546`), and tasks not yet started keep
+  their assigned definition;
 - `dev-coordinator` is not deleted: deleting a bot deletes its chats, and those hold
-  the history of earlier deliveries. The preview says it is no longer used.
+  the history of earlier deliveries. The preview says it is no longer used
+  (`unused`, `builtinPack.unused`).
 
 ## 7. Migration of existing users
 
@@ -1163,7 +1187,10 @@ pack installs with gates and roles before Delivery setup exists. Until T11b:
   removes the old workflows, so batches still going after it stop working. Its
   preview names the unfinished tasks that use the old workflows
   (`builtinPack.oldBatches`), so the admin can finish or cancel them first
-  (§10, Q4).
+  (§10, Q4). They are the tasks not finished and not archived whose assigned
+  workflow has a retired name, in the project being updated and in every project
+  with a bot that has the pack's skill; another project's tasks show its name. The
+  update doesn't change them.
 - To go on with the same work, the PM creates a new task with a route and attaches
   the old spec file. The spec is approved again in the new run; an old approval
   never carries over.
@@ -1414,12 +1441,18 @@ listed in §6, `development.sonata.yaml`,
 --test project_overview`. Pack: yes. Locales: no.
 
 **T11b. The three routes in the Development pack: installer and upgrade.**
-*Goal:* §6 (upgrade), §3.13 (narrowed `deliveryWorkflowOwnCopy`), §5.7, §7.
+*Goal:* §6 (upgrade), §3.13 (narrowed `deliveryWorkflowOwnCopy`), §5.4 (role
+suggestions), §5.7, §7.
 *Files:* `engine/config_transfer/builtin.rs` (the 8 retired workflows in the plan;
-route id for **Start**, `:212-213`; unfinished old batch tasks in the preview),
+route id for **Start**; unfinished old batch tasks in the preview; the recorded
+helpers), `engine/config_transfer.rs` (`BotStep.record`),
+`store/work_items.rs` (`unfinished_tasks_running`),
 `engine/delivery.rs` (`prepares_own_copy` reads the skill's library folder),
-`app/src/components/BuiltinPackInstaller.tsx`, `tests/builtin_pack.rs`,
-`tests/delivery.rs`, locales. *Tests first:*
+`app/src/components/BuiltinPackInstaller.tsx`, `DeliverySetup.tsx` and
+`app/src/delivery.ts` (`withPackHelpers`), `tests/builtin_pack.rs` (with the
+fixture `tests/fixtures/development-1.0.17.sonata.yaml`), `tests/delivery.rs`,
+locales (`builtinPack.retired`, `oldBatches`, `unused`, `requirements`).
+*Tests first:*
 - a fresh install before Delivery setup succeeds, with gates and roles
   (replacing `tests/builtin_pack.rs:217-236`);
 - an update from the 1.0.17 bundle (`git show 9dd9117:workflow-packs/development/development.sonata.yaml`

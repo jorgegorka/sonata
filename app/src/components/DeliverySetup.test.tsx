@@ -273,6 +273,42 @@ describe("the Delivery setup screen", () => {
     expect(saves()[0].input.publication).toEqual({ forge: "gitlab", remote: "origin", target: "develop" });
   });
 
+  it("suggests the Development pack's bots for the roles until one is chosen, without saving them", async () => {
+    current = view({ ...saved, roles: { writer: null, reviewer: null, qa: null } });
+    bots = [...bots, bot("dev-writer", "codex"), bot("dev-reviewer", "claude"), bot("dev-qa", "claude")];
+    await render();
+    expect([select("Writes the code").value, select("Reviews the code").value, select("Tests the result").value])
+      .toEqual(["dev-writer", "dev-reviewer", "dev-qa"]);
+    expect(saves()).toEqual([]);
+    // A suggestion is an unsaved edit: the check waits for Save, and leaving asks first.
+    expect(button("Check setup").disabled).toBe(true);
+    expect(host.textContent).toContain("Save your changes to check them.");
+    bridge.ask.mockResolvedValue(false);
+    await click(button("Back to projects"));
+    expect(bridge.ask).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    await click(button("Save"));
+    expect(saves()[0].input.roles).toEqual({ writer: "dev-writer", reviewer: "dev-reviewer", qa: "dev-qa" });
+    expect(button("Check setup").disabled).toBe(false);
+  });
+
+  it("suggests the pack's bots for a new setup, only those the project has", async () => {
+    current = view(null);
+    bots = [...bots, bot("dev-writer", "codex"), bot("dev-qa", "claude")];
+    await render();
+    expect([select("Writes the code").value, select("Reviews the code").value, select("Tests the result").value])
+      .toEqual(["dev-writer", "", "dev-qa"]);
+  });
+
+  it("keeps the roles the admin chose, and suggests nothing then", async () => {
+    current = view({ ...saved, roles: { writer: "coder", reviewer: null, qa: null } });
+    bots = [...bots, bot("dev-writer", "codex"), bot("dev-reviewer", "claude"), bot("dev-qa", "claude")];
+    await render();
+    expect([select("Writes the code").value, select("Reviews the code").value, select("Tests the result").value])
+      .toEqual(["coder", "", ""]);
+    expect(button("Check setup").disabled).toBe(false);
+  });
+
   it("goes back at once when nothing changed, and asks first when something did", async () => {
     await render();
     await click(button("Back to projects"));

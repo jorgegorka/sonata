@@ -61,8 +61,8 @@ pub use changing::Trash;
 pub use config_transfer::{
     BackupPlace, BuiltinPack, BuiltinPackChange, BuiltinPackOutcome, BuiltinPackPreview, DependencyChoice,
     ExportSummary, ImportMode, ImportOutcome, ImportPreview, ImportProvider, ImportProviderChoice, ImportProviders,
-    ImportReport, ItemKind, ItemStatus, PlannedItem, WorkflowFileEntry, WorkflowImportAction, WorkflowImportItem,
-    WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest, WrittenItem,
+    ImportReport, ItemKind, ItemStatus, OldPackTask, PlannedItem, WorkflowFileEntry, WorkflowImportAction,
+    WorkflowImportItem, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest, WrittenItem,
 };
 pub use config_transfer::{
     OnboardingApplyResult, OnboardingPreview, OnboardingProfile, OnboardingProgress, OnboardingProposal,

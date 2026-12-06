@@ -245,6 +245,14 @@ describe("en.json", () => {
     expect(en.deliverySetup.saveFirst).toBe("Save your changes to check them.");
   });
 
+  it("has the strings of the Development pack's update", () => {
+    expect(en.builtinPack.retired).toBe("No longer part of the pack, and removed: {{workflows}}");
+    expect(en.builtinPack.oldBatches).toBe(
+      "These tasks use the earlier pack and stop working after the update: {{tasks}}. Finish or cancel them first if you can.",
+    );
+    expect(en.builtinPack).toHaveProperty("unused");
+  });
+
   it("has the bot editor's warnings about the AI company rules", () => {
     for (const key of ["companyRuleBreaks", "companyRuleUnknown", "deliveryRoleBreaks"]) {
       expect(en.botForm).toHaveProperty(key);
@@ -275,6 +283,15 @@ describe("the project folder hints", () => {
     expect(en.settings.projectHint).toContain("Master and bots it creates");
     expect(en.settings.projectHint).not.toContain("eight");
   });
+});
+
+describe("the Development pack's requirements", () => {
+  for (const [code, file] of [["en", en], ["es", es], ["fr", fr], ["de", de]] as const) {
+    it(`${code}.json no longer says the coordinator checks browser tools`, () => {
+      expect(file.builtinPack.requirements).not.toMatch(/coordinat|koordinat/i);
+      expect(file.builtinPack.requirements.toLocaleLowerCase(code)).toContain(file.deliverySetup.title.toLocaleLowerCase(code));
+    });
+  }
 });
 
 describe("Delivery setup refusals", () => {

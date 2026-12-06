@@ -21,8 +21,11 @@ use crate::workflow::prompts::{self, BrowserCheck, CodeBrief, CodeCopy};
 
 /// The oldest Git whose worktree commands the engine relies on.
 const OLDEST_GIT: (u32, u32) = (2, 17);
-/// A step bot with this skill makes its own copy of the code: the Development pack's coordinator.
+/// A step bot with this skill makes its own copy of the code while the skill still has `OWN_COPY_SCRIPT`: the
+/// Development pack's coordinator, up to 1.0.17.
 const OWN_COPY_SKILL: &str = "dev-delivery";
+/// The 1.0.17 coordinator, in the skill's library folder. The pack's update replaces the skill without it.
+const OWN_COPY_SCRIPT: &str = "scripts/coordinator.py";
 /// `<data_dir>/deliveries/<project>/<task>/` holds the task's copy, `code`, and its bots' `evidence`.
 const DELIVERIES: &str = "deliveries";
 const CODE: &str = "code";
@@ -1055,11 +1058,14 @@ impl Engine {
         Ok(once(broken))
     }
 
-    /// A step bot of `workflow` has the skill with which the Development pack makes its own copy.
+    /// A step bot of `workflow` has the skill with which the Development pack makes its own copy, and the skill is
+    /// the 1.0.17 one: its library folder holds the coordinator as a regular file, not a link or a folder. Skills
+    /// are shared, so the answer is the same in every project. Role steps name no bot and are skipped.
     fn prepares_own_copy(&self, workflow: &Workflow) -> Result<bool> {
         for step in workflow.def.steps.iter().filter(|s| s.kind.is_bot() && !s.bot_id.is_empty()) {
             if self.store.skills_of(&step.bot_id)?.iter().any(|skill| skill.slug == OWN_COPY_SKILL) {
-                return Ok(true);
+                let script = self.skills_dir().join(OWN_COPY_SKILL).join(OWN_COPY_SCRIPT);
+                return Ok(std::fs::symlink_metadata(script).is_ok_and(|m| m.file_type().is_file()));
             }
         }
         Ok(false)

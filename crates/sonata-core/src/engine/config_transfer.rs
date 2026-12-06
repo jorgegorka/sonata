@@ -160,6 +160,9 @@ struct BotStep {
     skills: Vec<String>,
     existing: Option<Bot>,
     master: bool,
+    /// The setting that records the written bot's id: how a built-in pack knows its helper later, whatever its
+    /// handle here.
+    record: Option<String>,
 }
 
 struct WorkflowStep {
@@ -704,12 +707,21 @@ impl Engine {
         }
         let new = NewBot { skill_ids, ..step.new.clone() };
         let target = Some(step.target.as_str());
-        match &step.existing {
-            Some(bot) => self.update_bot(&bot.id, new),
-            None if step.master => self.create_bot_with(new, target, None, |new, handle| {
+        match (&step.existing, &step.record) {
+            (Some(bot), record) => {
+                let bot = self.update_bot(&bot.id, new)?;
+                if let Some(record) = record {
+                    store.set_setting(record, &bot.id)?;
+                }
+                Ok(bot)
+            }
+            (None, _) if step.master => self.create_bot_with(new, target, None, |new, handle| {
                 store.insert_bot_recorded_as(new, handle, MASTER_SETTING)
             }),
-            None => self.create_bot_with(new, target, None, |new, handle| store.insert_bot(new, handle)),
+            (None, Some(record)) => {
+                self.create_bot_with(new, target, None, |new, handle| store.insert_bot_recorded_as(new, handle, record))
+            }
+            (None, None) => self.create_bot_with(new, target, None, |new, handle| store.insert_bot(new, handle)),
         }
     }
 
@@ -879,6 +891,7 @@ impl Engine {
                     skills,
                     existing,
                     master: bot.master,
+                    record: None,
                 });
             }
             items.push(PlannedItem { name: bot.handle.clone(), target, status });

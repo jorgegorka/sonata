@@ -300,22 +300,76 @@ fn new_work_starts_from_a_local_branch_that_exists() {
     }
 }
 
+/// The Development pack's skill, as the pack has it since 1.0.18: no coordinator.
+fn pack_skill(s: &Setup) -> Skill {
+    let skill = s.h.engine.create_skill(skill("dev-delivery", "Write, review and test code.")).unwrap();
+    assert_eq!(skill.slug, "dev-delivery");
+    skill
+}
+
+/// Where the 1.0.17 pack's coordinator lives in the skill's library folder.
+fn coordinator_script(s: &Setup) -> std::path::PathBuf {
+    s.h.paths.skills_dir().join("dev-delivery/scripts/coordinator.py")
+}
+
+/// The Development pack's skill as 1.0.17 had it: with the coordinator, which makes its own copy of the code.
+fn old_pack_skill(s: &Setup) -> Skill {
+    let skill = pack_skill(s);
+    let script = coordinator_script(s);
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "print('init')\n").unwrap();
+    skill
+}
+
+/// A workflow whose second step's bot has `skill`, and the refusal or the settings of ticking it.
+fn tick_with_skill(s: &Setup, skill: &Skill) -> sonata_core::Result<DeliveryView> {
+    let helper =
+        s.h.engine.create_bot(NewBot { skill_ids: vec![skill.id.clone()], ..codex_bot("Dev Writer") }).unwrap();
+    let pack =
+        s.h.engine
+            .create_workflow(NewWorkflow { name: "Dev: Deliver batch".into(), ..gated_workflow(&s.writer, &helper) })
+            .unwrap();
+    s.h.engine
+        .save_delivery_settings(DeliverySettingsInput { workflows: vec![s.workflow.id.clone(), pack.id], ..valid(s) })
+}
+
 #[test]
-fn a_workflow_that_prepares_its_own_copy_cannot_be_ticked() {
+fn a_workflow_whose_bot_has_the_old_pack_skill_cannot_be_ticked() {
     let s = setup();
-    let own_copy = s.h.engine.create_skill(skill("dev-delivery", "Prepare a worktree.")).unwrap();
-    assert_eq!(own_copy.slug, "dev-delivery");
-    let coordinator =
-        s.h.engine.create_bot(NewBot { skill_ids: vec![own_copy.id], ..codex_bot("Coordinator") }).unwrap();
-    let pack = s
-        .h
-        .engine
-        .create_workflow(NewWorkflow { name: "Dev: Deliver batch".into(), ..gated_workflow(&s.writer, &coordinator) })
-        .unwrap();
-    let input = DeliverySettingsInput { workflows: vec![s.workflow.id.clone(), pack.id], ..valid(&s) };
+    let old = old_pack_skill(&s);
     assert_eq!(
-        refused(s.h.engine.save_delivery_settings(input)),
+        refused(tick_with_skill(&s, &old)),
         refusal("deliveryWorkflowOwnCopy", json!({ "workflow": "Dev: Deliver batch" }))
+    );
+}
+
+#[test]
+fn a_workflow_whose_bot_has_the_pack_skill_without_the_coordinator_can_be_ticked() {
+    let s = setup();
+    let skill = pack_skill(&s);
+    let saved = tick_with_skill(&s, &skill).unwrap();
+    assert_eq!(saved.settings.unwrap().workflows.len(), 2);
+    assert_eq!(problems(&s.h.engine), json!([]));
+}
+
+#[test]
+fn a_coordinator_that_is_a_link_or_a_folder_does_not_count() {
+    let s = setup();
+    let skill = pack_skill(&s);
+    let script = coordinator_script(&s);
+    std::fs::create_dir_all(&script).unwrap();
+    assert!(tick_with_skill(&s, &skill).is_ok(), "a folder named coordinator.py");
+    std::fs::remove_dir(&script).unwrap();
+    let elsewhere = s.h.paths.data_dir.join("coordinator.py");
+    std::fs::write(&elsewhere, "print('init')\n").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &script).unwrap();
+    assert_eq!(problems(&s.h.engine), json!([]), "a link to a coordinator elsewhere");
+    std::fs::remove_file(&script).unwrap();
+    std::fs::copy(&elsewhere, &script).unwrap();
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([{ "code": "deliveryWorkflowOwnCopy", "params": { "workflow": "Dev: Deliver batch" } }]),
+        "the same file, in the folder"
     );
 }
 
@@ -583,7 +637,7 @@ async fn problems_name_what_a_later_edit_broke_once_each() {
         json!([{ "code": "deliveryRoleVendorUnknown", "params": { "bot": s.writer.handle } }]),
         "both pairs share the writer, and the problem is named once"
     );
-    let own_copy = s.h.engine.create_skill(skill("dev-delivery", "Prepare a worktree.")).unwrap();
+    let own_copy = old_pack_skill(&s);
     s.h.engine.update_bot(&s.writer.id, NewBot { skill_ids: vec![own_copy.id], ..claude_bot("Writer") }).unwrap();
     assert_eq!(
         problems(&s.h.engine),

@@ -155,6 +155,21 @@ describe("one task creation interface", () => {
     expect(calls("send_message")).toEqual([]); expect(calls("start_workflow")).toEqual([]);
   });
 
+  it("opens the task form on Dev: Feature from the installed Development pack's Start", async () => {
+    const route = (id: string, name: string) => ({ ...workflow, id, name, def: { ...workflow.def, version: 2,
+      steps: [{ ...workflow.def.steps[0], bot_id: "", role: "writer" }] } });
+    bridge.answers.list_workflows = () => [route("quick", "Dev: Quick fix"), route("feature", "Dev: Feature"), route("large", "Dev: Large feature")];
+    bridge.answers.preview_builtin_pack = () => ({ preview: { providers: [], can_add_new: true, can_replace: true, token: "t", skills: [], bots: [],
+      workflows: [] }, changes: [], retired: [], unused: [], old_tasks: [], workflow_id: "feature" });
+    await act(async () => root.render(<App />));
+    await click(button("Workflows"));
+    await click(button("Install Development Delivery"));
+    await click(button("Start a development task"));
+    expect(dialog().open).toBe(true);
+    expect(form().querySelector("select")?.value).toBe("workflow:feature");
+    expect(calls("create_work_item")).toEqual([]);
+  });
+
   it("opens the same form for subtasks with sibling dependencies", async () => {
     items = [item("parent"), { ...item("sibling"), parent_id: "parent" }];
     await mount(); await click(button("Show Pending (2)"));

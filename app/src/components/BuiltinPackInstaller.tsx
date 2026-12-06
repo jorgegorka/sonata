@@ -119,6 +119,12 @@ export default function BuiltinPackInstaller({ disabled, onBusy, onImported, onR
             {change.affected_projects.length > 0 && <p>{t("builtinPack.affectedProjects", { projects: change.affected_projects.join(", ") })}</p>}
           </div>)}
         </div>}
+        {view.retired.length > 0 && <p>{t("builtinPack.retired", { workflows: view.retired.join(", ") })}</p>}
+        {view.unused.length > 0 && <p className="muted">{t("builtinPack.unused", { bots: view.unused.map(handle => `@${handle}`).join(", ") })}</p>}
+        {/* A warning: the admin may update anyway. */}
+        {view.old_tasks.length > 0 && <p className="error-text" role="alert">
+          {t("builtinPack.oldBatches", { tasks: view.old_tasks.map(task => task.project ? `${task.title} (${task.project})` : task.title).join(", ") })}
+        </p>}
         <details>
           <summary>{t("builtinPack.contents", { workflows: view.preview.workflows.length, bots: view.preview.bots.length, skills: view.preview.skills.length })}</summary>
           {groupPreview(view.preview).map(group => <div key={group.kind}>

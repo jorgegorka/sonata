@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ofOtherProject, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Workflow } from "../api";
-import { ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetOf, type DeliveryDraft } from "../delivery";
+import { ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetOf, withPackHelpers, type DeliveryDraft } from "../delivery";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
 import { toggleId } from "../skills";
@@ -47,16 +47,17 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   botsRef.current = bots;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  /** Shows `next` and edits its settings from now on. */
-  function adopt(next: DeliveryView) {
+  /** Shows `next` and edits its settings from now on. On opening, with no role chosen yet, the form suggests the
+   * Development pack's helpers: unsaved edits until Save, so the check waits for them. */
+  function adopt(next: DeliveryView, opening = false) {
     const fresh = draftOf(next.settings, botsRef.current);
-    setView(next); setDraft(fresh); setBaseline(fresh);
+    setView(next); setBaseline(fresh); setDraft(opening ? withPackHelpers(fresh, botsRef.current) : fresh);
   }
 
   useEffect(() => {
     const read = ++reads.current;
     api.getDeliverySettings()
-      .then((next) => { if (mounted.current && read === reads.current) adopt(next); })
+      .then((next) => { if (mounted.current && read === reads.current) adopt(next, true); })
       .catch((e) => { if (mounted.current) setLoadError(e); });
   }, [api]);
 

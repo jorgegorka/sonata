@@ -66,6 +66,17 @@ export function draftOf(settings: DeliverySettings | null, bots: Pick<BotView, "
   };
 }
 
+/** The Development pack's helper for each role. */
+const PACK_HELPERS: Record<Role, string> = { writer: "dev-writer", reviewer: "dev-reviewer", qa: "dev-qa" };
+
+/** `draft` with the Development pack's helpers that are among `bots` chosen for the roles, while no role is chosen
+ * yet: a suggestion the form shows selected, which only Save keeps. */
+export function withPackHelpers(draft: DeliveryDraft, bots: Pick<BotView, "id" | "handle">[]): DeliveryDraft {
+  if (ROLES.some((role) => draft.roles[role] !== "")) return draft;
+  const helper = (role: Role) => bots.find((b) => b.handle === PACK_HELPERS[role])?.id ?? "";
+  return { ...draft, roles: { writer: helper("writer"), reviewer: helper("reviewer"), qa: helper("qa") } };
+}
+
 /** The branch pull requests go into: the one the admin named, else the start branch. */
 export const targetOf = (draft: DeliveryDraft) => draft.target ?? draft.base_branch;
 

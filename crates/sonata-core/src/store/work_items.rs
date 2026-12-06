@@ -813,6 +813,21 @@ impl Store {
         Ok(owner(&self.conn.lock().unwrap(), session)?)
     }
 
+    /// The unfinished tasks on the board that were given a workflow saved under one of `names`, exactly: (id,
+    /// project, title), oldest first. Of every project when the store is unscoped.
+    pub fn unfinished_tasks_running(&self, names: &[&str]) -> Result<Vec<(String, String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id,project_id,title,json_extract(execution,'$.assignment.name') FROM work_items WHERE (?1 IS NULL OR project_id=?1) AND state!='finished' AND archived_at IS NULL AND json_extract(execution,'$.assignment.kind')='workflow' ORDER BY created_at,rowid")?;
+        let rows = stmt
+            .query_map([&self.project_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<String>>(3)?)))?
+            .collect::<rusqlite::Result<Vec<(String, String, String, Option<String>)>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|(.., name)| name.as_deref().is_some_and(|name| names.contains(&name)))
+            .map(|(id, project, title, _)| (id, project, title))
+            .collect())
+    }
+
     pub fn list_work_items(&self) -> Result<Vec<WorkItem>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare("SELECT id,project_id,parent_id,title,instructions,state,outcome,primary_session_id,workflow_run_id,orchestration_id,execution,manual_start,created_at,finished_at,archived_at,result_message_id FROM work_items WHERE ?1 IS NULL OR project_id=?1 ORDER BY created_at,rowid")?;
