@@ -29,9 +29,9 @@ use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, Impor
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
-    ApprovalAnswer, Bot, BotView, DeliverySettingsInput, DeliveryView, Glance, Message, NewSkill, NewTask, NewWorkflow,
-    Project, ProjectInput, Provider, RunView, SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary,
-    UsageLimitView, Workflow,
+    ApprovalAnswer, Bot, BotView, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance, Message, NewSkill,
+    NewTask, NewWorkflow, Project, ProjectInput, Provider, RunView, SessionActivity, SessionView, Skill, SkillView,
+    Task, ThreadSummary, UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -156,6 +156,27 @@ async fn check_delivery_setup(
     Ok(tokio::task::spawn_blocking(move || engine.check_delivery_setup(&title))
         .await
         .map_err(CommandError::internal)??)
+}
+/// Opens the finished delivery `task_id`'s draft pull request, from the PM's button. The engine runs it off the async
+/// workers, one attempt per delivery at a time.
+#[tauri::command]
+async fn publish_delivery(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    task_id: String,
+    confirm_create: bool,
+) -> Result<DeliveryPublication, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?;
+    Ok(engine.publish_delivery(&task_id, confirm_create).await?)
+}
+/// What Sonata's last attempt to open the delivery `task_id`'s pull request did; null when it never tried.
+#[tauri::command]
+fn get_delivery_publication(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    task_id: String,
+) -> Result<Option<DeliveryPublication>, CommandError> {
+    Ok(engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?.delivery_publication(&task_id)?)
 }
 
 #[tauri::command]
@@ -1272,6 +1293,8 @@ fn main() {
             get_delivery_settings,
             save_delivery_settings,
             check_delivery_setup,
+            publish_delivery,
+            get_delivery_publication,
             list_work_items,
             create_work_item,
             start_work_item,

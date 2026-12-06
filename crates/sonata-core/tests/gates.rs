@@ -644,7 +644,7 @@ async fn a_version_18_database_migrates_without_a_backup() {
     drop(conn);
     let next = relaunch(&h);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 22);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 23);
     for table in ["workflow_approvals", "workflow_decisions"] {
         let exists: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| {

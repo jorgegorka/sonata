@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::board::preview;
 use super::git::{self, GitError};
 use super::processes::{self, ProcessTable};
+use super::publication::SignIn;
 use super::tasks::stamp;
 use super::*;
 use crate::envelope::flat;
@@ -39,7 +40,7 @@ const SLUG_MAX: usize = 40;
 /// How many numbered names a new branch tries when its name is taken.
 const BRANCH_TRIES: u32 = 100;
 /// Every copy's branch is under it; the engine deletes no other branch.
-const BRANCHES: &str = "sonata/";
+pub(super) const BRANCHES: &str = "sonata/";
 /// `<LEFTOVERS>/<task>` holds the uncommitted work a copy had when it was removed.
 const LEFTOVERS: &str = "refs/sonata/leftovers";
 /// The scratch index that saving the leftovers uses, in the task's folder, so the copy's own index stays as it is.
@@ -51,10 +52,11 @@ const REPOSITORY: &str = "repository";
 const COPY: &str = "copy";
 const ROLES: &str = "roles";
 const PUBLICATION: &str = "publication";
+const FORGE: &str = "forge";
 /// A bot checks these, in the check task.
 const TESTS: &str = "tests";
 const BROWSER: &str = "browser";
-const ITEMS: [&str; 6] = [REPOSITORY, COPY, ROLES, PUBLICATION, TESTS, BROWSER];
+const ITEMS: [&str; 7] = [REPOSITORY, COPY, ROLES, PUBLICATION, FORGE, TESTS, BROWSER];
 /// How much of the setup check's reason for the tests that already fail a delivery's bots are told: enough to name
 /// the failing tests, not a whole test report.
 const ALREADY_FAILING_MAX: usize = 300;
@@ -125,7 +127,7 @@ impl Engine {
         *self.inner.command_path.write().unwrap() = Some(path.into());
     }
 
-    fn command_path(&self) -> Option<OsString> {
+    pub(super) fn command_path(&self) -> Option<OsString> {
         self.inner.command_path.read().unwrap().clone()
     }
 
@@ -140,7 +142,7 @@ impl Engine {
     }
 
     /// Git in `dir` with the variables `env` too, within `timeout`.
-    fn git_with(
+    pub(super) fn git_with(
         &self,
         dir: &Path,
         args: &[&str],
@@ -260,7 +262,8 @@ impl Engine {
             _ => skipped(COPY),
         };
         let publication = self.check_publication(root.as_deref(), settings.publication.as_ref());
-        Ok(vec![repository, copy, self.check_roles(&settings.roles)?, publication])
+        let forge = self.check_forge(settings.publication.as_ref());
+        Ok(vec![repository, copy, self.check_roles(&settings.roles)?, publication, forge])
     }
 
     /// The MCP servers the user added to their own setup of the CLIs the delivery bots run on: the bots of the roles
@@ -403,6 +406,17 @@ impl Engine {
             [url] if url == publication.remote_url => passed(PUBLICATION),
             [url] if remote_identity(url).is_some() => CheckItem { detail: Some(url.into()), ..failed(PUBLICATION) },
             _ => broke(PUBLICATION, &[Refusal::DeliveryRemoteUnsupported { remote }]),
+        }
+    }
+
+    /// The forge's tool, `gh` or `glab`, is there and signed in to the host of the forge's repository. Asks the
+    /// tool only, never the forge itself.
+    fn check_forge(&self, publication: Option<&Publication>) -> CheckItem {
+        let Some(publication) = publication else { return skipped(FORGE) };
+        match self.forge_sign_in(publication) {
+            SignIn::In => passed(FORGE),
+            SignIn::Problem(rule) => broke(FORGE, &[rule]),
+            SignIn::Unknown(error) => CheckItem { detail: Some(error), ..failed(FORGE) },
         }
     }
 
@@ -795,7 +809,7 @@ impl Engine {
     }
 
     /// When this engine started, written as the store writes times.
-    fn started_at(&self) -> Result<String> {
+    pub(super) fn started_at(&self) -> Result<String> {
         let id = self.instance()?;
         Ok(chrono::DateTime::<chrono::Utc>::from(id.datetime()).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
     }
@@ -1591,7 +1605,7 @@ fn new_folder(path: &Path) -> std::result::Result<(), String> {
     })
 }
 
-fn problem(rule: &Refusal) -> Problem {
+pub(super) fn problem(rule: &Refusal) -> Problem {
     Problem { code: rule.code().to_string(), params: rule.params() }
 }
 
@@ -1645,9 +1659,10 @@ fn git_version(text: &str) -> Option<(u32, u32)> {
     Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
 }
 
-/// The forge's `host/owner/repo` that a push address names, read as the Development pack's `publication.py` reads
-/// it. None unless it is an https or ssh address without a password.
-fn remote_identity(url: &str) -> Option<String> {
+/// The forge's `host/owner/repo` that a push address names: the identity Delivery setup binds the permission to
+/// open draft pull requests to, and that publishing checks again. None unless it is an https or ssh address without
+/// a password.
+pub(super) fn remote_identity(url: &str) -> Option<String> {
     let (host, path) = scp_address(url).or_else(|| web_address(url))?;
     let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
     (!host.is_empty() && !path.is_empty()).then(|| format!("{}/{path}", host.to_lowercase()))

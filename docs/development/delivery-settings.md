@@ -28,7 +28,8 @@ needs nothing technical from you.
   - which bots write, review and test (Sonata checks that the reviewer and the
     tester use a different AI company than the writer);
   - whether Sonata may open draft pull requests, and where. Sonata only ever opens
-    drafts. The permission is stored now and used by a later phase.
+    drafts, and only when the PM asks for a finished delivery's
+    ([compounding.md](compounding.md) §2.5).
 - **Check setup.** One button checks the setup: Git, the branch, making a separate
   copy of the code, running the tests, and browser testing. The test and browser
   checks run as a normal task on the board, called "Check delivery setup". The
@@ -102,8 +103,9 @@ pub struct Publication {          // drafts only: there is no other mode
 }
 ```
 
-`remote_url` and `repository` are the same identity `publication.py` binds an
-authorization to (`workflow-packs/development/skills/dev-delivery/scripts/publication.py:45-55`).
+`remote_url` and `repository` are the identity the permission is bound to
+(`remote_identity`, `engine/delivery.rs`); publishing checks both again before it
+pushes ([compounding.md](compounding.md) §2.5, `engine/publication.rs`).
 The engine fills them; the UI never sends them.
 
 The view returned to the UI:
@@ -118,11 +120,11 @@ pub struct DeliveryView {
 pub struct SetupCheck {             // worked out when the view is read (§3.2)
     pub status: SetupStatus,        // not_checked | checking | passed | problems | outdated
     pub checked_at: Option<String>, // when the check started
-    pub items: Vec<CheckItem>,      // in order: repository, copy, roles, publication, tests, browser
+    pub items: Vec<CheckItem>,      // in order: repository, copy, roles, publication, forge, tests, browser
     pub task_id: Option<String>,    // the "Check delivery setup" task, when a bot had something to check
 }
 pub struct CheckItem {
-    pub name: String,               // repository | copy | roles | publication | tests | browser
+    pub name: String,               // repository | copy | roles | publication | forge | tests | browser
     pub result: CheckResult,        // passed | failed | skipped
     pub detail: Option<String>,     // Git's or the bot's own words
     pub problems: Vec<Problem>,     // the rules found broken, for the UI to word
@@ -299,6 +301,14 @@ break later. They come back in `problems`, and nothing is blocked.
      `deliveryRemoteUnknown`. Two or more push URLs, or one that is not a plain
      https or ssh address, give `deliveryRemoteUnsupported`. A single push URL
      that changed matches no §4.1 rule: it fails with that URL in `detail`.
+   - `forge`: the forge's own tool, `gh` or `glab`, found on the engine's command
+     PATH, says it is signed in to the host of the recorded `repository`
+     (`<cli> auth status --hostname=<host>`, run from an empty folder of
+     Sonata's). It asks the tool only; Sonata reads and stores no token. Skipped
+     when draft pull requests are not allowed. A missing tool gives
+     `deliveryForgeMissing`; a tool that is not signed in gives
+     `deliveryForgeSignedOut`; a tool that times out or can't run fails with its
+     words in `detail`. Since Phase 4 (compounding.md T20).
 4. **Bot checks**: `tests` if a test command is set, `browser` if browser QA is
    on. A check that is not asked is stored in `probe.engine` as `skipped`. When
    at least one is asked, the engine creates a root bot task titled
@@ -339,7 +349,7 @@ break later. They come back in `problems`, and nothing is blocked.
    the saved settings JSON differs from `probe.settings_hash`, `passed` when every
    item passed, was skipped or is `already_failing`, and `problems` otherwise.
    `checked_at` is when the check started. Items always come in the order repository, copy, roles,
-   publication, tests, browser.
+   publication, forge, tests, browser.
 6. **Cleanup at startup.** `recover_copies` sweeps each project with settings,
    as in step 2, but only for `check-<ulid>` folders made before the running
    engine started, so a check this run is making is left alone. It runs Git only
@@ -518,7 +528,12 @@ the whole tree, and 30 s for anything else. A caller may add environment variabl
 (`command_with`), set before the helper's own. Every call passes
 `-c core.fsmonitor=false -c core.hooksPath=/dev/null` and sets
 `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, and the PATH from §2.5. Hooks are off so the
-engine never runs repository scripts. The bots' own commits still run hooks. The
+engine never runs repository scripts. The bots' own commits still run hooks. One
+exception since Phase 4: the push that publishes a delivery (`git::push`, run by
+`run_push`) keeps hooks on, so the repository's `pre-push` hook checks it as it
+checks the user's own push; it may take 600 s, and on timeout its whole process
+group is killed, the hook and what it started too ([compounding.md](compounding.md)
+§2.5, §8 Q9). `ls-remote` reaches the remote and may take 60 s. The
 existing async read-only helper for the Overview (`engine/development.rs:63-71`)
 stays as it is. The helper is synchronous because `start_work_item` and
 `reconcile_work_items` are synchronous. Callers run inside tokio
@@ -1121,9 +1136,11 @@ and its per-batch QA probe until Phase 3 rebuilds it. T9 removed the freeze, so 
   from the Delivery roles; retiring `coordinator.py`, `state.json` and the
   Overview's delivery tracking (`engine/development.rs`); retiring the per-batch QA
   probe; parallel writers in one delivery.
-- **Phase 4:** acting on the publication permission: pushing and opening draft
-  pull requests.
-- Fetching from the remote before a delivery, and any network access by the engine.
+- **Phase 4:** acting on the publication permission, pushing and opening draft
+  pull requests, is in the engine since compounding.md T20 (§2.5); its button and
+  texts come with T21.
+- Fetching from the remote before a delivery. The engine reaches the network only
+  to publish a delivery the PM chose and for the setup check's `forge` item.
 - Copies for plain tasks assigned to a bot (§9, Q8), and getting a copy back for a
   follow-up on a finished task.
 - The rest of E7: the protocol version bump for Catalog, Lookup and Track, and the

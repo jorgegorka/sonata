@@ -888,7 +888,17 @@
     "deliveryCopyFailed": "Sonata n'a pas pu préparer une copie du code pour cette tâche : {{error}}",
     "deliveryNotSet": "Enregistrez la configuration de la livraison avant de la vérifier.",
     "deliveryCheckRunning": "La vérification de la configuration est toujours en cours.",
-    "deliveryCheckNoBot": "Choisissez un bot qui écrit ou teste le code avant de vérifier les tests ou le navigateur."
+    "deliveryCheckNoBot": "Choisissez un bot qui écrit ou teste le code avant de vérifier les tests ou le navigateur.",
+    "deliveryForgeMissing": "{{cli}} n'est pas installé, donc Sonata ne peut pas ouvrir de pull requests.",
+    "deliveryForgeSignedOut": "{{cli}} n'est pas connecté à {{host}}. Lancez « {{cli}} auth login » dans un terminal, puis vérifiez à nouveau.",
+    "publicationNotAllowed": "Sonata n'ouvre une pull request en brouillon que pour une livraison réussie sur sa propre branche, quand la configuration de la livraison autorise les pull requests en brouillon.",
+    "publicationBranchMoved": "La branche a bougé après la dernière vérification de Sonata, donc Sonata ne l'a pas publiée.",
+    "publicationUnreviewed": "Aucune vérification n'a validé un commit de cette livraison avec tout son travail commité, donc Sonata ne l'a pas publiée.",
+    "publicationRemoteChanged": "Le dépôt distant {{remote}} n'envoie plus les modifications à l'adresse enregistrée par la configuration de la livraison. Vérifiez la configuration de la livraison, puis réessayez.",
+    "publicationClosed": "Une pull request pour cette branche a déjà été fermée ou fusionnée : {{url}}",
+    "publicationAmbiguous": "Plusieurs pull requests utilisent cette branche, donc Sonata n'en a ouvert aucune.",
+    "publicationUnderway": "Sonata ouvre déjà la pull request de cette livraison.",
+    "publicationFailed": "Sonata n'a pas pu ouvrir la pull request en brouillon : {{error}}"
   },
   "linux": {
     "skills": {

@@ -1,0 +1,18 @@
+#!/bin/sh
+# A fake `ssh` for tests/publication.rs, named by the fixture repository's `core.sshCommand` with
+# `ssh.variant=simple`. It reaches no network: whatever the host, it serves the bare repositories in ../remotes,
+# so `ssh://forge.test/acme/app.git`, or `forge:acme/app.git`, is ../remotes/acme/app.git. It logs each call to ../state/ssh.log.
+here="$(cd "${0%/*}/.." && pwd)"
+PATH="$here/bin:/usr/bin:/bin"
+export PATH
+printf '%s\n' "$*" >> "$here/state/ssh.log"
+shift
+command="$*"
+case "$command" in
+  "git-receive-pack '"*"'") program="git receive-pack"; path="${command#git-receive-pack \'}";;
+  "git-upload-pack '"*"'") program="git upload-pack"; path="${command#git-upload-pack \'}";;
+  *" '/"*"'") program="${command%% \'/*}"; path="/${command#* \'/}";;
+  *) echo "fake ssh: unexpected command: $command" >&2; exit 1;;
+esac
+path="${path%\'}"
+exec $program "$here/remotes/${path#/}"

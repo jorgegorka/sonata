@@ -50,6 +50,8 @@ mod overview;
 pub mod processes;
 mod projects;
 mod proposals;
+mod publication;
+pub use publication::ForgeResolver;
 mod receipt_view;
 pub use receipt_view::ReceiptArtifactState;
 mod reviewing;
@@ -262,6 +264,10 @@ struct Inner {
     processes: std::sync::RwLock<Arc<dyn processes::ProcessTable>>,
     /// The session each Herdr pane was opened for, as the CLIs start: a bot's programs carry its pane.
     panes: std::sync::Mutex<HashMap<String, String>>,
+    /// The deliveries whose draft pull request an attempt is opening, so two attempts never run at once for one.
+    publishing: std::sync::Mutex<HashSet<String>>,
+    /// Finds `gh` and `glab`. None: they are looked for on the engine's command PATH (`Engine::forge_tool`).
+    forge_resolver: std::sync::RwLock<Option<ForgeResolver>>,
 }
 
 #[derive(Clone)]
@@ -374,6 +380,8 @@ impl Engine {
                 mcp_configs: std::sync::RwLock::new(None),
                 processes: std::sync::RwLock::new(Arc::new(processes::SystemProcesses)),
                 panes: std::sync::Mutex::new(HashMap::new()),
+                publishing: std::sync::Mutex::new(HashSet::new()),
+                forge_resolver: std::sync::RwLock::new(None),
             }),
         };
         if let Err(error) = engine.recover_onboarding_generations() {
@@ -432,6 +440,7 @@ impl Engine {
             }
         }
         self.recover_copies()?;
+        self.recover_publications()?;
         self.reconcile_work_items()?;
         let pumps: Vec<_> = self
             .store

@@ -888,7 +888,17 @@
     "deliveryCopyFailed": "Sonata could not prepare a copy of the code for this task: {{error}}",
     "deliveryNotSet": "Save the Delivery setup before checking it.",
     "deliveryCheckRunning": "The setup check is still running.",
-    "deliveryCheckNoBot": "Choose a bot that writes or tests the code before checking the tests or the browser."
+    "deliveryCheckNoBot": "Choose a bot that writes or tests the code before checking the tests or the browser.",
+    "deliveryForgeMissing": "{{cli}} is not installed, so Sonata can't open pull requests.",
+    "deliveryForgeSignedOut": "{{cli}} isn't signed in to {{host}}. Run “{{cli}} auth login” in a terminal, then check again.",
+    "publicationNotAllowed": "Sonata opens a draft pull request only for a delivery that succeeded on a branch of its own, when Delivery setup allows draft pull requests.",
+    "publicationBranchMoved": "The branch moved after Sonata's last check, so Sonata didn't publish it.",
+    "publicationUnreviewed": "No check passed on a commit of this delivery with all its work committed, so Sonata didn't publish it.",
+    "publicationRemoteChanged": "The remote {{remote}} no longer sends changes to the address Delivery setup recorded. Check the Delivery setup, then try again.",
+    "publicationClosed": "A pull request for this branch was already closed or merged: {{url}}",
+    "publicationAmbiguous": "More than one pull request uses this branch, so Sonata opened none.",
+    "publicationUnderway": "Sonata is already opening this delivery's pull request.",
+    "publicationFailed": "Sonata could not open the draft pull request: {{error}}"
   },
   "linux": {
     "skills": {

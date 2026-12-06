@@ -2,7 +2,7 @@
 //! Development pack, and the tasks that wait for the user. Built from the database alone (`Engine::project_overview`).
 use serde::Serialize;
 
-use crate::model::{RoundView, RunGlance, Verified};
+use crate::model::{DeliveryPublication, RoundView, RunGlance, Verified};
 use crate::work_items::WorkItem;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -36,6 +36,11 @@ pub struct DeliveryGlance {
     pub result: Option<ResultRef>,
     /// The steps whose latest result passed with checks that already failed before the change, in step order.
     pub failed_before: Vec<FailedBefore>,
+    /// Delivery setup allows draft pull requests, the delivery succeeded, and it has a branch of its own: the card
+    /// may offer to open its draft pull request. The engine checks the rest when asked (`publish_delivery`).
+    pub publishable: bool,
+    /// What Sonata's last attempt to open the delivery's draft pull request did; None when it never tried.
+    pub publication: Option<DeliveryPublication>,
 }
 
 /// A step whose latest result passed while some of its checks fail as they did before the change: the step's name

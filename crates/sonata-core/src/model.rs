@@ -1392,8 +1392,8 @@ pub struct SetupCheck {
     pub status: SetupStatus,
     /// When the check started.
     pub checked_at: Option<String>,
-    /// In order: repository, copy, roles, publication, then tests and browser. While the check task runs, the
-    /// bot's checks are not there yet.
+    /// In order: repository, copy, roles, publication, forge, then tests and browser. While the check task runs,
+    /// the bot's checks are not there yet.
     pub items: Vec<CheckItem>,
     /// The "Check delivery setup" task, when a bot had something to check.
     pub task_id: Option<String>,
@@ -1420,7 +1420,7 @@ pub enum SetupStatus {
 /// One thing the setup check looked at, and what it found.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckItem {
-    /// repository | copy | roles | publication | tests | browser
+    /// repository | copy | roles | publication | forge | tests | browser
     pub name: String,
     pub result: CheckResult,
     /// Git's or the bot's own words.
@@ -1518,4 +1518,84 @@ pub struct DeliveryWorkspace {
     pub attempts: u32,
     /// When a pass may try again to remove the ready copy, after a removal failed.
     pub retry_at: Option<String>,
+}
+
+/// Where Sonata's attempt to open a delivery's draft pull request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationState {
+    /// The branch is being pushed. Left by a crash, it reads as `failed` at the next start.
+    Pushing,
+    /// The pull request is being opened. Left by a crash, it reads as `uncertain` at the next start.
+    Creating,
+    /// Sonata opened the draft pull request, and looking again found it.
+    Created,
+    /// Looking first found an open pull request for the branch: Sonata pushed nothing.
+    Found,
+    /// Opening the pull request failed or was cut short, or the forge didn't list it right after: Sonata can't tell
+    /// whether it was opened.
+    Uncertain,
+    /// The attempt stopped before it opened anything.
+    Failed,
+}
+
+impl PublicationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PublicationState::Pushing => "pushing",
+            PublicationState::Creating => "creating",
+            PublicationState::Created => "created",
+            PublicationState::Found => "found",
+            PublicationState::Uncertain => "uncertain",
+            PublicationState::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "pushing" => Some(PublicationState::Pushing),
+            "creating" => Some(PublicationState::Creating),
+            "created" => Some(PublicationState::Created),
+            "found" => Some(PublicationState::Found),
+            "uncertain" => Some(PublicationState::Uncertain),
+            "failed" => Some(PublicationState::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// A delivery's draft pull request, as Sonata's last attempt to open it left it. The engine writes every field; no
+/// bot's words are in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveryPublication {
+    /// The delivery: a root task.
+    pub work_item_id: String,
+    pub project_id: String,
+    pub forge: Forge,
+    /// The forge's `host/owner/repo`, as Delivery setup recorded it.
+    pub repository: String,
+    pub remote: String,
+    /// The address the branch is pushed to: the remote's push address, as Delivery setup recorded it.
+    pub remote_url: String,
+    pub branch: String,
+    /// The branch the pull request goes into.
+    pub target: String,
+    /// The commit pushed: the one the delivery's last passed check saw. None when the attempt stopped before it
+    /// knew it.
+    pub head_sha: Option<String>,
+    pub title: Option<String>,
+    /// SHA-256 of the body Sonata wrote, once it wrote one.
+    pub body_sha256: Option<String>,
+    pub state: PublicationState,
+    /// The pull request's address: the one opened or found, or the closed one that stopped the attempt.
+    pub url: Option<String>,
+    /// Why the attempt stopped, as a refusal's code and params for the UI to word. Git's and the forge tool's own
+    /// words are in its `error` param, without credentials.
+    pub error: Option<Problem>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Only in `publish_delivery`'s answer: the earlier attempt left it `uncertain`, Sonata looked again and found
+    /// no pull request for the branch, and opens one only when asked again with `confirm_create`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_create: bool,
 }

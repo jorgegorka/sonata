@@ -1,11 +1,12 @@
-//! The project's Overview, from what Sonata recorded: tasks, workflow runs, their visits, approvals and receipts, and
-//! the delivery copies' rows. It runs no Git and reads no state file; the only files it reads are the engine's
+//! The project's Overview, from what Sonata recorded: tasks, workflow runs, their visits, approvals and receipts, the
+//! delivery copies' rows and what became of each delivery's draft pull request. It runs no Git and reads no state file; the only files it reads are the engine's
 //! snapshots of approved files, to count the requirements a check covered (`Engine::verified`).
 use std::cmp::Reverse;
 
 use bridge_proto::receipt::{CheckStatus, Verdict};
 
 use super::board::{preview, PREVIEW_MAX};
+use super::publication::publishable;
 use super::*;
 use crate::development::workflow_stage;
 use crate::envelope::flat;
@@ -34,9 +35,12 @@ impl Engine {
     pub async fn project_overview(&self) -> Result<ProjectOverview> {
         let items = self.list_work_items().await?;
         let attention = self.attention().await;
-        let ticked = self.store.delivery_settings()?.map(|s| s.workflows).unwrap_or_default();
+        let settings = self.store.delivery_settings()?;
+        let ticked = settings.as_ref().map(|s| s.workflows.clone()).unwrap_or_default();
         let copies: HashMap<String, DeliveryWorkspace> =
             self.store.delivery_copy_rows()?.into_iter().map(|c| (c.work_item_id.clone(), c)).collect();
+        let mut publications: HashMap<String, DeliveryPublication> =
+            self.store.delivery_publications()?.into_iter().map(|p| (p.work_item_id.clone(), p)).collect();
         let mut deliveries = Vec::new();
         let mut old = Vec::new();
         for (at, root) in items.iter().enumerate().filter(|(_, w)| w.parent_id.is_none()) {
@@ -44,7 +48,12 @@ impl Engine {
             let roles = route.def.steps.iter().any(|s| s.role.is_some());
             let is_ticked = route.workflow_id.as_ref().is_some_and(|id| ticked.contains(id));
             if roles || is_ticked || copies.contains_key(&root.id) {
-                deliveries.push((at, self.delivery(root, route, &items, copies.get(&root.id), &attention)?));
+                let copy = copies.get(&root.id);
+                let publishable = settings.as_ref().is_some_and(|s| publishable(s, root, route.run.as_ref(), copy));
+                let mut delivery = self.delivery(root, route, &items, copy, &attention)?;
+                delivery.publishable = publishable;
+                delivery.publication = publications.remove(&root.id);
+                deliveries.push((at, delivery));
             } else if workflow_stage(&route.name).is_some() {
                 old.push(root);
             }
@@ -123,6 +132,8 @@ impl Engine {
             now,
             result,
             failed_before,
+            publishable: false,
+            publication: None,
         })
     }
 
@@ -224,7 +235,7 @@ impl Engine {
 
     /// How many approved requirements the last receipt of a step that must cover them all covered; None when the
     /// route has no such step or it handed in no receipt.
-    fn verified_of(&self, run: &WorkflowRun, visits: &[Visit]) -> Result<Option<Verified>> {
+    pub(super) fn verified_of(&self, run: &WorkflowRun, visits: &[Visit]) -> Result<Option<Verified>> {
         let covers = |id: &str| {
             workflow::step(&run.def, id).and_then(|s| s.verdict.as_ref()).is_some_and(|rule| rule.covers_approved)
         };
@@ -239,7 +250,7 @@ impl Engine {
 
     /// The steps that report a verdict whose latest result passed with checks its own receipt calls failed before the
     /// change, which Sonata accepted only on the setup check's record. A name is the bot's: on one line, cut short.
-    fn failed_before_of(&self, def: &WorkflowDef, visits: &[Visit]) -> Result<Vec<FailedBefore>> {
+    pub(super) fn failed_before_of(&self, def: &WorkflowDef, visits: &[Visit]) -> Result<Vec<FailedBefore>> {
         let mut found = Vec::new();
         for step in def.steps.iter().filter(|s| gates::reports_verdict(s)) {
             let latest = visits.iter().rev().find(|v| v.step_id == step.id && v.result_message.is_some());

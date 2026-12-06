@@ -272,6 +272,31 @@ pub enum Refusal {
     DeliveryCheckRunning,
     #[error("no bot writes or tests the code to check the tests or the browser")]
     DeliveryCheckNoBot,
+    /// The setup check, and a publication, found no `cli` (`gh` or `glab`) to open pull requests with.
+    #[error("{cli} is not installed, so Sonata can't open pull requests")]
+    DeliveryForgeMissing { cli: String },
+    #[error("{cli} isn't signed in to {host}")]
+    DeliveryForgeSignedOut { cli: String, host: String },
+    /// Delivery setup doesn't allow draft pull requests, or the task is no delivery that succeeded on a branch of its
+    /// own in the repository Delivery setup names.
+    #[error("Sonata may not open a draft pull request for this task")]
+    PublicationNotAllowed,
+    #[error("the branch moved after Sonata's last check")]
+    PublicationBranchMoved,
+    /// The run's last passed verdict has no clean commit stamped on it.
+    #[error("no check passed on a commit of the delivery with all its work committed")]
+    PublicationUnreviewed,
+    #[error("remote {remote} no longer pushes to the address Delivery setup recorded")]
+    PublicationRemoteChanged { remote: String },
+    #[error("a pull request for this branch was already closed or merged: {url}")]
+    PublicationClosed { url: String },
+    #[error("more than one pull request uses this branch")]
+    PublicationAmbiguous,
+    #[error("Sonata is already opening this delivery's pull request")]
+    PublicationUnderway,
+    /// Git or the forge's tool failed; `error` is its own words, without credentials.
+    #[error("Sonata could not open the draft pull request: {error}")]
+    PublicationFailed { error: String },
 }
 
 impl Refusal {
@@ -411,6 +436,16 @@ impl Refusal {
             Refusal::DeliveryNotSet => "deliveryNotSet",
             Refusal::DeliveryCheckRunning => "deliveryCheckRunning",
             Refusal::DeliveryCheckNoBot => "deliveryCheckNoBot",
+            Refusal::DeliveryForgeMissing { .. } => "deliveryForgeMissing",
+            Refusal::DeliveryForgeSignedOut { .. } => "deliveryForgeSignedOut",
+            Refusal::PublicationNotAllowed => "publicationNotAllowed",
+            Refusal::PublicationBranchMoved => "publicationBranchMoved",
+            Refusal::PublicationUnreviewed => "publicationUnreviewed",
+            Refusal::PublicationRemoteChanged { .. } => "publicationRemoteChanged",
+            Refusal::PublicationClosed { .. } => "publicationClosed",
+            Refusal::PublicationAmbiguous => "publicationAmbiguous",
+            Refusal::PublicationUnderway => "publicationUnderway",
+            Refusal::PublicationFailed { .. } => "publicationFailed",
         }
     }
 
@@ -515,7 +550,11 @@ impl Refusal {
             Refusal::DeliveryRemoteUnknown { remote } | Refusal::DeliveryRemoteUnsupported { remote } => {
                 json!({ "remote": remote })
             }
-            Refusal::DeliveryCopyFailed { error } => json!({ "error": error }),
+            Refusal::DeliveryCopyFailed { error } | Refusal::PublicationFailed { error } => json!({ "error": error }),
+            Refusal::DeliveryForgeMissing { cli } => json!({ "cli": cli }),
+            Refusal::DeliveryForgeSignedOut { cli, host } => json!({ "cli": cli, "host": host }),
+            Refusal::PublicationRemoteChanged { remote } => json!({ "remote": remote }),
+            Refusal::PublicationClosed { url } => json!({ "url": url }),
             _ => json!({}),
         }
     }
@@ -662,6 +701,16 @@ impl Refusal {
             Refusal::DeliveryNotSet,
             Refusal::DeliveryCheckRunning,
             Refusal::DeliveryCheckNoBot,
+            Refusal::DeliveryForgeMissing { cli: "gh".into() },
+            Refusal::DeliveryForgeSignedOut { cli: "gh".into(), host: "github.com".into() },
+            Refusal::PublicationNotAllowed,
+            Refusal::PublicationBranchMoved,
+            Refusal::PublicationUnreviewed,
+            Refusal::PublicationRemoteChanged { remote: "origin".into() },
+            Refusal::PublicationClosed { url: "https://github.com/acme/shop/pull/7".into() },
+            Refusal::PublicationAmbiguous,
+            Refusal::PublicationUnderway,
+            Refusal::PublicationFailed { error: "the remote rejected the push".into() },
         ]
     }
 }

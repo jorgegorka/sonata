@@ -88,7 +88,7 @@ fn second_project(s: &Setup) -> Engine {
 }
 
 /// The database version this build migrates to.
-const LATEST: i64 = 22;
+const LATEST: i64 = 23;
 
 fn user_version(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
@@ -1016,6 +1016,11 @@ async fn the_engine_checks_pass_on_a_good_repository_and_no_task_is_made_with_no
     s.repo.git(&["remote", "add", "origin", "https://git.example.com/acme/shop.git"]);
     let input = DeliverySettingsInput { publication: drafts("origin", "main"), ..engine_only(&s) };
     s.h.engine.save_delivery_settings(input).unwrap();
+    // A fake `gh`, signed in, that logs what it is asked: the setup check asks no real one.
+    let fakes = tempfile::tempdir().unwrap();
+    let (gh, asked) = (fakes.path().join("gh"), fakes.path().join("gh.log"));
+    script(&gh, &format!("printf '%s\\n' \"$*\" >> '{}'", asked.display()));
+    s.h.engine.set_forge_resolver(std::sync::Arc::new(move |name: &str| (name == "gh").then(|| gh.clone())));
     let before = s.h.engine.delivery_settings().unwrap();
     assert_eq!((status(&before), before.check.items.len(), before.check.task_id), ("not_checked".into(), 0, None));
 
@@ -1028,10 +1033,12 @@ async fn the_engine_checks_pass_on_a_good_repository_and_no_task_is_made_with_no
             ("copy", "passed"),
             ("roles", "passed"),
             ("publication", "passed"),
+            ("forge", "passed"),
             ("tests", "skipped"),
             ("browser", "skipped"),
         ])
     );
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "auth status --hostname=git.example.com\n", "the fake gh");
     assert_eq!((status(&view), view.check.task_id.clone()), ("passed".into(), None));
     assert!(view.check.checked_at.is_some());
     assert!(view.check.items.iter().all(|i| i.problems.is_empty() && !i.missing && i.evidence.is_empty()));
@@ -1219,6 +1226,7 @@ fn with_separate_copies_off_no_bots_and_no_pull_requests_those_checks_are_skippe
             ("copy", "skipped"),
             ("roles", "skipped"),
             ("publication", "skipped"),
+            ("forge", "skipped"),
             ("tests", "skipped"),
             ("browser", "skipped"),
         ])
@@ -1323,7 +1331,13 @@ async fn the_check_task_goes_to_the_tester_and_works_in_its_own_copy() {
     assert_eq!(status(&view), "checking");
     assert_eq!(
         results(&view),
-        named(&[("repository", "passed"), ("copy", "passed"), ("roles", "passed"), ("publication", "skipped")]),
+        named(&[
+            ("repository", "passed"),
+            ("copy", "passed"),
+            ("roles", "passed"),
+            ("publication", "skipped"),
+            ("forge", "skipped"),
+        ]),
         "the bot's checks come once its task is finished"
     );
     let id = view.check.task_id.clone().expect("a check task");
@@ -1445,6 +1459,7 @@ async fn a_qa_probe_receipt_gives_the_tests_and_browser_results() {
             ("copy", "passed"),
             ("roles", "passed"),
             ("publication", "skipped"),
+            ("forge", "skipped"),
             ("tests", "passed"),
             ("browser", "failed"),
         ])
@@ -1521,7 +1536,7 @@ async fn an_older_bots_version_1_qa_probe_receipt_is_still_read() {
     hand_in_receipt(&s, &id, &files, receipt).await;
 
     let view = s.h.engine.delivery_settings().unwrap();
-    assert_eq!(&results(&view)[4..], &named(&[("tests", "passed"), ("browser", "passed")])[..]);
+    assert_eq!(&results(&view)[5..], &named(&[("tests", "passed"), ("browser", "passed")])[..]);
     assert_eq!(status(&view), "passed");
 }
 
@@ -1582,7 +1597,7 @@ async fn the_status_is_checking_while_the_task_runs_and_outdated_once_the_settin
 
     let saved = s.h.engine.save_delivery_settings(changed).unwrap();
     assert_eq!(status(&saved), "outdated");
-    assert_eq!(saved.check.items.len(), 6, "the last results are kept");
+    assert_eq!(saved.check.items.len(), 7, "the last results are kept");
     assert_eq!(status(&s.h.engine.save_delivery_settings(valid(&s)).unwrap()), "passed", "the same settings again");
 }
 

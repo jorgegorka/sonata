@@ -888,7 +888,17 @@
     "deliveryCopyFailed": "Sonata konnte für diese Aufgabe keine Kopie des Codes vorbereiten: {{error}}",
     "deliveryNotSet": "Speichere die Auslieferungs-Einrichtung, bevor du sie prüfst.",
     "deliveryCheckRunning": "Die Prüfung der Einrichtung läuft noch.",
-    "deliveryCheckNoBot": "Wähle einen Bot, der den Code schreibt oder testet, bevor du die Tests oder den Browser prüfst."
+    "deliveryCheckNoBot": "Wähle einen Bot, der den Code schreibt oder testet, bevor du die Tests oder den Browser prüfst.",
+    "deliveryForgeMissing": "{{cli}} ist nicht installiert, daher kann Sonata keine Pull Requests öffnen.",
+    "deliveryForgeSignedOut": "{{cli}} ist nicht bei {{host}} angemeldet. Führe „{{cli}} auth login“ in einem Terminal aus und prüfe dann erneut.",
+    "publicationNotAllowed": "Sonata öffnet einen Pull Request als Entwurf nur für eine Auslieferung, die auf einem eigenen Branch erfolgreich war, wenn die Auslieferungs-Einrichtung Pull Requests als Entwurf erlaubt.",
+    "publicationBranchMoved": "Der Branch hat sich nach Sonatas letzter Prüfung bewegt, daher hat Sonata ihn nicht veröffentlicht.",
+    "publicationUnreviewed": "Keine Prüfung hat einen Commit dieser Auslieferung bestanden, in dem alle Arbeit committet war, daher hat Sonata sie nicht veröffentlicht.",
+    "publicationRemoteChanged": "Das Remote {{remote}} sendet Änderungen nicht mehr an die Adresse, die die Auslieferungs-Einrichtung gespeichert hat. Prüfe die Auslieferungs-Einrichtung und versuche es dann erneut.",
+    "publicationClosed": "Ein Pull Request für diesen Branch wurde bereits geschlossen oder zusammengeführt: {{url}}",
+    "publicationAmbiguous": "Mehr als ein Pull Request nutzt diesen Branch, daher hat Sonata keinen geöffnet.",
+    "publicationUnderway": "Sonata öffnet den Pull Request dieser Auslieferung bereits.",
+    "publicationFailed": "Sonata konnte den Pull Request als Entwurf nicht öffnen: {{error}}"
   },
   "linux": {
     "skills": {

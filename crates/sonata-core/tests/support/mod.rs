@@ -55,7 +55,14 @@ pub fn relaunch(previous: &Harness) -> Harness {
         },
     );
     engine.set_process_table(FakeProcesses::new());
+    engine.set_forge_resolver(no_forge());
     Harness { engine, rt, paths, _tmp: tmp }
+}
+
+/// Finds no `gh` or `glab`, so that no test runs the user's own, signed in to their account. A test of publication
+/// gives the engine its fakes instead.
+pub fn no_forge() -> sonata_core::engine::ForgeResolver {
+    Arc::new(|_| None)
 }
 
 fn build_harness(store: impl FnOnce(&AppPaths) -> Store, turn_start_grace: Option<Duration>) -> Harness {
@@ -68,8 +75,9 @@ fn build_harness(store: impl FnOnce(&AppPaths) -> Store, turn_start_grace: Optio
         rt.clone(),
         EngineConfig { paths: paths.clone(), sbot_dir: tmp.path().join("bin"), fallback_lines: 200, turn_start_grace },
     );
-    // No test looks at the machine's processes unless it says so.
+    // No test looks at the machine's processes, or runs the user's own `gh` or `glab`, unless it says so.
     engine.set_process_table(FakeProcesses::new());
+    engine.set_forge_resolver(no_forge());
     Harness { engine, rt, paths, _tmp: tmp }
 }
 

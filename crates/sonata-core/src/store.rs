@@ -6,6 +6,7 @@ mod development;
 mod gates;
 mod orchestration;
 mod projects;
+mod publication;
 mod work_items;
 pub use delivery::RootTask;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
@@ -201,6 +202,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Sql(delivery::SCHEMA),
     Migration::Code(delivery::copy_retries),
     Migration::Code(request_authors),
+    Migration::Sql(publication::SCHEMA),
 ];
 
 const GATES_SCHEMA: &str = "

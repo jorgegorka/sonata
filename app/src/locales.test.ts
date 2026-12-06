@@ -78,7 +78,9 @@ const ERROR_CODES = [
   "deliveryWorkflowOwnCopy", "deliveryWorkflowGone", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
   "deliveryReviewerSameVendor", "deliveryTesterSameVendor", "deliveryRemoteUnknown", "deliveryRemoteUnsupported",
   "deliveryTargetRequired", "deliveryCopyFailed", "deliveryNotSet", "deliveryCheckRunning", "deliveryCheckNoBot",
-  "deliveryRolesBreakWorkflow", "deliveryRoleNotSet",
+  "deliveryRolesBreakWorkflow", "deliveryRoleNotSet", "deliveryForgeMissing", "deliveryForgeSignedOut",
+  "publicationNotAllowed", "publicationBranchMoved", "publicationUnreviewed", "publicationRemoteChanged",
+  "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 

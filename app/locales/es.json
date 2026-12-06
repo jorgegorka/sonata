@@ -888,7 +888,17 @@
     "deliveryCopyFailed": "Sonata no pudo preparar una copia del código para esta tarea: {{error}}",
     "deliveryNotSet": "Guarda la configuración de entrega antes de comprobarla.",
     "deliveryCheckRunning": "La comprobación de la configuración sigue en marcha.",
-    "deliveryCheckNoBot": "Elige un bot que escriba o pruebe el código antes de comprobar las pruebas o el navegador."
+    "deliveryCheckNoBot": "Elige un bot que escriba o pruebe el código antes de comprobar las pruebas o el navegador.",
+    "deliveryForgeMissing": "{{cli}} no está instalado, así que Sonata no puede abrir pull requests.",
+    "deliveryForgeSignedOut": "{{cli}} no ha iniciado sesión en {{host}}. Ejecuta “{{cli}} auth login” en una terminal y vuelve a comprobar.",
+    "publicationNotAllowed": "Sonata solo abre una pull request en borrador para una entrega que terminó bien en una rama propia, cuando la configuración de entrega permite pull requests en borrador.",
+    "publicationBranchMoved": "La rama se movió después de la última comprobación de Sonata, así que Sonata no la publicó.",
+    "publicationUnreviewed": "Ninguna comprobación aprobó un commit de esta entrega con todo su trabajo confirmado, así que Sonata no la publicó.",
+    "publicationRemoteChanged": "El remoto {{remote}} ya no envía los cambios a la dirección que guardó la configuración de entrega. Revisa la configuración de entrega y vuelve a intentarlo.",
+    "publicationClosed": "Ya hay una pull request cerrada o fusionada para esta rama: {{url}}",
+    "publicationAmbiguous": "Más de una pull request usa esta rama, así que Sonata no abrió ninguna.",
+    "publicationUnderway": "Sonata ya está abriendo la pull request de esta entrega.",
+    "publicationFailed": "Sonata no pudo abrir la pull request en borrador: {{error}}"
   },
   "linux": {
     "skills": {

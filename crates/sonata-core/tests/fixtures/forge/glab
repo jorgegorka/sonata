@@ -1,0 +1,47 @@
+#!/bin/sh
+# A fake `glab` for tests/publication.rs. It reaches no network and no account. A test copies it into its own
+# fixture folder as bin/glab; it logs each call to ../state/glab.log (`=== <entries in its folder> <its folder>`, then
+# one argument a line) and answers from the files in ../state:
+#   signed_out    `auth status` fails as glab does for a host it isn't signed in to
+#   list.json     what `mr list` prints; `[]` when missing
+#   list_fails    `mr list` fails with this file's text
+#   list_waits    `mr list` waits until `release` is there
+#   created.json  becomes list.json when `mr create` creates
+#   created.url   what `mr create` prints
+#   fail_before   `mr create` fails without creating
+#   fail_after    `mr create` creates, then fails
+here="$(cd "${0%/*}/.." && pwd)"
+PATH="$here/bin:/usr/bin:/bin"
+export PATH
+state="$here/state"
+{
+  printf '=== %s %s\n' "$(ls -A | wc -l | tr -d ' ')" "$PWD"
+  for argument in "$@"; do printf '%s\n' "$argument"; done
+} >> "$state/glab.log"
+case "$1 $2" in
+  "auth status")
+    if [ -f "$state/signed_out" ]; then
+      echo "No token found for the host. Run glab auth login to sign in." >&2
+      exit 1
+    fi
+    echo "Logged in to the fixture forge"
+    exit 0;;
+  "mr list")
+    if [ -f "$state/list_waits" ]; then
+      while [ ! -f "$state/release" ]; do sleep 0.05; done
+    fi
+    if [ -f "$state/list_fails" ]; then cat "$state/list_fails" >&2; exit 1; fi
+    if [ -f "$state/list.json" ]; then cat "$state/list.json"; else echo "[]"; fi
+    exit 0;;
+  "mr create")
+    for argument in "$@"; do
+      case "$argument" in --description-file=*) cp "${argument#--description-file=}" "$state/body.md";; esac
+    done
+    if [ -f "$state/fail_before" ]; then echo "pull request create failed: HTTP 502" >&2; exit 1; fi
+    if [ -f "$state/created.json" ]; then cp "$state/created.json" "$state/list.json"; fi
+    if [ -f "$state/created.url" ]; then cat "$state/created.url"; fi
+    if [ -f "$state/fail_after" ]; then echo "connection reset after the request was sent" >&2; exit 1; fi
+    exit 0;;
+esac
+echo "fake glab: unexpected arguments: $*" >&2
+exit 2
