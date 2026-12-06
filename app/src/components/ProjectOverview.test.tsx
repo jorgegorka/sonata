@@ -258,6 +258,43 @@ describe("the overview's deliveries", () => {
     expect(side.querySelector(".workflow-pause")).toBeNull();
   });
 
+  it("says a delivery or its part waits on a dialog in a bot's terminal, names only the bot, and opens the task to answer it", async () => {
+    const dialog = part({ kind: "dialog", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer" });
+    data.deliveries = [
+      delivery("change", { steps: steps(3), now: { kind: "dialog", step: "Make the change", round: null, handle: "dev-writer" } }),
+      delivery("review", { steps: steps(4), now: { kind: "dialog", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer" } }),
+      large("large", dialog, { now: { kind: "part_needs_you", part: dialog } }),
+    ];
+    data.needs_you = [data.deliveries[0].task, data.deliveries[1].task, dialog.task];
+    await render();
+    const [change, review, parted] = cards();
+    expect(change.querySelector(".delivery-now")?.textContent).toBe("Waiting on a dialog in @dev-writer's terminal · Make the change");
+    expect(change.querySelector(".delivery-now")?.classList.contains("dialog")).toBe(true);
+    expect(review.querySelector(".delivery-now")?.textContent).toBe("Waiting on a dialog in @dev-reviewer's terminal · Review the change · round 1 of 3");
+    const now = parted.querySelector(".delivery-now")!;
+    expect(now.textContent).toBe("Waiting on a dialog in @dev-reviewer's terminal · Part 2 of 2, Add the free shipping note: Review the change · round 1 of 3");
+    expect(now.classList.contains("dialog")).toBe(true);
+    // The headline names the part already; the dialog's words stay in the bot's terminal, where the board card shows them.
+    expect(parted.querySelector(".delivery-part")).toBeNull();
+    for (const card of [change, review, parted]) {
+      expect(card.querySelector(".delivery-question")).toBeNull();
+      expect(buttons("Open task", card)).toHaveLength(0);
+    }
+    await click(buttons("Answer on the task board", change)[0]);
+    expect(onOpen).toHaveBeenLastCalledWith(data.deliveries[0].task);
+    await click(buttons("Answer on the task board", parted)[0]);
+    expect(onOpen).toHaveBeenLastCalledWith(dialog.task);
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const [own, , part] = cards();
+      expect(own.querySelector(".delivery-now")?.textContent).toBe(i18n.t("overview.now.dialog", { bot: "dev-writer", step: "Make the change" }));
+      const round = i18n.t("overview.now.round", { step: "Review the change", round: 1, max: 3 });
+      expect(part.querySelector(".delivery-now")?.textContent)
+        .toBe(i18n.t("overview.now.partDialog", { bot: "dev-reviewer", number: 2, total: 2, title: "Add the free shipping note", now: round }));
+      expect(host.textContent).not.toMatch(/overview\.|Waiting on a dialog/);
+    }
+  });
+
   it("says a part's state in every language", async () => {
     const asked = part({ kind: "question", step: "Review the change", round: REVIEW_ROUND, handle: "dev-reviewer", question: "Which?" });
     const waits = part({ kind: "paused", glance: glance("r-note", { step: "Review the change", pause: { kind: "verdict", step_id: "review", verdict: "blocked" }, approval: null }) });

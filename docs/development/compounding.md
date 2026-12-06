@@ -1,6 +1,6 @@
 # Compounding and proof: the rest of Phase 4
 
-Status: proposal, not implemented. Scope is the rest of Phase 4 of the Flow-Next review roadmap
+Status: confirmed by the product owner on 2026-12-06 (every recommendation in §8); being implemented task by task. Scope is the rest of Phase 4 of the Flow-Next review roadmap
 (`~/.claude/plans/in-the-last-week-sleepy-beaver.md:185-188`, "Phase 4: Compounding and proof"): a lessons store,
 plan-sync, risk-tiered review, a test-first defect route, and publication in the engine, which Phase 2 deferred
 (`delivery-settings.md`, §7) and Phase 3 left out (`delivery-routes.md`, §8). It also takes the open items of the
@@ -484,7 +484,7 @@ Locales: no.
 
 ## 8. Open questions for the product owner
 
-Implementation proceeds with each recommendation as a provisional decision.
+The product owner confirmed every recommendation below on 2026-12-06.
 
 1. **Who keeps a bot's lesson?** (a) The PM keeps each one; (b) kept automatically, the PM retires; (c) an admin
    switch between them. *Recommend (a).* Lessons outlive the task and reach every later bot; one click per lesson

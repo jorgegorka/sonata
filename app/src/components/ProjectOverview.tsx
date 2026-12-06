@@ -62,15 +62,19 @@ function nowText(now: DeliveryNow, t: Translate): string {
     case "changes_requested": return t("overview.now.changes_requested", { asked: now.round - 1, max: now.max });
     case "question": return now.round ? t("overview.now.questionRound", { step: now.step, round: now.round.round, max: now.round.max })
       : t("overview.now.question", { step: now.step });
+    // The bot is named by its handle alone: the dialog's words stay in its terminal, and the task's board card shows them.
+    case "dialog": return now.round ? t("overview.now.dialogRound", { bot: now.handle, step: now.step, round: now.round.round, max: now.round.max })
+      : t("overview.now.dialog", { bot: now.handle, step: now.step });
     case "approval": return t(now.changed ? "overview.now.approvalChanged" : "overview.now.approval");
     case "paused": return pauseText(now.glance, t);
     case "done": return t("overview.now.done");
     case "stopped": return t(`overview.now.stopped_${STOPPED.includes(now.outcome) ? now.outcome : "failed"}`);
-    // The part that waits for the PM, then where it stands: where its bot asks, or what its run waits for.
+    // The part that waits for the PM, then where it stands: where its bot asks or waits on a dialog, or what its run waits for.
     case "part_needs_you": {
       const own = now.part.now;
-      return own.kind === "question" ? t("overview.now.partQuestion", partWords(now.part, stepText(own.step, own.round, t)))
-        : t("overview.now.partWaits", partWords(now.part, nowText(own, t)));
+      if (own.kind === "question") return t("overview.now.partQuestion", partWords(now.part, stepText(own.step, own.round, t)));
+      if (own.kind === "dialog") return t("overview.now.partDialog", { ...partWords(now.part, stepText(own.step, own.round, t)), bot: own.handle });
+      return t("overview.now.partWaits", partWords(now.part, nowText(own, t)));
     }
   }
 }
@@ -219,8 +223,9 @@ function DeliveryCard({ delivery, onOpenTask, onResult, onError }: {
     </>}
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
     <div className="actions start">
-      {/* The task's board card and chat already answer a bot's question, so the Overview takes the PM there. */}
-      {shown.kind === "question" ? <Button variant="primary" onClick={() => onOpenTask(on)}>{t("overview.answer")}</Button>
+      {/* The task's board card and chat already answer a bot's question, and the dialog in a bot's terminal, so the
+          Overview takes the PM there. */}
+      {shown.kind === "question" || shown.kind === "dialog" ? <Button variant="primary" onClick={() => onOpenTask(on)}>{t("overview.answer")}</Button>
         : <Button onClick={() => onOpenTask(task)}>{t("overview.openTask")}</Button>}
       {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}
     </div>

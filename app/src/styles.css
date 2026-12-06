@@ -712,7 +712,7 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-step.current span { color: var(--accent); }
 .delivery-step.stopped span { color: var(--error); }
 .delivery-now { margin: 14px 0 0; font-size: 13px; overflow-wrap: anywhere; }
-.delivery-now.approval, .delivery-now.paused, .delivery-now.question { color: var(--waits); }
+.delivery-now.approval, .delivery-now.paused, .delivery-now.question, .delivery-now.dialog { color: var(--waits); }
 .delivery-now.done { color: var(--ok); }
 .delivery-now.stopped { color: var(--error); }
 .delivery-failed-before { margin: 6px 0 0; font-size: 13px; color: var(--waits); overflow-wrap: anywhere; }

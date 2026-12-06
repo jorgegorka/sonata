@@ -260,6 +260,45 @@ async fn ui_events_follow_the_message_lifecycle() {
     ));
 }
 
+/// A bot that waits on a dialog in its terminal makes its task need the user, and stops when the dialog closes; the
+/// Overview and the board hear of both from the project the session belongs to, even through an engine of no project.
+#[tokio::test]
+async fn a_session_that_starts_or_stops_waiting_on_a_dialog_tells_its_projects_tasks() {
+    use sonata_core::engine::UiEvent;
+    let h = harness_after(|_| {});
+    let checkout = tempfile::tempdir().unwrap();
+    let input = ProjectInput {
+        name: "Shop".into(),
+        default_directory: Some(checkout.path().display().to_string()),
+        default_provider: Provider::Claude,
+    };
+    let project = h.engine.create_project(input).unwrap();
+    let shop = h.engine.for_project(&project.id).unwrap();
+    let bot = shop.create_bot(claude_bot("Writer")).unwrap();
+    shop.queue_user_message(&bot.id, "hello").unwrap();
+    shop.pump(&bot.id).await;
+    let session = shop.sessions_of(&bot.id).unwrap().remove(0);
+    let pane = pane(&h, &session);
+    let mut rx = h.engine.subscribe_ui();
+    let told = |rx: &mut tokio::sync::broadcast::Receiver<UiEvent>| -> Vec<Option<String>> {
+        let changes = events(rx).into_iter().filter_map(|e| match e {
+            UiEvent::WorkItemsChanged { project_id } => Some(project_id),
+            _ => None,
+        });
+        changes.collect()
+    };
+    let shop = vec![Some(project.id.clone())];
+
+    h.engine.on_runtime_event(state(&pane, AgentState::Blocked)).await;
+    assert_eq!(told(&mut rx), shop, "the dialog opened");
+    h.engine.on_runtime_event(state(&pane, AgentState::Blocked)).await;
+    assert_eq!(told(&mut rx), [], "still the same dialog");
+    h.engine.on_runtime_event(state(&pane, AgentState::Working)).await;
+    assert_eq!(told(&mut rx), shop, "the dialog closed and the bot works again");
+    h.engine.on_runtime_event(state(&pane, AgentState::Working)).await;
+    assert_eq!(told(&mut rx), [], "no dialog came or went");
+}
+
 #[tokio::test]
 async fn a_grok_bot_starts_with_its_flags_an_app_chosen_session_and_its_trust_answer() {
     let h = harness();

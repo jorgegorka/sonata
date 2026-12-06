@@ -918,11 +918,23 @@ fn step_text(now: &Value, w: &Words) -> String {
     }
 }
 
-/// A part's line (`partText`): its number and title, then `now`.
-fn part_text(key: &str, part: &Value, now: String, w: &Words) -> String {
+/// A part's line (`partText`): its number and title, then `now`, and the `more` words its key takes.
+fn part_text(key: &str, part: &Value, now: String, more: &[(&str, String)], w: &Words) -> String {
     let words =
         [("number", text(&part["number"])), ("total", text(&part["total"])), ("title", text(&part["task"]["title"]))];
-    w.t(key, &[words.as_slice(), &[("now", now)]].concat())
+    w.t(key, &[words.as_slice(), &[("now", now)], more].concat())
+}
+
+/// A bot's dialog (`dialogText`): the bot whose terminal shows it, by its handle alone, then the step and its round.
+fn dialog_text(now: &Value, w: &Words) -> String {
+    let (bot, step) = (("bot", text(&now["handle"])), ("step", text(&now["step"])));
+    match present(&now["round"]) {
+        Some(round) => w.t(
+            "overview.now.dialogRound",
+            &[bot, step, ("round", text(&round["round"])), ("max", text(&round["max"]))],
+        ),
+        None => w.t("overview.now.dialog", &[bot, step]),
+    }
 }
 
 fn now_text(now: &Value, w: &Words) -> String {
@@ -941,6 +953,7 @@ fn now_text(now: &Value, w: &Words) -> String {
             ),
             None => w.t("overview.now.question", &[("step", text(&now["step"]))]),
         },
+        "dialog" => dialog_text(now, w),
         "approval" if now["changed"].as_bool() == Some(true) => w.t("overview.now.approvalChanged", &[]),
         "approval" => w.t("overview.now.approval", &[]),
         "paused" => pause_text(&now["glance"], w),
@@ -949,12 +962,15 @@ fn now_text(now: &Value, w: &Words) -> String {
             let outcome = now["outcome"].as_str().filter(|o| STOPPED.contains(o)).unwrap_or("failed");
             w.t(&format!("overview.now.stopped_{outcome}"), &[])
         }
-        // The part that waits for the PM, then where its bot asks or what its run waits for.
+        // The part that waits for the PM, then where its bot asks or waits on a dialog, or what its run waits for.
         "part_needs_you" => {
-            let part = &now["part"];
-            match part["now"]["kind"].as_str() {
-                Some("question") => part_text("overview.now.partQuestion", part, step_text(&part["now"], w), w),
-                _ => part_text("overview.now.partWaits", part, now_text(&part["now"], w), w),
+            let (part, own) = (&now["part"], &now["part"]["now"]);
+            match own["kind"].as_str() {
+                Some("question") => part_text("overview.now.partQuestion", part, step_text(own, w), &[], w),
+                Some("dialog") => {
+                    part_text("overview.now.partDialog", part, step_text(own, w), &[("bot", text(&own["handle"]))], w)
+                }
+                _ => part_text("overview.now.partWaits", part, now_text(own, w), &[], w),
             }
         }
         other => format!("({other})"),
@@ -1070,7 +1086,7 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
             // The part that runs, on a line of its own unless the headline names it as the part that waits for the PM.
             let headline = present(&d["now"]["part"]);
             let running = present(&d["parts"]["running"]).filter(|_| headline.is_none());
-            let running_part = running.map(|p| part_text("overview.part", p, now_text(&p["now"], w), w));
+            let running_part = running.map(|p| part_text("overview.part", p, now_text(&p["now"], w), &[], w));
             // A part whose run waits for the PM shows its pause under the parts line, unless the card names that part.
             let named = |g: &Value| {
                 [headline, running].into_iter().flatten().any(|p| p["task"]["workflow_run_id"] == g["run_id"])
@@ -5362,6 +5378,24 @@ mod tests {
         assert_eq!(
             now_text(&json!({"kind": "part_needs_you", "part": paused}), &w),
             "Waiting for you · Part 2 of 2, Add the free shipping note: Review the change reported Blocked"
+        );
+    }
+
+    #[test]
+    fn a_dialog_in_a_bots_terminal_reads_on_the_headline_as_the_app_shows_it() {
+        let w = Words::english();
+        let own = json!({"kind": "dialog", "step": "Check the requirements", "round": null, "handle": "dev-qa"});
+        assert_eq!(now_text(&own, &w), "Waiting on a dialog in @dev-qa's terminal · Check the requirements");
+        let looped = json!({"kind": "dialog", "step": "Review the change", "handle": "dev-reviewer",
+                            "round": {"step": "Review the change", "round": 2, "max": 3}});
+        assert_eq!(
+            now_text(&looped, &w),
+            "Waiting on a dialog in @dev-reviewer's terminal · Review the change · round 2 of 3"
+        );
+        let part = json!({"number": 1, "total": 2, "task": {"title": "Add the button"}, "now": looped});
+        assert_eq!(
+            now_text(&json!({"kind": "part_needs_you", "part": part}), &w),
+            "Waiting on a dialog in @dev-reviewer's terminal · Part 1 of 2, Add the button: Review the change · round 2 of 3"
         );
     }
 

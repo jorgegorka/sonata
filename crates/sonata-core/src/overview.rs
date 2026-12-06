@@ -76,6 +76,9 @@ pub enum DeliveryNow {
     /// A bot of the delivery asked the user a question and waits for the answer, at `step`, with `round` as for
     /// `Working`. `handle` is the bot that asks; `question` is its words, on one line and cut short.
     Question { step: String, round: Option<RoundView>, handle: String, question: String },
+    /// The terminal of a bot of the delivery shows a dialog that waits for the user, at `step`, with `round` as for
+    /// `Working`. `handle` is that bot; the dialog's own words stay in its terminal and on the task's board card.
+    Dialog { step: String, round: Option<RoundView>, handle: String },
     /// The run waits for the user to approve `files` at `step`; `changed` when they changed since the user approved
     /// them, or were removed.
     Approval { step: String, files: Vec<String>, changed: bool },
@@ -86,7 +89,8 @@ pub enum DeliveryNow {
     /// `failed`, `blocked` or `cancelled`.
     Stopped { outcome: String },
     /// The delivery is at a step that runs parts, and the part that runs waits for the user: its bot asked a question
-    /// (`part.now` is `Question`), or its run waits (`Approval` or `Paused`). The user answers on the part's task.
+    /// or waits on a dialog (`part.now` is `Question` or `Dialog`), or its run waits (`Approval` or `Paused`). The user
+    /// answers on the part's task.
     PartNeedsYou { part: Box<PartNow> },
 }
 
@@ -110,7 +114,7 @@ pub struct PartNow {
     /// The part's board task, where the user answers its bot.
     pub task: WorkItem,
     /// Where the part's run stands, read as a delivery's own `now` is: `Working`, `ChangesRequested`, `Question`,
-    /// `Approval` or `Paused`.
+    /// `Dialog`, `Approval` or `Paused`.
     pub now: DeliveryNow,
 }
 

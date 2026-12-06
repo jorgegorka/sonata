@@ -13,7 +13,7 @@ use sonata_core::envelope::LINE_BREAKS;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
 use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview};
-use sonata_core::runtime::{AgentState, RuntimeEvent};
+use sonata_core::runtime::{AgentState, RuntimeError, RuntimeEvent};
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
 use support::*;
@@ -581,24 +581,79 @@ async fn a_large_feature_counts_its_parts_and_waits_for_the_pm_on_a_part_whose_r
     );
 }
 
+/// The bot of `session` meets a dialog in its terminal (`state` Blocked), or goes back to work (`state` Working).
+async fn terminal(p: &Project, session: &Session, state: AgentState) {
+    p.h.engine.on_runtime_event(RuntimeEvent::State { pane_id: pane(&p.h, session), state }).await;
+    settle().await;
+}
+
 #[tokio::test]
-async fn a_part_whose_bot_waits_on_a_dialog_reads_as_a_deliverys_own_step_would() {
+async fn a_bot_that_waits_on_a_dialog_makes_its_delivery_wait_for_the_pm_until_the_dialog_closes() {
+    let p = project().await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let run = run_of(&p, &task).await;
+    let change = at(&p, &run, "change").await;
+    terminal(&p, &change, AgentState::Blocked).await;
+
+    let blocked = card(&p, &task).await;
+    let dialog = DeliveryNow::Dialog { step: "Make the change".into(), round: None, handle: "dev-writer".into() };
+    assert_eq!(blocked.now, dialog);
+    let read = json!({"kind": "dialog", "step": "Make the change", "round": null, "handle": "dev-writer"});
+    assert_eq!(serde_json::to_value(&blocked.now).unwrap(), read, "as the app reads it, with no words of the dialog");
+    assert_eq!(marks(&blocked), [Current, Ahead]);
+    assert_eq!(needs_you(&p).await, vec![task.id.clone()], "the board says it needs the user too");
+    terminal(&p, &change, AgentState::Working).await;
+    assert_eq!(card(&p, &task).await.now, working("Make the change", None), "the dialog closed");
+
+    let copy = copy_of(&p, &task);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    let review = at(&p, &run, "review").await;
+    terminal(&p, &review, AgentState::Blocked).await;
+    let reviewing = card(&p, &task).await;
+    let looped = round("Review the change", 1, 3);
+    let dialog = DeliveryNow::Dialog { step: "Review the change".into(), round: looped, handle: "dev-reviewer".into() };
+    assert_eq!(reviewing.now, dialog, "with the round, as Working would show it");
+}
+
+#[tokio::test]
+async fn a_bot_whose_terminal_did_not_start_is_not_said_to_wait_on_a_dialog() {
+    let p = project().await;
+    p.h.rt.state().start_failures.push_back(RuntimeError::StartFailed("claude not found".into()));
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    settle().await;
+
+    assert_eq!(item(&p, &task.id).await.state, "needs_you", "the board says the bot needs attention");
+    assert_eq!(card(&p, &task).await.now, working("Make the change", None), "no terminal, so no dialog in it");
+}
+
+#[tokio::test]
+async fn a_part_whose_bot_waits_on_a_dialog_makes_its_delivery_wait_for_the_pm_on_the_parts_task() {
     let p = project().await;
     let (task, copy) = large_feature_with_parts(&p).await;
     let button = part_run(&p, "button").await;
     make_change(&p, &button, &copy, "src/button.js", "// button\n").await;
     let review = at(&p, &button, "review").await;
-    let blocked = RuntimeEvent::State { pane_id: pane(&p.h, &review), state: AgentState::Blocked };
-    p.h.engine.on_runtime_event(blocked).await;
-    settle().await;
+    terminal(&p, &review, AgentState::Blocked).await;
 
-    let card = card(&p, &task).await;
-    assert_eq!(card.now, working("Plan the parts", None), "no pause and no question: the step still works");
-    let reviewing = working("Review the change", round("Review the change", 1, 3));
-    assert_eq!(running(&card), Some((1, 2, "Add the button", &reviewing)));
+    let waiting = card(&p, &task).await;
+    let DeliveryNow::PartNeedsYou { part } = &waiting.now else { panic!("{:?}", waiting.now) };
+    let dialog = DeliveryNow::Dialog {
+        step: "Review the change".into(),
+        round: round("Review the change", 1, 3),
+        handle: "dev-reviewer".into(),
+    };
     let blocked = part_task(&p, "button").await;
+    assert_eq!((part.number, part.total, part.task.id.as_str(), &part.now), (1, 2, blocked.id.as_str(), &dialog));
+    assert_eq!(running(&waiting), Some((1, 2, "Add the button", &dialog)));
     assert_eq!(blocked.state, "needs_you", "as the board says");
     assert_eq!(needs_you(&p).await, [blocked.id], "the part, and not its delivery as well");
+
+    terminal(&p, &review, AgentState::Working).await;
+    let answered = card(&p, &task).await;
+    assert_eq!(answered.now, working("Plan the parts", None));
+    let reviewing = working("Review the change", round("Review the change", 1, 3));
+    assert_eq!(running(&answered), Some((1, 2, "Add the button", &reviewing)));
+    assert!(needs_you(&p).await.is_empty());
 }
 
 #[tokio::test]

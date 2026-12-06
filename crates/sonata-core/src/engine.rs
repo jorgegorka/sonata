@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -1847,33 +1847,68 @@ impl Engine {
         }
     }
 
+    /// Tells the UI of each of the bot's sessions whose status changed. A session that starts or stops needing the
+    /// user's attention, as when its bot waits on a dialog in its terminal, also changes whether its task needs the
+    /// user (`list_work_items`), so its project's tasks are told to read again.
     fn publish_session_statuses(&self, live: &HashMap<String, Live>, bot_id: &str) {
-        let mut shown = self.inner.shown_sessions.lock().unwrap();
-        let gone: Vec<String> = shown
-            .iter()
-            .filter(|(id, (b, _))| b == bot_id && !live.contains_key(*id))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone {
-            if let Some((_, BotStatus::Offline)) | None = shown.remove(&id) {
-                continue;
-            }
-            self.emit(UiEvent::SessionStatus {
-                session_id: id,
-                bot_id: bot_id.to_string(),
-                status: BotStatus::Offline,
-            });
-        }
-        for (id, l) in live.iter().filter(|(_, l)| l.bot_id == bot_id) {
-            let before = shown.get(id).map_or(BotStatus::Offline, |s| s.1);
-            shown.insert(id.clone(), (bot_id.to_string(), l.status));
-            if before != l.status {
+        let attends = |status: BotStatus| status == BotStatus::NeedsAttention;
+        let mut attention = Vec::new();
+        {
+            let mut shown = self.inner.shown_sessions.lock().unwrap();
+            let gone: Vec<String> = shown
+                .iter()
+                .filter(|(id, (b, _))| b == bot_id && !live.contains_key(*id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in gone {
+                let before = shown.remove(&id).map_or(BotStatus::Offline, |s| s.1);
+                if before == BotStatus::Offline {
+                    continue;
+                }
+                if attends(before) {
+                    attention.push(id.clone());
+                }
                 self.emit(UiEvent::SessionStatus {
-                    session_id: id.clone(),
+                    session_id: id,
                     bot_id: bot_id.to_string(),
-                    status: l.status,
+                    status: BotStatus::Offline,
                 });
             }
+            for (id, l) in live.iter().filter(|(_, l)| l.bot_id == bot_id) {
+                let before = shown.get(id).map_or(BotStatus::Offline, |s| s.1);
+                shown.insert(id.clone(), (bot_id.to_string(), l.status));
+                if before != l.status {
+                    if attends(before) != attends(l.status) {
+                        attention.push(id.clone());
+                    }
+                    self.emit(UiEvent::SessionStatus {
+                        session_id: id.clone(),
+                        bot_id: bot_id.to_string(),
+                        status: l.status,
+                    });
+                }
+            }
+        }
+        self.emit_tasks_of(&attention);
+    }
+
+    /// Tells the UI that tasks of the projects these sessions belong to changed. Named by the sessions' own rows, so
+    /// that an engine of no project, which hears the terminals of every project, still names the project.
+    fn emit_tasks_of(&self, sessions: &[String]) {
+        let mut projects = BTreeSet::new();
+        for id in sessions {
+            match self.store.entity_project("sessions", id) {
+                Ok(Some(project_id)) => {
+                    projects.insert(project_id);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::error!(session_id = %id, error = %e, "could not read a session's project to tell the UI")
+                }
+            }
+        }
+        for project_id in projects {
+            self.emit(UiEvent::WorkItemsChanged { project_id: Some(project_id) });
         }
     }
 

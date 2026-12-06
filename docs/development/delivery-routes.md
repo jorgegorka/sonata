@@ -267,6 +267,7 @@ pub enum DeliveryNow {
     Working { step: String, round: Option<RoundView> },
     ChangesRequested { step: String, round: u32, max: u32 },   // a maker works on a review's changes
     Question { step: String, round: Option<RoundView>, handle: String, question: String },   // a bot asked the PM
+    Dialog { step: String, round: Option<RoundView>, handle: String },   // a bot's terminal shows a dialog
     Approval { step: String, files: Vec<String>, changed: bool },
     Paused { glance: RunGlance },          // every other pause; the UI reuses WorkflowPause
     Done { verified: Option<Verified> },
@@ -281,7 +282,7 @@ pub struct PartNow {
     pub total: u32,
     pub task: WorkItem,                    // the part's board task, where the PM answers its bot
     pub now: DeliveryNow,                  // its run, read as a delivery's own: Working, ChangesRequested,
-                                           // Question, Approval or Paused
+                                           // Question, Dialog, Approval or Paused
 }
 pub struct EarlierDelivery { pub title: String, pub root_task_id: String, pub tasks: Vec<WorkItem> }
 ```
@@ -301,6 +302,11 @@ one project refreshes another project's Overview
 `project_id: Option<String>`. `None` means the change may touch any project, for
 the rare calls made without a project (startup recovery). `OrchestrationChanged`
 already has it (`engine.rs:125-128`).
+
+A session that starts or stops needing the user's attention (`BotStatus::NeedsAttention`, as when its bot waits on a
+dialog in its terminal, `bot_blocked`) changes whether its task needs the user, so the engine sends
+`WorkItemsChanged` with the session's own project (`publish_session_statuses`, `engine.rs`), named from the session's
+row even by an engine of no project, and the Overview reads again.
 
 ### 2.8 Formats and versions
 
@@ -870,6 +876,15 @@ database:
     (`envelope::flat`) and cut as a card cuts a bot's reply (280 characters), with
     the step and round `Working` would show. Once answered it is `Working` or
     `ChangesRequested` again;
+  - `Dialog` when no question is open and a bot of the delivery waits on a dialog
+    in its terminal: its session needs the user's attention and its terminal runs
+    (`BotStatus::NeedsAttention` with a terminal, as `answer_dialog` takes it), the
+    open step's bot first, then any other bot of the task. It carries the bot's
+    handle and the step and round `Working` would show, and none of the dialog's
+    words: the task's board card shows the terminal and answers the dialog. A bot
+    whose terminal failed to start also needs attention, but has no dialog, so its
+    delivery reads `Working`. Once the dialog closes it is `Working` or
+    `ChangesRequested` again;
   - `Verified` from the last `covers_approved` step's receipt (§3.8);
   - `failed_before`: the steps whose latest result passed with checks that already
     failed before the change (§3.17);
@@ -882,11 +897,10 @@ database:
     the waiting list ("Waits for its turn");
   - `PartNeedsYou` when the delivery is at a step that runs parts, its own `now` is
     `Working` or `ChangesRequested`, and its running part's `now` is `Question`,
-    `Approval` or `Paused`. The card's headline then names the part and what it waits
-    for, quotes a part's bot's question as the bot's words, shows the part's pause
-    once, and **Answer on the task board** opens the part's task. A part's bot that
-    waits on a dialog in its terminal (`bot_blocked`) makes no question or pause, so
-    the card reads as for a delivery's own step: the step, and the part's line;
+    `Dialog`, `Approval` or `Paused`. The card's headline then names the part and
+    what it waits for, quotes a part's bot's question as the bot's words, names the
+    bot whose terminal shows a dialog, shows the part's pause once, and **Answer on
+    the task board** opens the part's task;
   - `copy` from the `delivery_workspaces` row. A delivery that has ended and whose
     copy is still `ready` reads `removing`: Sonata removes it once no bot of the
     task is starting and no failed removal waits to be tried again (§3.14).
@@ -1228,7 +1242,12 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   {{title}}: {{now}}", the running part's line, where `now` reads as a
   delivery's own state does; `overview.now.partQuestion` = "Waiting for your
   answer · Part {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the
-  step and round the part's bot asks at; `overview.now.partWaits` = "Waiting for
+  step and round the part's bot asks at; `overview.now.dialog` = "Waiting on a
+  dialog in @{{bot}}'s terminal · {{step}}"; `overview.now.dialogRound` = "Waiting
+  on a dialog in @{{bot}}'s terminal · {{step}} · round {{round}} of {{max}}";
+  `overview.now.partDialog` = "Waiting on a dialog in @{{bot}}'s terminal · Part
+  {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the step and round
+  of the part whose bot's terminal shows the dialog; `overview.now.partWaits` = "Waiting for
   you · Part {{number}} of {{total}}, {{title}}: {{now}}", where `now` is the
   part's approval or pause as a delivery's own would read; `overview.copyFailed` = "Sonata couldn't prepare
   the code for this task. Ask whoever set up this project to check Delivery
@@ -1378,6 +1397,10 @@ stays "The setup passed its check." when nothing else failed.
     board, whose card and chat answer it, and takes the place of **Open task**.
     The Overview also reads again on an update of a delivery's chat while it has a
     question open or its card shows one, and on no other chat activity;
+  - a dialog in a bot's terminal: "Waiting on a dialog in @dev-qa's terminal ·
+    Check the requirements". The card names the bot and shows none of the
+    dialog's words; **Answer on the task board** opens the task (the part's, for a
+    part's bot), whose board card shows the terminal with Continue and Cancel;
   - "Parts: 2 of 5 done" for Large;
   - "Review the change passed. 1 check already failed before this change: tests"
     for each step whose latest result passed with such checks (§3.17);
