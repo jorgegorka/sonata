@@ -1554,6 +1554,10 @@ pub struct SetupCheck {
     /// a notice, not a problem. Names only; left out when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServer>,
+    /// The handle of the bot that handed in the receipt the tests' and the browser's items quote, so that the UI names
+    /// it beside its words. Left out while the check runs, when no bot reported, or when that bot is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

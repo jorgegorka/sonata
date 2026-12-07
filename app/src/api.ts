@@ -377,10 +377,12 @@ export interface McpServer { name: string; provider: Provider }
 /**
  * The last setup check, in item order. While its task runs (`checking`), `tests` and `browser` are not in `items`
  * unless they were skipped; `task_id` is the "Check delivery setup" task on the board. `mcp_servers`, when the check
- * found any, are the user's own MCP servers for the delivery bots' CLIs: a notice, not a problem.
+ * found any, are the user's own MCP servers for the delivery bots' CLIs: a notice, not a problem. `reported_by` is the
+ * handle of the bot whose words the `tests` and `browser` items quote, while that bot is there.
  */
 export interface SetupCheck {
   status: SetupStatus; checked_at: string | null; items: CheckItem[]; task_id: string | null; mcp_servers?: McpServer[];
+  reported_by?: string;
 }
 export interface DeliveryView {
   settings: DeliverySettings | null; problems: DeliveryProblem[]; check: SetupCheck; copies: number;

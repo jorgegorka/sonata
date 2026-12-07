@@ -144,9 +144,9 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .proposal-title { font-weight: 600; }
 .proposal-route { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .proposal-review { margin: 0; font-size: 12px; color: var(--muted); }
-.proposal-why, .delivery-question { margin: 0; }
-.proposal-why figcaption, .delivery-question figcaption { font-size: 12px; color: var(--muted); }
-.proposal-why blockquote, .delivery-question blockquote { margin: 4px 0 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; }
+.proposal-why, .delivery-question, .delivery-reported { margin: 0; }
+.proposal-why figcaption, .delivery-question figcaption, .delivery-reported figcaption { font-size: 12px; color: var(--muted); }
+.proposal-why blockquote, .delivery-question blockquote, .delivery-reported blockquote { margin: 4px 0 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; }
 .proposal-files { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .proposal-card > button { align-self: flex-start; }
 .attachment { display: flex; align-items: center; gap: var(--space-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
@@ -754,6 +754,11 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .overview-empty h2 { font-size: 18px; }
 .overview-empty p { color: var(--muted); max-width: 52ch; margin: 12px auto 24px; }
 .overview-results { margin-top: 24px; padding: 24px; border: 1px solid var(--border); border-radius: 12px; }
+.overview-result { margin: 0; }
+.overview-result figcaption { font-size: 12px; color: var(--muted); }
+.overview-result blockquote { margin: 4px 0 12px; padding-left: 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+/* A bot's headings stay the size of its text, so none reads as the panel's own heading. */
+.overview-result blockquote :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; margin: 0.6em 0 0.3em; }
 .overview-lessons { margin-top: 32px; }
 .overview-lessons .overview-section-heading { margin-bottom: 4px; }
 .overview-lessons > p { font-size: 12px; margin: 0; max-width: 65ch; }

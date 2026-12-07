@@ -1,6 +1,8 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type { BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
 import { hasRoutes } from "../delivery";
 import { errorMessage } from "../errors";
 import { opensPrograms } from "../files";
@@ -10,6 +12,7 @@ import { pauseText } from "../workflows";
 import { useLessons } from "./useLessons";
 import { useProjectOverview } from "./useProjectOverview";
 import { Button, Icon, PageHeader } from "./ui";
+import { MessageLink } from "./MessageLink";
 import LessonsPanel, { SuggestedLessons } from "./LessonsPanel";
 import PublicationPanel from "./PublicationPanel";
 import ReceiptDetails from "./ReceiptDetails";
@@ -17,6 +20,8 @@ import WorkflowPause from "./WorkflowPause";
 
 interface Props {
   workflows: Workflow[];
+  /** The project's bots, which name the bot that wrote a finished delivery's result. */
+  bots: BotView[];
   onBoard: () => void;
   /** Opens the workflows page, where the Development pack is installed. */
   onWorkflows: () => void;
@@ -123,13 +128,14 @@ function taskStatus(item: WorkItem, t: Translate): string {
   return t(`overview.taskStatus.${item.state}`);
 }
 
-export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
+export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
   const { t } = useTranslation(); const project = useProject(); const api = useProjectApi();
   const { data, error, reload } = useProjectOverview();
   const { lessons, answered: lessonsAnswered } = useLessons(onError);
   const setUp = useSetUp(onError);
   const [opened, setOpened] = useState<Opened | null>(null);
   const shown = opened?.api === api ? opened : null;
+  const author = bots.find(b => b.id === shown?.message?.sender);
   const routes = hasRoutes(workflows);
   const primary = !routes ? <Button variant="primary" onClick={onWorkflows}><Icon name="plus" />{t("overview.setup")}</Button>
     : setUp === false ? <Button variant="primary" onClick={onDeliverySetup}><Icon name="settings" />{t("overview.setupDelivery")}</Button>
@@ -192,7 +198,13 @@ export default function ProjectOverview({ workflows, onBoard, onWorkflows, onNew
         </aside>
       </div>
       {shown && <section className="overview-results"><div className="overview-section-heading"><h2>{shown.delivery.task.title}</h2><Button onClick={() => setOpened(null)}>{t("board.close")}</Button></div>
-        {shown.message?.body && <p className="work-instructions">{shown.message.body}</p>}
+        {/* The result is the bot's words: named as its own, and shown in its block as the chat shows them. */}
+        {shown.message?.body && <figure className="overview-result">
+          <figcaption>{author ? t("overview.resultFrom", { bot: author.handle }) : t("overview.resultFromBot")}</figcaption>
+          <blockquote className="markdown">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: MessageLink }}>{shown.message.body}</ReactMarkdown>
+          </blockquote>
+        </figure>}
         {shown.message?.attachments.map((file, index) => <Button key={index} variant="ghost" onClick={() => void api.openAttachment(shown.message!.id, index, opensPrograms(file.name)).catch(onError)}><Icon name="attach" />{file.name}</Button>)}
         {shown.message !== undefined && <ReceiptDetails receipts={shown.receipts} messageId={shown.delivery.result?.message_id} onError={onError} />}
         <Button onClick={() => onOpenTask(shown.delivery.task)}>{t("overview.openConversation")}</Button>

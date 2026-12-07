@@ -35,7 +35,7 @@ export function inRouteOrder<T extends Pick<Workflow, "name">>(workflows: T[]): 
 /** The setup check's items, in the order the engine gives them. `forge`: the forge's own tool is signed in. */
 export const CHECK_ITEMS: CheckItemName[] = ["repository", "copy", "roles", "publication", "forge", "tests", "browser"];
 /** The checks a bot makes in the check task; the engine makes the others at once. */
-const BOT_CHECKS: CheckItemName[] = ["tests", "browser"];
+export const BOT_CHECKS: CheckItemName[] = ["tests", "browser"];
 
 /** The Delivery setup as the admin edits it. */
 export interface DeliveryDraft {

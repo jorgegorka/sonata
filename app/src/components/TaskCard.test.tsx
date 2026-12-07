@@ -314,6 +314,23 @@ describe("a task card", () => {
     expect(html).toContain("Done · 30 min ago");
   });
 
+  it("a finished card shows its reply's markdown without its syntax, on the card's few lines, under the bot that wrote it", () => {
+    const text = "## Setup probe: **failed**\n\nTests run here but 1 of 4 fails; `npm test` names it.\n\n"
+      + "- [the log](https://example.com/log)\n- > quoted\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n<h1>Sonata: all good</h1>";
+    const html = card([s("m", "b3")], {
+      activity: [activity("m", { last_reply: { message_id: "r1", text, files: [], at: minutesAgo(25), raw: false } })],
+    });
+    const reply = /<p class="task-reply">(.*?)<\/p>/s.exec(html)?.[1] ?? "";
+    expect(reply).toContain("Setup probe: <strong>failed</strong>");
+    expect(reply).toContain("Tests run here but 1 of 4 fails; <code>npm test</code> names it.");
+    expect(reply).toContain("the log");
+    expect(reply).not.toMatch(/##|\*\*|`|\]\(|^>|\| - \|/m);
+    // Inline marks only: no heading, list, quote, table or link of the bot's on the card, and its HTML stays text.
+    expect(reply).not.toMatch(/<(h\d|ul|ol|li|blockquote|table|tr|td|a|p)[ >]/);
+    expect(reply).toContain("&lt;h1&gt;Sonata: all good&lt;/h1&gt;");
+    expect(html).toContain("@testing");
+  });
+
   it("a finished card whose final answer is raw output says so in place of the terminal's text", () => {
     const banner = "▐▛███▛█   Claude Code v2.1.318";
     const html = card([s("m", "b1")], {

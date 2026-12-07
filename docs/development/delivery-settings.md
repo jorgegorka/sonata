@@ -124,6 +124,8 @@ pub struct SetupCheck {             // worked out when the view is read (§3.2)
     pub checked_at: Option<String>, // when the check started
     pub items: Vec<CheckItem>,      // in order: repository, copy, roles, publication, forge, tests, browser
     pub task_id: Option<String>,    // the "Check delivery setup" task, when a bot had something to check
+    pub reported_by: Option<String>, // the handle of the bot whose receipt the tests and browser items quote;
+                                     // left out while the check runs or once that bot is gone
 }
 pub struct CheckItem {
     pub name: String,               // repository | copy | roles | publication | forge | tests | browser
@@ -1149,7 +1151,10 @@ the changed-file line. The check task is an ordinary task.
   "Sign-in to {{forge}}", since compounding.md T21),
   `result_{passed,failed,skipped}`, `notReported`, `running`, `save`, `saved`,
   `saveNote`, `saveFirst`. The screen also reuses `setup.projectNone` (no folder
-  chosen yet) and `botForm.saving`.
+  chosen yet) and `botForm.saving`. Later, `reportedBy` ("@{{bot}} reported") and
+  `reportedByBot` ("A bot reported"): the caption over a `tests` or `browser`
+  item's detail, which is the bot's words and shows in a quote block under it,
+  never inside Sonata's sentence (`SetupCheck.reported_by`).
 - `botForm.`:
   - `companyRuleBreaks`: "{{workflow}}: {{step}} and {{other}} would both use
     {{vendor}}. Runs stop at that step until you change one of the bots."

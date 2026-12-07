@@ -1,6 +1,8 @@
 import { Icon } from "./ui";
 import { useRef, useState, type ReactNode, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { answerBody } from "../answer";
 import { api, USER, type BotView, type Glance, type SessionActivity, type SessionView } from "../api";
 import { elapsed, latestStep, trailOf, trailView, type BoardTask, type CardKind } from "../board";
@@ -87,6 +89,10 @@ export function stateText(task: BoardTask, now: Date, t: Translate): string {
       return t(`board.${task.kind}`);
   }
 }
+
+/** The marks a reply keeps on its card: the inline ones. Its headings, lists, quotes, tables and links give way to their
+ * text, so the card's few lines read as the chat shows the reply, without markdown's syntax. */
+const CARD_MARKS = ["strong", "em", "code", "del"];
 
 const bare = (bots: BotView[], botId: string) => bots.find((b) => b.id === botId)?.handle ?? botId;
 
@@ -314,7 +320,9 @@ function FinishedBody({ task, bots, activity, onOpen, onMarkDone, onError }: Pro
   return (
     <>
       {reply !== null && reply.raw && <p className="task-reply muted">{t("message.rawOutput")}</p>}
-      {reply !== null && !reply.raw && reply.text !== "" && <p className="task-reply">{reply.text}</p>}
+      {reply !== null && !reply.raw && reply.text !== "" && <p className="task-reply">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} allowedElements={CARD_MARKS} unwrapDisallowed>{reply.text}</ReactMarkdown>
+      </p>}
       {task.owes !== null && <p className="task-owes">{t("board.owes", { handle: bare(bots, task.owes.bot_id) })}</p>}
       {reply !== null && reply.files.length > 0 && (
         <ul className="task-files">

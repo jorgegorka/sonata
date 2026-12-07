@@ -1540,6 +1540,29 @@ async fn a_qa_probe_receipt_gives_the_tests_and_browser_results() {
     assert_eq!((status(&view), view.check.task_id.as_deref()), ("passed".into(), Some(again.as_str())));
 }
 
+/// The tests' and the browser's items quote the bot that checked them, so Delivery setup names it, by its handle: the
+/// bot that handed in the check's receipt. No bot while the check runs, and none once that bot is gone.
+#[tokio::test]
+async fn the_check_names_the_bot_that_reported_the_tests_and_the_browser() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let running = check(&s.h.engine).unwrap();
+    assert_eq!(running.check.reported_by, None, "no bot has reported yet");
+    assert!(serde_json::to_value(&running).unwrap()["check"].get("reported_by").is_none());
+    let id = running.check.task_id.unwrap();
+    let failing = json!({ "name": "tests", "command": "npm test", "exit_code": 1, "status": "failed",
+            "reason": "1 of 4 tests fails: keeps the zero in small cents.", "evidence": ["<evidence>/tests.log"] });
+    let files = [("tests.log", "3 passing, 1 failing"), ("page.png", "a page")];
+    report(&s, &id, "failed", &files, json!([failing, browser_passed()])).await;
+
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(view.check.reported_by.as_deref(), Some(s.qa.handle.as_str()));
+    assert_eq!(serde_json::to_value(&view).unwrap()["check"]["reported_by"], json!(s.qa.handle));
+
+    s.h.engine.delete_bot(&s.qa.id).await.unwrap();
+    assert_eq!(s.h.engine.delivery_settings().unwrap().check.reported_by, None);
+}
+
 /// A program as the fake table lists it, working in `folder`: its command line, and the socket and pane it carries.
 fn fake_program(folder: &Path, argv: &[&str], socket: Option<&Path>, pane: &str) -> processes::FakeProcess {
     let info = processes::Info {

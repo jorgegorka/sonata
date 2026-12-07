@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ofOtherProject, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Workflow } from "../api";
-import { ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetOf, withPackHelpers, type DeliveryDraft } from "../delivery";
+import { BOT_CHECKS, ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetOf, withPackHelpers, type DeliveryDraft } from "../delivery";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
 import { toggleId } from "../skills";
@@ -114,11 +114,6 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   }
 
   const word = (p: DeliveryProblem) => errorMessage(t, p);
-  /** The notice for tests that already fail. It quotes the bot's reason without its closing full stop, which the notice adds. */
-  const alreadyFailing = (reason: string | null) => {
-    const quoted = reason?.trim().replace(/[.\s]+$/, "");
-    return quoted ? t("deliverySetup.alreadyFailing", { reason: quoted }) : t("deliverySetup.alreadyFailingNoReason");
-  };
   const company = (bot: BotView) => {
     const vendor = vendorOf(bot.provider, bot.model);
     return vendor
@@ -142,6 +137,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   const forge = t(`deliverySetup.forge_${view.settings?.publication?.forge ?? draft.forge}`);
   const taskId = view.check.task_id;
   const mcpServers = view.check.mcp_servers ?? [];
+  const reporter = view.check.reported_by;
   return <form className="editor-page delivery-setup" onSubmit={submit} aria-busy={guard.busy}>
     {header}
     {problems.length > 0 && <ul className="notes delivery-problems">
@@ -238,8 +234,13 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
           <span>{t(line.result === "running" ? "deliverySetup.running" : `deliverySetup.result_${line.result}`)}</span>
           {line.problems.map((p) => <span key={problemKey(p)} className="delivery-detail error-text">{word(p)}</span>)}
           {/* Tests that run and already fail are a notice: deliveries may pass while these still fail. */}
-          {line.result === "already_failing" ? <span className="delivery-detail delivery-notice">{alreadyFailing(line.detail)}</span>
-            : line.detail && <span className="delivery-detail muted">{line.detail}</span>}
+          {line.result === "already_failing" && <span className="delivery-detail delivery-notice">{t("deliverySetup.alreadyFailing")}</span>}
+          {/* What the bot found is its own words: quoted under its handle, never as part of Sonata's. Git's words, and
+              Sonata's own, are the rest's details. */}
+          {line.detail?.trim() && (BOT_CHECKS.includes(line.name) ? <figure className="delivery-detail delivery-reported">
+            <figcaption>{reporter ? t("deliverySetup.reportedBy", { bot: reporter }) : t("deliverySetup.reportedByBot")}</figcaption>
+            <blockquote>{line.detail.trim()}</blockquote>
+          </figure> : <span className="delivery-detail muted">{line.detail}</span>)}
           {line.missing && <span className="delivery-detail muted">{t("deliverySetup.notReported")}</span>}
         </li>)}</ul>}
         {/* The user's own MCP servers are a notice: the bots start with them, and Sonata can't turn them off. */}

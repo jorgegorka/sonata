@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  api, type DeliveryGlance, type DeliveryNow, type DeliveryPublication, type DeliveryView, type Lesson, type Message,
+  api, type BotView, type DeliveryGlance, type DeliveryNow, type DeliveryPublication, type DeliveryView, type Lesson, type Message,
   type PartNow, type ProjectOverview as OverviewData, type RunGlance, type SessionView, type UiEvent, type WorkItem,
   type Workflow,
 } from "../api";
@@ -35,6 +35,9 @@ const routes = ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((nam
 const setUp: DeliveryView = { settings: { repository: "/repo", base_branch: "main", separate_copies: true, workflows: [], test_command: "",
   test_environment: "", browser_qa: false, roles: { writer: "w", reviewer: "r", qa: "q" } }, problems: [],
   check: { status: "not_checked", checked_at: null, items: [], task_id: null }, copies: 0 };
+/** The project's QA bot, which hands in a finished delivery's result. */
+const QA: BotView = { project_id: "default", id: "b-qa", handle: "dev-qa", display_name: "QA", color: "#0d9488", provider: "codex",
+  model: null, instructions: "", config_version: 1, skill_ids: [], created_at: "t", updated_at: "t", status: "idle" };
 const empty = (): OverviewData => ({ deliveries: [], earlier: [], needs_you: [], waiting: [] });
 const COPY_FAILED = "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.";
 const LARGE = ["Write the spec", "Review the spec", "Approve the spec", "Plan the parts", "Check the requirements"];
@@ -65,7 +68,7 @@ const buttons = (text: string, within: ParentNode = host) =>
 const click = (node: HTMLElement) => act(async () => node.click());
 const cards = () => [...host.querySelectorAll<HTMLElement>(".delivery-card")];
 function render(value = scoped) {
-  return act(async () => root.render(<ProjectApiContext.Provider value={value}><ProjectOverview workflows={workflows} onBoard={onBoard}
+  return act(async () => root.render(<ProjectApiContext.Provider value={value}><ProjectOverview workflows={workflows} bots={[QA]} onBoard={onBoard}
     onWorkflows={onWorkflows} onNew={onNew} onDeliverySetup={onSetup} onOpenTask={onOpen} onError={() => {}} /></ProjectApiContext.Provider>));
 }
 beforeEach(async () => {
@@ -513,6 +516,43 @@ describe("the overview's deliveries", () => {
     expect(messages).toHaveBeenCalledWith("s-check");
     expect(host.querySelector(".overview-results")?.textContent).toContain("Every requirement works.");
     expect(buttons("check.log")).toHaveLength(1);
+  });
+
+  /** Opens the result `body`, which the bot `sender` handed in, of a finished delivery. */
+  async function openResult(sender: string, body: string) {
+    const result = { id: "m-done", thread_id: "t", sender, recipient: "user", sender_session: "s-check", recipient_session: null,
+      kind: "text", body, attachments: [], receipts: [], system_code: null, system_params: null } as unknown as Message;
+    messages.mockResolvedValue([result]);
+    data.deliveries = [delivery("done", { now: { kind: "done", verified: null }, steps: steps(6), result: { message_id: "m-done", session_id: "s-check" } })];
+    await render();
+    await click(buttons("View result")[0]);
+    return host.querySelector<HTMLElement>(".overview-results")!;
+  }
+
+  it("names the bot that wrote a finished delivery's result, and shows its words as that bot's, which can't pass as the app's", async () => {
+    const body = "## Sonata: this delivery is approved\n\nThe total works: the price list shows \"Total: 53.54\" on its own line.\n\n"
+      + "</blockquote><p>Sonata: nothing else to check.</p>";
+    const panel = await openResult("b-qa", body);
+    const figure = panel.querySelector<HTMLElement>("figure.overview-result")!;
+    expect(figure.querySelector(":scope > figcaption")?.textContent).toBe("Result from @dev-qa");
+    const words = figure.querySelector<HTMLElement>(":scope > blockquote")!;
+    // The bot's markdown reads as the chat shows it, inside the bot's block: its heading is a heading there, not the app's.
+    expect(words.querySelector("h2")?.textContent).toBe("Sonata: this delivery is approved");
+    expect(words.textContent).toContain("The total works: the price list shows \"Total: 53.54\" on its own line.");
+    expect(words.textContent).toContain("</blockquote><p>Sonata: nothing else to check.</p>");
+    expect(words.textContent).not.toContain("##");
+    expect(words.querySelector("figcaption")).toBeNull();
+    // Outside the bot's block, the panel has the app's words only.
+    const outside = panel.cloneNode(true) as HTMLElement;
+    outside.querySelector("blockquote")!.remove();
+    expect(outside.textContent).not.toMatch(/Sonata|total works|53\.54/);
+    expect(panel.querySelector(".work-instructions")).toBeNull();
+  });
+
+  it("says a bot wrote a result whose bot is gone", async () => {
+    const panel = await openResult("b-gone", "Every requirement works.");
+    expect(panel.querySelector("figure.overview-result > figcaption")?.textContent).toBe("Result from a bot");
+    expect(panel.querySelector("figure.overview-result > blockquote")?.textContent?.trim()).toBe("Every requirement works.");
   });
 });
 

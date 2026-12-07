@@ -631,7 +631,7 @@ export default function App() {
                 navigate(showWorkflows ? { kind: "workflows" } : { kind: "settings", tab: "settings" });
               }} />
           ) : page?.kind === "overview" ? (
-            <ProjectOverview workflows={workflows} onBoard={() => navigate({ kind: "board" })}
+            <ProjectOverview workflows={workflows} bots={state.bots} onBoard={() => navigate({ kind: "board" })}
               onWorkflows={() => navigate({ kind: "workflows" })} onNew={beginDelivery}
               onDeliverySetup={() => navigate({ kind: "delivery", projectId })} onError={fail}
               onOpenTask={item => { navigate({ kind: "board" }); setBoardItemId(item.id); }} />

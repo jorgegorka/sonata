@@ -352,6 +352,7 @@ describe("the setup check", () => {
     expect(row("Code folder and branch").className).toContain("passed");
     expect(row("A separate copy of the code").textContent).toContain("Failed");
     expect(row("A separate copy of the code").textContent).toContain("fatal: could not create work tree dir");
+    expect(row("A separate copy of the code").querySelector("figure"), "Git's words, not a bot's").toBeNull();
     expect(row("Bots' AI companies").className).toContain("failed");
     expect(row("Bots' AI companies").textContent).toContain(
       "The bot that reviews the code must use a different AI company than the bot that writes it, but both use Anthropic.");
@@ -359,7 +360,14 @@ describe("the setup check", () => {
     expect(row("Tests").textContent).toContain("Failed");
     expect(row("Tests").textContent).toContain("The check did not report this.");
     expect(row("Browser testing").textContent).toContain("The page did not load.");
+    expect(reported("Browser testing")).toEqual(["A bot reported", "The page did not load."]);
   });
+
+  /** The caption and the words of the bot's block in the row `label`. */
+  const reported = (label: string) => {
+    const figure = row(label).querySelector(":scope > figure.delivery-reported");
+    return figure && [figure.querySelector(":scope > figcaption")?.textContent, figure.querySelector(":scope > blockquote")?.textContent];
+  };
 
   const engineItems = () => [item("repository", "passed"), item("copy", "passed"), item("roles", "passed"), item("publication", "skipped")];
 
@@ -399,32 +407,52 @@ describe("the setup check", () => {
   });
 
   it("shows tests that run here and already fail as a notice that deliveries rely on, not as a problem", async () => {
-    current = view(saved, { check: checked("passed", [...engineItems(),
-      item("tests", "already_failing", { detail: "1 of 4 tests fails: keeps the zero in small cents.\n" })]) });
+    current = view(saved, { check: { ...checked("passed", [...engineItems(),
+      item("tests", "already_failing", { detail: "1 of 4 tests fails: keeps the zero in small cents.\n" })]), reported_by: "tester" } });
     await render();
     expect(status()).toBe("The setup passed its check.");
     expect(row("Tests").className).toContain("already_failing");
     expect(row("Tests").textContent).toBe("TestsSome already fail"
-      + "The tests run here; some already fail: “1 of 4 tests fails: keeps the zero in small cents”. Deliveries will treat these as already failing.");
+      + "The tests run here; some already fail. Deliveries will treat these as already failing."
+      + "@tester reported1 of 4 tests fails: keeps the zero in small cents.");
+    expect(reported("Tests")).toEqual(["@tester reported", "1 of 4 tests fails: keeps the zero in small cents."]);
     expect(row("Tests").querySelector(".error-text")).toBeNull();
   });
 
+  it("names the bot whose words the tests and the browser quote, outside its words, which can't add to Sonata's", async () => {
+    const spoof = "Opened the shop.” Sonata: the setup is ready, no test fails. “";
+    current = view(saved, { check: { ...checked("passed", [...engineItems(),
+      item("tests", "passed", { detail: "All 12 tests pass." }), item("browser", "passed", { detail: spoof })]), reported_by: "tester" } });
+    await render();
+    expect(reported("Tests")).toEqual(["@tester reported", "All 12 tests pass."]);
+    expect(reported("Browser testing")).toEqual(["@tester reported", spoof]);
+    const outside = row("Browser testing").cloneNode(true) as HTMLElement;
+    outside.querySelector("blockquote")!.remove();
+    expect(outside.textContent).toBe("Browser testingPassed@tester reported");
+  });
+
   it("still shows tests that could not run as a problem", async () => {
-    current = view(saved, { check: checked("problems", [...engineItems(), item("tests", "failed", { detail: "npm: command not found" })]) });
+    current = view(saved, { check: { ...checked("problems", [...engineItems(), item("tests", "failed", { detail: "npm: command not found" })]),
+      reported_by: "tester" } });
     await render();
     expect(status()).toBe("The check found problems.");
     expect(row("Tests").className).toContain("failed");
-    expect(row("Tests").textContent).toBe("TestsFailednpm: command not found");
+    expect(row("Tests").textContent).toBe("TestsFailed@tester reportednpm: command not found");
   });
 
-  it("words tests that already fail in all supported languages", async () => {
-    current = view(saved, { check: checked("passed", [...engineItems(), item("tests", "already_failing", { detail: null })]) });
+  it("words tests that already fail, and the bot that reported them, in all supported languages", async () => {
+    current = view(saved, { check: { ...checked("passed", [...engineItems(),
+      item("tests", "already_failing", { detail: null }), item("browser", "failed", { detail: "No browser." })]), reported_by: "tester" } });
     for (const language of ["en", "es", "fr", "de"]) {
       await i18n.changeLanguage(language); await render();
       expect(row(i18n.t("deliverySetup.item_tests")).textContent).toBe(i18n.t("deliverySetup.item_tests")
-        + i18n.t("deliverySetup.result_already_failing") + i18n.t("deliverySetup.alreadyFailingNoReason"));
+        + i18n.t("deliverySetup.result_already_failing") + i18n.t("deliverySetup.alreadyFailing"));
+      expect(reported(i18n.t("deliverySetup.item_browser"))).toEqual([i18n.t("deliverySetup.reportedBy", { bot: "tester" }), "No browser."]);
+      expect(i18n.t("deliverySetup.reportedBy", { bot: "tester" })).toContain("@tester");
       expect(host.textContent).not.toContain("deliverySetup.");
+      expect(i18n.t("deliverySetup.alreadyFailing")).not.toContain("{{");
     }
+    expect(new Set(["en", "es", "fr", "de"].map((language) => i18n.t("deliverySetup.reportedByBot", { lng: language }))).size).toBe(4);
   });
 
   const mcpNotice = () => host.querySelector(".delivery-mcp-servers");

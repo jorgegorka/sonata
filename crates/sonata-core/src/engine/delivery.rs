@@ -426,7 +426,8 @@ impl Engine {
         Ok(self.last_setup_check(settings)?.0)
     }
 
-    /// `setup_check`, and the bot that handed in the receipt its bot's checks come from, as Sonata recorded it.
+    /// `setup_check`, and the bot that handed in the receipt its bot's checks come from, as Sonata recorded it. The
+    /// check names that bot by its handle while the bot is there.
     fn last_setup_check(&self, settings: &DeliverySettings) -> Result<(SetupCheck, Option<String>)> {
         let Some(probe) = self.store.delivery_probe()? else { return Ok((SetupCheck::default(), None)) };
         let mut items = probe.engine;
@@ -451,12 +452,15 @@ impl Engine {
         } else {
             SetupStatus::Problems
         };
+        let reported_by =
+            checker.as_deref().map(|id| self.store.get_bot(id)).transpose()?.flatten().map(|bot| bot.handle);
         let check = SetupCheck {
             status,
             checked_at: Some(probe.started_at),
             items,
             task_id: probe.task_id,
             mcp_servers: probe.mcp_servers,
+            reported_by,
         };
         Ok((check, checker))
     }

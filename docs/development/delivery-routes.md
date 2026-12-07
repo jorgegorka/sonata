@@ -293,7 +293,11 @@ pub struct EarlierDelivery { pub title: String, pub root_task_id: String, pub ta
 ```
 
 The Overview's payload has no result text. **View result** loads the result message
-on demand, from the chat `result` names, with its receipts. This removes the O2
+on demand, from the chat `result` names, with its receipts. The panel names the bot
+that wrote it, by its handle ("Result from @dev-qa", `overview.resultFrom`; "Result
+from a bot", `overview.resultFromBot`, once the bot is gone), and shows the body as
+that bot's words: in a quote block under the caption, its markdown rendered as the
+chat renders it, its headings no larger than its text. This removes the O2
 complaint that every result body was in the payload. `result` is needed because a
 route's root task points at the run's finish notice, not at the bots' result, and
 no command reads one message by its id.
@@ -1437,9 +1441,10 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   change: {{checks}}" (`_other`: "checks"); `overview.failedBefore_one` =
   "{{step}} passed. {{count}} check already failed before this change: {{checks}}"
   (`_other`: "checks"); `deliverySetup.result_already_failing` = "Some already
-  fail"; `deliverySetup.alreadyFailing` = "The tests run here; some already fail:
-  “{{reason}}”. Deliveries will treat these as already failing.";
-  `deliverySetup.alreadyFailingNoReason`, the same without the reason.
+  fail"; `deliverySetup.alreadyFailing` = "The tests run here; some already fail.
+  Deliveries will treat these as already failing." The bot's reason is no longer
+  quoted inside it: it shows below, in a quote block under "@dev-qa reported"
+  (`deliverySetup.reportedBy`), as every `tests` and `browser` detail does.
 - **Pack installer:** `builtinPack.oldBatches` = "These tasks use the earlier
   pack and stop working after the update: {{tasks}}. Finish or cancel them first if
   you can."; `builtinPack.retired` = "No longer part of the pack, and removed:
@@ -1533,8 +1538,9 @@ right after a Save. It counts as an unsaved edit: **Check setup** waits for
 **Save**, and **Back** asks first.
 
 Since Phase 4 (§3.17), a `tests` item that is `already_failing` reads "Some already
-fail", marked as a notice, with "The tests run here; some already fail:
-“<reason>”. Deliveries will treat these as already failing." The check's status
+fail", marked as a notice, with "The tests run here; some already fail. Deliveries
+will treat these as already failing.", then the bot's reason quoted under "@dev-qa
+reported" (`SetupCheck.reported_by`). The check's status
 stays "The setup passed its check." when nothing else failed.
 
 Since compounding.md T21, the check lists `forge` after "Where pull requests go",
@@ -1614,7 +1620,8 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
     (`DeliveryGlance.lessons`, compounding.md T23), under "Lessons": each quoted as
     the bot's words under "Suggested by @dev-reviewer", with **Keep** and
     **Discard**. A lesson the PM decided on leaves the card at once;
-  - **Open task**, and **View result** when finished.
+  - **Open task**, and **View result** when finished, which names the bot that wrote
+    the result and shows its words in a quote block, as its own.
 - **A finished delivery's draft pull request.** The PM opens it; Sonata never does on
   its own. The card offers **Open a draft pull request** when the engine says the
   delivery is `publishable` (Delivery setup allows draft pull requests, the delivery
