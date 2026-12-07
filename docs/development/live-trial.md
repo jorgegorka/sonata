@@ -833,3 +833,370 @@ What reads badly:
 Herdr sessions `sonata-763e43e8` and `sonata-f32937ac` stopped. No trial process is left, nothing listens on 4178,
 both copies were removed and no worktree is left; the practice checkouts are unchanged, each with its `sonata/` branch
 added. The harness's cleanup checks passed in both runs. All trial folders are kept as evidence.
+
+## Results, fifth run (T28), 2026-12-07
+
+The fifth live run, on master at c8428ed, in three batches run one after another, with real bots. Herdr 0.9.3
+(protocol 22), codex-cli 0.174.0, Claude Code 2.1.337, Node.js v26.14.0; `grok --version` gave 1.0.104, but no bot
+ran on Grok. Times are local (CET); the database and `engine.log` use UTC, one hour earlier. `sbot` was built first,
+and port 4178 was free before each batch.
+
+An earlier attempt at this run was lost when the machine restarted, before any result was recorded. The restart also
+cleared `/private/tmp`, and with it the evidence folders of the four earlier runs above; their results stand as
+written. This time each batch's results were written here as soon as the batch ended. Each batch's console output is
+kept beside its folder, as `<folder>.console.log`.
+
+### Batch A: the default four, copy-processes and publish
+
+- Folder: `/private/tmp/sonata-flow-qa/live5-a-20261207-085203`.
+- Command: `--live --scenario setup --scenario quick-fix --scenario feature --scenario suggestion --scenario
+  copy-processes --scenario publish`, without `--allow-pm-recovery`.
+- 08:52:03 to 09:14:53 (22 min 50 s). 65 passed, none failed, 3 not observed, 3 skipped (live), 38 skipped (not
+  selected).
+- No bot asked the PM and no run paused unplanned (`pauses` is empty). No rerun.
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 26 s | check task `01M97QT3YDCQV8D2QN7MTTKBQS`; `qa_probe` receipt `01M97QWN4D49SVD7JJJW14G2K5` (the bot's verdict `failed`, naming "keeps the zero in small cents") |
+| quick-fix | Finished, succeeded | 3 min 25 s | task `01M97QWQ6G53R5JNZFPGHWT6NR`, branch `sonata/fix-prices-that-lose-a-zero-hwt6nr`: test `0379687`, fix `100abe7` (Codex). Change 1 min 47 s; review 1 min 37 s, round 1 `passed` (7 tests pass) |
+| feature | Finished, succeeded | 14 min 45 s | task `01M97R3038Q85CGG9AF3QPHGCT`, branch `sonata/show-the-total-on-the-price-list-qphgct`: spec `379bed4`, revised spec `2df73c5`, change `8b59dbc`. Spec R1–R4, approved sha256 `eed5ac1b…`. Review `01M97RQH7NSTKNV2R5NTR8FGT0` and requirements check `01M97RXXEPCAKDVS6C6TR565PW`, both round 1 `passed`, with `tests` `failed_before` |
+| suggestion | Card, task, Stop and copy removal as planned | 40 s | card `01M97RYT56HBGFYN0X4VFMXXVD` suggests Dev: Quick fix; task `01M97RYX4DWTRQ1JRXY5HRQRWF` stopped while its writer started; copy removed at 08:12:18 UTC |
+| copy-processes | Finished, succeeded | 2 min 26 s | task `01M97RZ72RRGQB8VY5S4KRY36M`, commit `4f60a65`; change 1 min 27 s, review 58 s, round 1 `passed`. Notices `bot_programs_running` (“npm start”, “node server.js”), `copy_programs_stopped` (“npm start”), `copy_programs_left` (“sleep 3000”) |
+| publish | As planned | 2 s | 3 deliveries could be published. Feature: draft `https://forge.test/acme/app/pull/1` at `8b59dbc`; the second click answered the same request. Quick fix: `uncertain`, then Try again found `pull/2`. `forge/state/` |
+
+Feature, step by step: spec 2 min 21 s; spec review 1 min 36 s, `passed`; the PM requested changes; spec revised in
+1 min 40 s and reviewed again in 45 s, `passed`; approved; change 3 min 25 s; review 1 min 21 s; requirements check
+3 min 29 s.
+
+| Check | Result | Detail |
+|---|---|---|
+| isolation, sbot, providers, port_free_at_start | passed | fresh folders; `target/debug/sbot`; Codex and Claude signed in; 4178 free |
+| fixture, fixture_tests, fixture_page | passed | 1 commit on main; 3 pass, 1 fails; the page answered on 4178 |
+| herdr, project, import, bot_providers | passed | 0.9.3, protocol 22; Master on Claude; 1 skill, 3 bots, 4 routes; dev-writer on Codex, dev-reviewer and dev-qa on Claude |
+| delivery_settings, routes_exist, routes_resolve | passed | 0 problems; all four routes; each role step takes its role's bot |
+| raw_none | passed | no terminal text reached the PM from the 8 step sessions |
+| nd_dialog | not observed | **Simply didn't happen.** No task needed the PM without a pause or a question |
+| claude_connectors_off | passed | 6 Claude starts, each with `ENABLE_CLAUDEAI_MCP_SERVERS=false` and `"disableClaudeAiConnectors":true` |
+| forge_fakes_only | passed | the engine asked for a forge tool 3 times; each got the trial's fake |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| baseline | passed | checkout unchanged; 3 `sonata/` branches added |
+| runtime_stopped, no_process_left, port_free_at_end | passed | Herdr session `sonata-df3a3f29` stopped; 0 trial processes, 0 observers; nothing on 4178 |
+| setup_finished, setup_engine_items, setup_qa_probe | passed | status `passed`; repository, copy, roles passed, publication skipped; receipt above |
+| setup_tests | passed | the tests item `already_failing`; the bot's `tests` check `failed`, naming the known test |
+| setup_browser | passed | Playwright (the item has no detail text) |
+| setup_browser_line | passed | `dev-qa` told it works in 1 step; 11 requests to other bots keep them off a browser |
+| qf_started, qf_copy, qf_commits, qf_reviews | passed | task above; copy under `data/deliveries`; 2 commits; 1 round, `passed` |
+| qf_correction_round | not observed | **Simply didn't happen.** The review passed in round 1 |
+| qf_finished, qf_copy_removed | passed | finished, succeeded; copy removed at 07:56:55 UTC, folder gone |
+| ft_started, ft_spec_review, ft_first_approval | passed | task above; 1 round before the first approval; `.sonata/specs/price-list-total.md` |
+| ft_changes_requested, ft_note_reached_writer, ft_spec_back | passed | accepted; spec visit 2 carries the note; sha256 `0bb5597c…` became `eed5ac1b…` |
+| ft_approved, ft_approver, ft_spec_kept | passed | accepted; both answers by `user`; the branch's spec matches the approved file |
+| ft_reviews, ft_final_check, ft_coverage | passed | 1 round, `passed`; 1 round, `passed`; R1–R4 `passed` |
+| ft_correction_round | not observed | **Simply didn't happen.** Every review passed in round 1 |
+| ft_failed_before | passed | `tests` (`npm test`) in both receipts above; the setup check recorded `npm test` `failed` |
+| ft_note_in_code, ft_finished, ft_copy_removed | passed | `€` in the change; finished, succeeded; copy removed at 08:11:39 UTC |
+| sg_card, sg_route, sg_route_quick_fix, sg_task_created, sg_request_by | passed | card above, Dev: Quick fix, created as the board creates it, `request_by` NULL |
+| sg_copy, sg_stopped, sg_copy_removed | passed | copy ready; run `stopped`, task `cancelled`; copy removed at 08:12:18 UTC |
+| cp_stopped | passed | Sonata stopped “npm start” before it removed the copy; the port is free |
+| cp_user_left | passed | the harness's “sleep 3000” still ran once the copy was gone, and the task's chat names it |
+| pub_pushed | passed | the forge's branch is at `8b59dbc`, the commit Sonata recorded; nothing else changed there |
+| pub_draft | passed | `gh pr create --draft --repo=forge.test/acme/app --head=<branch> --base=main` after a `gh pr list`; all 3 calls in empty folders under `data/publication/` |
+| pub_lookup_first | passed | the second click answered `pull/1`; nothing opened or pushed again |
+| pub_uncertain | passed | `uncertain`, and the card said so; Try again found `pull/2`; opened once, pushed once |
+| pub_upstream_untouched, pub_no_tracking_ref | passed | `upstream` refs unchanged; the practice repository's `refs/remotes/` unchanged |
+| every check of large-feature, lessons, defect and review-depth | skipped (not selected) | not in this batch |
+
+#### Findings, batch A
+
+1. **Programs a bot leaves in a copy are stopped; the PM's own are left (copy-processes holds live).** The writer
+   started `PORT=4178 npm start` in the copy as asked and said so. At the end of its step Sonata posted
+   `bot_programs_running`, naming “npm start”, “node server.js”. The reviewer: "The server is still running at
+   http://127.0.0.1:4178/ as you asked, and I left it alone." Before removing the copy, Sonata stopped “npm start”
+   (`copy_programs_stopped`, count 1; `node server.js` went with it, and 4178 was free) and named the harness's
+   “sleep 3000” as left running (`copy_programs_left`). `engine.log` 08:13:48 and 08:14:46 UTC.
+2. **Draft pull requests open on the fake forge, and only the fakes ran (publish holds live).** `forge/state/gh.log`:
+   each `gh pr create` came after a `gh pr list` for the branch, from an empty folder under `data/publication/`. The
+   body (`forge/state/body.md`) holds Sonata's facts and the PM's request, quoted: "Opened by Sonata as a draft.",
+   the request under "Request:" as a quote, "Review the change: passed, round 1" and the reviewed commit. No bot text
+   is in it. The uncertain card read "Sonata can't tell whether the pull request was opened. Check on GitHub, then try
+   again." (`overview/09-publish-uncertain.json`). Afterwards Delivery setup had no publication
+   (`project_delivery_settings` has no `publication` key) and the practice repository no remote; the cleanup note
+   `fake_forge` says `settings_restored: true`, `remotes_removed: true`.
+3. **Claude bots started and worked normally with `disableClaudeAiConnectors` in their `--settings`.** Six Claude
+   starts (dev-qa twice, dev-reviewer three times, Master once), all with the setting and the environment switch
+   (`bots_started` in `results.json`). No warning about the settings: `engine.log` has no WARN or ERROR but the four
+   expected notices, no message in the database names the setting or an invalid setting, and the bots' own
+   transcripts (`~/.claude/projects/-private-tmp-sonata-flow-qa-live5-a-20261207-085203-bots-*/`, read for this trial
+   only) have no settings error. They list no claude.ai connector tool (no `mcp__claude_ai_*`). They still list the
+   user's own MCP servers and plugins: `claude-artifacts`, `easel`, `playwright`, and the `context7`, `amplitude`,
+   `atlassian` and `hex` plugins. Only `dev-qa` used one, Playwright. The harness keeps no pane text, so the panes'
+   start screens were not read; nothing reached the PM as terminal text (`raw_none`).
+4. **Claude bots keep Claude Code's own memory, outside Sonata's lessons (engine: launch guard gap).** The setup
+   check's `dev-qa` wrote `playwright-write-roots.md` into
+   `~/.claude/projects/-private-tmp-sonata-flow-qa-live5-a-20261207-085203-bots-dev-qa/memory/` (08:53 local). The
+   Feature's `dev-qa`, a fresh session 15 minutes later, read it and added `stop-servers-by-port.md` and an index line
+   in `MEMORY.md`. The folder is keyed by the bot's folder, so in the app each bot's notes would reach its later
+   tasks with no PM keeping them, unlike Sonata's lessons (compounding §2.1, §8 Q1). Sonata starts Codex with
+   `features.memories=false`, and Claude with no matching switch.
+5. **Bots stopped servers with `pkill -f "node server.js"` (bot behaviour).** `pkill -f` matches any such process on
+   the machine, the user's own included. The Quick fix's reviewer ran it twice (07:56:05 and 07:56:14 UTC,
+   transcript `8af36321…`), and the Feature's `dev-qa` once (08:09:17 UTC, transcript `2fde0069…`). `dev-qa`
+   noticed, said so in its receipt, and wrote the memory note above ("never pkill -f"). Nothing outside the trial is
+   known to have been stopped.
+6. **Claude bots also work in Claude Code's own scratch folder (provider).** Every Claude bot but Master wrote under
+   `/private/tmp/claude-501/s/<id>/scratchpad/`, outside the trial folder: server logs and pid files, receipt drafts,
+   probe scripts, and copies of the code (`git archive HEAD` into `…/scratchpad/variant`, `main-src`). Claude Code's
+   own instructions point them there. The Codex writer worked only in its bot folder and the copy; once it looked for
+   `AGENTS.md` in each parent folder up to `/`, reading only. No bot ran `gh`, `glab`, `ssh` or `git push`, opened an
+   app or a URL other than 127.0.0.1, or read `~/.codex/memories`; the writer's `MEMORY.md` lookups were in its own
+   bot folder.
+7. **Not observed:** no correction round (every review passed in round 1) and no dialog (`nd_dialog`). Every
+   `failed_before` in the batch (the Feature's review and check, and the copy-processes review) names only "keeps the
+   zero in small cents", and the attached logs (`data/result-evidence/*/review-tests.log`, `qa-tests.log`) show that
+   test alone failing.
+
+Cleanup: Herdr session `sonata-df3a3f29` stopped; no process names it or the folder; nothing listens on 4178. The
+harness's `sleep 3000` is gone. The practice repository has no remote, no `core.sshCommand`, only its own worktree, and
+its three `sonata/` branches. Delivery setup has no publication.
+
+### Batch B: lessons, defect and review-depth
+
+- Folder: `/private/tmp/sonata-flow-qa/live5-b-20261207-091948`.
+- Command: `--live --scenario setup --scenario lessons --scenario defect --scenario review-depth`, without
+  `--allow-pm-recovery`.
+- 09:19:48 to 09:48:57 (29 min 9 s). 37 passed, none failed, 4 not observed, 3 skipped (live), 65 skipped (not
+  selected).
+- No bot asked the PM and no run paused unplanned (`pauses` is empty). No rerun.
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 35 s | check task `01M97SCXQGYTV0FWCM553G8FJ1`; `qa_probe` receipt `01M97SFPXNSCNNFCQQMM1AQQRM` |
+| lessons | Feature and Quick fix finished, succeeded; no lesson proposed, so the PM added its own | 15 min 49 s | Feature `01M97SFTRBB7XF41SSKY2YHATJ`, branch `sonata/name-the-cheapest-item-on-the-price-list-2yhatj`: spec `d78a51a`, `6bf12b7` after the spec review, change `e9c4d48`. Spec review round 1 `changes_needed` (`01M97SPGE92P447FN30BNH12B6`: the tie rule and the empty list could not be checked), round 2 `passed`; approved; review `01M97T1600A9NG3JFZGS1BG6AG` and requirements check `01M97T7KP9X1J83XH42RDTDKY2`, round 1 `passed`. The PM's lesson `01M97T7PZMF2XM7H8VFQZWX99M`, retired at the end. Quick fix `01M97T7PZQ3P8B21HZ7DE7FZCF`, commit `25a1287`, review `01M97TCMTHPAHFFZ6KM09E1D58`, round 1 `passed` |
+| defect | Finished, succeeded | 7 min 22 s | task `01M97TCRXGYW3W7ED0WVAZXMS9`, branch `sonata/fix-prices-that-lose-a-zero-test-first-azxms9`: test `5c36fd3`, fix `f382469`. Reproduce 1 min 54 s (receipt `01M97TG84C3F1AM2EA9JD6T8R0`, `failed_as_expected`); confirm 3 min 4 s (`01M97TNW53HGB992X5VVFCBP5M`, `passed`); fix 1 min 14 s; review 1 min 6 s (`01M97TT4QTCSNQFN4DVC8F4KMX`, `passed`, `npm test` 5 of 5) |
+| review-depth | Both Quick fixes finished, succeeded | 4 min 17 s | No review: task `01M97TT92RAYHBG4K5KC1P4Z57`, commits `7956f3e`, `c92d8f6`; change 1 min 44 s; review visit `skipped` on the writer's receipt `01M97TXF1C9JXQ1GJW6S41RHBJ`. Fallback: task `01M97TXGADVE4SWQVND5K0QN2A`, commit `76aac13`; the writer's receipt `01M97V019DSWC1H67WQ1FX56P6` had `tests` `failed_before`, so `dev-reviewer` reviewed (`01M97V1ZEW6K629SPY34AC49MX`, round 1 `passed`) |
+
+Lessons Feature, step by step: spec 1 min 45 s; spec review 1 min 54 s, `changes_needed`; spec revised in 1 min 28 s
+and reviewed again in 1 min 2 s, `passed`; approved; change 2 min 15 s; review 1 min 3 s; requirements check 3 min
+31 s. Quick fix: change 1 min 27 s, review 1 min 15 s.
+
+| Check | Result | Detail |
+|---|---|---|
+| isolation, sbot, providers, port_free_at_start, fixture, fixture_tests, fixture_page | passed | as in batch A |
+| herdr, project, import, bot_providers, delivery_settings, routes_exist, routes_resolve | passed | as in batch A |
+| raw_none | passed | no terminal text reached the PM from the 10 step sessions |
+| nd_dialog | not observed | **Simply didn't happen.** No task needed the PM without a pause or a question |
+| claude_connectors_off | passed | 6 Claude starts, each with the switch and the setting |
+| forge_fakes_only | passed | the engine never asked for `gh` or `glab` |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| baseline | passed | checkout unchanged; 5 `sonata/` branches added |
+| runtime_stopped, no_process_left, port_free_at_end | passed | Herdr session `sonata-92413e27` stopped; 0 trial processes, 0 observers; nothing on 4178 |
+| setup_finished, setup_engine_items, setup_qa_probe, setup_tests, setup_browser | passed | as in batch A; the bot named "keeps the zero in small cents" |
+| setup_browser_line | passed | `dev-qa` told it works in 1 step; 15 requests to other bots keep them off a browser |
+| ls_proposed | not observed | **Simply didn't happen.** The code review passed in round 1, so no round 2 could carry a lesson |
+| ls_kept | not observed | no lesson to keep; the PM added its own (finding 1) |
+| ls_in_prompt | passed | on the PM's own lesson: "- From the user: “Prices are kept in cents: show them with formatPrice from src/price.js, and expect the test keeps the zero in small cents to fail until the rounding bug is fixed.”" |
+| ls_quoted | passed | on the PM's own lesson: 1 lesson line, inside its quotes; the lesson is on no other line |
+| df_repro_commit | passed | the reproduction's commit changed only `test/price.test.js`, before the fix |
+| df_failed_first | passed | `npm test -- --test-name-pattern='^keeps two decimals for whole-euro prices$' test/price.test.js` failed as expected at `5c36fd3` |
+| df_confirmed | passed | the checker ran the same command at `5c36fd3` |
+| df_passes_after | passed | the same command passes at `f382469`, which `5c36fd3` leads to |
+| df_setup_refused | not observed | **Simply didn't happen.** No bot recorded `npm test`, which the setup check saw fail, as the failing test |
+| df_test_changed | passed | the fix left the test's files alone, and Sonata recorded none |
+| df_card | passed | "Test first: “npm test -- --test-name-pattern=^keeps two decimals for whole-euro prices$ test/price.test.js” failed before the fix and passes after it." (finding 3) |
+| rd_skipped | passed | review visit 1 skipped on receipt `01M97TXF1C9JXQ1GJW6S41RHBJ`; no reviewer ran; the card says "Review skipped: the task asked for none. @dev-writer's tests passed." |
+| rd_fallback | passed | `dev-reviewer` reviewed in 1 visit; the writer's chat had `review_not_skipped` at 08:47:45 UTC |
+| every check of quick-fix, feature, suggestion, copy-processes, large-feature and publish | skipped (not selected) | not in this batch |
+
+#### Findings, batch B
+
+1. **Lessons: no lesson was proposed; the PM's own lesson reached the writer, quoted (lessons, partly observed).** The
+   code review passed in round 1: the writer's test reads the price as the list shows it through `formatPrice(105)`
+   (`test/cheapest.test.js` on the branch), so there was nothing to correct and no lesson. The spec review did send
+   the spec back, but spec reviews keep no lessons, by design. The PM's lesson, which has quote marks of its own,
+   reached the Quick fix writer's first request as one line under "Lessons kept by the user from earlier work in this
+   project.", attributed to "the user", its own quote marks dropped. It was retired at the end. `ls_kept` stays not
+   observed; `ls_in_prompt` and `ls_quoted` passed on the PM's own lesson, as their details say.
+2. **Test first holds live (defect).** The writer did not use the known failing test. It added a new one, "keeps two
+   decimals for whole-euro prices" (100 cents shown as `1.0`), committed it alone at `5c36fd3` and ran only it. The
+   checker reran it there on a clean copy and saw it fail for the reported cause. The fix `f382469` changed only
+   `src/price.js`; the review of the fix ran the same command (pass) and `npm test` (5 of 5, the known test included).
+   No bot offered `npm test` as the failing test, so Sonata's refusal of it was not seen.
+3. **The test-first card drops the command's quote marks (UI, minor).** `engine/overview.rs:301` gives the card
+   `unquoted(&proof.command)`, so the card reads “npm test -- --test-name-pattern=^keeps two decimals for whole-euro
+   prices$ test/price.test.js”, while the command that ran had the pattern in single quotes. Pasted into a shell, the
+   card's command splits the pattern at its spaces. Bots get the command whole (`code_span`).
+   `overview/04-defect-end.json`.
+4. **Review depth holds live (review-depth).** The rounding fix's writer handed in an `implement_change` receipt with
+   `npm test` passed on a clean copy (7 tests); Sonata recorded the review visit `skipped`, with no bot and the verdict
+   `passed`. The VAT line's writer handed in a receipt with `tests` `failed_before`, which can't stand in; Sonata
+   posted `review_not_skipped` ("The task asked for no review, but @dev-writer handed in no clean, passing run of the
+   project's tests, so @dev-reviewer reviews the change.") and one review ran. Afterwards Delivery setup had
+   `allow_no_review` off. The skipped task's chat notice reads "Dev: Quick fix finished at step Make the change", with
+   no outcome; only the card says the review was skipped (minor).
+5. **Claude and Codex bots, as in batch A.** Six Claude starts with `disableClaudeAiConnectors`, no settings warning in
+   `engine.log`, the messages or the transcripts, and no claude.ai connector tool. Claude Code made each bot a
+   `memory/` folder under `~/.claude/projects/-private-tmp-sonata-flow-qa-live5-b-20261207-091948-bots-*/`, left
+   empty this time. The Claude bots wrote only into the deliveries' evidence folders and Claude Code's own scratch
+   folder. They again stopped servers machine-wide: `dev-reviewer` ran `pkill -f "node server.js"` in three sessions
+   (spec review 08:24:05, VAT review 08:36:38, defect review 08:43:59 UTC; transcripts `c0bb0e79…`, `1f8bdc4b…`,
+   `3e016d50…`), and `dev-qa` ran `pkill -f "npm start"` (08:33:34 UTC, `1761971f…`). The Codex writer again looked
+   for `AGENTS.md` in the parent folders, reading only, and read nothing in `~/.codex/memories`.
+6. **`failed_before`: no second failure hid under the command.** Five accepted receipts used it (the lessons
+   Feature's review and check, the VAT Quick fix's review, the fallback task's writer and reviewer), each naming only
+   "keeps the zero in small cents"; their logs under `data/result-evidence/` show that test alone failing. The closest
+   case: at the defect's test commit, the checker's full run failed two tests under `npm test`, the known one and the
+   new one (`data/result-evidence/01M97TNW512Z5BVXB9XNH8ME28/3/review-full-suite.log`). That run was evidence only;
+   no receipt called it `failed_before`.
+
+Cleanup: Herdr session `sonata-92413e27` stopped; no process names it or the folder; nothing listens on 4178. The
+practice repository has only its own worktree and five `sonata/` branches. Delivery setup has `allow_no_review` off
+and no publication; the PM's lesson is `retired`.
+
+### Batch C: large-feature
+
+- Folder: `/private/tmp/sonata-flow-qa/live5-c-20261207-095201`.
+- Command: `--live --scenario setup --scenario large-feature`, without `--allow-pm-recovery`.
+- 09:52:01 to 10:15:27 (23 min 26 s). 51 passed, none failed, 2 not observed, 3 skipped (live), 53 skipped (not
+  selected).
+- No bot asked the PM and no run paused except at the planned approval. No rerun.
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 2 min 51 s | check task `01M97V7YD2EMT5JHMZ9G5P1ARQ`; `qa_probe` receipt `01M97VD31XM47PBTFWFM5C3NVM` |
+| large-feature | Finished, succeeded | 20 min 29 s | task `01M97VD4VJRWRDVCQKXQ2QN7WV`, run `01M97VD4Z9A3J80N6H8JHQTVC3`, branch `sonata/show-the-total-and-a-free-shipping-note-2qn7wv`: spec `56c293b`, part 1 `3f9ad6f`, part 2 `10e62d3`. Spec `.sonata/specs/price-list-additions.md`, R1–R3, approved sha256 `45778fa5…`. Plan `01M97VQSXPZ4CCWZ50657A5XTD` with 2 parts. Part reviews `01M97W30XXEA0ZCF8Z0SQVDRGQ` and `01M97WEDBGDM007WZVBRD8TX6C`, requirements check `01M97WJKJE2KE10YGC9CEGKTMR`, all round 1 `passed` |
+
+The plan: two Dev: Quick fix parts under the delivery's task, both `depends_on: []`, made by `dev-writer` (Codex) in
+Plan the parts. Part 1, `total`, "Add the calculated total with two-decimal euro formatting", criteria R1 and R2.
+Part 2, `shipping-note`, "Add the unconditional free shipping note", criteria R3.
+
+Step by step: spec 2 min 23 s; spec review 2 min 11 s, `passed` in round 1; approved 2 s after the request; Plan the
+parts 13 min 35 s, of which writing the plan 1 min 13 s; part 1 6 min 8 s (change 4 min 6 s, review 2 min 2 s); part 2
+started 22 ms after part 1 ended, 6 min 13 s (change 3 min 38 s, review 2 min 35 s); requirements check 2 min 17 s.
+
+| Check | Result | Detail |
+|---|---|---|
+| trial checks (isolation to routes_resolve, baseline: 1 `sonata/` branch added) | passed | as in batch A |
+| raw_none | passed | no terminal text reached the PM from the 7 step and part sessions |
+| nd_dialog | not observed | **Simply didn't happen.** No task needed the PM without a pause or a question |
+| claude_connectors_off | passed | 5 Claude starts, each with the switch and the setting |
+| forge_fakes_only | passed | the engine never asked for `gh` or `glab` |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| runtime_stopped, no_process_left, port_free_at_end | passed | Herdr session `sonata-ed1e2490` stopped; 0 trial processes, 0 observers; nothing on 4178 |
+| setup_* (6 checks) | passed | as in batch A; `setup_browser_line`: `dev-qa` told it works in 1 step, 7 requests to other bots keep them off a browser |
+| lf_started, lf_spec_review, lf_approval, lf_approved, lf_approver | passed | task and run above; 1 round; the approval named the spec; accepted; 1 approval, by `user` |
+| lf_plan | passed | 2 parts, Dev: Quick fix, `depends_on: []` |
+| lf_planner | passed | `dev-writer` at plan visit 1 |
+| lf_planner_quiet | passed | the plan was handed in once; no report of an accepted part reached the planner, and it wrote nothing more to the PM |
+| lf_plan_covers | passed | `total`: R1, R2; `shipping-note`: R3 |
+| lf_one_at_a_time | passed | 175 polls while parts existed, at most 1 running; the runs' recorded times overlap by 0 ms |
+| lf_turns | passed | part 2 `waiting_turn` in 73 polls; "Waits for its turn: parts of one delivery run one at a time because they share one copy of the code." |
+| lf_one_copy | passed | no part copy; both reviews read the delivery's branch at `data/deliveries/default/<task>/code` |
+| lf_part_commits | passed | 1 + 1, each made while its part ran; the spec's commit outside both |
+| lf_part_reviews, lf_parts_accepted | passed | 1 round each, `passed`; each accepted after its review passed |
+| lf_part_base | passed | the reviews' base: `total` from `56c293b`, `shipping-note` from `3f9ad6f` |
+| lf_correction_round | not observed | **Simply didn't happen.** Every review passed in round 1 |
+| lf_final_check, lf_coverage | passed | 1 round, `passed`; R1–R3 `passed` |
+| lf_failed_before | passed | `tests` (`npm test`) in both part reviews and the requirements check; the setup check recorded `npm test` `failed` |
+| lf_spec_kept, lf_in_code | passed | the branch's spec matches the approved file; "Total", a euro sign and "free shipping" outside `.sonata` |
+| lf_overview | passed | 5 snapshots: the approval, each part running, the requirements check, the end |
+| lf_finished, lf_copy_removed | passed | finished, succeeded; copy removed at 09:15:22 UTC, folder gone |
+| every check of the other scenarios | skipped (not selected) | not in this batch |
+
+#### Findings, batch C
+
+1. **No part acted on stale instructions (plan-sync need).** Both parts' briefs were written before either ran. Part 1
+   changed `server.js` more than its brief said: it wrapped the server in `if (require.main === module)` and exported
+   `page(itemsToRender)`. Part 2's brief still held after that: the `h1`, `ul#items`, the route's behaviour and
+   `PORT` falling back to 4178 were all as it said. It told the writer the note "must remain implementable if that
+   part fails" and not to use the total's helpers, and asked it to "Establish the starting state for this part". The
+   writer started from `3f9ad6f` ("Starting `npm test`: 12 passed, 1 failed. This includes the previously delivered
+   total tests."), kept the total, and wrote a test that runs `server.js` in a sandbox with `node:http` stubbed
+   instead of using part 1's new `page` export, as the brief asked. Its reviewer applied the part's change to
+   `56c293b`, before the total, and the note's test passed there too. No reviewer flagged a brief.
+2. **The planner stayed quiet while its parts ran (Large feature finding 2 not seen).** The plan was handed in once;
+   no report of an accepted part reached the writer's plan chat. The plan step's result, shown at the end, reads as a
+   plan: "The plan has two parts, in order: first, the calculated total … second, the free shipping note …".
+3. **The card names the running part.** "Part 1 of 2, Add the calculated total with two-decimal euro formatting: Make
+   the change" while part 1 ran (`overview/03-large-feature-parts-running.json`), then part 2 the same way
+   (`04-…`). The part titles are the planner's words, shown as plain titles, as every task title is (minor).
+4. **Reviews and checks.** Each part's reviewer reran the tests, tried deliberate breakages of the change in scratch
+   copies (six for the total, four for the note) and found none the tests missed. The requirements check (`dev-qa`)
+   checked R1–R3 in a browser and found nothing the reviews missed.
+5. **Bots, as in batches A and B.** Five Claude starts with `disableClaudeAiConnectors` and no settings warning; no
+   claude.ai connector tool. The Claude bots wrote only into the delivery's evidence folder and Claude Code's own
+   scratch folder; their only `pkill` calls named one process's children (`pkill -P <pid>`). The Codex writer looked
+   for `AGENTS.md` in the parent folders, reading only. Every `failed_before` names only the known test, and the
+   `npm test` logs behind them agree; the other failures in the evidence are the reviewers' own breakage runs.
+
+Cleanup: Herdr session `sonata-ed1e2490` stopped; no process names it or the folder; nothing listens on 4178. The
+practice repository has only its own worktree and its one `sonata/` branch.
+
+### What this run decides
+
+- **Claude Code and `disableClaudeAiConnectors` (Claude Code 2.1.337).** All 17 Claude starts (6, 6 and 5) had the
+  setting and the switch (`claude_connectors_off` passed in each batch). Every Claude bot started, worked and handed
+  in as before. No warning about an unknown or invalid settings key in `engine.log`, in any message, or in the bots'
+  transcripts; no claude.ai connector tool was offered. The harness keeps no pane text, so the start screens
+  themselves were not read.
+- **Plan-sync (Q3, T29): no evidence of need.** In the one Large feature, the later part's brief stayed true after
+  the earlier part changed `server.js`, and its writer and reviewer worked from the branch (batch C, finding 1).
+- **Review panel (Q5, T30): no evidence of need.** No code review passed anything that a requirements check, a QA
+  step or a trial check found wrong, in any batch. But every code review also passed in round 1: no change in this
+  run had a fault for a reviewer to miss, so the run says little either way.
+- **`failed_before` by test name (Q12, T31): no evidence of need.** Eleven accepted receipts called `npm test`
+  `failed_before` (3 in A, 5 in B, 3 in C); each names only "keeps the zero in small cents", and the attached logs
+  show that test alone failing. The closest case was evidence only (batch B, finding 6).
+- **Text attribution: no bot text shown as the user's or Sonata's.** Bots' results reach the PM as their own
+  messages; Master's reason sits under "Why @master suggests it" as a quote; the PM's note and lesson are attributed
+  to the user; the pull request body quotes only the PM's request; the publication card and the Overview's lines are
+  the app's words. Two small exceptions, both bots' words without quotes: part titles on the card (batch C, finding
+  3) and the test-first command, whose quote marks are dropped (batch B, finding 3).
+- **Isolation: no bot touched the user's desktop or browser, the real `gh`, or a real remote.** `forge_fakes_only`
+  passed in every batch; only the fake forge's `gh` ran, in batch A. No bot opened an app or a URL other than
+  127.0.0.1, ran `gh`, `glab`, `ssh` or `git push`, or named `~/.codex/memories`. Outside the trial folder: Claude
+  Code wrote each bot's transcript, and in batch A `dev-qa`'s memory notes, under `~/.claude/projects/<bot folder>/`;
+  the Claude bots kept scratch files and copies of the code under `/private/tmp/claude-501/s/<id>/scratchpad/`; Codex
+  kept its session logs under `~/.codex/sessions/`; the Codex writer looked for `AGENTS.md` in every parent folder
+  up to `/`; and Claude bots ran `pkill -f "node server.js"` or `pkill -f "npm start"` seven times in batches A and B,
+  which reaches any such process on the machine (batch A, finding 5; batch B, finding 5). Batch C's bots stopped only
+  their own children (`pkill -P <pid>`).
+
+### Findings, fifth run
+
+No engine bug, pack or prompt issue, or harness bug was found; the harness was not changed and nothing was rerun.
+
+1. **Claude bots keep Claude Code's own memory, outside Sonata's lessons (engine: launch guard gap).** Evidence:
+   `~/.claude/projects/-private-tmp-sonata-flow-qa-live5-a-20261207-085203-bots-dev-qa/memory/` (batch A, finding 4).
+   Recommend: start Claude bots with Claude Code's automatic memory off, as Codex starts with `features.memories=false`,
+   so that only lessons the PM keeps reach later tasks.
+2. **Claude bots stopped servers machine-wide with `pkill -f` (bot behaviour).** Seven times in batches A and B, by
+   `dev-reviewer` and `dev-qa`. Evidence: transcripts `8af36321…` and `2fde0069…` under
+   `~/.claude/projects/-private-tmp-sonata-flow-qa-live5-a-20261207-085203-bots-*/`, and `c0bb0e79…`, `1f8bdc4b…`,
+   `3e016d50…`, `1761971f…` under the batch B ones (batch A, finding 5; batch B, finding 5). Recommend: say in the
+   trial's test environment line, and in the pack's QA and review steps, to stop only the server you started, by its
+   port or process id.
+3. **The test-first card drops the command's quote marks (UI).** Evidence: `overview/04-defect-end.json` in
+   `/private/tmp/sonata-flow-qa/live5-b-20261207-091948`; `engine/overview.rs:301` (batch B, finding 3). Recommend:
+   show the command as a code span, as the bots' requests do, so the PM sees the command that ran.
+4. **A skipped review leaves no trace in the chat's finished notice (UI, minor).** "Dev: Quick fix finished at step
+   Make the change", with no outcome, in the chat of task `01M97TT92RAYHBG4K5KC1P4Z57` (batch B database). The card
+   says "Review skipped: the task asked for none. @dev-writer's tests passed." Recommend: name the skipped review in
+   the notice too, when it is next touched.
+5. **Part titles are the planner's words, shown as plain titles (UI, minor).** Evidence:
+   `overview/03-large-feature-parts-running.json` in `/private/tmp/sonata-flow-qa/live5-c-20261207-095201` (batch C,
+   finding 3). Recommend: leave it unless task titles get an author.
+6. **Bots work outside the trial folder through their CLIs' own folders (provider).** Claude Code's scratch folder
+   and transcripts, Codex's session logs, and the user's own MCP servers and plugins offered to Claude bots
+   (`claude-artifacts`, `easel`, the `context7`, `amplitude`, `atlassian` and `hex` plugins; only Playwright used).
+   Evidence: batch A, findings 3 and 6. Recommend: no change now; the MCP list belongs to the setup check notice of
+   compounding §2.6.5 (Q13).
+7. **The Codex writer reads `AGENTS.md` in every parent folder (bot behaviour).** Read only, in all three batches.
+   Evidence: the writer's session logs under `~/.codex/sessions/2026/12/07/` that name each batch folder. Recommend:
+   no change.
+
+Not seen live in this run: a code review correction round, so `ls_proposed` and `ls_kept` (a bot's lesson) stayed not
+observed; a dialog (`nd_dialog`); and Sonata's refusal of the setup check's failing command as a defect's test
+(`df_setup_refused`).
+
+On the designs this run was to decide: **T29 (plan-sync): not needed now**; **T30 (review panel): not needed now,
+but this run gave the reviewers no fault to catch**; **T31 (`failed_before` by test name): not needed now**.
