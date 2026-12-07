@@ -388,6 +388,19 @@ fn the_skill_carries_the_receipt_contract_of_the_docs() {
     assert_eq!(bundled.text.as_deref(), Some(docs.as_str()));
 }
 
+#[test]
+fn the_receipt_contract_recommends_another_ai_company_without_enforcing_it() {
+    let docs = std::fs::read_to_string(root().join("docs/development/receipt-contract.md")).unwrap();
+    let words = docs.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, rules) = words.split_once("Sonata enforces their rules:").expect("the routes' rules");
+    let (enforced, _) = rules.split_once(". ").unwrap();
+    assert!(!enforced.contains("AI company"), "Sonata enforces:{enforced}");
+    assert!(words.contains(
+        "Sonata recommends, but doesn't require, a reviewer and a tester from another AI company than the writer; \
+         with bots of one company the routes run the same."
+    ));
+}
+
 #[tokio::test]
 async fn the_pack_imports_into_a_project_before_its_delivery_setup_exists() {
     let h = harness_after(|_| {});

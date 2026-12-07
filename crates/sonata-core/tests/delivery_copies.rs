@@ -1881,7 +1881,7 @@ async fn continuing_past_the_review_rounds_meets_an_approved_file_changed_on_dis
 }
 
 /// Write → Review, where Write takes the bot that writes the code and Review the one that reviews it from the
-/// Delivery setup, and Review must use another AI company than Write. `any` only builds the steps.
+/// Delivery setup, and Review should use another AI company than Write. `any` only builds the steps.
 fn by_roles(name: &str, any: &Bot) -> NewWorkflow {
     let mut workflow = write_and_review(name, any, any);
     for (step, role) in workflow.def.steps.iter_mut().zip([DeliveryRole::Writer, DeliveryRole::Reviewer]) {

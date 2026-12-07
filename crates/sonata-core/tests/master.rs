@@ -1162,6 +1162,19 @@ fn the_playbook_lets_master_set_a_model_and_find_skills_on_every_cli() {
     }
 }
 
+#[test]
+fn the_playbook_calls_the_different_company_line_advice() {
+    let words = bundled::master_skill_body().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains(
+            "`Different company from: <step>` recommends a bot from another AI company than that step's bot; Sonata \
+             shows it as advice and runs the workflow either way, so a team with one AI company can use it."
+        ),
+        "the playbook lets a team with one AI company run workflows"
+    );
+    assert!(!words.contains("requires a bot from another AI company"));
+}
+
 async fn requesting(h: &Harness, body: &str) -> (Session, Message, String) {
     let (session, message) = h.engine.start_workflow_request(body).unwrap();
     h.engine.pump_session(&session.id).await;

@@ -143,7 +143,7 @@ pub enum Refusal {
     WorkflowReviewArrows { step: String, maker: String },
     #[error("step {step} can allow 1 to {max} review rounds")]
     WorkflowReviewRounds { step: String, max: u32 },
-    #[error("step {step} must use a different AI company than a step that is not a bot step of this workflow")]
+    #[error("step {step} names a step to differ from that is not another bot step of this workflow")]
     WorkflowIndependentTarget { step: String },
     /// Advice on a step that should use another AI company than a step it names (`gates::company_advice`). Nothing
     /// is refused on it.

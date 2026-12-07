@@ -146,7 +146,8 @@ also requires an evidence receipt, and `Verdict: with evidence for every approve
 passed verdict covers every requirement of the files the user approved in the run. Its arrows use those words; a
 verdict without an arrow stops the run for the user. `Reviews: <step> (N rounds)` reviews that step: it needs a `passed` arrow and a
 `changes_needed` arrow back to it, and after N rounds (3 if omitted, at most 5) the user decides.
-`Different company from: <step>` requires a bot from another AI company than that step's bot; write one
+`Different company from: <step>` recommends a bot from another AI company than that step's bot; Sonata
+shows it as advice and runs the workflow either way, so a team with one AI company can use it. Write one
 line per step. `Approval: user` replaces the `Bot:` line of a step the user approves: it has exactly an
 `approved` and a `changes_requested` arrow, the latter back to a step, its text says what to check, and
 a workflow cannot start with it.

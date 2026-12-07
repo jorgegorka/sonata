@@ -472,7 +472,7 @@ fn the_reviewer_and_the_tester_may_use_the_writers_company_and_the_save_names_it
 }
 
 /// Write → Check → Approve, where Write takes the bot that writes the code from the Delivery setup and Check keeps
-/// `checker`, which must use another AI company.
+/// `checker`, which should use another AI company.
 fn written_by_role(s: &Setup, name: &str, checker: &Bot) -> NewWorkflow {
     let mut workflow = NewWorkflow { name: name.into(), ..gated_workflow(&s.writer, checker) };
     (workflow.def.steps[0].bot_id, workflow.def.steps[0].role) = (String::new(), Some(DeliveryRole::Writer));
