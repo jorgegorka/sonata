@@ -1226,8 +1226,11 @@ impl Engine {
         if input.test_command.contains(['\n', '\r']) {
             return Err(Refusal::DeliveryTestCommandLines.into());
         }
-        if let Some(broken) = self.broken_rules(&input.workflows, &input.roles)?.into_iter().next() {
-            return Err(broken.into());
+        // A company rule advises: the admin may save the bots they chose, including the same company or one Sonata
+        // can't tell. The rule stays in `problems` and in the setup check, and a workflow run pauses at the step.
+        let broken = self.broken_rules(&input.workflows, &input.roles)?;
+        if let Some(blocking) = broken.into_iter().find(|rule| blocks_save(rule)) {
+            return Err(blocking.into());
         }
         let publication = input.publication.map(|p| self.checked_publication(&repository, p)).transpose()?;
         Ok(DeliverySettings {
@@ -1471,6 +1474,17 @@ fn remove_folder(folder: &Path) -> std::result::Result<(), String> {
 
 fn text(path: &Path) -> std::result::Result<&str, String> {
     path.to_str().ok_or_else(|| format!("Git can't use the folder {}", path.display()))
+}
+
+/// A company rule names the bots the admin chose. It does not stop the save.
+fn blocks_save(rule: &Refusal) -> bool {
+    !matches!(
+        rule,
+        Refusal::DeliveryRoleVendorUnknown { .. }
+            | Refusal::DeliveryReviewerSameVendor { .. }
+            | Refusal::DeliveryTesterSameVendor { .. }
+            | Refusal::DeliveryRolesBreakWorkflow { .. }
+    )
 }
 
 /// Each rule once, in order.

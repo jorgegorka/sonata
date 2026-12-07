@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ofOtherProject, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Workflow } from "../api";
-import { BOT_CHECKS, ROLES, checkLines, draftOf, inputOf, roleProblems, sameProblem, targetOf, withPackHelpers, type DeliveryDraft } from "../delivery";
+import { BOT_CHECKS, ROLES, checkLines, companyWarning, draftOf, inputOf, roleProblems, sameProblem, targetOf, withPackHelpers, type DeliveryDraft } from "../delivery";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
 import { toggleId } from "../skills";
@@ -141,7 +141,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   return <form className="editor-page delivery-setup" onSubmit={submit} aria-busy={guard.busy}>
     {header}
     {problems.length > 0 && <ul className="notes delivery-problems">
-      {problems.map((p) => <li key={problemKey(p)} className="error-text">{word(p)}</li>)}
+      {problems.map((p) => <li key={problemKey(p)} className={companyWarning(p) ? "warning-text" : "error-text"}>{word(p)}</li>)}
     </ul>}
     <fieldset className="delivery-fields" disabled={guard.locked}>
       <EditorSection title={t("deliverySetup.code")}>
@@ -197,7 +197,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
           </select>
         </Field>)}</div>
         <div className="delivery-roles-problems">
-          {warnings.map((p) => <p key={problemKey(p)} className="error-text" role="status">{word(p)}</p>)}
+          {warnings.map((p) => <p key={problemKey(p)} className="warning-text" role="status">{word(p)}</p>)}
         </div>
       </EditorSection>
       <EditorSection title={t("deliverySetup.publication")}>
@@ -232,7 +232,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
         {lines.length > 0 && <ul>{lines.map((line) => <li key={line.name} className={`check-row ${line.result}`}>
           <strong>{t(`deliverySetup.item_${line.name}`, { forge })}</strong>
           <span>{t(line.result === "running" ? "deliverySetup.running" : `deliverySetup.result_${line.result}`)}</span>
-          {line.problems.map((p) => <span key={problemKey(p)} className="delivery-detail error-text">{word(p)}</span>)}
+          {line.problems.map((p) => <span key={problemKey(p)} className={`delivery-detail ${companyWarning(p) ? "warning-text" : "error-text"}`}>{word(p)}</span>)}
           {/* Tests that run and already fail are a notice: deliveries may pass while these still fail. */}
           {line.result === "already_failing" && <span className="delivery-detail delivery-notice">{t("deliverySetup.alreadyFailing")}</span>}
           {/* What the bot found is its own words: quoted under its handle, never as part of Sonata's. Git's words, and

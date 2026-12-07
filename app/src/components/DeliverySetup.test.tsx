@@ -240,15 +240,35 @@ describe("the Delivery setup screen", () => {
     expect(warnings()).toEqual([
       "The bot that tests the result must use a different AI company than the bot that writes the code, but both use Anthropic.",
     ]);
-    expect(saves()).toEqual([]);
+    expect(host.querySelector(".delivery-roles-problems .error-text")).toBeNull();
+    expect(alerts()).toEqual([]);
+    await click(button("Save"));
+    expect(saves()[0].input.roles).toEqual({ writer: "coder", reviewer: "critic", qa: "tester" });
+    expect(alerts()).toEqual([]);
   });
 
-  it("warns as the admin chooses a bot whose AI company is unknown", async () => {
+  it("warns as the admin chooses a bot whose AI company is unknown, and still saves", async () => {
+    current = view({ ...saved, roles: { writer: "coder", reviewer: "mystery", qa: null } }, {
+      problems: [{ code: "deliveryRoleVendorUnknown", params: { bot: "mystery" } }],
+    });
     await render();
-    await choose(select("Tests the result"), "mystery");
     expect(warnings()).toEqual([
       "Sonata can't tell which AI company @mystery uses. Use a Claude, Codex or Grok bot, or write its model as company/model, for example anthropic/claude-sonnet-4-5.",
     ]);
+    expect(host.querySelector(".delivery-roles-problems .warning-text")).not.toBeNull();
+    expect(host.querySelector(".error-text, [role=alert]")).toBeNull();
+    await click(button("Save"));
+    expect(saves()[0].input.roles).toEqual({ writer: "coder", reviewer: "mystery", qa: null });
+    expect(alerts()).toEqual([]);
+  });
+
+  it("shows a workflow the chosen bots break as a warning", async () => {
+    current = view(saved, { problems: [{ code: "deliveryRolesBreakWorkflow", params: { workflow: "Critique", step: "Check", other: "Write", vendor: "Anthropic" } }] });
+    await render();
+    const noted = host.querySelector(".delivery-problems li");
+    expect(noted?.className).toBe("warning-text");
+    expect(noted?.textContent).toBe("In Critique, Check must use a different AI company than Write, but with these bots both use Anthropic.");
+    expect(alerts()).toEqual([]);
   });
 
   it("shows a bot that left the project as unset, with the problem, so the admin chooses another", async () => {
@@ -354,8 +374,9 @@ describe("the setup check", () => {
     expect(row("A separate copy of the code").textContent).toContain("fatal: could not create work tree dir");
     expect(row("A separate copy of the code").querySelector("figure"), "Git's words, not a bot's").toBeNull();
     expect(row("Bots' AI companies").className).toContain("failed");
-    expect(row("Bots' AI companies").textContent).toContain(
+    expect(row("Bots' AI companies").querySelector(".warning-text")?.textContent).toContain(
       "The bot that reviews the code must use a different AI company than the bot that writes it, but both use Anthropic.");
+    expect(row("Bots' AI companies").querySelector(".error-text")).toBeNull();
     expect(row("Where pull requests go").textContent).toBe("Where pull requests goSkipped");
     expect(row("Tests").textContent).toContain("Failed");
     expect(row("Tests").textContent).toContain("The check did not report this.");

@@ -422,26 +422,30 @@ fn a_role_names_a_bot_of_this_project_and_the_refusal_names_the_role() {
 }
 
 #[test]
-fn sonata_must_know_the_ai_company_of_both_bots_of_a_pair() {
+fn an_unknown_ai_company_is_saved_and_named() {
     let s = setup();
     let local = s
         .h
         .engine
         .create_bot(NewBot { provider: Provider::Opencode, model: Some("ollama/llama3".into()), ..claude_bot("Local") })
         .unwrap();
-    let unknown = refusal("deliveryRoleVendorUnknown", json!({ "bot": local.handle }));
+    let unknown = json!([{ "code": "deliveryRoleVendorUnknown", "params": { "bot": local.handle } }]);
     let with = |roles: DeliveryRoles| DeliverySettingsInput { roles, ..valid(&s) };
     let base = valid(&s).roles;
     let reviewer = DeliveryRoles { reviewer: Some(local.id.clone()), ..base.clone() };
-    assert_eq!(refused(s.h.engine.save_delivery_settings(with(reviewer))), unknown);
+    let saved = s.h.engine.save_delivery_settings(with(reviewer)).unwrap();
+    assert_eq!(saved.settings.unwrap().roles.reviewer.as_deref(), Some(local.id.as_str()));
+    assert_eq!(problems(&s.h.engine), unknown);
     let writer = DeliveryRoles { writer: Some(local.id.clone()), ..base.clone() };
-    assert_eq!(refused(s.h.engine.save_delivery_settings(with(writer))), unknown);
+    s.h.engine.save_delivery_settings(with(writer)).unwrap();
+    assert_eq!(problems(&s.h.engine), unknown);
     let alone = DeliveryRoles { writer: Some(local.id.clone()), reviewer: None, qa: None };
-    assert!(s.h.engine.save_delivery_settings(with(alone)).is_ok(), "a pair is checked only when both roles are set");
+    s.h.engine.save_delivery_settings(with(alone)).unwrap();
+    assert_eq!(problems(&s.h.engine), json!([]), "a pair is checked only when both roles are set");
 }
 
 #[test]
-fn the_reviewer_and_the_tester_use_another_ai_company_than_the_writer() {
+fn the_reviewer_and_the_tester_may_use_the_writers_company_and_the_save_names_it() {
     let s = setup();
     let critic = s.h.engine.create_bot(claude_bot("Critic")).unwrap();
     let routed =
@@ -460,9 +464,11 @@ fn the_reviewer_and_the_tester_use_another_ai_company_than_the_writer() {
         (DeliveryRoles { qa: Some(critic.id.clone()), ..base.clone() }, "deliveryTesterSameVendor"),
     ] {
         let input = DeliverySettingsInput { roles, ..valid(&s) };
-        assert_eq!(refused(s.h.engine.save_delivery_settings(input)), refusal(code, anthropic.clone()));
+        s.h.engine.save_delivery_settings(input).unwrap();
+        assert_eq!(problems(&s.h.engine), json!([refusal(code, anthropic.clone())]));
     }
-    assert!(s.h.engine.save_delivery_settings(valid(&s)).is_ok(), "the reviewer and the tester may share a company");
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    assert_eq!(problems(&s.h.engine), json!([]), "the reviewer and the tester may share a company");
 }
 
 /// Write → Check → Approve, where Write takes the bot that writes the code from the Delivery setup and Check keeps
@@ -498,7 +504,7 @@ fn a_workflow_save_checks_a_role_step_with_the_bot_chosen_for_its_role() {
 }
 
 #[test]
-fn a_save_is_refused_when_its_bots_break_a_workflows_role_step() {
+fn a_save_keeps_bots_that_break_a_workflows_role_step_and_names_the_rule() {
     let s = setup();
     let critic = s.h.engine.create_bot(claude_bot("Critic")).unwrap();
     let local = s
@@ -507,12 +513,13 @@ fn a_save_is_refused_when_its_bots_break_a_workflows_role_step() {
         .create_bot(NewBot { provider: Provider::Opencode, model: Some("ollama/llama3".into()), ..claude_bot("Local") })
         .unwrap();
     s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)).unwrap();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     assert_eq!(
-        refused(s.h.engine.save_delivery_settings(valid(&s))),
-        refusal(
-            "deliveryRolesBreakWorkflow",
-            json!({ "workflow": "Critique", "step": "Check", "other": "Write", "vendor": "Anthropic" })
-        )
+        problems(&s.h.engine),
+        json!([{
+            "code": "deliveryRolesBreakWorkflow",
+            "params": { "workflow": "Critique", "step": "Check", "other": "Write", "vendor": "Anthropic" }
+        }])
     );
     let no_writer = DeliveryRoles { writer: None, ..valid(&s).roles };
     s.h.engine.save_delivery_settings(DeliverySettingsInput { roles: no_writer.clone(), ..valid(&s) }).unwrap();
@@ -520,9 +527,10 @@ fn a_save_is_refused_when_its_bots_break_a_workflows_role_step() {
     let critique = s.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Critique").unwrap();
     s.h.engine.delete_workflow(&critique.id).unwrap();
     s.h.engine.create_workflow(written_by_role(&s, "Local check", &local)).unwrap();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     assert_eq!(
-        refused(s.h.engine.save_delivery_settings(valid(&s))),
-        refusal("deliveryRoleVendorUnknown", json!({ "bot": local.handle }))
+        problems(&s.h.engine),
+        json!([{ "code": "deliveryRoleVendorUnknown", "params": { "bot": local.handle } }])
     );
 }
 

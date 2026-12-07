@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BotView, CheckItem, DeliverySettings, SetupCheck } from "./api";
-import { CHECK_ITEMS, checkLines, draftOf, hasRoutes, inputOf, inRouteOrder, roleProblems, ROUTES, type DeliveryDraft } from "./delivery";
+import { CHECK_ITEMS, checkLines, companyWarning, draftOf, hasRoutes, inputOf, inRouteOrder, roleProblems, ROUTES, type DeliveryDraft } from "./delivery";
 
 type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
 const bot = (id: string, provider: BotView["provider"], model: string | null = null): RoleBot => ({ id, handle: id, provider, model });
@@ -102,6 +102,12 @@ describe("the AI company rule of the Delivery bots", () => {
     expect(roleProblems(roles("", "coder", "tester"), bots)).toEqual([]);
     expect(roleProblems(roles("mystery"), bots)).toEqual([]);
     expect(roleProblems(roles("coder", "deleted"), bots)).toEqual([]);
+  });
+
+  it("treats an unknown or shared company as a warning", () => {
+    for (const problem of roleProblems(roles("coder", "mystery", "tester"), bots)) expect(companyWarning(problem)).toBe(true);
+    expect(companyWarning({ code: "deliveryRolesBreakWorkflow", params: { workflow: "Critique", step: "Check", other: "Write", vendor: "Anthropic" } })).toBe(true);
+    expect(companyWarning({ code: "deliveryRoleMissing", params: { role: "writer" } })).toBe(false);
   });
 });
 

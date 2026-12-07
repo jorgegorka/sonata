@@ -119,9 +119,18 @@ export function inputOf(draft: DeliveryDraft, workflows: Pick<Workflow, "id">[])
 export const sameProblem = (a: DeliveryProblem, b: DeliveryProblem) =>
   a.code === b.code && JSON.stringify(a.params) === JSON.stringify(b.params);
 
-/** The AI company rule of the chosen bots, as the engine words it when it saves (`delivery.rs` `role_rules`): the
- * reviewer and the tester each work for another known company than the writer. A pair is checked only when both of
- * its bots are chosen; the reviewer and the tester may share a company. */
+/** Company rules advise. The admin may save the bots they chose anyway (`delivery.rs` `blocks_save`). */
+const COMPANY_WARNINGS = new Set([
+  "deliveryRoleVendorUnknown",
+  "deliveryReviewerSameVendor",
+  "deliveryTesterSameVendor",
+  "deliveryRolesBreakWorkflow",
+]);
+export const companyWarning = (problem: DeliveryProblem) => COMPANY_WARNINGS.has(problem.code);
+
+/** The AI company rule of the chosen bots, as the engine words it (`delivery.rs` `role_rules`): the reviewer and
+ * the tester each work for another known company than the writer. A pair is checked only when both of its bots
+ * are chosen; the reviewer and the tester may share a company. These are warnings: Save keeps the choice. */
 export function roleProblems(roles: Record<Role, string>, bots: RoleBot[]): DeliveryProblem[] {
   const chosen = (id: string) => (id ? bots.find((b) => b.id === id) : undefined);
   const writer = chosen(roles.writer);

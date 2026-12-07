@@ -176,6 +176,7 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .check-row.running strong::before { content: "… "; color: var(--busy); }
 .check-row.already_failing strong::before { content: "! "; color: var(--waits); }
 .error-text { color: var(--error); }
+.warning-text { color: var(--waits); }
 .inline-form { display: flex; gap: var(--space-2); align-items: flex-end; }
 .inline-form label { display: flex; flex-direction: column; gap: 6px; font-weight: 500; }
 .inline-form input { width: 100px; }
