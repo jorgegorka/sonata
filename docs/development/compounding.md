@@ -550,7 +550,9 @@ The product owner confirmed every recommendation below on 2026-12-06.
    trusted as much as they already are:* a bot that can write a hook can already run any code as the user, so the hook
    adds a moment, not a power. Choose (b) if Sonata's own Git should never run code from the repository; the forge's
    checks still run on the pull request. With (a), a hook that fails or hangs (timeout) fails the publication with its
-   output as the reason.
+   output as the reason. *After Phase 4:* a tripwire was offered, refusing to publish when the shared `pre-push` hook,
+   `core.hooksPath`, `core.sshCommand` or the repository's credential helpers changed since the setup check. The
+   product owner declined it: "we seldom use git hooks. the risk is very low." Not built.
 10. **What goes in the pull request's body?** *Recommend the engine's facts and the request only.* Bots' summaries
     can be wrong (live trial: "I … stopped the server" was not true) and would be published under the user's name.
 11. **Programs left running in a copy.** (a) Stop the bots' programs before removal and list them at each step's
