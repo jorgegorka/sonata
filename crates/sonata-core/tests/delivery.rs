@@ -480,26 +480,85 @@ fn written_by_role(s: &Setup, name: &str, checker: &Bot) -> NewWorkflow {
 }
 
 #[test]
-fn a_workflow_save_checks_a_role_step_with_the_bot_chosen_for_its_role() {
+fn a_workflow_saves_with_a_role_step_on_the_ai_company_of_the_step_it_should_differ_from_and_delivery_names_it() {
     let s = setup();
     let critic = s.h.engine.create_bot(claude_bot("Critic")).unwrap();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
-    let Err(CoreError::Refused(refused)) = s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)) else {
-        panic!("the writer is at Anthropic too")
-    };
-    let same = sonata_core::Refusal::WorkflowSameVendor {
-        step: "Check".into(),
-        other: "Write".into(),
-        vendor: "Anthropic".into(),
-    };
-    assert_eq!(refused, same);
-    assert!(s.h.engine.create_workflow(written_by_role(&s, "Review", &s.reviewer)).is_ok());
+    s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)).unwrap();
+    let critique = json!({ "workflow": "Critique", "step": "Check", "other": "Write", "vendor": "Anthropic" });
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([refusal("deliveryRolesBreakWorkflow", critique)]),
+        "the writer is at Anthropic too: advice"
+    );
 
     let no_writer = DeliveryRoles { writer: None, ..valid(&s).roles };
     s.h.engine.save_delivery_settings(DeliverySettingsInput { roles: no_writer, ..valid(&s) }).unwrap();
-    assert!(
-        s.h.engine.create_workflow(written_by_role(&s, "Critique", &critic)).is_ok(),
-        "no bot writes the code yet, so the pair is not checked"
+    assert_eq!(problems(&s.h.engine), json!([]), "no bot writes the code yet, so the pair waits");
+}
+
+/// Write → Review → Test → Done, each step taking its bot from its Delivery role: Review should use another AI
+/// company than Write, and Test another than Review and than Write.
+fn checked_twice() -> NewWorkflow {
+    let step = |id: &str, name: &str, role, to: &str, differs_from: &[&str]| Step {
+        instructions: format!("{name} the change."),
+        arrows: vec![Arrow { to: to.into(), outcome: None }],
+        role: Some(role),
+        independent_of: differs_from.iter().map(|id| id.to_string()).collect(),
+        ..Step::bot(id, name, "")
+    };
+    NewWorkflow {
+        name: "Checked twice".into(),
+        when_to_use: String::new(),
+        def: WorkflowDef {
+            version: 2,
+            start: Some("write".into()),
+            steps: vec![
+                step("write", "Write", DeliveryRole::Writer, "review", &[]),
+                step("review", "Review", DeliveryRole::Reviewer, "test", &["write"]),
+                step("test", "Test", DeliveryRole::Qa, DONE, &["review", "write"]),
+            ],
+            start_pos: None,
+            done_pos: None,
+        },
+    }
+}
+
+#[test]
+fn problems_name_each_rule_a_role_workflow_adds_and_leave_the_writers_pairs_to_the_job_line() {
+    let s = setup();
+    s.h.engine.create_workflow(checked_twice()).unwrap();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let test_and_review = json!({ "workflow": "Checked twice", "step": "Test", "other": "Review", "vendor": "OpenAI" });
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([refusal("deliveryRolesBreakWorkflow", test_and_review)]),
+        "the reviewer and the tester may share a company, but this workflow's Test should differ from its Review"
+    );
+    s.h.engine.update_bot(&s.reviewer.id, claude_bot("Reviewer")).unwrap();
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([refusal("deliveryReviewerSameVendor", json!({ "vendor": "Anthropic" }))]),
+        "the job line names the writer and the reviewer, not the workflow's Review and Write again"
+    );
+}
+
+#[test]
+fn two_steps_of_one_role_are_named_as_steps_that_use_its_bots_company() {
+    let s = setup();
+    let mut twice = NewWorkflow { name: "Written twice".into(), ..checked_twice() };
+    twice.def.steps[1].role = Some(DeliveryRole::Writer);
+    s.h.engine.create_workflow(twice).unwrap();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let both = json!({ "workflow": "Written twice", "step": "Review", "other": "Write", "vendor": "Anthropic" });
+    assert_eq!(problems(&s.h.engine), json!([refusal("deliveryRolesBreakWorkflow", both)]));
+
+    let local = NewBot { provider: Provider::Opencode, model: Some("ollama/llama3".into()), ..claude_bot("Writer") };
+    s.h.engine.update_bot(&s.writer.id, local).unwrap();
+    assert_eq!(
+        problems(&s.h.engine),
+        json!([refusal("deliveryRoleVendorUnknown", json!({ "bot": s.writer.handle }))]),
+        "named once with the job pairs"
     );
 }
 
@@ -1184,7 +1243,7 @@ fn the_repository_check_names_a_repository_that_moved() {
 }
 
 #[test]
-fn the_roles_check_names_the_company_rule_a_bot_edit_broke() {
+fn the_roles_check_warns_on_the_company_rule_a_bot_edit_broke_and_the_setup_passes() {
     let s = setup();
     s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
     s.h.engine.update_bot(&s.qa.id, claude_bot("Tester")).unwrap();
@@ -1192,9 +1251,26 @@ fn the_roles_check_names_the_company_rule_a_bot_edit_broke() {
     let view = check(&s.h.engine).unwrap();
 
     let same = json!([{ "code": "deliveryTesterSameVendor", "params": { "vendor": "Anthropic" } }]);
-    assert_eq!(failure(&view, "roles"), ("failed".into(), same));
+    assert_eq!(failure(&view, "roles"), ("warning".into(), same));
     assert_eq!(item(&view, "roles").detail, None);
     assert_eq!(word(item(&view, "repository").result), "passed");
+    assert_eq!(status(&view), "passed", "advice is no problem");
+}
+
+#[tokio::test]
+async fn the_roles_check_fails_on_a_role_whose_bot_left_and_names_the_advice_beside_it() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(engine_only(&s)).unwrap();
+    s.h.engine.update_bot(&s.reviewer.id, claude_bot("Reviewer")).unwrap();
+    s.h.engine.delete_bot(&s.qa.id).await.unwrap();
+
+    let view = check(&s.h.engine).unwrap();
+
+    let broken = json!([
+        { "code": "deliveryRoleMissing", "params": { "role": "qa" } },
+        { "code": "deliveryReviewerSameVendor", "params": { "vendor": "Anthropic" } },
+    ]);
+    assert_eq!(failure(&view, "roles"), ("failed".into(), broken));
     assert_eq!(status(&view), "problems");
 }
 

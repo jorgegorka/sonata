@@ -32,10 +32,10 @@ pub fn with_role_bots(def: &WorkflowDef, roles: &DeliveryRoles) -> WorkflowDef {
     def
 }
 
-/// The rules a workflow is saved, imported and installed by. `roles` names, by their key in `roster`, the bots the
-/// project's Delivery setup chose: a step that takes its bot from a role whose bot is not in `roster` has none yet,
-/// and the "different AI company" rules that name it wait until it has one.
-pub fn check_workflow(new: &NewWorkflow, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
+/// The rules a workflow is saved, imported, installed and started by. A step that takes its bot from a Delivery role
+/// needs no bot of its own. The "different AI company" rules only advise (`gates::company_advice`): no AI company
+/// stops a workflow.
+pub fn check_workflow(new: &NewWorkflow, roster: &Roster) -> Result<(), Refusal> {
     let def = &new.def;
     check_ids(def)?;
     if new.name.trim().is_empty() {
@@ -63,8 +63,7 @@ pub fn check_workflow(new: &NewWorkflow, roster: &Roster, roles: &DeliveryRoles)
     if !first.kind.is_bot() {
         return Err(Refusal::WorkflowApprovalStart);
     }
-    check_reachable(def)?;
-    gates::check_independence(def, roster, roles)
+    check_reachable(def)
 }
 
 fn check_ids(def: &WorkflowDef) -> Result<(), Refusal> {
@@ -335,45 +334,40 @@ mod tests {
     }
 
     #[test]
-    fn a_role_step_needs_no_bot_and_a_pair_whose_role_has_none_yet_is_skipped() {
+    fn a_role_step_needs_no_bot_and_a_pair_whose_role_has_none_yet_gets_no_advice() {
         let mut w = ticket();
         by_roles(&mut w);
-        assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "no Delivery setup yet");
+        assert_eq!(check_workflow(&w, &roster()), Ok(()));
+        let advice = |roles: &DeliveryRoles| gates::company_advice(&w.def, &roster(), roles);
+        assert_eq!(advice(&unset()), [], "no Delivery setup yet");
         let writer_only = DeliveryRoles { writer: Some("b-plan".into()), ..unset() };
-        assert_eq!(check_workflow(&w, &roster(), &writer_only), Ok(()), "no bot reviews the code yet");
-        assert_eq!(check_workflow(&w, &roster(), &roles("b-plan", "b-review")), Ok(()));
+        assert_eq!(advice(&writer_only), [], "no bot reviews the code yet");
+        assert_eq!(advice(&roles("b-plan", "b-review")), []);
     }
 
     #[test]
-    fn a_pair_with_a_role_step_is_checked_with_the_bot_chosen_for_the_role() {
+    fn a_pair_with_a_role_step_gets_advice_with_the_bot_chosen_for_the_role() {
         let mut w = ticket();
         by_roles(&mut w);
+        let same = |vendor: &str| Refusal::WorkflowSameVendor {
+            step: "Review".into(),
+            other: "Implement".into(),
+            vendor: vendor.into(),
+        };
+        let advice = |w: &NewWorkflow, roles: DeliveryRoles| gates::company_advice(&w.def, &roster(), &roles);
+        assert_eq!(advice(&w, roles("b-plan", "b-feature")), [same("Anthropic")]);
         assert_eq!(
-            check_workflow(&w, &roster(), &roles("b-plan", "b-feature")),
-            Err(Refusal::WorkflowSameVendor {
-                step: "Review".into(),
-                other: "Implement".into(),
-                vendor: "Anthropic".into()
-            })
-        );
-        assert_eq!(
-            check_workflow(&w, &roster(), &roles("b-plan", "b-cursor")),
-            Err(Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "cursor".into() })
+            advice(&w, roles("b-plan", "b-cursor")),
+            [Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "cursor".into() }]
         );
         // Review keeps its own bot, at OpenAI, and Implement takes the writer.
         let mut mixed = ticket();
         gated(&mut mixed);
         let implement = &mut mixed.def.steps[1];
         (implement.bot_id, implement.role) = (String::new(), Some(DeliveryRole::Writer));
-        assert_eq!(check_workflow(&mixed, &roster(), &roles("b-plan", "b-plan")), Ok(()));
-        assert_eq!(
-            check_workflow(&mixed, &roster(), &roles("b-review", "b-plan")),
-            Err(Refusal::WorkflowSameVendor {
-                step: "Review".into(),
-                other: "Implement".into(),
-                vendor: "OpenAI".into()
-            })
-        );
+        assert_eq!(advice(&mixed, roles("b-plan", "b-plan")), []);
+        assert_eq!(advice(&mixed, roles("b-review", "b-plan")), [same("OpenAI")]);
+        assert_eq!(check_workflow(&mixed, &roster()), Ok(()), "advice never refuses the workflow");
     }
 
     #[test]
@@ -391,54 +385,87 @@ mod tests {
                 Box::new(|w| review(w).role = Some(DeliveryRole::Reviewer)),
                 Refusal::WorkflowStepRoleAndBot { step: "Review".into() },
             ),
-            (
-                Box::new(|w| {
-                    by_roles(w);
-                    review(w).role = Some(DeliveryRole::Writer);
-                }),
-                Refusal::WorkflowSameRole {
-                    step: "Review".into(),
-                    other: "Implement".into(),
-                    role: DeliveryRole::Writer,
-                },
-            ),
         ];
         for (i, (change, expected)) in cases.into_iter().enumerate() {
             let mut w = ticket();
             change(&mut w);
-            for roles in [unset(), roles("b-plan", "b-review")] {
-                assert_eq!(check_workflow(&w, &roster(), &roles), Err(expected.clone()), "case {i}, {roles:?}");
-            }
+            assert_eq!(check_workflow(&w, &roster()), Err(expected.clone()), "case {i}");
+        }
+    }
+
+    #[test]
+    fn two_steps_of_one_role_that_should_differ_get_advice_whatever_bot_the_role_has() {
+        let mut w = ticket();
+        by_roles(&mut w);
+        review(&mut w).role = Some(DeliveryRole::Writer);
+        assert_eq!(check_workflow(&w, &roster()), Ok(()));
+        let same_role =
+            Refusal::WorkflowSameRole { step: "Review".into(), other: "Implement".into(), role: DeliveryRole::Writer };
+        for roles in [unset(), roles("b-plan", "b-review")] {
+            assert_eq!(gates::company_advice(&w.def, &roster(), &roles), [same_role.clone()], "{roles:?}");
+        }
+        let delivery = |roles: &DeliveryRoles| -> Vec<(String, String, Refusal)> {
+            let advice = gates::role_company_advice(&w.def, &roster(), roles);
+            advice.into_iter().map(|(s, other, advice)| (s.id.clone(), other.id.clone(), advice)).collect()
+        };
+        assert_eq!(delivery(&unset()), [], "Delivery setup names it once the role has a bot");
+        assert_eq!(delivery(&roles("b-plan", "b-review")), [("review".into(), "implement".into(), same_role)]);
+    }
+
+    #[test]
+    fn every_broken_company_rule_is_advice_and_the_workflow_passes() {
+        type Change = Box<dyn Fn(&mut NewWorkflow)>;
+        let unknown = |step: &str| Refusal::WorkflowVendorUnknown { step: step.into(), bot: "cursor".into() };
+        let same = |other: &str| Refusal::WorkflowSameVendor {
+            step: "Review".into(),
+            other: other.into(),
+            vendor: "Anthropic".into(),
+        };
+        let cases: Vec<(Change, Vec<Refusal>)> = vec![
+            (Box::new(|_| {}), vec![]),
+            (Box::new(|w| review(w).bot_id = "b-cursor".into()), vec![unknown("Review")]),
+            (Box::new(|w| w.def.steps[1].bot_id = "b-cursor".into()), vec![unknown("Implement")]),
+            (Box::new(|w| review(w).bot_id = "b-plan".into()), vec![same("Implement")]),
+            (
+                Box::new(|w| {
+                    review(w).bot_id = "b-plan".into();
+                    review(w).independent_of.push("plan".into());
+                }),
+                vec![same("Implement"), same("Plan")],
+            ),
+        ];
+        for (i, (change, expected)) in cases.into_iter().enumerate() {
+            let mut w = ticket();
+            gated(&mut w);
+            change(&mut w);
+            assert_eq!(check_workflow(&w, &roster()), Ok(()), "case {i}");
+            assert_eq!(gates::company_advice(&w.def, &roster(), &unset()), expected, "case {i}");
         }
     }
 
     #[test]
     fn the_ticket_workflow_passes() {
-        assert_eq!(check_workflow(&ticket(), &roster(), &unset()), Ok(()));
+        assert_eq!(check_workflow(&ticket(), &roster()), Ok(()));
     }
 
     #[test]
     fn the_ticket_with_gates_passes() {
         let mut w = ticket();
         gated(&mut w);
-        assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()));
+        assert_eq!(check_workflow(&w, &roster()), Ok(()));
         review(&mut w).verdict = None;
-        assert_eq!(
-            check_workflow(&w, &roster(), &unset()),
-            Ok(()),
-            "a review step reports a verdict without saying so"
-        );
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "a review step reports a verdict without saying so");
         w.def.steps[0].verdict = Some(VerdictRule::default());
-        assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a single unlabeled arrow is the passed arrow");
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "a single unlabeled arrow is the passed arrow");
         w.def.steps[3].verdict = Some(VerdictRule::default());
         w.def.steps[3].arrows[1].outcome = Some(" Failed ".into());
-        assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "verdict words are matched like outcomes");
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "verdict words are matched like outcomes");
         w.def.steps[3].verdict = Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: true, proves: None });
-        assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a receipt shows the approved requirements");
+        assert_eq!(check_workflow(&w, &roster()), Ok(()), "a receipt shows the approved requirements");
         for proof in [Proof::FailsFirst, Proof::PassesAfter] {
             review(&mut w).verdict =
                 Some(VerdictRule { evidence: Evidence::Receipt, covers_approved: false, proves: Some(proof) });
-            assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "a receipt proves a defect: {proof:?}");
+            assert_eq!(check_workflow(&w, &roster()), Ok(()), "a receipt proves a defect: {proof:?}");
         }
     }
 
@@ -447,7 +474,7 @@ mod tests {
         for version in [1, 2] {
             let mut w = ticket();
             w.def.version = version;
-            assert_eq!(check_workflow(&w, &roster(), &unset()), Ok(()), "version {version}");
+            assert_eq!(check_workflow(&w, &roster()), Ok(()), "version {version}");
         }
     }
 
@@ -685,36 +712,11 @@ mod tests {
                 }),
                 Refusal::WorkflowProofNeedsReceipt { step: "Test".into() },
             ),
-            (
-                Box::new(|w| {
-                    gated(w);
-                    review(w).bot_id = "b-cursor".into();
-                }),
-                Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "cursor".into() },
-            ),
-            (
-                Box::new(|w| {
-                    gated(w);
-                    w.def.steps[1].bot_id = "b-cursor".into();
-                }),
-                Refusal::WorkflowVendorUnknown { step: "Implement".into(), bot: "cursor".into() },
-            ),
-            (
-                Box::new(|w| {
-                    gated(w);
-                    review(w).bot_id = "b-plan".into();
-                }),
-                Refusal::WorkflowSameVendor {
-                    step: "Review".into(),
-                    other: "Implement".into(),
-                    vendor: "Anthropic".into(),
-                },
-            ),
         ];
         for (i, (change, expected)) in cases.into_iter().enumerate() {
             let mut w = ticket();
             change(&mut w);
-            assert_eq!(check_workflow(&w, &roster(), &unset()), Err(expected), "case {i}");
+            assert_eq!(check_workflow(&w, &roster()), Err(expected), "case {i}");
         }
     }
 

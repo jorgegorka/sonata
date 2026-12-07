@@ -2023,19 +2023,16 @@ async fn a_role_workflow_task_gets_a_copy_without_being_ticked_and_its_reviewer_
 }
 
 #[tokio::test]
-async fn a_role_workflow_checks_its_ai_company_rule_on_the_bots_its_roles_resolved_to() {
+async fn a_role_workflow_opens_its_review_once_the_reviewer_it_resolved_uses_the_writers_ai_company() {
     let (d, routed) = routed();
     let started = task(&d, &routed, "Add CSV export");
     settle().await;
     d.h.engine.update_bot(&d.reviewer.id, claude_bot("Reviewer")).unwrap();
     assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
     let run = d.h.engine.get_workflow_run(run_id(&started)).unwrap().run;
-    assert_eq!(
-        run.pause,
-        Some(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() }),
-        "the reviewer the run resolved now uses the writer's AI company"
-    );
-    assert!(d.h.engine.sessions_of(&d.reviewer.id).unwrap().is_empty(), "Review did not open");
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None), "the AI company rule only advises");
+    assert!(hand_in(&d.h, &only_session(&d.h, &d.reviewer), "Looks right.", Some(Verdict::Passed)).await.ok);
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
 }
 
 const RUNS_ON_THE_BOARD: &str = "\"Routed\" works on the project's code, so it runs as a task on the board. Suggest \

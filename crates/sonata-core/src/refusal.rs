@@ -145,9 +145,12 @@ pub enum Refusal {
     WorkflowReviewRounds { step: String, max: u32 },
     #[error("step {step} must use a different AI company than a step that is not a bot step of this workflow")]
     WorkflowIndependentTarget { step: String },
+    /// Advice on a step that should use another AI company than a step it names (`gates::company_advice`). Nothing
+    /// is refused on it.
     #[error("the AI company of @{bot} (step {step}) is unknown")]
     WorkflowVendorUnknown { step: String, bot: String },
-    #[error("{step} and {other} must use different AI companies, but both use {vendor}")]
+    /// Advice, as `WorkflowVendorUnknown`: nothing is refused on it.
+    #[error("{step} and {other} should use different AI companies, but both use {vendor}")]
     WorkflowSameVendor { step: String, other: String, vendor: String },
     #[error("step {step} names a bot and a Delivery role")]
     WorkflowStepRoleAndBot { step: String },
@@ -157,8 +160,9 @@ pub enum Refusal {
     /// A step that proves a defect with a test (`VerdictRule.proves`) hands in no receipt to hold against the commits.
     #[error("step {step} can prove a defect with a test only with an evidence receipt")]
     WorkflowProofNeedsReceipt { step: String },
-    /// No Delivery setup can give them bots of different AI companies.
-    #[error("{step} and {other} must use different AI companies, but both use the bot of the Delivery role {}", .role.as_str())]
+    /// No Delivery setup can give them bots of different AI companies. Advice, as `WorkflowVendorUnknown`: nothing
+    /// is refused on it.
+    #[error("{step} and {other} should use different AI companies, but both use the bot of the Delivery role {}", .role.as_str())]
     WorkflowSameRole { step: String, other: String, role: DeliveryRole },
     /// A board task with a workflow that takes its bots from Delivery roles, in a project with no Delivery setup.
     #[error("{workflow} works on the project's code, and the project's delivery is not set up")]
@@ -253,6 +257,8 @@ pub enum Refusal {
     DeliveryTestCommandLines,
     #[error("the bot chosen for the delivery role {} is not in this project", .role.as_str())]
     DeliveryRoleMissing { role: DeliveryRole },
+    /// Advice on the bots chosen for the Delivery roles, as the three after it: Delivery setup saves them anyway,
+    /// and no task or workflow run stops on it.
     #[error("the AI company of @{bot} is unknown")]
     DeliveryRoleVendorUnknown { bot: String },
     #[error("the bots that write and review the code both use {vendor}")]

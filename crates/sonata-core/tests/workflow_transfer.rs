@@ -152,16 +152,20 @@ async fn a_workflow_with_gates_exports_alone_and_imports_with_them() {
     assert_eq!((out.version, out.workflows, out.bots), (3, f.workflows, f.bots));
     assert!(apply(&b, &path, &r).written.is_empty());
 
+    // Check on Anthropic, like Write: the AI company rule advises, so the workflow imports and exports.
     let c = harness();
     let mut r = request(&w.name);
     r.providers =
         ImportProviders::from([("checker".into(), ImportProvider { provider: Provider::Claude, model: None })]);
     let p = preview(&c, &path, &r);
-    assert!(!p.can_import);
-    let same = serde_json::json!({ "step": "Check", "other": "Write", "vendor": "Anthropic" });
+    assert!(p.can_import);
+    assert_eq!(item(&p, ItemKind::Workflow, "Gated").item.status, ItemStatus::New);
+    assert_eq!(apply(&c, &path, &r).written.len(), 3);
+    let imported = c.engine.list_workflows().unwrap().remove(0);
+    let out = c.engine.export_workflow_config(&imported.id).unwrap();
     assert_eq!(
-        item(&p, ItemKind::Workflow, "Gated").item.status,
-        ItemStatus::Invalid { code: "workflowSameVendor".into(), params: same }
+        out.bots.iter().map(|b| (b.handle.as_str(), b.provider.as_deref())).collect::<Vec<_>>(),
+        [("writer", Some("claude")), ("checker", Some("claude"))]
     );
 }
 

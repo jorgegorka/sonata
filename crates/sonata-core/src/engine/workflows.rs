@@ -132,11 +132,10 @@ impl Engine {
         Ok(new)
     }
 
-    /// `new` is a workflow this project can save, with its role steps' pairs checked against the bots the Delivery
-    /// setup chose.
+    /// `new` is a workflow this project can save. Its AI companies only advise, whatever bots the Delivery setup
+    /// chose.
     pub(super) fn check_runnable(&self, new: &NewWorkflow) -> Result<()> {
-        let roles = self.delivery_roles()?;
-        check_workflow(new, &self.roster_by(&new.def, &roles)?, &roles)?;
+        check_workflow(new, &self.roster(&new.def)?)?;
         Ok(())
     }
 
@@ -310,7 +309,6 @@ impl Engine {
             .store
             .get_bot(&step.bot_id)?
             .ok_or_else(|| Refusal::WorkflowStepNoBot { step: step.name.trim().to_string() })?;
-        gates::check_pairs(&run.def, &self.roster(&run.def)?, step).map_err(|(_, refusal)| refusal)?;
         let known = self.store.run_session_of(&run.id, &bot.id)?;
         let first_visit = known.is_none();
         let (own_session, seen_before) = match &known {
@@ -844,8 +842,8 @@ impl Engine {
         let paths: Vec<String> = files.iter().map(|a| a.path.clone()).collect();
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => self.open_step(run, &ledger, &step_id, n, Some(seen), &paths, Some(made))?,
-            // No bot reviews a skipped review, so neither its bot nor its independence holds the run.
-            Next::Pause(reason @ (PauseReason::NotIndependent { .. } | PauseReason::BotMissing { .. }))
+            // No bot reviews a skipped review, so its missing bot doesn't hold the run.
+            Next::Pause(reason @ PauseReason::BotMissing { .. })
                 if self.skippable(run, &ledger, reason.step_id()).is_some() =>
             {
                 let n = gates::next_n(&ledger.visits, reason.step_id());
@@ -1337,9 +1335,8 @@ impl Engine {
         })
     }
 
-    /// The two steps a run paused on their AI companies waits on, with their bots as they are now. Check again checks
-    /// every step the paused one must differ from, so the other step is the first it still doesn't differ from, or
-    /// the one it paused on once they all differ.
+    /// The two steps a run that an earlier version of Sonata paused on their AI companies waits on, with their bots as
+    /// they are now. Check again opens the step whatever companies they use.
     fn independence_of(&self, run: &WorkflowRun) -> Result<Option<IndependenceView>> {
         let Some(PauseReason::NotIndependent { step_id, other_step_id }) = &run.pause else { return Ok(None) };
         let (Some(s), Some(other)) = (workflow::step(&run.def, step_id), workflow::step(&run.def, other_step_id))
@@ -1347,7 +1344,6 @@ impl Engine {
             return Ok(None);
         };
         let roster = self.roster(&run.def)?;
-        let other = gates::check_pairs(&run.def, &roster, s).err().map_or(other, |(failing, _)| failing);
         let handle = |s: &Step| roster.get(&s.bot_id).map_or_else(String::new, |m| m.handle.clone());
         Ok(Some(IndependenceView {
             step: s.name.trim().to_string(),

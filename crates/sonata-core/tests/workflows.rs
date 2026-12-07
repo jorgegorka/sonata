@@ -152,10 +152,6 @@ fn reviewed(writer: &Bot, reviewer: &Bot) -> NewWorkflow {
     wf
 }
 
-fn same_company() -> Refusal {
-    Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() }
-}
-
 #[test]
 fn a_workflow_with_gates_is_saved_in_format_2_and_one_without_in_format_1() {
     let h = harness();
@@ -173,24 +169,27 @@ fn a_workflow_with_gates_is_saved_in_format_2_and_one_without_in_format_1() {
 }
 
 #[test]
-fn saving_refuses_two_steps_that_must_differ_but_use_one_ai_company() {
+fn two_steps_that_should_differ_save_on_one_ai_company_or_one_sonata_cant_tell() {
     let h = harness();
     let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
     let second = h.engine.create_bot(claude_bot("Second")).unwrap();
-    assert_eq!(refusal(h.engine.create_workflow(reviewed(&writer, &second)).unwrap_err()), same_company());
-    assert!(h.engine.list_workflows().unwrap().is_empty());
+    let local = bot_on(&h, "Local", Provider::Opencode, Some("ollama/llama3"));
+    for (name, reviewer) in [("Same company", &second), ("Unknown company", &local)] {
+        let saved = h.engine.create_workflow(NewWorkflow { name: name.into(), ..reviewed(&writer, reviewer) }).unwrap();
+        assert_eq!(saved.def.steps[1].independent_of, ["s1"], "{name} keeps its rule, as advice");
+    }
+    assert_eq!(h.engine.list_workflows().unwrap().len(), 2);
 }
 
 #[tokio::test]
-async fn a_run_is_refused_once_a_bot_edit_puts_both_steps_at_one_ai_company() {
+async fn a_run_starts_after_a_bot_edit_puts_both_steps_at_one_ai_company() {
     let h = harness();
     let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
     let reviewer = bot_on(&h, "Reviewer", Provider::Codex, None);
     let wf = h.engine.create_workflow(reviewed(&writer, &reviewer)).unwrap();
     h.engine.update_bot(&reviewer.id, claude_bot("Reviewer")).unwrap();
-    assert_eq!(refusal(h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap_err()), same_company());
-    assert!(h.engine.sessions_of(&writer.id).unwrap().is_empty(), "no session is opened");
-    assert!(h.rt.state().prompts.is_empty());
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    assert_eq!(h.engine.sessions_of(&writer.id).unwrap(), [root], "the first step opened");
 }
 
 #[test]
@@ -198,12 +197,6 @@ fn each_gate_rule_refuses_on_save() {
     let h = harness();
     let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
     let reviewer = bot_on(&h, "Reviewer", Provider::Codex, None);
-    let second = h.engine.create_bot(claude_bot("Second")).unwrap();
-    let local = bot_on(&h, "Local", Provider::Opencode, Some("ollama/llama3"));
-    let bot = |b: &Bot| {
-        let id = b.id.clone();
-        move |w: &mut NewWorkflow| w.def.steps[1].bot_id = id.clone()
-    };
     type Change = Box<dyn Fn(&mut NewWorkflow)>;
     let writer_id = writer.id.clone();
     let cases: Vec<(Change, Refusal)> = vec![
@@ -239,8 +232,6 @@ fn each_gate_rule_refuses_on_save() {
             Box::new(|w| w.def.steps[1].independent_of = vec!["s3".into()]),
             Refusal::WorkflowIndependentTarget { step: "Review".into() },
         ),
-        (Box::new(bot(&local)), Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: local.handle.clone() }),
-        (Box::new(bot(&second)), same_company()),
     ];
     for (i, (change, expected)) in cases.into_iter().enumerate() {
         let mut wf = reviewed(&writer, &reviewer);
@@ -284,10 +275,6 @@ fn each_role_rule_refuses_on_save() {
             Box::new(move |w| w.def.steps[0].bot_id = any_id.clone()),
             Refusal::WorkflowStepRoleAndBot { step: "Write".into() },
         ),
-        (
-            Box::new(|w| w.def.steps[1].role = Some(DeliveryRole::Writer)),
-            Refusal::WorkflowSameRole { step: "Review".into(), other: "Write".into(), role: DeliveryRole::Writer },
-        ),
     ];
     for (i, (change, expected)) in cases.into_iter().enumerate() {
         let mut wf = by_roles(&any);
@@ -295,6 +282,17 @@ fn each_role_rule_refuses_on_save() {
         assert_eq!(refusal(h.engine.create_workflow(wf).unwrap_err()), expected, "case {i}");
     }
     assert!(h.engine.list_workflows().unwrap().is_empty());
+}
+
+#[test]
+fn two_steps_of_one_delivery_role_that_should_differ_save() {
+    let h = harness();
+    let any = h.engine.create_bot(claude_bot("Any")).unwrap();
+    let mut wf = by_roles(&any);
+    wf.def.steps[1].role = Some(DeliveryRole::Writer);
+    let saved = h.engine.create_workflow(wf).unwrap();
+    assert_eq!(saved.def.steps[1].role, Some(DeliveryRole::Writer));
+    assert_eq!(saved.def.steps[1].independent_of, ["s1"], "the rule stays, as advice");
 }
 
 fn spec_task(workflow: &str) -> sonata_core::work_items::NewWorkItem {
@@ -2705,12 +2703,9 @@ async fn master_creates_shows_and_edits_a_workflow_with_gates() {
     );
     assert_eq!(now.def.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s1", "s2", "s3"]);
 
+    // Check and Write both use Anthropic: the rule advises, so Master saves it.
     let same_company = GATED.replace("@checker", "@review").replace("Workflow: Gated", "Workflow: Same");
-    let e = sbot(&h, &mp, workflow_create(&same_company, false)).await.error.unwrap();
-    assert_eq!(
-        (e.code, e.message.as_str()),
-        (ErrorCode::BadRequest, "Check and Write must use different AI companies, but both use Anthropic")
-    );
+    assert_eq!(output(sbot(&h, &mp, workflow_create(&same_company, false)).await), same_company);
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use bridge_proto::receipt::{Receipt, Verdict};
 use bridge_proto::{BridgeCommand, BridgeResponse};
 use serde_json::{json, Value};
-use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProviders};
+use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProvider, ImportProviders, ItemStatus};
 use sonata_core::model::*;
 use sonata_core::orchestration::{Executor, Orchestration, TaskState};
 use sonata_core::overview::{FailedBefore, ProofView};
@@ -27,20 +27,27 @@ struct Project {
 }
 
 async fn project() -> Project {
+    let p = installed(&ImportProviders::new()).await;
+    assert_eq!(
+        (p.writer.provider, p.reviewer.provider, p.qa.provider),
+        (Provider::Codex, Provider::Claude, Provider::Claude)
+    );
+    p
+}
+
+/// A project with the Development pack installed, its helpers on `providers`, and a Delivery setup whose roles are
+/// the helpers.
+async fn installed(providers: &ImportProviders) -> Project {
     let h = harness_after(|_| {});
     h.engine.finish_setup(None).unwrap();
-    let (pack, providers) = (BuiltinPack::DevelopmentDelivery, ImportProviders::new());
-    let preview = h.engine.preview_builtin_pack(pack, &providers).unwrap();
-    let installed = h.engine.install_builtin_pack(pack, &providers, ImportMode::AddNew, &preview.preview.token);
+    let pack = BuiltinPack::DevelopmentDelivery;
+    let preview = h.engine.preview_builtin_pack(pack, providers).unwrap();
+    let installed = h.engine.install_builtin_pack(pack, providers, ImportMode::AddNew, &preview.preview.token);
     let BuiltinPackOutcome::Done { report, .. } = installed.unwrap() else { panic!("stale preview") };
     assert!(report.error.is_none(), "{report:?}");
     let bots: Vec<Bot> = h.engine.list_bots().await.unwrap().into_iter().map(|view| view.bot).collect();
     let bot = |handle: &str| bots.iter().find(|b| b.handle == handle).cloned().expect(handle);
     let (writer, reviewer, qa) = (bot("dev-writer"), bot("dev-reviewer"), bot("dev-qa"));
-    assert_eq!(
-        (writer.provider, reviewer.provider, qa.provider),
-        (Provider::Codex, Provider::Claude, Provider::Claude)
-    );
     let p = Project { h, repo: git_repo(), writer, reviewer, qa };
     p.h.engine.save_delivery_settings(settings(&p)).unwrap();
     p
@@ -243,6 +250,67 @@ async fn a_quick_fix_takes_one_correction_round_and_is_done_once_its_review_pass
     assert_eq!(rounds, [Some(1), Some(2)], "Sonata records the review round, not the bot");
     let checked = receipt_at(&p, run, "review", 2).stamp.and_then(|s| s.candidate).expect("the code Sonata read");
     assert_eq!((checked.head_sha, checked.dirty), (fixed, false), "the review saw the fixed commit");
+}
+
+/// Every helper of the pack on Grok, as for a developer who can use xAI's models only.
+fn grok_only() -> ImportProviders {
+    let grok = |handle: &str| (handle.to_string(), ImportProvider { provider: Provider::Grok, model: None });
+    ImportProviders::from(["dev-writer", "dev-reviewer", "dev-qa"].map(grok))
+}
+
+fn problems(p: &Project) -> Value {
+    serde_json::to_value(p.h.engine.delivery_settings().unwrap().problems).unwrap()
+}
+
+#[tokio::test]
+async fn a_developer_with_grok_only_installs_the_pack_and_a_quick_fix_is_reviewed_on_grok() {
+    let p = installed(&grok_only()).await;
+    assert_eq!(
+        (p.writer.provider, p.reviewer.provider, p.qa.provider),
+        (Provider::Grok, Provider::Grok, Provider::Grok)
+    );
+    assert_eq!(
+        problems(&p),
+        json!([
+            { "code": "deliveryReviewerSameVendor", "params": { "vendor": "xAI" } },
+            { "code": "deliveryTesterSameVendor", "params": { "vendor": "xAI" } },
+        ]),
+        "Delivery setup saved the bots and advises once per pair of jobs"
+    );
+    let again = p.h.engine.preview_builtin_pack(BuiltinPack::DevelopmentDelivery, &grok_only()).unwrap().preview;
+    let items: Vec<_> = again.bots.iter().chain(&again.skills).chain(&again.workflows).collect();
+    assert!(
+        items.iter().all(|i| !matches!(i.status, ItemStatus::Invalid { .. })),
+        "the pack installs again: {items:?}"
+    );
+
+    let task = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    make_change(&p, run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, run, &copy, "passed").await;
+    assert_done(&p, &task).await;
+    assert_eq!(path(&p, run), ["change", "review"], "the review opened after the writer's result");
+}
+
+#[tokio::test]
+async fn a_reviewer_on_the_writers_company_is_one_line_of_advice_however_many_routes_pair_them() {
+    let p = project().await;
+    assert_eq!(problems(&p), json!([]));
+    let r = &p.reviewer;
+    let at_openai = NewBot {
+        display_name: r.display_name.clone(),
+        color: r.color.clone(),
+        provider: Provider::Codex,
+        model: None,
+        instructions: r.instructions.clone(),
+        skill_ids: r.skill_ids.clone(),
+    };
+    p.h.engine.update_bot(&r.id, at_openai).unwrap();
+    assert_eq!(
+        problems(&p),
+        json!([{ "code": "deliveryReviewerSameVendor", "params": { "vendor": "OpenAI" } }]),
+        "each of the four routes has a review that should differ from the writer: the job line names them all"
+    );
 }
 
 /// The review loops of `route` as installed: each review step's id, and whether its loop keeps lessons.

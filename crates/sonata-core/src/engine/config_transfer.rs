@@ -265,13 +265,12 @@ fn planned_member(target: &str, bot: &FileBot) -> (String, Member) {
     (target.to_string(), Member { handle: target.to_string(), vendor: file_vendor(bot) })
 }
 
-/// `workflow` with its bots named by their handles here, checked as a save checks it: `roster` and `roles` give
-/// the bots by handle, with the Delivery roles of this project.
+/// `workflow` with its bots named by their handles here, checked as a save checks it: `roster` gives the bots by
+/// handle.
 fn resolved_workflow(
     workflow: &FileWorkflow,
     bot_here: impl Fn(Option<&str>) -> std::result::Result<String, Refusal>,
     roster: &Roster,
-    roles: &DeliveryRoles,
 ) -> std::result::Result<NewWorkflow, Refusal> {
     let def = &workflow.definition;
     let steps = def
@@ -310,7 +309,7 @@ fn resolved_workflow(
             done_pos: def.done_pos.clone(),
         },
     };
-    check_workflow(&new, roster, roles)?;
+    check_workflow(&new, roster)?;
     Ok(new)
 }
 
@@ -379,25 +378,6 @@ fn file_workflow(workflow: &Workflow, handles: &HashMap<String, String>) -> File
 }
 
 impl Engine {
-    /// The Delivery roles of this project with the handles of the bots chosen, and those bots by handle: what an
-    /// import checks the pairs of a role step with.
-    fn roles_by_handle(&self) -> Result<(DeliveryRoles, Roster)> {
-        let roles = self.delivery_roles()?;
-        let mut by_handle = DeliveryRoles::default();
-        let mut roster = Roster::new();
-        let slots = [
-            (DeliveryRole::Writer, &mut by_handle.writer),
-            (DeliveryRole::Reviewer, &mut by_handle.reviewer),
-            (DeliveryRole::Qa, &mut by_handle.qa),
-        ];
-        for (role, slot) in slots {
-            let Some(bot) = roles.bot(role).map(|id| self.project_bot(id)).transpose()?.flatten() else { continue };
-            *slot = Some(bot.handle.clone());
-            roster.insert(bot.handle.clone(), Member::of(&bot));
-        }
-        Ok((by_handle, roster))
-    }
-
     fn file_skill(&self, skill: &Skill) -> Result<FileSkill> {
         let folder = self.skills_dir().join(&skill.slug);
         if !folder.join(SKILL_FILE).is_file() {
@@ -909,7 +889,6 @@ impl Engine {
         // Definitions name bots by their handle here: this project's bots, then the file's valid bots
         // with the AI company their provider choice gives them.
         let mut roster: Roster = local.iter().map(|bot| (bot.handle.clone(), Member::of(bot))).collect();
-        let (roles, _) = self.roles_by_handle()?;
         roster.extend(
             file.bots
                 .iter()
@@ -937,7 +916,7 @@ impl Engine {
             let resolved = if older {
                 Err(Refusal::WorkflowBadDefinition)
             } else {
-                resolved_workflow(workflow, bot_here, &roster, &roles)
+                resolved_workflow(workflow, bot_here, &roster)
             };
             let new = match resolved {
                 Ok(new) => new,

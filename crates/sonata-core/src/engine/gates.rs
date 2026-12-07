@@ -10,10 +10,9 @@ use crate::workflow::prompts::{Round, Seen};
 
 impl Engine {
     /// Asks a paused step again. A step whose verdict has no arrow gets one more visit, past its cap, with the
-    /// user's note among the results it has not seen. A step that could not open on its bot's AI company is
-    /// checked again with the bots as they are now: it opens, or the run stays paused and the refusal says
-    /// why. A step that takes its bot from a Delivery role and whose bot was deleted opens with the bot its role
-    /// has now. Refused unless the run is paused on one of these.
+    /// user's note among the results it has not seen. A step an earlier version of Sonata paused on its bot's AI
+    /// company opens: AI companies only advise now. A step that takes its bot from a Delivery role and whose bot was
+    /// deleted opens with the bot its role has now. Refused unless the run is paused on one of these.
     pub fn retry_step(&self, run_id: &str, note: Option<String>) -> Result<()> {
         let run = self.run_by_id(run_id)?;
         let step_id = match (run.status, &run.pause) {
@@ -40,19 +39,15 @@ impl Engine {
         Ok(())
     }
 
-    /// Opens `step_id` once its bot and those of the steps it must differ from use different known AI
-    /// companies; until then the run stays as it is and the refusal names the pair. A step that takes its bot from a
-    /// Delivery role is checked with the bot its role has now.
+    /// Opens `step_id`, which an earlier version of Sonata did not open because its bot and the bot of a step it
+    /// should differ from used one AI company, or one Sonata can't tell. The rule only advises now, so the step opens
+    /// whatever companies the bots use. A step that takes its bot from a Delivery role opens with the bot its role has
+    /// now.
     fn check_again(&self, run: WorkflowRun, step_id: &str) -> Result<()> {
         let run = self.role_again(run, step_id)?;
         let then = self.target_then(&run, step_id, None)?;
-        if let RunThen::Pause(PauseReason::NotIndependent { .. }) = then {
-            if let Some(step) = workflow::step(&run.def, step_id) {
-                gates::check_pairs(&run.def, &self.roster(&run.def)?, step).map_err(|(_, refusal)| refusal)?;
-            }
-        }
         let moved = self.resume(&run.id, None, then)?;
-        tracing::info!(workflow = %moved.run.name, step = %step_name(&run, step_id), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user checked a workflow step's AI companies again");
+        tracing::info!(workflow = %moved.run.name, step = %step_name(&run, step_id), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user checked again a workflow step an earlier version paused on its AI companies; it opens whatever companies its bots use");
         Ok(())
     }
 

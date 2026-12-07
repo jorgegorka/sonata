@@ -1124,7 +1124,9 @@ pub enum PauseReason {
         step_id: String,
         rounds: u32,
     },
-    /// The step cannot open: its bot uses the AI company of `other_step_id`'s bot, or one Sonata can't tell.
+    /// An earlier version of Sonata did not open the step: its bot used the AI company of `other_step_id`'s bot, or one
+    /// Sonata can't tell. No run pauses on it now, since that rule only advises; a run paused on it still loads, and
+    /// Check again opens the step.
     NotIndependent {
         step_id: String,
         other_step_id: String,
@@ -1184,7 +1186,7 @@ pub struct RunGlance {
     pub gated: bool,
     /// The round of the review loop the run is in, while it works at the loop's steps or waits there for the user.
     pub round: Option<RoundView>,
-    /// The two steps that must use different AI companies while the run waits on them.
+    /// The two steps an earlier version paused the run on, as they stand on their AI companies now.
     pub independence: Option<IndependenceView>,
     /// What the user approves while the run waits for their approval.
     pub approval: Option<ApprovalView>,
@@ -1356,7 +1358,7 @@ pub struct IndependenceView {
     pub now: IndependenceNow,
 }
 
-/// Where two bots that must use different AI companies stand now, with the bots as they are.
+/// Where two bots that should use different AI companies stand now, with the bots as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IndependenceNow {
@@ -1364,7 +1366,7 @@ pub enum IndependenceNow {
     SameCompany { vendor: String },
     /// Sonata can't tell the AI company of the bot with this handle; empty for a removed bot.
     Unknown { bot: String },
-    /// They use different AI companies now: Check again will open the step.
+    /// They use different AI companies now.
     Fixed,
 }
 
@@ -1567,7 +1569,7 @@ pub enum SetupStatus {
     NotChecked,
     /// The check task is not finished yet.
     Checking,
-    /// Every item passed or was skipped.
+    /// Every item passed, maybe with a warning or a notice, or was skipped.
     Passed,
     Problems,
     /// The settings changed since the check.
@@ -1603,6 +1605,8 @@ pub enum CheckResult {
     /// The tests ran here and some of them fail already. Deliveries treat these as already failing, so the check
     /// shows them as a notice, not as a problem.
     AlreadyFailing,
+    /// Passes, with advice the admin may act on: the AI company rules the bots chosen for the Delivery roles break.
+    Warning,
 }
 
 /// What a setup check recorded when it started: the settings it checked, by hash, the engine's own items, and

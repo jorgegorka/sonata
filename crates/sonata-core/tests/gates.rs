@@ -1046,22 +1046,68 @@ fn independent_team(h: &Harness) -> Team {
 }
 
 #[tokio::test]
-async fn a_bot_edit_mid_run_pauses_the_step_until_check_again_finds_another_ai_company() {
+async fn a_bot_edit_mid_run_that_puts_both_steps_at_one_ai_company_does_not_hold_the_run() {
     let h = harness_after(|_| {});
     let t = independent_team(&h);
     let wf = looped(&h, &t, true);
     let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
     settle().await;
     h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
-    let response = hand_in(&h, &root, "Draft 1.", None).await;
-    assert_eq!(
-        response.output.as_deref(),
-        Some("Result recorded for step \"Write\". The workflow is paused for the user. End your turn.")
-    );
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
     let (run, visits) = run_of(&h, &root);
-    let not_independent = Some(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() });
-    assert_eq!((run.status, &run.pause), (RunStatus::Paused, &not_independent));
-    assert!(h.engine.sessions_of(&t.reviewer.id).unwrap().is_empty(), "Review did not open");
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None));
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("review", 1, true)));
+    assert_eq!(h.engine.sessions_of(&t.reviewer.id).unwrap().len(), 1, "Review opened on Anthropic too");
+    let open = glance(&h, &root).await;
+    assert_eq!((open.step.as_deref(), open.independence), (Some("Review"), None));
+    assert_eq!(open.round, round("Review", 1, 3));
+}
+
+fn opencode_bot(name: &str, model: &str) -> NewBot {
+    NewBot { provider: Provider::Opencode, model: Some(model.into()), ..claude_bot(name) }
+}
+
+/// Write (a verdict: passed → Review; blocked stops) → Review (another AI company than Write) → Done.
+fn checked_after_writing(h: &Harness, t: &Team) -> Workflow {
+    let review = Step {
+        independent_of: vec!["write".into()],
+        ..verdict_step("review", "Review", &t.reviewer, vec![to(DONE, Some("passed"))], Evidence::None)
+    };
+    let write = verdict_step("write", "Write", &t.writer, vec![to("review", Some("passed"))], Evidence::None);
+    save(h, "Checked after writing", vec![write, review])
+}
+
+/// Puts the run `run_id`, which waits for the user after Write's result, where an earlier version of Sonata paused a
+/// run whose Review could not open on its bot's AI company: Write's visit is over and Review never opened.
+fn paused_on_companies_as_before(h: &Harness, run_id: &str) {
+    let pause = json!({ "kind": "not_independent", "step_id": "review", "other_step_id": "write" }).to_string();
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    db.execute("UPDATE workflow_runs SET status = 'paused', pause = ?2 WHERE id = ?1", [run_id, &pause]).unwrap();
+}
+
+fn not_independent() -> Option<PauseReason> {
+    Some(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() })
+}
+
+/// The run of `checked_after_writing`, paused on Review's AI company as an earlier version of Sonata paused it.
+async fn paused_as_before(h: &Harness, t: &Team) -> (Session, WorkflowRun) {
+    let wf = checked_after_writing(h, t);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in(h, &root, "Draft 1.", Some(Verdict::Blocked)).await.ok);
+    let run = run_of(h, &root).0;
+    paused_on_companies_as_before(h, &run.id);
+    let paused = run_of(h, &root).0;
+    assert_eq!((paused.status, &paused.pause), (RunStatus::Paused, &not_independent()));
+    assert!(h.engine.sessions_of(&t.reviewer.id).unwrap().is_empty(), "Review never opened");
+    (root, paused)
+}
+
+#[tokio::test]
+async fn a_run_an_earlier_version_paused_on_ai_companies_shows_the_pair_as_it_stands_now() {
+    let h = harness_after(|_| {});
+    let t = independent_team(&h);
+    let (root, _) = paused_as_before(&h, &t).await;
     let paused = glance(&h, &root).await;
     assert_eq!((paused.step.as_deref(), paused.holder.as_deref()), (Some("Review"), Some(root.id.as_str())));
     assert_eq!(
@@ -1071,38 +1117,27 @@ async fn a_bot_edit_mid_run_pauses_the_step_until_check_again_finds_another_ai_c
             other: "Write".into(),
             bot: "reviewer".into(),
             other_bot: "writer".into(),
-            now: IndependenceNow::SameCompany { vendor: "Anthropic".into() },
-        })
+            now: IndependenceNow::Fixed,
+        }),
+        "the reviewer is at OpenAI"
     );
-    assert_eq!(paused.round, round("Review", 1, 3), "the run waits at the review step");
+    let now = || async { glance(&h, &root).await.independence.map(|view| view.now) };
+    h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
+    assert_eq!(now().await, Some(IndependenceNow::SameCompany { vendor: "Anthropic".into() }));
+    h.engine.update_bot(&t.reviewer.id, opencode_bot("Reviewer", "ollama/llama3")).unwrap();
+    assert_eq!(now().await, Some(IndependenceNow::Unknown { bot: "reviewer".into() }), "a company Sonata can't tell");
+    assert_eq!(run_of(&h, &root).0.pause, not_independent(), "the view changes nothing");
+}
 
-    assert_eq!(
-        refusal(h.engine.retry_step(&run.id, None).unwrap_err()),
-        Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() },
-        "Check again with nothing changed"
-    );
-    let (still, same) = run_of(&h, &root);
-    assert_eq!((still.status, &still.pause, same.len()), (RunStatus::Paused, &not_independent, visits.len()));
+#[tokio::test]
+async fn check_again_opens_a_step_an_earlier_version_paused_while_both_bots_still_share_an_ai_company() {
+    let h = harness_after(|_| {});
+    let t = independent_team(&h);
+    h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
+    let (root, run) = paused_as_before(&h, &t).await;
+    let same = IndependenceNow::SameCompany { vendor: "Anthropic".into() };
+    assert_eq!(glance(&h, &root).await.independence.map(|view| view.now), Some(same));
 
-    h.engine
-        .update_bot(
-            &t.reviewer.id,
-            NewBot { provider: Provider::Opencode, model: Some("ollama/llama3".into()), ..claude_bot("Reviewer") },
-        )
-        .unwrap();
-    assert_eq!(
-        glance(&h, &root).await.independence.map(|view| view.now),
-        Some(IndependenceNow::Unknown { bot: "reviewer".into() }),
-        "a company Sonata can't tell"
-    );
-    assert_eq!(
-        refusal(h.engine.retry_step(&run.id, None).unwrap_err()),
-        Refusal::WorkflowVendorUnknown { step: "Review".into(), bot: "reviewer".into() }
-    );
-
-    h.engine.update_bot(&t.reviewer.id, codex_bot("Reviewer")).unwrap();
-    let fixed = glance(&h, &root).await;
-    assert_eq!((fixed.pause, fixed.independence.map(|view| view.now)), (not_independent, Some(IndependenceNow::Fixed)));
     h.engine.retry_step(&run.id, None).unwrap();
     settle().await;
     let (run, visits) = run_of(&h, &root);
@@ -1110,53 +1145,11 @@ async fn a_bot_edit_mid_run_pauses_the_step_until_check_again_finds_another_ai_c
     assert_eq!(run.extra_visits.get("review"), None, "checking again costs no visit");
     assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("review", 1, true)));
     assert_eq!(h.engine.sessions_of(&t.reviewer.id).unwrap().len(), 1);
-}
-
-fn opencode_bot(name: &str, model: &str) -> NewBot {
-    NewBot { provider: Provider::Opencode, model: Some(model.into()), ..claude_bot(name) }
+    assert_eq!(glance(&h, &root).await.independence, None);
 }
 
 #[tokio::test]
-async fn the_independence_view_reads_fixed_only_once_check_again_would_open_the_step() {
-    let h = harness_after(|_| {});
-    let t = independent_team(&h);
-    let shipper = h.engine.create_bot(opencode_bot("Shipper", "google/gemini-2.5-pro")).unwrap();
-    let review = Step {
-        independent_of: vec!["write".into(), "ship".into()],
-        ..verdict_step("review", "Review", &t.reviewer, vec![to("ship", Some("passed"))], Evidence::None)
-    };
-    let wf = save(
-        &h,
-        "Shipped",
-        vec![
-            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
-            review,
-            bot_step("ship", "Ship", &shipper, vec![to(DONE, None)]),
-        ],
-    );
-    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
-    settle().await;
-    h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
-    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
-    let now = |view: IndependenceView| (view.other, view.other_bot, view.now);
-    let anthropic = IndependenceNow::SameCompany { vendor: "Anthropic".into() };
-    assert_eq!(glance(&h, &root).await.independence.map(now), Some(("Write".into(), "writer".into(), anthropic)));
-
-    h.engine.update_bot(&t.reviewer.id, opencode_bot("Reviewer", "google/gemini-2.5-flash")).unwrap();
-    let google = IndependenceNow::SameCompany { vendor: "Google".into() };
-    assert_eq!(
-        glance(&h, &root).await.independence.map(now),
-        Some(("Ship".into(), "shipper".into(), google)),
-        "Write differs now, Ship doesn't"
-    );
-    assert_eq!(
-        refusal(h.engine.retry_step(&run_of(&h, &root).0.id, None).unwrap_err()),
-        Refusal::WorkflowSameVendor { step: "Review".into(), other: "Ship".into(), vendor: "Google".into() }
-    );
-}
-
-#[tokio::test]
-async fn starting_a_task_whose_first_step_breaks_the_company_rule_is_refused() {
+async fn starting_a_task_whose_first_step_shares_an_ai_company_with_the_step_it_should_differ_from_opens_it() {
     use sonata_core::orchestration::Executor;
     use sonata_core::work_items::NewWorkItem;
     let h = harness_after(|_| {});
@@ -1181,11 +1174,8 @@ async fn starting_a_task_whose_first_step_breaks_the_company_rule_is_refused() {
         })
         .unwrap();
     h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
-    assert_eq!(
-        refusal(h.engine.start_work_item(&item.id).unwrap_err()),
-        Refusal::WorkflowSameVendor { step: "Write".into(), other: "Review".into(), vendor: "Anthropic".into() }
-    );
-    assert!(h.engine.sessions_of(&t.writer.id).unwrap().is_empty(), "no step opened");
+    h.engine.start_work_item(&item.id).unwrap();
+    assert_eq!(h.engine.sessions_of(&t.writer.id).unwrap().len(), 1, "Write opened");
 }
 
 fn review_receipt(verdict: &str, log: &str, round: u8) -> Receipt {
@@ -2812,7 +2802,7 @@ async fn check_again_still_refuses_a_step_whose_own_bot_was_deleted() {
 }
 
 #[tokio::test]
-async fn check_again_on_ai_companies_takes_the_bot_a_role_step_has_now_and_keeps_the_other_steps_bot() {
+async fn check_again_on_ai_companies_takes_the_bot_a_role_step_has_now_whatever_its_company() {
     let h = harness_after(|_| {});
     let repo = git_repo();
     let t = independent_team(&h);
@@ -2820,30 +2810,23 @@ async fn check_again_on_ai_companies_takes_the_bot_a_role_step_has_now_and_keeps
     let wf = by_roles(&h, &t.writer);
     let run_id = role_task(&h, &wf);
     settle().await;
-    h.engine.update_bot(&t.reviewer.id, claude_bot("Reviewer")).unwrap();
+    // An earlier version paused here, before Review opened, on the AI company of the reviewer it resolved.
+    h.engine.delete_bot(&t.reviewer.id).await.unwrap();
     assert!(hand_in(&h, &only_session(&h, &t.writer), "Draft 1.", None).await.ok);
-    let not_independent = Some(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() });
-    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, not_independent);
+    paused_on_companies_as_before(&h, &run_id);
+    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, not_independent());
 
-    // Delivery setup now names a writer at OpenAI and a reviewer at Anthropic: Write keeps the bot that wrote.
+    // Delivery setup now names a writer at OpenAI and a reviewer at Anthropic, the company of the bot that wrote.
     let writer = h.engine.create_bot(codex_bot("Writer two")).unwrap();
     let reviewer = h.engine.create_bot(claude_bot("Reviewer two")).unwrap();
     choose_roles(&h, &repo, &writer, &reviewer);
-    assert_eq!(
-        refusal(h.engine.retry_step(&run_id, None).unwrap_err()),
-        Refusal::WorkflowSameVendor { step: "Review".into(), other: "Write".into(), vendor: "Anthropic".into() }
-    );
-    assert_eq!(h.engine.get_workflow_run(&run_id).unwrap().run.pause, not_independent);
-
-    let google = h.engine.create_bot(opencode_bot("Reviewer three", "google/gemini-2.5-pro")).unwrap();
-    choose_roles(&h, &repo, &writer, &google);
     h.engine.retry_step(&run_id, None).unwrap();
     settle().await;
     let view = h.engine.get_workflow_run(&run_id).unwrap();
     assert_eq!((view.run.status, view.run.pause), (RunStatus::Running, None));
-    assert_eq!(step_bots(&h, &run_id), [t.writer.id.clone(), google.id.clone()]);
-    assert_eq!(h.engine.sessions_of(&google.id).unwrap().len(), 1);
-    assert!(h.engine.sessions_of(&reviewer.id).unwrap().is_empty());
+    assert_eq!(step_bots(&h, &run_id), [t.writer.id.clone(), reviewer.id.clone()], "Write keeps the bot that wrote");
+    assert_eq!(h.engine.sessions_of(&reviewer.id).unwrap().len(), 1);
+    assert!(h.engine.sessions_of(&writer.id).unwrap().is_empty());
 }
 
 /// A spec whose acceptance criteria are R1 and R2.

@@ -150,7 +150,6 @@ impl Engine {
                 def: workflow.def.clone(),
             },
             &roster,
-            &DeliveryRoles::default(),
         )?;
         let mut size = 0;
         let mut files = Vec::new();
@@ -481,10 +480,6 @@ impl Engine {
             items.push(entry);
         }
 
-        let (roles, role_bots) = self.roles_by_handle()?;
-        for (handle, member) in role_bots {
-            roster.entry(handle).or_insert(member);
-        }
         let new = resolved_workflow(
             &root,
             |handle| {
@@ -495,7 +490,6 @@ impl Engine {
                     .unwrap_or_default())
             },
             &roster,
-            &roles,
         );
         let mut incoming_comparison = source.clone();
         incoming_comparison.name = incoming_comparison.name.trim().to_string();

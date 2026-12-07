@@ -1,4 +1,4 @@
-//! Gates: approval steps, verdicts, review loops and independent AI companies.
+//! Gates: approval steps, verdicts, review loops, and advice on the AI companies of steps that should differ.
 use std::collections::HashMap;
 
 use bridge_proto::receipt::{Check, CheckStatus, Receipt, Stage, Verdict};
@@ -330,16 +330,9 @@ fn target(run: &WorkflowRun, visits: &[Visit], roster: &Roster, to: Option<&str>
         return Next::Approve(Ask { n: next_n(visits, &step_id), step_id, resume_to: None, stale: None });
     }
     let has_bot = |id: &str| roster.contains_key(id);
-    let next = match to {
+    match to {
         Some(to) if looped => super::open(run, visits, to, has_bot),
         to => decide(run, visits, to, has_bot),
-    };
-    let Next::Visit { step_id, .. } = &next else { return next };
-    match step(&run.def, step_id).map(|s| check_pairs(&run.def, roster, s)) {
-        Some(Err((other, _))) => {
-            Next::Pause(PauseReason::NotIndependent { step_id: step_id.clone(), other_step_id: other.id.clone() })
-        }
-        _ => next,
     }
 }
 
@@ -999,14 +992,10 @@ pub(super) fn check_step(def: &WorkflowDef, s: &Step) -> Result<(), Refusal> {
     if let Some(review) = &s.review {
         check_review(def, s, review)?;
     }
+    // The step it must differ from is another bot step. Which AI companies their bots use is advice only
+    // (`company_advice`).
     if s.independent_of.iter().any(|id| other_bot_step(def, s, id).is_none()) {
         return Err(Refusal::WorkflowIndependentTarget { step: name_of(s) });
-    }
-    // Both would always get the one bot their role has.
-    if let Some(role) = s.role {
-        if let Some(other) = s.independent_of.iter().filter_map(|id| step(def, id)).find(|o| o.role == Some(role)) {
-            return Err(Refusal::WorkflowSameRole { step: name_of(s), other: name_of(other), role });
-        }
     }
     Ok(())
 }
@@ -1056,36 +1045,44 @@ fn other_bot_step<'a>(def: &'a WorkflowDef, s: &Step, id: &str) -> Option<&'a St
     step(def, id).filter(|other| other.id != s.id && other.kind.is_bot())
 }
 
-/// Each step's bot comes from a known AI company other than that of every step it must differ from, with the bots
-/// `roles` gives the steps that take theirs from a Delivery role. A pair with a role that has no bot yet waits.
-pub(super) fn check_independence(def: &WorkflowDef, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
-    pairs(def).try_for_each(|(s, other)| check_pair(s, other, roster, roles))
+/// Advice on every "different AI company" rule of `def` its bots break, with the bots `roles` gives the steps that
+/// take theirs from a Delivery role: two steps of one role, which always share its bot; a bot whose company Sonata
+/// can't tell; or one company both bots use. Any other pair with a role that has no bot yet waits. The rule only
+/// advises: nothing refuses a workflow, a task or a step on it, so a team with bots of one AI company can work.
+pub fn company_advice(def: &WorkflowDef, roster: &Roster, roles: &DeliveryRoles) -> Vec<Refusal> {
+    pairs(def).filter_map(|(s, other)| advice(s, other, roster, roles)).collect()
 }
 
-/// The rules of `def` that name a step taking its bot from a Delivery role, with the bots `roles` chose: what a
-/// Delivery setup can break. A pair with a bot no longer in `roster` is the workflow's to fix, so it waits. Err:
-/// the first one broken.
-pub fn check_role_pairs(def: &WorkflowDef, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
+/// The advice of `company_advice` on the rules that name a step taking its bot from a Delivery role, with the bots
+/// `roles` chose: what a Delivery setup can break. A pair with a bot no longer in `roster` is the workflow's to fix,
+/// so it waits. Each comes with the step and the step it should differ from.
+pub fn role_company_advice<'a>(
+    def: &'a WorkflowDef,
+    roster: &Roster,
+    roles: &DeliveryRoles,
+) -> Vec<(&'a Step, &'a Step, Refusal)> {
     let here = |s: &Step| bot_of(s, roster, roles).is_some_and(|id| roster.contains_key(id));
     pairs(def)
         .filter(|(s, other)| (s.role.is_some() || other.role.is_some()) && here(s) && here(other))
-        .try_for_each(|(s, other)| check_pair(s, other, roster, roles))
+        .filter_map(|(s, other)| advice(s, other, roster, roles).map(|advice| (s, other, advice)))
+        .collect()
 }
 
-/// Each step with each step it must use another AI company than.
+/// Each step with each step it should use another AI company than.
 fn pairs(def: &WorkflowDef) -> impl Iterator<Item = (&Step, &Step)> {
     def.steps
         .iter()
         .flat_map(move |s| s.independent_of.iter().filter_map(move |id| step(def, id)).map(move |other| (s, other)))
 }
 
-/// The bot of `s` comes from a known AI company other than that of each step `s` must differ from, with the
-/// bots as `roster` has them now. Err: the first step it does not differ from, and why.
-pub fn check_pairs<'a>(def: &'a WorkflowDef, roster: &Roster, s: &Step) -> Result<(), (&'a Step, Refusal)> {
-    for other in s.independent_of.iter().filter_map(|id| step(def, id)) {
-        check_pair(s, other, roster, &DeliveryRoles::default()).map_err(|refusal| (other, refusal))?;
+/// The advice on `s` and the step it should differ from, `other`: none while their bots differ.
+fn advice(s: &Step, other: &Step, roster: &Roster, roles: &DeliveryRoles) -> Option<Refusal> {
+    match (s.role, other.role) {
+        (Some(role), Some(theirs)) if role == theirs => {
+            Some(Refusal::WorkflowSameRole { step: name_of(s), other: name_of(other), role })
+        }
+        _ => check_pair(s, other, roster, roles).err(),
     }
-    Ok(())
 }
 
 fn check_pair(s: &Step, other: &Step, roster: &Roster, roles: &DeliveryRoles) -> Result<(), Refusal> {
@@ -1738,7 +1735,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_does_not_open_on_the_ai_company_of_a_step_it_must_differ_from() {
+    fn a_step_opens_whatever_ai_company_the_step_it_should_differ_from_uses() {
         let mut run = loop_run();
         run.def.steps[1].independent_of = vec!["write".into()];
         let written = handing_in(&["write"]);
@@ -1747,20 +1744,16 @@ mod tests {
         let from_write = |roster: &Roster| {
             next(&run, &written, &[], roster, Gate::Result { step: write, report: &report, files: &[] })
         };
-        let refused =
-            Next::Pause(PauseReason::NotIndependent { step_id: "review".into(), other_step_id: "write".into() });
-        assert_eq!(from_write(&roster_of(&ALL)), refused, "both bots use Anthropic");
-        assert_eq!(from_write(&roster_with("b-review", None)), refused, "Sonata can't tell the reviewer's company");
-        assert_eq!(from_write(&roster_with("b-write", None)), refused, "nor the writer's");
+        assert_eq!(from_write(&roster_of(&ALL)), visit("review", 1), "both bots use Anthropic");
+        assert_eq!(from_write(&roster_with("b-review", None)), visit("review", 1), "Sonata can't tell one company");
         assert_eq!(from_write(&roster_with("b-review", Some("openai"))), visit("review", 1));
         assert_eq!(
             from_write(&roster_of(&["b-write", "b-ship"])),
             Next::Pause(PauseReason::BotMissing { step_id: "review".into() }),
-            "a missing bot comes first"
+            "a missing bot still holds the run"
         );
         let target = |roster: &Roster| next(&run, &written, &[], roster, Gate::Target("review"));
-        assert_eq!(target(&roster_of(&ALL)), refused, "the user's target too");
-        assert_eq!(target(&roster_with("b-review", Some("xai"))), visit("review", 1));
+        assert_eq!(target(&roster_of(&ALL)), visit("review", 1), "the user's target too");
     }
 
     fn round_of(run: &WorkflowRun, visits: &[Visit], step_id: &str) -> Option<Round> {

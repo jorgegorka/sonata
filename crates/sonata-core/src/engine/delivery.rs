@@ -21,7 +21,7 @@ use crate::receipts::RecordedReceipt;
 use crate::store::RootTask;
 use crate::user_mcp::{user_mcp_servers, McpConfigs};
 use crate::work_items::{NewWorkItem, WorkItem};
-use crate::workflow::gates::{check_role_pairs, vendor, vendor_name, SetupRecord};
+use crate::workflow::gates::{role_company_advice, vendor, vendor_name, SetupRecord};
 use crate::workflow::prompts::{self, AlreadyFailing, BrowserCheck, CodeBrief, CodeCopy, LeftRunning};
 
 /// The oldest Git whose worktree commands the engine relies on.
@@ -388,12 +388,20 @@ impl Engine {
         Ok(())
     }
 
+    /// The bots the Delivery setup chose: a role whose bot left the project fails the check, and the AI company rules
+    /// they break only warn.
     fn check_roles(&self, roles: &DeliveryRoles) -> Result<CheckItem> {
         if [&roles.writer, &roles.reviewer, &roles.qa].iter().all(|role| role.is_none()) {
             return Ok(skipped(ROLES));
         }
         let broken = once(self.role_rules(roles)?);
-        Ok(if broken.is_empty() { passed(ROLES) } else { broke(ROLES, &broken) })
+        Ok(if broken.is_empty() {
+            passed(ROLES)
+        } else if broken.iter().any(blocks_save) {
+            broke(ROLES, &broken)
+        } else {
+            advised(ROLES, &broken)
+        })
     }
 
     /// The remote still pushes to the one address recorded when draft pull requests were allowed.
@@ -489,7 +497,7 @@ impl Engine {
             return Ok(None);
         };
         let works = match browser.result {
-            CheckResult::Passed => true,
+            CheckResult::Passed | CheckResult::Warning => true,
             CheckResult::Failed | CheckResult::AlreadyFailing => false,
             CheckResult::Skipped => return Ok(None),
         };
@@ -1227,7 +1235,7 @@ impl Engine {
             return Err(Refusal::DeliveryTestCommandLines.into());
         }
         // A company rule advises: the admin may save the bots they chose, including the same company or one Sonata
-        // can't tell. The rule stays in `problems` and in the setup check, and a workflow run pauses at the step.
+        // can't tell. The rule stays in `problems` and warns in the setup check; no task or workflow run stops on it.
         let broken = self.broken_rules(&input.workflows, &input.roles)?;
         if let Some(blocking) = broken.into_iter().find(|rule| blocks_save(rule)) {
             return Err(blocking.into());
@@ -1372,8 +1380,11 @@ impl Engine {
         Ok(broken)
     }
 
-    /// For each workflow of the project with a step that takes its bot from a Delivery role, the first "different
-    /// AI company" rule that the bots `roles` chose break.
+    /// For each workflow of the project with a step that takes its bot from a Delivery role, every "different AI
+    /// company" rule that the bots `roles` chose break, as advice. A rule between the writer's step and the reviewer's
+    /// or the tester's is the job pair `role_rules` names once for all workflows, so it is left out here: each route
+    /// of the Development pack has one. Two steps of one role both work with its bot, so they are named as two steps
+    /// that use its company.
     fn role_workflow_rules(&self, roles: &DeliveryRoles) -> Result<Vec<Refusal>> {
         let mut broken = Vec::new();
         for workflow in self.store.list_workflows()? {
@@ -1381,15 +1392,30 @@ impl Engine {
                 continue;
             }
             let roster = self.roster_by(&workflow.def, roles)?;
-            match check_role_pairs(&workflow.def, &roster, roles) {
-                Ok(()) => {}
-                Err(Refusal::WorkflowSameVendor { step, other, vendor }) => {
-                    broken.push(Refusal::DeliveryRolesBreakWorkflow { workflow: workflow.name, step, other, vendor })
-                }
-                Err(Refusal::WorkflowVendorUnknown { bot, .. }) => {
-                    broken.push(Refusal::DeliveryRoleVendorUnknown { bot })
-                }
-                Err(other) => broken.push(other),
+            let breaks = |step, other, vendor| Refusal::DeliveryRolesBreakWorkflow {
+                workflow: workflow.name.clone(),
+                step,
+                other,
+                vendor,
+            };
+            for (_, _, rule) in role_company_advice(&workflow.def, &roster, roles)
+                .into_iter()
+                .filter(|(step, other, _)| !job_pair(step, other))
+            {
+                broken.push(match rule {
+                    Refusal::WorkflowSameVendor { step, other, vendor } => breaks(step, other, vendor),
+                    Refusal::WorkflowVendorUnknown { bot, .. } => Refusal::DeliveryRoleVendorUnknown { bot },
+                    Refusal::WorkflowSameRole { step, other, role } => {
+                        let member = roles.bot(role).and_then(|id| roster.get(id));
+                        match member.and_then(|m| m.vendor) {
+                            Some(vendor) => breaks(step, other, vendor_name(vendor).to_string()),
+                            None => Refusal::DeliveryRoleVendorUnknown {
+                                bot: member.map_or_else(String::new, |m| m.handle.clone()),
+                            },
+                        }
+                    }
+                    other => other,
+                });
             }
         }
         Ok(broken)
@@ -1476,7 +1502,8 @@ fn text(path: &Path) -> std::result::Result<&str, String> {
     path.to_str().ok_or_else(|| format!("Git can't use the folder {}", path.display()))
 }
 
-/// A company rule names the bots the admin chose. It does not stop the save.
+/// A company rule names the bots the admin chose. It is advice: it does not stop the save, and the setup check's
+/// roles item only warns on it.
 fn blocks_save(rule: &Refusal) -> bool {
     !matches!(
         rule,
@@ -1484,7 +1511,19 @@ fn blocks_save(rule: &Refusal) -> bool {
             | Refusal::DeliveryReviewerSameVendor { .. }
             | Refusal::DeliveryTesterSameVendor { .. }
             | Refusal::DeliveryRolesBreakWorkflow { .. }
+            | Refusal::WorkflowSameVendor { .. }
+            | Refusal::WorkflowVendorUnknown { .. }
+            | Refusal::WorkflowSameRole { .. }
     )
+}
+
+/// `s` and `other` take their bots from Delivery roles, one the writer's and the other the reviewer's or the
+/// tester's: the job pair whose AI companies `role_rules` names itself.
+fn job_pair(s: &Step, other: &Step) -> bool {
+    let role = |s: &Step| s.role.filter(|_| s.bot_id.is_empty());
+    let writes = |role: Option<DeliveryRole>| role == Some(DeliveryRole::Writer);
+    let checks = |role: Option<DeliveryRole>| matches!(role, Some(DeliveryRole::Reviewer | DeliveryRole::Qa));
+    (writes(role(s)) && checks(role(other))) || (checks(role(s)) && writes(role(other)))
 }
 
 /// Each rule once, in order.
@@ -1539,6 +1578,11 @@ fn skipped(name: &str) -> CheckItem {
 /// A check that found the rules `broken`.
 fn broke(name: &str, broken: &[Refusal]) -> CheckItem {
     CheckItem { problems: broken.iter().map(problem).collect(), ..failed(name) }
+}
+
+/// A check that passes with the advice `rules`, which the admin may act on.
+fn advised(name: &str, rules: &[Refusal]) -> CheckItem {
+    CheckItem { problems: rules.iter().map(problem).collect(), ..item(name, CheckResult::Warning) }
 }
 
 /// A check that failed on `error`: a refusal's rule, else the error's own words.

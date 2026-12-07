@@ -367,9 +367,10 @@ export type CheckItemName = "repository" | "copy" | "roles" | "publication" | "f
  * One thing the setup check looked at. `problems` are rules it found broken (`errors.<code>` texts); `detail` is
  * Git's or the bot's own words, shown as is; `missing` means the check task did not report this check.
  * `already_failing`: the tests ran here and some fail already, a notice that deliveries rely on, not a problem.
+ * `warning`: passes, with advice the admin may act on (`problems`): the AI company rules the role bots break.
  */
 export interface CheckItem {
-  name: CheckItemName; result: "passed" | "failed" | "skipped" | "already_failing"; detail: string | null;
+  name: CheckItemName; result: "passed" | "failed" | "skipped" | "already_failing" | "warning"; detail: string | null;
   problems: DeliveryProblem[]; evidence: Attachment[]; missing?: boolean;
 }
 /** An MCP server the user added to their own setup of a bot's CLI, by name only: that CLI's bots can use its tools. */
