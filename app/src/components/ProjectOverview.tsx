@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
 import { hasRoutes } from "../delivery";
@@ -94,6 +94,17 @@ function partWords(part: PartNow, now: string) {
 /** The part that runs: its number and title, then where it stands, as a delivery's own state reads. */
 function partText(part: PartNow, t: Translate): string {
   return t("overview.part", partWords(part, nowText(part.now, t)));
+}
+
+/** Stands in for a bot's text in a translated sentence while the sentence is split; no translation holds it. */
+const SLOT = "\u0000";
+
+/** The sentence `key` with the bot's `texts` in place of its `{{name}}`, each in a code element, which marks it as the
+ * bot's and keeps its characters as they are. The sentence around them is the app's own, split at the slot, so nothing
+ * in a bot's text can add to it or read as part of it. */
+function withCode(t: Translate, key: string, name: string, texts: string[]) {
+  const [before, after = ""] = t(key, { [name]: SLOT }).split(SLOT);
+  return <>{before}{texts.map((text, i) => <Fragment key={i}>{i > 0 && ", "}<code>{text}</code></Fragment>)}{after}</>;
 }
 
 /** What a delivery's card answers: its own state, or that of its part that waits for the PM; the task the PM answers
@@ -218,10 +229,11 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onEr
     </p>)}
     {/* The review the task asked to skip: Sonata skipped it on the writer's own passing test run, said plainly. */}
     {delivery.review_skipped && <p className="delivery-review-skipped">{t("overview.reviewSkipped", { bot: delivery.review_skipped })}</p>}
-    {/* A defect fixed test first, from what Sonata recorded; a fix that also changed the test says so. */}
-    {delivery.proof && <p className="delivery-proof">{t("overview.testFirst", { command: delivery.proof.command })}</p>}
+    {/* A defect fixed test first, from what Sonata recorded; a fix that also changed the test says so. The command and
+      the files are the bots' words: shown as code, exactly as recorded, never as part of the sentence. */}
+    {delivery.proof && <p className="delivery-proof">{withCode(t, "overview.testFirst", "command", [delivery.proof.command])}</p>}
     {delivery.proof && delivery.proof.changed_test.length > 0 && <p className="delivery-proof">
-      {t("overview.testChanged", { files: delivery.proof.changed_test.join(", ") })}
+      {withCode(t, "overview.testChanged", "files", delivery.proof.changed_test)}
     </p>}
     {asks?.pause ? <WorkflowPause key={asks.run_id} glance={asks} onError={onError} headline={false} />
       : shown.kind === "approval" && shown.files.length > 0 && <p className="muted">{shown.files.join(", ")}</p>}

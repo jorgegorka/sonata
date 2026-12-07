@@ -241,7 +241,7 @@ By scenario:
   it passes on such a refusal, fails when Sonata accepted such a command as the failing test, and is `not_observed`
   when no bot recorded one. `df_test_changed`: the test files the fix changed again, as Git reads them (changed both
   before and after the failing commit), are the ones Sonata recorded with the review's proof. `df_card`: the
-  Overview's card shows the test-first line ("Test first: “<command>” failed before the fix and passes after it.")
+  Overview's card shows the test-first line ("Test first: `<command>` failed before the fix and passes after it.")
   for the commits of that proof.
 - `review-depth`, over both tasks (failed when either failed, else passed when either passed): `rd_skipped` passes
   when a review visit was skipped with no bot and a passed verdict, on the writer's `implement_change` receipt with a

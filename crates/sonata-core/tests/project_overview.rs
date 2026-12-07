@@ -887,15 +887,17 @@ fn passed_with(stage: &str, check: serde_json::Value) -> Receipt {
 }
 
 /// A Fix a defect delivery says that its test failed first and passes after only once the review of the fix proved it,
-/// from what Sonata recorded beside the receipt: the command as one line with no quote marks of the bot's, so that it
-/// stands inside the card's quotes, and the test's files the fix changed again. It reads no Git for it.
+/// from what Sonata recorded beside the receipt: the command as the bot ran it, its quote marks kept, so that the PM
+/// can run it too (the card shows it as code), and the test's files the fix changed again. It reads no Git for it. In
+/// the fifth live trial the card dropped the quote marks, and the command it showed split the test's name at its
+/// spaces.
 #[tokio::test]
 async fn a_fixed_defect_says_its_test_failed_first_and_passes_after_from_the_recorded_proof() {
     let p = project().await;
     let task = task(&p, "Dev: Fix a defect", "Keep the zero in small cents", false).await;
     let run = run_of(&p, &task).await;
     let copy = copy_of(&p, &task);
-    let command = "npm test -- -t \"keeps the zero\"";
+    let command = "npm test -- --test-name-pattern='^keeps the zero$' -t \"small cents\"";
 
     let reproduce = at(&p, &run, "reproduce").await;
     commit(&copy, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n");
@@ -927,7 +929,7 @@ async fn a_fixed_defect_says_its_test_failed_first_and_passes_after_from_the_rec
     assert_eq!(
         done.proof,
         Some(ProofView {
-            command: "npm test -- -t keeps the zero".into(),
+            command: command.into(),
             failed_at: tested,
             passes_at: fixed,
             changed_test: vec!["test/price.test.js".into()],

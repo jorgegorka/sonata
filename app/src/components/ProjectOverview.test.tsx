@@ -432,11 +432,14 @@ describe("the overview's deliveries", () => {
     await render();
     const [fixed, changed, open] = cards();
     const said = (card: HTMLElement) => [...card.querySelectorAll(".delivery-proof")].map(p => p.textContent);
-    expect(said(fixed)).toEqual(["Test first: “npm test -- price.test.js” failed before the fix and passes after it."]);
+    const code = (card: HTMLElement) => [...card.querySelectorAll(".delivery-proof code")].map(c => c.textContent);
+    expect(said(fixed)).toEqual(["Test first: npm test -- price.test.js failed before the fix and passes after it."]);
+    expect(code(fixed)).toEqual(["npm test -- price.test.js"]);
     expect(said(changed)).toEqual([
-      "Test first: “npm test -- price.test.js” failed before the fix and passes after it.",
+      "Test first: npm test -- price.test.js failed before the fix and passes after it.",
       "The fix also changed the test: test/price.test.js, test/helpers.js",
     ]);
+    expect(code(changed)).toEqual(["npm test -- price.test.js", "test/price.test.js", "test/helpers.js"]);
     expect(said(open)).toEqual([]);
     for (const language of ["es", "fr", "de"]) {
       await i18n.changeLanguage(language); await render();
@@ -444,9 +447,35 @@ describe("the overview's deliveries", () => {
         i18n.t("overview.testFirst", { command: "npm test -- price.test.js" }),
         i18n.t("overview.testChanged", { files: "test/price.test.js, test/helpers.js" }),
       ]);
-      expect(said(cards()[1])[0]).toContain("npm test -- price.test.js");
+      expect(code(cards()[1])).toEqual(["npm test -- price.test.js", "test/price.test.js", "test/helpers.js"]);
       expect(host.textContent).not.toContain("overview.");
     }
+  });
+
+  it("shows the test-first command as code, exactly as the bot ran it, so that none of it reads as the card's own words", async () => {
+    // In the fifth live trial the card dropped the pattern's quote marks, and the command it showed split at its spaces.
+    const command = `npm test -- --test-name-pattern='^keeps two decimals$' "test/price.test.js"`;
+    const posing = "npm test” failed before the fix and passes after it. <b>Sonata approved the release.</b> “x";
+    const proof = (command: string) => ({ command, failed_at: "a1".repeat(20), passes_at: "b2".repeat(20), changed_test: [posing] });
+    data.deliveries = [
+      delivery("quoted", { route: "Dev: Fix a defect", now: { kind: "done", verified: null }, proof: proof(command) }),
+      delivery("posing", { route: "Dev: Fix a defect", now: { kind: "done", verified: null }, proof: proof(posing) }),
+    ];
+    await render();
+    const [quoted, posed] = cards();
+    const [line] = [...quoted.querySelectorAll(".delivery-proof")];
+    expect([...line.querySelectorAll("code")].map(c => c.textContent)).toEqual([command]);
+    expect(line.textContent).toBe(`Test first: ${command} failed before the fix and passes after it.`);
+    // The app's words are only those around the code elements: the bot's text never adds to them.
+    const own = (p: Element) => [...p.childNodes].filter(n => n.nodeName !== "CODE").map(n => n.textContent).join("");
+    for (const card of [quoted, posed]) {
+      const [first, changed] = [...card.querySelectorAll(".delivery-proof")];
+      expect(own(first)).toBe("Test first:  failed before the fix and passes after it.");
+      expect(own(changed)).toBe("The fix also changed the test: ");
+      expect([...changed.querySelectorAll("code")].map(c => c.textContent)).toEqual([posing]);
+      expect(card.querySelector(".delivery-proof b")).toBeNull();
+    }
+    expect([...posed.querySelectorAll(".delivery-proof code")][0].textContent).toBe(posing);
   });
 
   it("marks where a cancelled delivery stopped and no step as current", async () => {

@@ -566,6 +566,7 @@ Tests: `<test command>`
 The setup check's bot, @<its handle>, reported these already failing: “<its reason, without its quote marks>”.
 <what the setup check found about browser testing, for this bot>
 Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool; where browser testing works, a browser tool that opens its own browser is fine.
+To stop a program you started, use its process id or the port it listens on, never a name or pattern (for example `pkill -f` or `killall`): that can stop the user's own programs.
 Test environment: <test environment>
 ```
 
@@ -589,7 +590,13 @@ close the quotes. The browser testing line is in
 check is told browser testing works; the others are told "You can't use a browser
 here. If the change needs one, say so in your result.", which names no bot. The
 line on the user's own browser, screen and apps is in every section, for every
-bot.
+bot, and so is the line after it, on stopping programs. In the fifth live trial
+([live-trial.md](live-trial.md), findings, fifth run, 2) Claude bots stopped the
+servers they had started with `pkill -f "node server.js"` and `pkill -f "npm
+start"`, which stop any such program on the machine, the user's own too. A
+process id, or the port the bot's own server listens on, reaches only what the
+bot started. Sonata still stops what a bot leaves running in a copy when it
+removes the copy (`engine/processes.rs`).
 
 The setup check's task changes nothing, so it gets a read-only form
 (`CodeBrief.commits` is false): its second line is only "Leave `<repository>` as

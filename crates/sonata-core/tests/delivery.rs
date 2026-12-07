@@ -1379,7 +1379,10 @@ async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
     let body = first_message(&s, &id).await.body;
     let leave = format!("\nLeave `{}` as it is: the user works in it.\n", canonical(s.repo.path()));
     assert!(body.contains(&leave) && !body.contains("Commit your changes"), "{body}");
-    assert!(body.contains(&format!("\n{OWN_DESKTOP}\n")), "the check's bot stays off the user's desktop too: {body}");
+    assert!(
+        body.contains(&format!("\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\n")),
+        "the check's bot stays off the user's desktop and programs too: {body}"
+    );
     let [writer] = &s.h.engine.sessions_of(&s.writer.id).unwrap()[..] else { panic!("one writer session") };
     let messages = s.h.engine.session_messages(&writer.id).unwrap();
     let request = messages.iter().find(|m| m.recipient_session.as_ref() == Some(&writer.id)).expect("its request");
@@ -1761,6 +1764,10 @@ const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for
                            desktop-control tool; where browser testing works, a browser tool that opens its own \
                            browser is fine.";
 
+/// The line after it, in every Code section too: in the fifth live trial bots stopped their servers with `pkill -f`.
+const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a name \
+                            or pattern (for example `pkill -f` or `killall`): that can stop the user's own programs.";
+
 /// The request names the tests and says nothing of what a setup check found about browser testing.
 fn silent_on_the_browser(request: &str) -> bool {
     request.contains(&format!("\nTests: `npm test`\n{OWN_DESKTOP}\n")) && !request.contains("Browser testing")
@@ -1783,7 +1790,7 @@ async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_fo
     assert_eq!(status(&view), "passed");
     let line = format!(
         "\nTests: `npm test`\nYou can't use a browser here. If the change needs one, say so in your result.\n\
-         {OWN_DESKTOP}\nTest environment: "
+         {OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: "
     );
     let after = delivery_request(&s, "Add XML export");
     assert_eq!(after.matches(&line).count(), 1, "{after}");
@@ -1811,7 +1818,8 @@ async fn deliveries_are_told_browser_testing_did_not_work_after_a_check_failed_i
     assert_eq!(word(item(&s.h.engine.delivery_settings().unwrap(), "browser").result), "failed");
     let request = delivery_request(&s, "Add CSV export");
     let line = format!(
-        "\nTests: `npm test`\nBrowser testing did not work in the setup check.\n{OWN_DESKTOP}\nTest environment: "
+        "\nTests: `npm test`\nBrowser testing did not work in the setup check.\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\n\
+         Test environment: "
     );
     assert_eq!(request.matches(&line).count(), 1, "{request}");
 }

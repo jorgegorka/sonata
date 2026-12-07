@@ -226,3 +226,35 @@ describe("the programs left running in a copy of the code", () => {
     }
   });
 });
+
+describe("a run's finished notice", () => {
+  afterAll(() => i18n.changeLanguage("en"));
+
+  const finished = (system_code: string, system_params: Record<string, string>): Message => ({
+    ...message(""), sender: "system", recipient: "user", recipient_session: "s1", kind: "system", system_code, system_params,
+  });
+  const show = (m: Message) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(<MessageItem message={m} senderName="Sonata" mine={false} onError={() => {}} />);
+    return host.querySelector(".system-message")?.textContent;
+  };
+  const run = { name: "Dev: Quick fix", step: "Make the change", outcome: "" };
+
+  it("says the review was skipped, and whose tests passed, when Sonata skipped it", async () => {
+    // In the fifth live trial the chat read only "Dev: Quick fix finished at step Make the change".
+    await i18n.changeLanguage("en");
+    expect(show(finished("workflow_finished_review_skipped", { ...run, bot: "dev-writer" }))).toBe(
+      "Dev: Quick fix finished at step Make the change. Review skipped: the task asked for none. @dev-writer's tests passed.",
+    );
+    expect(show(finished("workflow_finished", { ...run, step: "Review the change", outcome: "passed" }))).toBe(
+      "Dev: Quick fix finished at step Review the change",
+    );
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language);
+      const shown = show(finished("workflow_finished_review_skipped", { ...run, bot: "dev-writer" }));
+      expect(shown).toBe(i18n.t("system.workflow_finished_review_skipped", { ...run, bot: "dev-writer" }));
+      expect(shown).toContain("@dev-writer");
+      expect(shown).not.toContain("workflow_finished");
+    }
+  });
+});

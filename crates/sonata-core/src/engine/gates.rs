@@ -153,6 +153,6 @@ impl Engine {
         let handle = self.handle_of(bot_id);
         let seen =
             Seen { step: name, handle: &handle, visit: last.n, outcome: last.outcome.as_deref(), body: &result.body };
-        self.finish_then(run, ledger, last, seen, &result.attachments, last.verdict)
+        self.finish_then(run, ledger, last, seen, &result.attachments, last.verdict, None)
     }
 }

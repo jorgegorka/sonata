@@ -22,6 +22,10 @@ pub const BOT_PROGRAMS_RUNNING: &str = "bot_programs_running";
 /// The system code of the notice that a review the task asked to skip runs after all, since the maker (`bot`) handed
 /// in no test run that stands in for it; `reviewer` reviews the change.
 pub const REVIEW_NOT_SKIPPED: &str = "review_not_skipped";
+/// The system code of a run's finished notice when Sonata skipped a review in it, since the task asked for none and
+/// the maker's (`bot`) own test run stood in for it; with the params of `workflow_finished` (`name`, `step`,
+/// `outcome`).
+pub const WORKFLOW_FINISHED_REVIEW_SKIPPED: &str = "workflow_finished_review_skipped";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -121,7 +121,10 @@ only if a trial shows a part misled by stale instructions (§8, Q3). The design,
   the passed arrow. Otherwise it opens the review with one reviewer and posts `review_not_skipped`, which says why.
   The maker learns of it from an engine line in its "Your step": "No review follows this step. Hand in a receipt with
   your test run (--receipt), or @<reviewer> reviews the change." Independence is not checked for a skipped visit,
-  since no bot reviews.
+  since no bot reviews. A run in which Sonata skipped a review finishes with `workflow_finished_review_skipped` in
+  place of `workflow_finished`: its params plus `bot`, the maker whose test run stood in for the latest skipped
+  review, so the chat says what the card says (live-trial.md, findings, fifth run, 4: the chat read only "Dev: Quick
+  fix finished at step Make the change").
 - **Depth three (should wait).** A panel needs three bots, so it needs two more in Delivery setup ("Second and third
   reviewer", each of another company than the writer, checked by `check_pairs`, `workflow/gates.rs:769`). Distinct
   bots keep one session each per run (`workflow_run_sessions`, primary key `(run_id, bot_id)`, `store.rs:166-168`), so
@@ -165,8 +168,9 @@ The route proves from receipts and commits that a test failed before the fix and
   failed before the fix."), so the pack prompts carry no rule. Its `when_to_use` (`routes.json`) says: a defect,
   something that worked or should work and doesn't, so Master proposes it for one.
 - **What the PM sees.** `DeliveryGlance.proof` (`ProofView`: command, the two commits, changed test files). The card
-  says "Test first: “npm test -- price.test.js” failed before the fix and passes after it." The receipt view labels
-  the status "Failed as expected (shows the defect)".
+  says "Test first: `npm test -- price.test.js` failed before the fix and passes after it.", the command in a code
+  element, exactly as the bot ran it, quote marks included (live-trial.md, findings, fifth run, 3). The receipt view
+  labels the status "Failed as expected (shows the defect)".
 - **What it can't tell.** That the test tests the reported defect. The independent confirm step judges that.
 
 ### 2.5 Publication in the engine
@@ -296,8 +300,9 @@ error and system codes. English values below.
   "@{{bot}} can't go on: see the task · {{step}} · round {{round}} of {{max}}"; `overview.now.partStuck` = "@{{bot}}
   can't go on: see the task · Part {{number}} of {{total}}, {{title}}: {{now}}" (a bot whose terminal didn't start;
   **Open task** opens the task, the part's for a part); `overview.now.planCheck` = "Checking the plan after part {{number}}"; `overview.testFirst` = "Test first:
-  “{{command}}” failed before the fix and passes after it."; `overview.testChanged` = "The fix also changed the test:
-  {{files}}"; `overview.reviewSkipped` = "Review skipped: the task asked for none. @{{bot}}'s tests passed."
+  {{command}} failed before the fix and passes after it." (the command shown as code); `overview.testChanged` = "The
+  fix also changed the test: {{files}}" (each file shown as code); `overview.reviewSkipped` = "Review skipped: the
+  task asked for none. @{{bot}}'s tests passed."
 - **Lessons** (new Overview section, delivery card): `lessons.title` = "Lessons"; `lessons.intro` = "Short notes for
   the bots of later deliveries. Only the ones you keep are sent."; `lessons.suggested` = "Suggested by @{{bot}}";
   `lessons.byUser` = "Written by you"; `lessons.keep`, `lessons.discard`, `lessons.edit`, `lessons.retire`,
@@ -328,7 +333,9 @@ error and system codes. English values below.
   `board.visitSkipped` = "Skipped"; `work.instructionsChanged` = "Instructions updated after part {{number}} by
   @{{bot}}"; `work.whatChanged` = "What changed".
 - **System notices:** `system.review_not_skipped` = "The task asked for no review, but @{{bot}} handed in no clean,
-  passing run of the project's tests, so @{{reviewer}} reviews the change."; `system.step_turn_no_result` =
+  passing run of the project's tests, so @{{reviewer}} reviews the change."; `system.workflow_finished_review_skipped`
+  = "{{name}} finished at step {{step}}. Review skipped: the task asked for none. @{{bot}}'s tests passed.";
+  `system.step_turn_no_result` =
   "@{{bot}}'s turn ended without a result. Last line on its screen: {{line}}", where the engine gives `line` already
   quoted (“…”, `envelope::last_line_quoted`), the terminal text folded under it as `message.showTerminalText` = "Show
   the terminal text"; `system.copy_programs_stopped_one`/`_other` = "Sonata

@@ -443,7 +443,11 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   path. Otherwise the review opens as usual with one reviewer, and the engine
   posts `review_not_skipped` in the maker's chat. A skipped visit is left out
   of "Results so far" and of the run's finished message, and the run map marks
-  the step "Skipped".
+  the step "Skipped". A run with no opener that skipped a review finishes with
+  the notice `workflow_finished_review_skipped`, not `workflow_finished`: "Dev:
+  Quick fix finished at step Make the change. Review skipped: the task asked
+  for none. @dev-writer's tests passed." (`bot` is who handed in the latest
+  skipped visit's evidence; live-trial.md, findings, fifth run, 4).
 - **Continue anyway** (only if Q1 is accepted) follows the `passed` arrow and
   records a `workflow_decisions` row (`kind='override'`, the user's note).
 - The review step's prompt says "This is review round 2 of 3." If it attaches a

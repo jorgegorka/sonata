@@ -9,7 +9,7 @@ use super::board::{preview, PREVIEW_MAX};
 use super::publication::publishable;
 use super::*;
 use crate::development::workflow_stage;
-use crate::envelope::{flat, unquoted};
+use crate::envelope::flat;
 use crate::orchestration::Assignment;
 use crate::overview::*;
 use crate::work_items::WorkItem;
@@ -283,7 +283,7 @@ impl Engine {
     }
 
     /// The bot whose own test run stood in for the latest review Sonata skipped: who handed in that visit's evidence.
-    fn review_skipped_of(&self, visits: &[Visit]) -> Result<Option<String>> {
+    pub(super) fn review_skipped_of(&self, visits: &[Visit]) -> Result<Option<String>> {
         let skipped = visits.iter().rev().find(|v| gates::skipped(v)).and_then(|v| v.result_message.as_deref());
         let Some(evidence) = skipped.map(|id| self.store.get_message(id)).transpose()?.flatten() else {
             return Ok(None);
@@ -292,13 +292,14 @@ impl Engine {
     }
 
     /// The defect the delivery proved test first: the latest proof Sonata recorded at a step whose test passes after
-    /// the fix (`Engine::latest_proof`). The command and the file names come from bots, so each is one line, cut
-    /// short, and the command without quote marks, as the card puts it inside its own.
+    /// the fix (`Engine::latest_proof`). The command and the file names come from bots, so each is one line and cut
+    /// short. The command keeps its quote marks, so that it reads as the command that ran: the card shows it as code,
+    /// not inside quotes of its own.
     fn proof_of(&self, def: &WorkflowDef, visits: &[Visit]) -> Result<Option<ProofView>> {
         let Some(proof) = self.latest_proof(def, visits, Proof::PassesAfter, None)? else { return Ok(None) };
         let Some(passes_at) = proof.passes_at else { return Ok(None) };
         Ok(Some(ProofView {
-            command: preview(&unquoted(&proof.command), COMMAND_MAX),
+            command: preview(&flat(&proof.command), COMMAND_MAX),
             failed_at: proof.failed_at,
             passes_at,
             changed_test: proof.changed_again.iter().map(|file| preview(&flat(file), CHECK_NAME_MAX)).collect(),

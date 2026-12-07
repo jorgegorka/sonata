@@ -52,10 +52,10 @@ pub struct DeliveryGlance {
     pub proof: Option<ProofView>,
 }
 
-/// A defect proved test first, as the Overview shows it: the command that runs the test, on one line, its quote marks
-/// dropped so that it stands inside the card's quotes and cut short, since a bot recorded it; the commit where the
-/// test failed and the one where it passes; and the test's files the fix changed again, each on one line and cut
-/// short.
+/// A defect proved test first, as the Overview shows it: the command that runs the test, on one line and cut short,
+/// since a bot recorded it, with its quote marks kept so that it reads as the command that ran (the card shows it as
+/// code); the commit where the test failed and the one where it passes; and the test's files the fix changed again,
+/// each on one line and cut short.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProofView {
     pub command: String,

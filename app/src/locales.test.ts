@@ -34,6 +34,7 @@ const SYSTEM_CODES = [
   "master_changed_unused_skill",
   "master_changed_bot",
   "workflow_finished",
+  "workflow_finished_review_skipped",
   "workflow_continued_anyway",
   "workflow_approval_requested",
   "workflow_approved",
@@ -302,7 +303,10 @@ describe("en.json", () => {
       "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change.",
     );
     expect(en.overview.reviewSkipped).toBe("Review skipped: the task asked for none. @{{bot}}'s tests passed.");
-    expect(en.overview.testFirst).toBe("Test first: “{{command}}” failed before the fix and passes after it.");
+    expect(en.system.workflow_finished_review_skipped).toBe(
+      "{{name}} finished at step {{step}}. Review skipped: the task asked for none. @{{bot}}'s tests passed.",
+    );
+    expect(en.overview.testFirst).toBe("Test first: {{command}} failed before the fix and passes after it.");
     expect(en.overview.testChanged).toBe("The fix also changed the test: {{files}}");
     expect(en.errors.workflowProofNeedsReceipt).toBe("Step {{step}} can prove a defect with a test only if it hands in a receipt.");
     expect(en.board.visitSkipped).toBe("Skipped");

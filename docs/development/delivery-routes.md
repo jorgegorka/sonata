@@ -852,7 +852,12 @@ works; the writer, on Codex, had no browser and tried the user's running Chrome
 through Codex's computer-use tool. So every Code section, the setup check's own
 too, then says: "Never use the user's own browser, screen or apps, for example
 through a computer-use or desktop-control tool; where browser testing works, a
-browser tool that opens its own browser is fine."
+browser tool that opens its own browser is fine." The line after it says: "To stop
+a program you started, use its process id or the port it listens on, never a name
+or pattern (for example `pkill -f` or `killall`): that can stop the user's own
+programs." In the fifth live trial ([live-trial.md](live-trial.md), findings,
+fifth run, 2) Claude bots stopped their servers with `pkill -f`, which reaches the
+user's own programs too ([delivery-settings.md](delivery-settings.md) §3.4).
 
 It says nothing of browser testing when the check never ran, is still running or
 is outdated, or when the bot that ran it is gone. Pointing a role at another bot
@@ -1228,9 +1233,10 @@ delivery's copy of the code.
   The pack's prompts carry no rule of their own.
 - **What the PM sees.** The receipt view labels the check "Failed as expected
   (shows the defect)" (`receipt.status.failed_as_expected`, four locales). Once a step
-  proved the test passes after the fix, the delivery's card says "Test first: “<command>”
+  proved the test passes after the fix, the delivery's card says "Test first: `<command>`
   failed before the fix and passes after it." and, when the fix also changed the test,
-  "The fix also changed the test: <files>" (`DeliveryGlance.proof`, `ProofView`, §5.6).
+  "The fix also changed the test: `<files>`" (`DeliveryGlance.proof`, `ProofView`, §5.6),
+  the command and each file in a code element.
 - **Save, import and install.** A step with `proves` must require an evidence receipt:
   `workflowProofNeedsReceipt` (§4.1), checked by `gates::check_step` and mirrored in
   the editor (`app/src/workflows.ts`).
@@ -1591,12 +1597,17 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
     Sonata skipped a review the task asked to skip, naming the bot whose own test
     run stood in for it (`DeliveryGlance.review_skipped`, compounding.md §2.3,
     T24);
-  - "Test first: “npm test -- price.test.js” failed before the fix and passes after
+  - "Test first: `npm test -- price.test.js` failed before the fix and passes after
     it." once a step proved the test passes after the fix, and "The fix also changed
-    the test: test/price.test.js" when the fix changed the test's files again
-    (`DeliveryGlance.proof`, `ProofView`: the command without its quote marks, so it
-    can't close the line's own, cut to 120 characters; the two commits; each file
-    flattened and cut to 60; compounding.md §2.4, T26);
+    the test: `test/price.test.js`" when the fix changed the test's files again
+    (`DeliveryGlance.proof`, `ProofView`: the command flattened onto one line with its
+    quote marks kept, cut to 120 characters; the two commits; each file flattened and
+    cut to 60; compounding.md §2.4, T26). The card shows the command and each file in
+    a `<code>` element, and the sentence around them is the app's own, split around
+    them (`withCode`), so a bot's text can't add to it. In the fifth live trial
+    ([live-trial.md](live-trial.md), findings, fifth run, 3) the card still dropped
+    the command's quote marks to put it inside its own, and the command it showed
+    split the test's name at its spaces;
   - "Removing the copy of the code" while an ended delivery's copy is still there;
   - its draft pull request (compounding.md §2.5, T21; `PublicationPanel.tsx`), below.
   - the lessons its reviews, and its parts' reviews, suggested that wait for the PM

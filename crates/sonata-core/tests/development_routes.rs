@@ -966,6 +966,50 @@ async fn a_quick_fix_that_asked_for_no_review_skips_it_on_the_writers_clean_test
     assert!(card.failed_before.is_empty());
 }
 
+/// The finished notice of a run whose review Sonata skipped says so, as the card does, and names the bot whose tests
+/// stood in for it. In the fifth live trial it read "Dev: Quick fix finished at step Make the change", and only the
+/// card said the review was skipped. A run whose review ran finishes with the notice as before.
+#[tokio::test]
+async fn a_run_whose_review_sonata_skipped_says_so_when_it_finishes() {
+    const SKIPPED: &str = "workflow_finished_review_skipped";
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let quick = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&quick), copy_of(&p, &quick));
+    change_tested(&p, run, &copy).await;
+    assert_done(&p, &quick).await;
+    let chat = writers_chat(&p, run);
+    let said = json!({"name": "Dev: Quick fix", "step": "Make the change", "outcome": "", "bot": "dev-writer"});
+    assert_eq!(notices(&p, &chat, SKIPPED), [said]);
+    assert!(notices(&p, &chat, "workflow_finished").is_empty(), "one finished notice");
+
+    // A Feature skips its code review, then checks the requirements: it finishes after the check.
+    let feature = start_with(&p, "Dev: Feature", "Export notes as CSV", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&feature), copy_of(&p, &feature));
+    spec_approved(&p, &feature, &copy).await;
+    change_tested(&p, run, &copy).await;
+    let check = at(&p, run, "check", &p.qa).await;
+    let (spec, shown) = (copy.join(".sonata/specs/csv-export.md"), evidence(&copy, "check.log", "3 rows."));
+    let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &shown, &["R1", "R2"]);
+    assert!(hand_in(&p, &check, result("Every requirement works.", &[&spec, &shown], Some(report), None)).await.ok);
+    assert_done(&p, &feature).await;
+    let chat = writers_chat(&p, run);
+    let said =
+        json!({"name": "Dev: Feature", "step": "Check the requirements", "outcome": "passed", "bot": "dev-writer"});
+    assert_eq!(notices(&p, &chat, SKIPPED), [said]);
+    assert!(notices(&p, &chat, "workflow_finished").is_empty(), "one finished notice");
+
+    let reviewed = start(&p, "Dev: Quick fix", "Fix the import button label").await;
+    let (run, copy) = (run_of(&reviewed), copy_of(&p, &reviewed));
+    make_change(&p, run, &copy, "src/import.js", "label = 'Import';\n").await;
+    review_change(&p, run, &copy, "passed").await;
+    assert_done(&p, &reviewed).await;
+    let chat = writers_chat(&p, run);
+    let said = json!({"name": "Dev: Quick fix", "step": "Review the change", "outcome": "passed"});
+    assert_eq!(notices(&p, &chat, "workflow_finished"), [said], "as before");
+    assert!(notices(&p, &chat, SKIPPED).is_empty());
+}
+
 #[tokio::test]
 async fn a_task_that_asked_for_no_review_is_reviewed_when_the_writer_hands_in_no_test_run() {
     let p = project().await;

@@ -21,6 +21,7 @@ use sonata_core::{
         processes::{self, ProcessTable},
         Engine, EngineConfig, ForgeResolver, ImportMode, ImportOutcome, ImportProvider, ImportProviders,
     },
+    envelope::code_span,
     model::{
         ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettings, DeliverySettingsInput, DeliveryView,
         DeliveryWorkspace, Forge, Lesson, LessonState, Message, MessageKind, ProjectInput, Provider, PublicationInput,
@@ -1346,10 +1347,11 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
             let review_skipped =
                 present(&d["review_skipped"]).map(|bot| w.t("overview.reviewSkipped", &[("bot", text(bot))]));
             let proof = present(&d["proof"]);
-            let test_first = proof.map(|p| w.t("overview.testFirst", &[("command", text(&p["command"]))]));
+            let test_first = proof.map(|p| test_first_text(p, w));
             let test_changed =
                 proof.and_then(|p| p["changed_test"].as_array()).filter(|f| !f.is_empty()).map(|files| {
-                    w.t("overview.testChanged", &[("files", files.iter().map(text).collect::<Vec<_>>().join(", "))])
+                    let files = files.iter().map(|f| code_span(&text(f))).collect::<Vec<_>>();
+                    w.t("overview.testChanged", &[("files", files.join(", "))])
                 });
             json!({
                 "task": d["task"]["title"], "route": d["route"], "now": now_text(&d["now"], w), "verified": verified,
@@ -6466,8 +6468,12 @@ fn card_proof_status(card: Option<&Value>, proof: Option<&Value>, w: &Words) -> 
         );
         return (Status::Failed, detail);
     }
-    let line = w.t("overview.testFirst", &[("command", text(&shown["command"]))]);
-    (Status::Passed, format!("the card says \"{line}\""))
+    (Status::Passed, format!("the card says \"{}\"", test_first_text(shown, w)))
+}
+
+/// The card's test-first line for its `proof`, with the command as the card shows it: as code, quote marks kept.
+fn test_first_text(proof: &Value, w: &Words) -> String {
+    w.t("overview.testFirst", &[("command", code_span(&text(&proof["command"])))])
 }
 
 /// The writer's receipt that stands in for a skipped review (`gates::stands_in`), as `visits_as` records it: a passed
@@ -8152,9 +8158,10 @@ not a line of the engine's
         assert_eq!(d(0)["publishable"], true);
         assert_eq!(
             d(1)["test_first"],
-            "Test first: “node --test test/small-cents.test.js” failed before the fix and passes after it."
+            "Test first: `node --test test/small-cents.test.js` failed before the fix and passes after it.",
+            "the command as code, as the card shows it"
         );
-        assert_eq!(d(1)["test_changed"], "The fix also changed the test: test/small-cents.test.js");
+        assert_eq!(d(1)["test_changed"], "The fix also changed the test: `test/small-cents.test.js`");
         assert_eq!(
             d(1)["publication"],
             "Sonata can't tell whether the pull request was opened. Check on GitHub, then try again."
@@ -8641,7 +8648,13 @@ list
         let card = json!({"proof": {"command": NEW_TEST, "failed_at": "f1", "passes_at": "p1", "changed_test": []}});
         let (status, detail) = card_proof_status(Some(&card), Some(&proof), &w);
         assert_eq!(status, Status::Passed, "{detail}");
-        assert!(detail.contains("Test first: “node --test test/small-cents.test.js”"), "{detail}");
+        assert!(detail.contains("Test first: `node --test test/small-cents.test.js` failed before"), "{detail}");
+        let quoted = "npm test -- --test-name-pattern='^keeps two decimals$'";
+        let card = json!({"proof": {"command": quoted, "failed_at": "f1", "passes_at": "p1", "changed_test": []}});
+        let proof = json!({"proves": "passes_after", "command": quoted, "failed_at": "f1", "passes_at": "p1"});
+        let (status, detail) = card_proof_status(Some(&card), Some(&proof), &w);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains(&format!("Test first: `{quoted}` failed before")), "as the card shows it: {detail}");
         assert_eq!(card_proof_status(Some(&json!({"proof": null})), Some(&proof), &w).0, Status::Failed);
         assert_eq!(card_proof_status(None, Some(&proof), &w).0, Status::Failed);
         let moved = json!({"proof": {"command": NEW_TEST, "failed_at": "f1", "passes_at": "p2", "changed_test": []}});

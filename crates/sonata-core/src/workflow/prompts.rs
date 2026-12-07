@@ -309,6 +309,12 @@ const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for
                            desktop-control tool; where browser testing works, a browser tool that opens its own \
                            browser is fine.";
 
+/// What every bot is told after it. In the fifth live trial Claude bots stopped the servers they had started with
+/// `pkill -f "node server.js"` and `pkill -f "npm start"`, which stop any such program on the machine, the user's own
+/// too. A process id, or the port the bot's own server listens on, reaches only what the bot started.
+const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a name \
+                            or pattern (for example `pkill -f` or `killall`): that can stop the user's own programs.";
+
 /// The Code section of a delivery's messages to the bot `bot_id`. A line whose value is empty is left out, work that
 /// commits nothing is not asked to commit, and a bot that only reads the code is told to change no file in it. The
 /// tests are followed by the ones the setup check's bot reported failing, so that no bot takes them for its own doing:
@@ -316,7 +322,8 @@ const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for
 /// Sonata's. Then comes what the setup check found about browser testing: that it works, only to the bot that checked
 /// it; that the others can't use a browser, naming no bot, since in the second live trial bots told that another bot
 /// had a browser left the PM a check by that bot which no step of their route makes; that it did not work, to every
-/// bot. Then every bot is kept off the user's own browser, screen and apps.
+/// bot. Then every bot is kept off the user's own browser, screen and apps, and told to stop the programs it started
+/// by their process id or port only.
 ///
 /// A part of a larger delivery works from the commit it started from, not from the base branch: its reviewer reads
 /// the change from there, which holds only this part. In the first live Large feature the second part's reviewer read
@@ -393,6 +400,7 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
         None => {}
     }
     lines.push(OWN_DESKTOP.into());
+    lines.push(OWN_PROGRAMS.into());
     if let Some(environment) = Some(brief.test_environment.trim()).filter(|e| !e.is_empty()) {
         lines.push(format!("Test environment: {environment}"));
     }
@@ -1302,6 +1310,11 @@ mod tests {
                          desktop-control tool; where browser testing works, a browser tool that opens its own browser \
                          is fine.";
 
+    /// The line after it, in every Code section too.
+    const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a \
+                                name or pattern (for example `pkill -f` or `killall`): that can stop the user's own \
+                                programs.";
+
     /// `brief`, after a setup check for the current settings in which browser testing `works` or did not, for its
     /// bot `QA`.
     fn browser_checked(copy: bool, works: bool) -> CodeBrief {
@@ -1338,7 +1351,7 @@ mod tests {
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nThe setup \
                  check's bot, @dev-qa, reported these already failing: “1 of 4 tests fails: keeps the zero in small \
-                 cents.”.\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
+                 cents.”.\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
             )
         );
         for role in every_role() {
@@ -1415,29 +1428,29 @@ mod tests {
             code_section(&browser_checked(false, true), QA),
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
-                 testing works here (checked on 2026-12-04).\n{GUARD}\nTest environment: Start Postgres first.\nThen \
-                 seed it."
+                 testing works here (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
         assert_eq!(
             code_section(&browser_checked(false, true), WRITER),
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nYou can't \
-                 use a browser here. If the change needs one, say so in your result.\n{GUARD}\nTest environment: Start \
-                 Postgres first.\nThen seed it."
+                 use a browser here. If the change needs one, say so in your result.\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
         assert_eq!(
             code_section(&browser_checked(false, false), WRITER),
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
-                 testing did not work in the setup check.\n{GUARD}\nTest environment: Start Postgres first.\nThen seed \
-                 it."
+                 testing did not work in the setup check.\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
         let untested =
             CodeBrief { test_command: String::new(), test_environment: String::new(), ..browser_checked(true, true) };
-        let last = format!("copy.\nBrowser testing works here (checked on 2026-12-04).\n{GUARD}");
+        let last = format!("copy.\nBrowser testing works here (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}");
         assert!(code_section(&untested, QA).ends_with(&last), "{}", code_section(&untested, QA));
         for copy in [true, false] {
             for bot in [WRITER, QA] {
@@ -1517,6 +1530,33 @@ mod tests {
         }
     }
 
+    /// In the fifth live trial Claude bots stopped their servers with `pkill -f "node server.js"`, which stops any
+    /// such program on the machine, the user's own too.
+    #[test]
+    fn every_code_section_tells_bots_to_stop_their_programs_by_process_id_or_port_only() {
+        let lines = format!("\n{GUARD}\n{OWN_PROGRAMS}");
+        let left = LeftRunning { handle: "dev-writer".into(), names: vec!["npm start".into()] };
+        for copy in [true, false] {
+            let briefs = [
+                brief(copy),
+                browser_checked(copy, true),
+                browser_checked(copy, false),
+                CodeBrief { left_running: Some(left.clone()), ..brief(copy) },
+                CodeBrief { test_command: String::new(), test_environment: String::new(), ..brief(copy) },
+            ];
+            for brief in briefs {
+                for role in every_role() {
+                    for bot in [WRITER, REVIEWER, QA] {
+                        let section = code_section(&brief.for_role(role), bot);
+                        assert_eq!(section.matches(&lines).count(), 1, "{bot} as {role:?}: {section}");
+                    }
+                }
+                let check = CodeBrief { commits: false, ..brief };
+                assert_eq!(code_section(&check, QA).matches(&lines).count(), 1, "the setup check's own form");
+            }
+        }
+    }
+
     #[test]
     fn the_code_section_names_the_copy_its_branch_and_the_evidence_folder() {
         assert_eq!(
@@ -1525,7 +1565,8 @@ mod tests {
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
                  works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
-                 inside the copy.\nTests: `npm test`\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
+                 inside the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
     }
@@ -1547,8 +1588,8 @@ mod tests {
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `{PART_START}`).\n{line}\nCommit your changes there and do not push. Leave `/code/shop` as it \
                  is: the user works in it.\nPut logs, screenshots and other evidence in \
-                 `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\nTest \
-                 environment: Start Postgres first.\nThen seed it."
+                 `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
         let review = code_section(&part.for_role(Some(DeliveryRole::Reviewer)), REVIEWER);
@@ -1576,8 +1617,8 @@ mod tests {
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
                  works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
-                 inside the copy.\n{line}\nTests: `npm test`\n{GUARD}\nTest environment: Start Postgres first.\nThen \
-                 seed it."
+                 inside the copy.\n{line}\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
         let review = code_section(&told.for_role(Some(DeliveryRole::Reviewer)), REVIEWER);
@@ -1594,7 +1635,8 @@ mod tests {
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\nLeave `/code/shop` as it is: the user works in it.\nPut logs, screenshots and other \
-                 evidence in `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\n\
+                 evidence in `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n\
+                 {GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1608,7 +1650,7 @@ mod tests {
             "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
              (from `main`).\nDo not change files in the copy. Put anything you write in \
              `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
-             test`\n{GUARD}\nTest environment: Start Postgres first.\nThen seed it."
+             test`\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
         );
         for role in [DeliveryRole::Reviewer, DeliveryRole::Qa] {
             let brief = brief(true).for_role(Some(role));
@@ -1627,8 +1669,8 @@ mod tests {
             code_section(&brief(false).for_role(Some(DeliveryRole::Reviewer)), REVIEWER),
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nDo not change files in the \
-                 code. Put anything you write in a folder outside it.\nTests: `npm test`\n{GUARD}\nTest environment: \
-                 Start Postgres first.\nThen seed it."
+                 code. Put anything you write in a folder outside it.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
             )
         );
     }
@@ -1644,7 +1686,8 @@ mod tests {
         assert_eq!(
             code_section(&brief(false), WRITER),
             format!(
-                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\n{GUARD}\n\
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
+                 {GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1655,7 +1698,9 @@ mod tests {
         let bare = CodeBrief { test_command: String::new(), test_environment: " \n".into(), ..brief(false) };
         assert_eq!(
             code_section(&bare, WRITER),
-            format!("Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\n{GUARD}")
+            format!(
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\n{GUARD}\n{OWN_PROGRAMS}"
+            )
         );
         let copy = CodeBrief { test_command: String::new(), ..brief(true) };
         assert!(!code_section(&copy, WRITER).contains("Tests:"));

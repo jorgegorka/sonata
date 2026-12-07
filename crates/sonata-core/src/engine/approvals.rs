@@ -240,7 +240,7 @@ impl Engine {
             Next::Approve(ask) => self.approve_about(run, ask, source)?,
             Next::Pause(reason) => RunThen::Pause(reason),
             Next::Decide(_) => return Err(CoreError::Internal(format!("approval {} asks no question", decided.id))),
-            Next::Finish => self.finish_then(run, ledger, visit, seen, &[], None)?,
+            Next::Finish => self.finish_then(run, ledger, visit, seen, &[], None, None)?,
         })
     }
 

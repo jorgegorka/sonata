@@ -536,7 +536,10 @@ impl Engine {
             }
             Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit: &made.visit, files: &handed }))?,
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => self.finish_then(run, ledger, &made.visit, made.seen(), &made.files, report.verdict)?,
+            Next::Finish => {
+                let seen = made.seen();
+                self.finish_then(run, ledger, &made.visit, seen, &made.files, report.verdict, Some(&made.handle))?
+            }
             Next::Decide(_) => return Ok(None),
         };
         tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review and the maker's test run stands in for it; Sonata skipped the review");
@@ -858,12 +861,16 @@ impl Engine {
                 options: asked.options,
             }),
             Next::Pause(reason) => RunThen::Pause(reason),
-            Next::Finish => self.finish_then(run, &ledger, visit, seen, files, verdict)?,
+            Next::Finish => self.finish_then(run, &ledger, visit, seen, files, verdict, None)?,
         })
     }
 
     /// How a run finishes after `last`, whose result is `seen` with `files`: the path and the latest results
-    /// go to the session that started it, else a notice to its first session.
+    /// go to the session that started it, else a notice to its first session. When Sonata skipped a review in the
+    /// run, the notice says so and names the bot whose own test run stood in for the latest one: `skipped_now`, the
+    /// maker's handle, when the review is skipped as the run finishes, which `ledger` does not hold yet. In the fifth
+    /// live trial a Quick fix with no review finished "at step Make the change", and only its card said why.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_then(
         &self,
         run: &WorkflowRun,
@@ -872,6 +879,7 @@ impl Engine {
         seen: Seen,
         files: &[Attachment],
         verdict: Option<Verdict>,
+        skipped_now: Option<&str>,
     ) -> Result<RunThen> {
         if let Some(opener) = &run.opener_session {
             return Ok(RunThen::Finish {
@@ -886,11 +894,20 @@ impl Engine {
             None => None,
         };
         let notice = match root {
-            Some(root) if root.archived_at.is_none() => Some(NewMessage::system(
-                &root,
-                "workflow_finished",
-                json!({"name": run.name, "step": seen.step, "outcome": seen.outcome.unwrap_or("")}),
-            )),
+            Some(root) if root.archived_at.is_none() => {
+                let mut params = json!({"name": run.name, "step": seen.step, "outcome": seen.outcome.unwrap_or("")});
+                let skipped = match skipped_now {
+                    Some(handle) => Some(handle.to_string()),
+                    None => self.review_skipped_of(&ledger.visits)?,
+                };
+                Some(match skipped {
+                    Some(bot) => {
+                        params["bot"] = json!(bot);
+                        NewMessage::system(&root, WORKFLOW_FINISHED_REVIEW_SKIPPED, params)
+                    }
+                    None => NewMessage::system(&root, "workflow_finished", params),
+                })
+            }
             _ => None,
         };
         Ok(RunThen::Finish { to_opener: None, notice })
