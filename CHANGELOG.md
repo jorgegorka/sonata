@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 2.0.1 — 2026-12-07
+
+x86_64 Omarchy package. The signed Apple Silicon download on the homepage
+remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
+AppImage and DEB packages are still pending.
+
+### Delivery setup
+
+- You can save the bots you chose when Sonata can't tell a bot's AI company, or
+  when the reviewer or the tester uses the same company as the writer. The note
+  stays on the screen as a warning. A delivery can still pause at that step
+  until the companies differ.
+
 ## 2.0.0 — 2026-12-07
 
 Signed and notarized Apple Silicon macOS app and DMG with the rebuilt Development

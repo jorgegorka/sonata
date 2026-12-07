@@ -14,7 +14,7 @@ review rounds, checkers from another AI company, per-project Delivery setup, les
 and optional draft pull requests. It is a major release because the earlier pack's
 Dev: Deliver batch is retired and 1.x releases can't open a database 2.0.0 upgraded.
 The macOS download and update feed offer 2.0.0. The x86_64 Omarchy package
-is also 2.0.0.
+is 2.0.1, released under `omarchy-2.0.1`.
 
 The verified installer is `release-dist/2.0.0/artifacts/Sonata_2.0.0.dmg`.
 That directory also contains its checksum and matching signed updater archive;
@@ -196,7 +196,7 @@ previous site.
 Omarchy installs an Arch package named `sonata-$(uname -m).pkg.tar.zst`. Publish
 that file on a GitHub release whose tag does not match `v<version>`. A `v*` tag
 starts the desktop workflow above, which expects the Mac DMG and the Linux
-AppImage and DEB packages. The 2.0.0 Omarchy release uses the tag `omarchy-2.0.0`
+AppImage and DEB packages. The 2.0.1 Omarchy release uses the tag `omarchy-2.0.1`
 and ships `sonata-x86_64.pkg.tar.zst`.
 
 The homepage reads the latest GitHub release when Pages deploys. A release with
@@ -207,9 +207,9 @@ Build the package from a checkout with `pkg/PKGBUILD` (`SONATA_SRC` must point
 at the source tree), then upload the archive under the stable asset name:
 
 ```sh
-cp sonata-2.0.0-1-x86_64.pkg.tar.zst sonata-x86_64.pkg.tar.zst
-gh release create omarchy-2.0.0 sonata-x86_64.pkg.tar.zst \
-  --target master --title "Sonata 2.0.0" --notes-file /tmp/omarchy-notes.md
+cp sonata-2.0.1-1-x86_64.pkg.tar.zst sonata-x86_64.pkg.tar.zst
+gh release create omarchy-2.0.1 sonata-x86_64.pkg.tar.zst \
+  --target master --title "Sonata 2.0.1" --notes-file /tmp/omarchy-notes.md
 ```
 
 Quit Sonata before upgrading an existing install with `sudo pacman -U`.
