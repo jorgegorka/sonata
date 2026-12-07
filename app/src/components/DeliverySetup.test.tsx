@@ -4,16 +4,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   projectApi,
+  type Bot,
   type BotView,
   type CheckItem,
   type DeliverySettings,
   type DeliverySettingsInput,
   type DeliveryView,
   type Project,
+  type ProviderStatus,
   type SetupCheck,
   type UiEvent,
   type WorkItem,
   type Workflow,
+  type WorkflowStep,
 } from "../api";
 import App from "../App";
 import i18n from "../i18n";
@@ -46,6 +49,26 @@ const bot = (id: string, provider: BotView["provider"], model: string | null = n
   instructions: "", config_version: 1, skill_ids: [], created_at: "t", updated_at: "t", status: "offline" });
 const workflow = (id: string, name: string, project_id = "shop"): Workflow => ({ id, project_id, name, when_to_use: "",
   def: { version: 2, start: null, steps: [], start_pos: null, done_pos: null }, created_at: "t", updated_at: "t" });
+const step = (id: string, name: string, more: Partial<WorkflowStep> = {}): WorkflowStep =>
+  ({ id, name, bot_id: "", instructions: "Do it.", arrows: [], pos: null, ...more });
+const route = (id: string, name: string, steps: WorkflowStep[]): Workflow => {
+  const w = workflow(id, name); return { ...w, def: { ...w.def, steps } };
+};
+/** The Development pack's routes, out of the pack's order, with their steps' jobs as the pack has them (`routes.json`). */
+const devRoutes = () => [
+  route("feature", "Dev: Feature", [step("spec", "Write the spec", { role: "writer" }),
+    step("spec_review", "Review the spec", { role: "reviewer", independent_of: ["spec"] }), step("approve", "Approve the spec", { kind: "approval" }),
+    step("change", "Make the change", { role: "writer" }), step("review", "Review the change", { role: "reviewer", independent_of: ["change"] }),
+    step("check", "Check the requirements", { role: "qa", independent_of: ["change"] })]),
+  route("large", "Dev: Large feature", [step("spec", "Write the spec", { role: "writer" }),
+    step("spec_review", "Review the spec", { role: "reviewer", independent_of: ["spec"] }), step("approve", "Approve the spec", { kind: "approval" }),
+    step("plan", "Plan the parts", { role: "writer" }), step("check", "Check the requirements", { role: "qa", independent_of: ["plan"] })]),
+  route("quick", "Dev: Quick fix", [step("change", "Make the change", { role: "writer" }),
+    step("review", "Review the change", { role: "reviewer", independent_of: ["change"] })]),
+  route("defect", "Dev: Fix a defect", [step("reproduce", "Reproduce the defect", { role: "writer" }),
+    step("confirm", "Check the reproduction", { role: "reviewer", independent_of: ["reproduce"] }), step("fix", "Fix the defect", { role: "writer" }),
+    step("review", "Review the fix", { role: "reviewer", independent_of: ["fix"] })]),
+];
 const notChecked: SetupCheck = { status: "not_checked", checked_at: null, items: [], task_id: null };
 const view = (settings: DeliverySettings | null, more: Partial<DeliveryView> = {}): DeliveryView =>
   ({ settings, problems: [], check: notChecked, copies: 0, ...more });
@@ -67,9 +90,11 @@ function settingsOf(input: DeliverySettingsInput): DeliverySettings {
 const shop = project("shop", "Shop");
 const scoped = projectApi("shop");
 let root: Root, host: HTMLElement, current: DeliveryView, bots: BotView[], workflows: Workflow[];
-const onBack = vi.fn(), onOpenTask = vi.fn();
+let providers: ProviderStatus[] | null, chatting: string[];
+const onBack = vi.fn(), onOpenTask = vi.fn(), onBotSaved = vi.fn<(bot: Bot) => void>();
 const calls = (name: string) => bridge.calls.filter(([command]) => command === name).map(([, args]) => args);
 const saves = () => calls("save_delivery_settings") as { projectId: string; input: DeliverySettingsInput }[];
+const botSaves = () => calls("update_bot") as { projectId: string; botId: string; input: Record<string, unknown> }[];
 const click = (element: HTMLElement) => act(async () => element.click());
 const emit = (event: UiEvent) => act(async () => { bridge.listeners.forEach((listener) => listener({ payload: event })); });
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>((yes) => { resolve = yes; }); return { promise, resolve }; };
@@ -104,15 +129,30 @@ const row = (label: string) => {
 };
 const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
 const warnings = () => [...host.querySelectorAll('.delivery-roles-problems [role="status"]')].map((node) => node.textContent);
+/** The row of the job `label`: its bot's tool and model controls, its AI company, the steps it does and its advice. */
+function job(label: string) {
+  const found = [...host.querySelectorAll<HTMLElement>(".delivery-job")].find((row) => row.querySelector(".delivery-job-name")?.textContent === label);
+  expect(found, label).toBeDefined();
+  const row = found!;
+  return {
+    row, tool: row.querySelector<HTMLSelectElement>("select.delivery-tool"), model: row.querySelector<HTMLInputElement>("input.delivery-model"),
+    company: row.querySelector(".delivery-company")?.textContent, does: row.querySelector(".delivery-does")?.textContent,
+    advice: [...row.querySelectorAll('.delivery-roles-problems [role="status"]')].map((node) => node.textContent),
+  };
+}
+/** The text of the elements `ids` (an `aria-labelledby`) names, in order. */
+const named = (ids: string | null) => (ids ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
 const render = () => act(async () => root.render(<ProjectApiContext.Provider value={scoped}>
-  <DeliverySetup project={shop} bots={bots} workflows={workflows} onBack={onBack} onOpenTask={onOpenTask} />
+  <DeliverySetup project={shop} bots={bots} workflows={workflows} providers={providers} chatting={chatting} onBotSaved={onBotSaved}
+    onBack={onBack} onOpenTask={onOpenTask} />
 </ProjectApiContext.Provider>));
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   bridge.calls = []; bridge.listeners.clear();
   bridge.open.mockReset().mockResolvedValue(null); bridge.ask.mockReset().mockResolvedValue(true);
-  onBack.mockReset(); onOpenTask.mockReset();
+  onBack.mockReset(); onOpenTask.mockReset(); onBotSaved.mockReset();
+  providers = null; chatting = [];
   bots = [bot("coder", "claude"), bot("critic", "codex"), bot("tester", "claude"), bot("mystery", "opencode", "llama-3")];
   workflows = [workflow("build", "Build a feature"), workflow("fix", "Fix a bug")];
   current = view(saved);
@@ -120,6 +160,10 @@ beforeEach(async () => {
     get_delivery_settings: () => current,
     save_delivery_settings: ({ input }: { input: DeliverySettingsInput }) => (current = view(settingsOf(input))),
     check_delivery_setup: () => current,
+    update_bot: ({ botId, input }: { botId: string; input: Pick<Bot, "provider" | "model"> }): Bot => {
+      const { status: _, ...saved } = bots.find((b) => b.id === botId)!;
+      return { ...saved, ...input, config_version: saved.config_version + 1 };
+    },
   };
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -219,11 +263,189 @@ describe("the Delivery setup screen", () => {
     expect(host.textContent).not.toContain("Guardado");
   });
 
-  it("shows each bot's AI company", async () => {
+  it("offers the bots by name, with the handle of a name two bots share", async () => {
     await render();
-    expect([...select("Writes the code").options].map((o) => o.textContent)).toEqual([
-      "No bot", "Coder (Anthropic)", "Critic (OpenAI)", "Tester (Anthropic)", "Mystery (AI company unknown)",
+    expect([...select("Writes the code").options].map((o) => o.textContent)).toEqual(["No bot", "Coder", "Critic", "Tester", "Mystery"]);
+    bots = [...bots, { ...bot("coder-2", "codex"), display_name: "Coder" }];
+    await render();
+    expect([...select("Reviews the code").options].map((o) => o.textContent)).toEqual([
+      "No bot", "Coder (@coder)", "Critic", "Tester", "Mystery", "Coder (@coder-2)",
     ]);
+  });
+
+  it("shows each job's bot with its coding tool, model and AI company, and the steps the job does in every route", async () => {
+    workflows = [...devRoutes(), workflow("build", "Build a feature")];
+    bots = [bot("coder", "claude"), bot("critic", "codex", "gpt-5.1-codex"), bot("mystery", "opencode", "llama-3")];
+    current = view({ ...saved, roles: { writer: "coder", reviewer: "critic", qa: "mystery" } });
+    await render();
+    expect([...host.querySelectorAll(".delivery-jobs-head span")].map((s) => s.textContent)).toEqual(["Job", "Bot", "Coding tool", "Model", "AI company"]);
+    const writer = job("Writes the code");
+    expect([writer.tool?.value, writer.model?.value, writer.model?.placeholder, writer.company]).toEqual(["claude", "", "Leave empty to use the default", "Anthropic"]);
+    expect(writer.does).toBe("Does: Make the change, Reproduce the defect, Fix the defect, Write the spec, Plan the parts");
+    expect([...writer.tool!.options].map((o) => [o.textContent, o.disabled])).toEqual([
+      ["Claude Code", false], ["Codex", false], ["Grok", false], ["OpenCode", false]]);
+    const reviewer = job("Reviews the code");
+    expect([reviewer.tool?.value, reviewer.model?.value, reviewer.company]).toEqual(["codex", "gpt-5.1-codex", "OpenAI"]);
+    expect(reviewer.does).toBe("Does: Review the change, Check the reproduction, Review the fix, Review the spec");
+    expect(named(reviewer.tool!.getAttribute("aria-labelledby"))).toEqual(["Reviews the code", "Coding tool"]);
+    expect(named(reviewer.model!.getAttribute("aria-labelledby"))).toEqual(["Reviews the code", "Model"]);
+    const tester = job("Tests the result");
+    expect([tester.tool?.value, tester.model?.value, tester.company]).toEqual(["opencode", "llama-3", "AI company unknown"]);
+    expect(tester.model?.placeholder).toBe("provider/model, e.g. opencode-go/kimi-k3. Leave empty to use OpenCode's default");
+    expect(tester.does).toBe("Does: Check the requirements");
+    await choose(select("Tests the result"), "");
+    expect([job("Tests the result").tool, job("Tests the result").model, job("Tests the result").company]).toEqual([null, null, undefined]);
+    expect(job("Tests the result").row.textContent).toContain("No bot chosen yet");
+    expect(job("Tests the result").does, "the steps stay the job's").toBe("Does: Check the requirements");
+  });
+
+  it("says when no workflow step uses a job, and lists no steps of a ticked workflow that has none", async () => {
+    await render();
+    expect(job("Writes the code").does).toBe("No workflow step uses this job yet.");
+    expect(control("Build a feature").checked).toBe(true);
+    expect(host.querySelector("details.delivery-by-workflow")).toBeNull();
+  });
+
+  it("starts a new coding tool at its default model, and gives the saved tool its saved model back", async () => {
+    bots = bots.map((b) => (b.id === "critic" ? bot("critic", "grok", "grok-4") : b));
+    await render();
+    await choose(job("Reviews the code").tool!, "claude");
+    expect([job("Reviews the code").model?.value, job("Reviews the code").company]).toEqual(["", "Anthropic"]);
+    expect(button("Check setup").disabled).toBe(true);
+    await choose(job("Reviews the code").tool!, "grok");
+    expect([job("Reviews the code").model?.value, job("Reviews the code").company]).toEqual(["grok-4", "xAI"]);
+    expect(button("Check setup").disabled, "switching back leaves no edit").toBe(false);
+    await choose(job("Reviews the code").tool!, "claude");
+    await click(button("Save"));
+    expect(botSaves().map(({ botId, input }) => [botId, input.provider, input.model])).toEqual([["critic", "claude", null]]);
+  });
+
+  it("offers only the coding tools installed, and the one a bot uses already, like the bot editor", async () => {
+    const found = (provider: ProviderStatus["provider"], path: string | null): ProviderStatus => ({ provider, path, version: null, logged_in: null });
+    providers = [found("claude", "/bin/claude"), found("codex", null), found("grok", null), found("opencode", "/bin/opencode")];
+    await render();
+    const options = (label: string) => [...job(label).tool!.options].map((o) => [o.textContent, o.disabled]);
+    expect(options("Writes the code")).toEqual([["Claude Code", false], ["Codex (not installed)", true], ["Grok (not installed)", true], ["OpenCode", false]]);
+    expect(options("Reviews the code")).toEqual([["Claude Code", false], ["Codex", false], ["Grok (not installed)", true], ["OpenCode", false]]);
+  });
+
+  it("saves an edited reviewer's model to its bot first, keeping the rest of the bot, then the settings", async () => {
+    bots = bots.map((b) => (b.id === "critic" ? { ...b, color: "#123456", instructions: "Review the diff.", skill_ids: ["checklist"] } : b));
+    await render();
+    await type(job("Reviews the code").model!, " gpt-5.1 ");
+    expect(job("Reviews the code").company).toBe("OpenAI");
+    await click(button("Save"));
+    expect(bridge.calls.map(([command]) => command).filter((c) => c === "update_bot" || c === "save_delivery_settings"))
+      .toEqual(["update_bot", "save_delivery_settings"]);
+    expect(botSaves()).toEqual([{ projectId: "shop", botId: "critic", input: {
+      display_name: "Critic", color: "#123456", provider: "codex", model: "gpt-5.1", instructions: "Review the diff.", skill_ids: ["checklist"],
+    } }]);
+    expect(onBotSaved).toHaveBeenCalledTimes(1);
+    expect(onBotSaved.mock.calls[0][0]).toMatchObject({ id: "critic", model: "gpt-5.1", instructions: "Review the diff." });
+    expect(saves()[0].input.roles).toEqual({ writer: "coder", reviewer: "critic", qa: null });
+    expect(host.textContent).toContain("Saved");
+    expect(button("Check setup").disabled, "nothing is left unsaved").toBe(false);
+  });
+
+  it("saves only the settings when no bot changed", async () => {
+    await render();
+    await type(job("Writes the code").model!, "opus");
+    await type(job("Writes the code").model!, "");
+    await click(button("Save"));
+    expect(botSaves()).toEqual([]);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it("edits a bot chosen for two jobs once, shows the edit in both, and saves it once", async () => {
+    current = view({ ...saved, roles: { writer: "coder", reviewer: "critic", qa: "critic" } });
+    await render();
+    await choose(job("Tests the result").tool!, "claude");
+    expect([job("Reviews the code").tool?.value, job("Tests the result").tool?.value]).toEqual(["claude", "claude"]);
+    expect([job("Reviews the code").company, job("Tests the result").company]).toEqual(["Anthropic", "Anthropic"]);
+    await type(job("Reviews the code").model!, "claude-sonnet-4-5");
+    expect(job("Tests the result").model?.value).toBe("claude-sonnet-4-5");
+    await click(button("Save"));
+    expect(botSaves().map(({ botId, input }) => [botId, input.provider, input.model])).toEqual([["critic", "claude", "claude-sonnet-4-5"]]);
+    expect(saves()).toHaveLength(1);
+  });
+
+  it("keeps the settings unsaved and says why when a bot can't be saved, and keeps the bots saved before it", async () => {
+    bridge.answers.update_bot = ({ botId, input }: { botId: string; input: Pick<Bot, "provider" | "model"> }) => {
+      if (botId === "critic") throw { code: "modelFormat", params: {} };
+      const { status: _, ...kept } = bots.find((b) => b.id === botId)!;
+      return { ...kept, ...input };
+    };
+    await render();
+    await type(job("Writes the code").model!, "opus");
+    await choose(job("Reviews the code").tool!, "opencode");
+    await type(job("Reviews the code").model!, "kimi");
+    await click(button("Save"));
+    expect(botSaves().map(({ botId }) => botId)).toEqual(["coder", "critic"]);
+    expect(onBotSaved.mock.calls.map(([saved]) => saved.id)).toEqual(["coder"]);
+    expect(saves()).toEqual([]);
+    expect(alerts()).toContain("OpenCode models are written provider/model, for example opencode-go/kimi-k3.");
+    expect(host.textContent).not.toContain("Saved");
+    expect([job("Reviews the code").tool?.value, job("Reviews the code").model?.value], "the edit stays to correct").toEqual(["opencode", "kimi"]);
+    expect(button("Check setup").disabled).toBe(true);
+  });
+
+  it("notes that a new tool reaches the open chats of the bot, as the bot editor does", async () => {
+    chatting = ["critic"];
+    await render();
+    await type(job("Writes the code").model!, "opus");
+    expect(host.querySelector(".delivery-bot-notes"), "the writer has no open chats").toBeNull();
+    await choose(job("Reviews the code").tool!, "claude");
+    expect([...host.querySelectorAll(".delivery-bot-notes li")].map((li) => li.textContent)).toEqual([
+      "Critic: The bot works with these changes from its next message. Switching the coding tool starts new conversations with this bot. Its folder, its MEMORY.md notes and its chats stay.",
+    ]);
+  });
+
+  it("notes in this screen's words that a new Grok or OpenCode model starts new conversations", async () => {
+    bots = bots.map((b) => (b.id === "critic" ? bot("critic", "grok", "grok-4") : b.id === "mystery" ? bot("mystery", "opencode", "opencode-go/kimi-k3") : b));
+    current = view({ ...saved, roles: { writer: "coder", reviewer: "critic", qa: "mystery" } });
+    chatting = ["critic", "mystery"];
+    await render();
+    await type(job("Reviews the code").model!, "grok-4-fast");
+    await type(job("Tests the result").model!, "opencode-go/glm-5");
+    expect([...host.querySelectorAll(".delivery-bot-notes li")].map((li) => li.textContent)).toEqual([
+      "Critic: The bot works with these changes from its next message. A Grok bot starts new conversations after this change. Its MEMORY.md notes and its chats stay.",
+      "Mystery: The bot works with these changes from its next message. OpenCode keeps a conversation on the model it began with, so a new model starts new conversations with this bot. Its MEMORY.md notes and its chats stay.",
+    ]);
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const notes = [...host.querySelectorAll(".delivery-bot-notes li")].map((li) => li.textContent ?? "");
+      expect(notes, language).toHaveLength(2);
+      for (const note of notes) expect(note).not.toContain("deliverySetup.");
+    }
+  });
+
+  it("asks before leaving with an unsaved tool, and not once the tool is back as saved", async () => {
+    await render();
+    await choose(job("Writes the code").tool!, "codex");
+    expect(button("Check setup").disabled).toBe(true);
+    expect(host.textContent).toContain("Save your changes to check them.");
+    bridge.ask.mockResolvedValue(false);
+    await click(button("Back to projects"));
+    expect(bridge.ask).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    await choose(job("Writes the code").tool!, "claude");
+    expect(button("Check setup").disabled).toBe(false);
+    await click(button("Back to projects"));
+    expect(bridge.ask).toHaveBeenCalledTimes(1);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves no edit of a bot that no longer does a job, and keeps it should the bot be chosen again", async () => {
+    await render();
+    await type(job("Reviews the code").model!, "gpt-5.1");
+    await choose(select("Reviews the code"), "tester");
+    expect(button("Check setup").disabled, "the new choice is unsaved").toBe(true);
+    await choose(select("Reviews the code"), "critic");
+    expect(job("Reviews the code").model?.value).toBe("gpt-5.1");
+    await choose(select("Reviews the code"), "tester");
+    await click(button("Save"));
+    expect(botSaves()).toEqual([]);
+    expect(saves()[0].input.roles.reviewer).toBe("tester");
   });
 
   it("warns as the admin chooses bots of the same AI company", async () => {
@@ -262,13 +484,99 @@ describe("the Delivery setup screen", () => {
     expect(alerts()).toEqual([]);
   });
 
-  it("shows a workflow the chosen bots break as a warning", async () => {
+  it("advises on a workflow the chosen bots break by its step, not in the list of problems", async () => {
+    workflows = [route("critique", "Critique", [step("write", "Write", { role: "writer" }),
+      step("check", "Check", { bot_id: "tester", independent_of: ["write"] })])];
     current = view(saved, { problems: [{ code: "deliveryRolesBreakWorkflow", params: { workflow: "Critique", step: "Check", other: "Write", vendor: "Anthropic" } }] });
     await render();
-    const noted = host.querySelector(".delivery-problems li");
-    expect(noted?.className).toBe("warning-text");
-    expect(noted?.textContent).toBe("In Critique, Check and Write both use Anthropic. Deliveries run either way; a check from another AI company catches more mistakes.");
+    expect(host.querySelector(".delivery-problems")).toBeNull();
+    expect(steps("Critique")).toEqual([
+      ["", "Write", "Coder Writes the code", "Anthropic · Claude Code's default model", []],
+      ["!", "Check", "Tester set in the workflow", "Anthropic · Claude Code's default model", [
+        "Check and Write both use Anthropic. The workflow runs either way, but a check from another AI company catches more mistakes: if you have a bot from another company, choose it for one of them."]],
+    ]);
     expect(alerts()).toEqual([]);
+  });
+
+  /** Each step in the workflow `name` of Steps by workflow: its mark, name, who does it, their company and model, and
+   * the advice on it. */
+  const steps = (name: string) => {
+    const block = [...host.querySelectorAll(".delivery-route")].find((b) => b.querySelector("h3")?.textContent === name);
+    expect(block, name).toBeDefined();
+    return [...block!.querySelectorAll(".delivery-route-step")].map((li) => [
+      li.querySelector(".delivery-advice-mark")?.textContent, li.querySelector(".delivery-route-name")?.textContent,
+      li.querySelector(".delivery-route-who")?.textContent, li.querySelector(".delivery-route-model")?.textContent,
+      [...li.querySelectorAll(".delivery-route-advice")].map((a) => a.textContent),
+    ]);
+  };
+
+  it("lists the steps of each workflow that changes code with its bot, AI company and model, the routes first", async () => {
+    const chores = route("chores", "Chores", [step("tidy", "Tidy up", { bot_id: "coder" })]);
+    const build = route("build", "Build a feature", [step("build", "Build it", { bot_id: "tester" })]);
+    workflows = [build, chores, route("empty", "Empty", []), ...devRoutes()];
+    bots = [bot("coder", "claude"), bot("critic", "codex"), bot("tester", "claude", "claude-opus-4-5")];
+    current = view({ ...saved, workflows: ["build", "empty"], roles: { writer: "coder", reviewer: "tester", qa: "critic" } });
+    await render();
+    const details = host.querySelector<HTMLDetailsElement>("details.delivery-by-workflow")!;
+    expect([details.querySelector("summary")?.textContent, details.open]).toEqual(["Steps by workflow", false]);
+    expect([...details.querySelectorAll(".delivery-route h3")].map((h) => h.textContent)).toEqual([
+      "Dev: Quick fix", "Dev: Fix a defect", "Dev: Feature", "Dev: Large feature", "Build a feature"]);
+    const sameCompany = (step: string, other: string) => `${step} and ${other} both use Anthropic. The workflow runs either way, but a check from another AI company catches more mistakes: if you have a bot from another company, choose it for one of them.`;
+    const writer = ["Coder Writes the code", "Anthropic · Claude Code's default model"];
+    const reviewer = ["Tester Reviews the code", "Anthropic · claude-opus-4-5"];
+    expect(steps("Dev: Feature")).toEqual([
+      ["", "Write the spec", ...writer, []],
+      ["!", "Review the spec", ...reviewer, [sameCompany("Review the spec", "Write the spec")]],
+      ["", "Approve the spec", "You approve", "", []],
+      ["", "Make the change", ...writer, []],
+      ["!", "Review the change", ...reviewer, [sameCompany("Review the change", "Make the change")]],
+      ["", "Check the requirements", "Critic Tests the result", "OpenAI · Codex's default model", []],
+    ]);
+    expect(steps("Build a feature")).toEqual([["", "Build it", "Tester set in the workflow", "Anthropic · claude-opus-4-5", []]]);
+    // The list follows the jobs, tools and models as the admin edits them.
+    await choose(job("Reviews the code").tool!, "codex");
+    expect(steps("Dev: Quick fix")).toEqual([["", "Make the change", ...writer, []],
+      ["", "Review the change", "Tester Reviews the code", "OpenAI · Codex's default model", []]]);
+    expect(steps("Build a feature")[0][3]).toBe("OpenAI · Codex's default model");
+    await type(job("Reviews the code").model!, "gpt-5.1");
+    expect(steps("Dev: Quick fix")[1][3]).toBe("OpenAI · gpt-5.1");
+    await choose(select("Writes the code"), "");
+    expect(steps("Dev: Quick fix")[0]).toEqual(["", "Make the change", "No bot chosen yet Writes the code", "", []]);
+    await click(control("Chores"));
+    expect([...details.querySelectorAll(".delivery-route h3")].map((h) => h.textContent).slice(-2)).toEqual(["Build a feature", "Chores"]);
+  });
+
+  it("lets every job use one AI company: Save stays on, the problems name no company, and each pair is advised once", async () => {
+    workflows = devRoutes();
+    current = view({ ...saved, roles: { writer: "coder", reviewer: "tester", qa: "tester" } }, { problems: [
+      { code: "deliveryReviewerSameVendor", params: { vendor: "Anthropic" } }, { code: "deliveryTesterSameVendor", params: { vendor: "Anthropic" } },
+      { code: "deliveryRolesBreakWorkflow", params: { workflow: "Critique", step: "Check", other: "Write", vendor: "Anthropic" } },
+    ] });
+    await render();
+    expect(host.querySelector(".delivery-problems")).toBeNull();
+    expect(job("Writes the code").advice).toEqual([]);
+    expect(job("Reviews the code").advice).toEqual([
+      "The bot that reviews the code uses Anthropic, like the bot that writes it. Deliveries run either way; a reviewer from another AI company catches more mistakes. To change it, choose another tool or bot for Reviews the code.",
+    ]);
+    expect(job("Tests the result").advice).toEqual([
+      "The bot that tests the result uses Anthropic, like the bot that writes the code. Deliveries run either way; a tester from another AI company catches more mistakes. To change it, choose another tool or bot for Tests the result.",
+    ]);
+    expect(warnings()).toHaveLength(2);
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+    expect(saves()[0].input.roles).toEqual({ writer: "coder", reviewer: "tester", qa: "tester" });
+    expect(alerts()).toEqual([]);
+  });
+
+  it("advises on a bot whose AI company is unknown under the job it does", async () => {
+    current = view({ ...saved, roles: { writer: "mystery", reviewer: "critic", qa: null } });
+    await render();
+    expect(job("Writes the code").advice).toEqual([
+      "Sonata can't tell which AI company @mystery uses, so it can't tell whether its checks come from another company. Deliveries run either way. To name it, choose a Claude, Codex or Grok tool, or write the model as company/model, for example anthropic/claude-sonnet-4-5.",
+    ]);
+    expect(job("Reviews the code").advice).toEqual([]);
+    await type(job("Writes the code").model!, "anthropic/claude-sonnet-4-5");
+    expect([job("Writes the code").company, job("Writes the code").advice]).toEqual(["Anthropic", []]);
   });
 
   it("shows a bot that left the project as unset, with the problem, so the admin chooses another", async () => {
@@ -382,6 +690,25 @@ describe("the setup check", () => {
     expect(row("Tests").textContent).toContain("The check did not report this.");
     expect(row("Browser testing").textContent).toContain("The page did not load.");
     expect(reported("Browser testing")).toEqual(["A bot reported", "The page did not load."]);
+  });
+
+  it("shows a roles check that only advises as passed, with the advice", async () => {
+    current = view(saved, { check: checked("passed", [item("repository", "passed"),
+      item("roles", "warning", { problems: [{ code: "deliveryReviewerSameVendor", params: { vendor: "Anthropic" } }] })]) });
+    await render();
+    expect(status()).toBe("The setup passed its check.");
+    expect(row("Bots' AI companies").className).toBe("check-row warning");
+    expect(row("Bots' AI companies").textContent).toBe("Bots' AI companiesPassed, with advice"
+      + "The bot that reviews the code uses Anthropic, like the bot that writes it. Deliveries run either way; a reviewer from another AI company catches more mistakes. To change it, choose another tool or bot for Reviews the code.");
+    expect(row("Bots' AI companies").querySelector(".delivery-detail")?.className).toContain("warning-text");
+    expect(row("Bots' AI companies").querySelector(".error-text")).toBeNull();
+    for (const language of ["es", "fr", "de"]) {
+      await i18n.changeLanguage(language); await render();
+      const passed = i18n.t("deliverySetup.result_warning");
+      expect(row(i18n.t("deliverySetup.item_roles")).textContent).toContain(passed);
+      expect(passed, language).not.toBe("Passed, with advice");
+      expect(host.textContent).not.toContain("deliverySetup.");
+    }
   });
 
   /** The caption and the words of the bot's block in the row `label`. */
@@ -638,11 +965,22 @@ describe("Manage projects", () => {
     expect(host.querySelector("h1")?.textContent).toBe("Delivery setup");
     // The Overview read the shown project's setup for its header; the page reads the chosen project's.
     expect(calls("get_delivery_settings")).toEqual([{ projectId: "default" }, { projectId: "shop" }]);
-    expect([...select("Writes the code").options].map((o) => o.textContent)).toEqual(["No bot", "Coder (Anthropic)"]);
+    expect([...select("Writes the code").options].map((o) => o.textContent)).toEqual(["No bot", "Coder"]);
+    expect(job("Writes the code").company).toBe("Anthropic");
     expect(maybeControl("Build a feature")).toBeDefined();
     expect(maybeControl("Chores")).toBeUndefined();
     await click(button("Back to projects"));
     expect(host.querySelector("h1")?.textContent).toBe("Manage projects");
+  });
+
+  it("shows a bot's new model once Save kept it, as the app has the bot", async () => {
+    await openDeliverySetup();
+    await type(job("Writes the code").model!, "claude-opus-4-5");
+    await click(button("Save"));
+    expect(botSaves().map(({ projectId, botId, input }) => [projectId, botId, input.model])).toEqual([["shop", "coder", "claude-opus-4-5"]]);
+    expect(saves()).toHaveLength(1);
+    expect(job("Writes the code").model?.value).toBe("claude-opus-4-5");
+    expect(button("Check setup").disabled).toBe(false);
   });
 
   it.each(["default", "shop"])("opens the check task on its project's board, from project %s", async (shown) => {

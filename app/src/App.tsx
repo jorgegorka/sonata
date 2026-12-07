@@ -621,6 +621,9 @@ export default function App() {
               <DeliverySetup key={deliveryProject.id} project={deliveryProject}
                 bots={allState.bots.filter((b) => b.project_id === deliveryProject.id)}
                 workflows={allWorkflows.filter((w) => w.project_id === deliveryProject.id)}
+                providers={providers}
+                chatting={allState.sessions.filter((s) => s.project_id === deliveryProject.id && !s.archived_at).map((s) => s.bot_id)}
+                onBotSaved={(saved) => dispatch({ type: "bot_updated", bot: saved })}
                 onBack={() => navigate({ kind: "projects", adding: false })}
                 onOpenTask={(taskId) => openBoardItem(deliveryProject.id, taskId)} />
             </ProjectApiContext.Provider>

@@ -1,16 +1,21 @@
 import type {
+  Bot,
   BotView,
   CheckItem,
   CheckItemName,
+  CreateBotInput,
   DeliveryProblem,
   DeliveryRole,
   DeliverySettings,
   DeliverySettingsInput,
   Forge,
+  Provider,
   SetupCheck,
   Workflow,
+  WorkflowStep,
 } from "./api";
-import { vendorName, vendorOf } from "./workflows";
+import { draftOf as botDraftOf, editNotes } from "./botForm";
+import { isApproval, rosterOf, usesRoles, vendorName, vendorOf, workflowAdvice, type WorkflowProblem } from "./workflows";
 
 /** The Delivery bots: the one that writes the code, the one that reviews it and the one that tests the result. */
 export type Role = DeliveryRole;
@@ -152,6 +157,117 @@ function pairRule(writer: RoleBot, other: RoleBot, same: string): DeliveryProble
   if (mine === null) return unknown(writer);
   if (theirs === null) return unknown(other);
   return mine === theirs ? { code: same, params: { vendor: vendorName(mine) } } : null;
+}
+
+/** The jobs' advice (`roleProblems`) by the job it is shown with: the reviewer's or the tester's pair with the
+ * writer under that job, and a bot whose AI company is unknown under the first job it does. */
+export function adviceByJob(roles: Record<Role, string>, bots: RoleBot[]): Record<Role, DeliveryProblem[]> {
+  const out: Record<Role, DeliveryProblem[]> = { writer: [], reviewer: [], qa: [] };
+  const handle = (role: Role) => bots.find((b) => b.id === roles[role])?.handle;
+  for (const problem of roleProblems(roles, bots)) {
+    const role = problem.code === "deliveryReviewerSameVendor" ? "reviewer"
+      : problem.code === "deliveryTesterSameVendor" ? "qa"
+      : ROLES.find((r) => handle(r) === problem.params.bot) ?? "writer";
+    out[role].push(problem);
+  }
+  return out;
+}
+
+/** A job's bot's coding tool and model as the admin edits them in Delivery setup; model "" is the tool's default. */
+export interface BotEdit {
+  provider: Provider;
+  model: string;
+}
+
+/** The tool and model the admin sees for `bot`: their edit, else the saved ones. */
+export const editOf = (bot: RoleBot, edits: Record<string, BotEdit>): BotEdit =>
+  edits[bot.id] ?? { provider: bot.provider, model: bot.model ?? "" };
+
+const modelOf = (model: string | null) => model?.trim() || null;
+
+/** The bots Save changes, as they are saved: those chosen for a job whose edited tool or model differ from their
+ * own. A bot no longer chosen for any job keeps its edit unsaved, until it is chosen again. */
+export function changedBots<B extends RoleBot>(bots: B[], roles: Record<Role, string>, edits: Record<string, BotEdit>): B[] {
+  return bots.filter((b) => {
+    const edit = edits[b.id];
+    return edit != null && ROLES.some((role) => roles[role] === b.id)
+      && (edit.provider !== b.provider || modelOf(edit.model) !== modelOf(b.model));
+  });
+}
+
+/** `bots` with the tool and model Save would give them (`changedBots`). */
+export function withBotEdits<B extends RoleBot>(bots: B[], roles: Record<Role, string>, edits: Record<string, BotEdit>): B[] {
+  const changed = changedBots(bots, roles, edits);
+  return bots.map((b) => {
+    if (!changed.includes(b)) return b;
+    const { provider, model } = edits[b.id];
+    return { ...b, provider, model: modelOf(model) };
+  });
+}
+
+/** What `update_bot` gets for `bot` with the admin's `edit`: its name, color, instructions and skills as they are. */
+export function botUpdate(bot: Bot, { provider, model }: BotEdit): CreateBotInput {
+  return { ...botDraftOf(bot), provider, model: modelOf(model) };
+}
+
+/** The edit of `bot` with the coding tool `provider`. Model names belong to their tool, so another tool starts at its
+ * default model, and the bot's own tool gets the bot's model back: switching back and forth leaves no edit. */
+export const withTool = (bot: RoleBot, provider: Provider): BotEdit =>
+  ({ provider, model: provider === bot.provider ? bot.model ?? "" : "" });
+
+/** The bot editor's notes that speak of the chat it is opened from, in this screen's words: of the bot's chats. */
+const NOTES_HERE: Record<string, string> = {
+  "botForm.providerSwitch": "deliverySetup.providerSwitch",
+  "botForm.grokNewConversation": "deliverySetup.grokNewConversation",
+  "botForm.opencodeNewModel": "deliverySetup.opencodeNewModel",
+};
+
+/** What the bot editor notes on the same change to `bot`'s tool and model (`editNotes`), as text keys, worded for
+ * Delivery setup, which is no chat (`NOTES_HERE`). */
+export const editNotesOf = (bot: Bot, edit: BotEdit) =>
+  editNotes(bot, { ...botDraftOf(bot), ...edit }).map((key) => NOTES_HERE[key] ?? key);
+
+/** Whether step `s` takes its bot from a job: a step that names its own bot keeps it. */
+const takesJob = (s: WorkflowStep) => s.role != null && s.bot_id === "";
+
+/** The names of the steps the bot chosen for `role` does in `workflows`, each once: the pack's routes first, in the
+ * pack's order, then the project's other workflows that take their bots from the jobs. */
+export function stepsOfJob(role: Role, workflows: Pick<Workflow, "name" | "def">[]): string[] {
+  const steps = inRouteOrder(workflows).flatMap((w) => w.def.steps.filter((s) => takesJob(s) && s.role === role));
+  return [...new Set(steps.map((s) => s.name.trim()))];
+}
+
+/** Who does a step in Delivery setup's steps by workflow: the user, the bot chosen for the step's job (null while
+ * none is), or the bot the workflow names (null while it names none of the project's bots). */
+export type StepDoer<B> = { kind: "approval" } | { kind: "job"; role: Role; bot: B | null } | { kind: "fixed"; bot: B | null };
+
+/** A step of a workflow that changes code, with who does it and the AI company advice it gets. */
+export interface StepLine<B> {
+  id: string;
+  name: string;
+  doer: StepDoer<B>;
+  advice: WorkflowProblem[];
+}
+
+/** The steps of each of the project's workflows that change code: those that take their bots from the jobs and those
+ * `ticked`, the pack's routes first, leaving out a workflow with no steps. A step's bot is the one `roles` chose for its job, as `bots` has it; the advice
+ * marks the step `workflowAdvice` names. */
+export function stepsByWorkflow<B extends RoleBot>(
+  workflows: Pick<Workflow, "id" | "name" | "def">[], ticked: string[], roles: Record<Role, string>, bots: B[],
+): { id: string; name: string; steps: StepLine<B>[] }[] {
+  const roster = rosterOf(bots);
+  const bot = (id: string) => bots.find((b) => b.id === id) ?? null;
+  const doer = (s: WorkflowStep): StepDoer<B> => {
+    if (isApproval(s)) return { kind: "approval" };
+    if (takesJob(s)) return { kind: "job", role: s.role!, bot: bot(roles[s.role!]) };
+    return { kind: "fixed", bot: bot(s.bot_id) };
+  };
+  const changesCode = (w: Pick<Workflow, "id" | "def">) => w.def.steps.length > 0 && (usesRoles(w.def) || ticked.includes(w.id));
+  return inRouteOrder(workflows.filter(changesCode)).map((w) => {
+    const advice = workflowAdvice(w.def, roster, roles);
+    const steps = w.def.steps.map((s) => ({ id: s.id, name: s.name.trim(), doer: doer(s), advice: advice.filter((p) => p.stepId === s.id) }));
+    return { id: w.id, name: w.name, steps };
+  });
 }
 
 /** The lines of the setup check. While its task runs, a bot's check that is not among the items is still to be

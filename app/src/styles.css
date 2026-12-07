@@ -174,7 +174,7 @@ input, select, textarea { font: inherit; font-weight: 400; color: inherit; backg
 .check-row.missing strong::before, .check-row.notLoggedIn strong::before, .check-row.failed strong::before { content: "! "; color: var(--error); }
 .check-row.skipped strong::before { content: "– "; color: var(--muted); }
 .check-row.running strong::before { content: "… "; color: var(--busy); }
-.check-row.already_failing strong::before { content: "! "; color: var(--waits); }
+.check-row.already_failing strong::before, .check-row.warning strong::before { content: "! "; color: var(--waits); }
 .error-text { color: var(--error); }
 .warning-text { color: var(--waits); }
 .inline-form { display: flex; gap: var(--space-2); align-items: flex-end; }
@@ -803,12 +803,43 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-setup .delivery-toggle .field-hint { padding-left: calc(13px + var(--space-2)); }
 .delivery-setup .delivery-roles-problems { font-size: 13px; }
 .delivery-setup .delivery-roles-problems:empty { display: none; }
+/* The jobs: one row each, in columns job | bot | coding tool | model | AI company, with the steps the job does and its
+   advice below its controls. Narrow windows put the job's name above its row. */
+.delivery-setup .delivery-jobs { --delivery-job-columns: minmax(96px, 0.9fr) minmax(0, 1.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(80px, 0.8fr); display: flex; flex-direction: column; gap: var(--space-3); }
+.delivery-setup .delivery-jobs-head, .delivery-setup .delivery-job { display: grid; grid-template-columns: var(--delivery-job-columns); gap: var(--space-1) var(--space-2); align-items: center; }
+.delivery-setup .delivery-jobs-head { font-size: 12px; color: var(--muted); }
+.delivery-setup .delivery-job + .delivery-job { padding-top: var(--space-3); border-top: 1px solid var(--border); }
+.delivery-setup .delivery-job > label { display: contents; }
+.delivery-setup .delivery-job-name, .delivery-setup .delivery-company { overflow-wrap: anywhere; }
+.delivery-setup .delivery-company { font-size: 13px; }
+.delivery-setup .delivery-job-none { grid-column: 3 / -1; }
+.delivery-setup .delivery-does, .delivery-setup .delivery-job > .delivery-roles-problems { grid-column: 2 / -1; overflow-wrap: anywhere; }
+/* Steps by workflow: each step with who does it and their AI company and model; an amber mark and the advice under a
+   step the "different AI company" rule advises on. */
+.delivery-setup .delivery-by-workflow > summary { cursor: pointer; font-size: 13px; font-weight: 500; }
+.delivery-setup .delivery-by-workflow[open] > summary { margin-bottom: var(--space-3); }
+.delivery-setup .delivery-route + .delivery-route { margin-top: var(--space-4); }
+.delivery-setup .delivery-route h3 { margin: 0 0 var(--space-1); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.delivery-setup .delivery-route ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+.delivery-setup .delivery-route-step { display: grid; grid-template-columns: 12px minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1.3fr); gap: 2px var(--space-2); align-items: baseline; font-size: 13px; }
+.delivery-setup .delivery-route-step > * { overflow-wrap: anywhere; }
+.delivery-setup .delivery-advice-mark { font-weight: 700; }
+.delivery-setup .delivery-route-advice { grid-column: 2 / -1; font-size: 12px; }
+@media (max-width: 720px) {
+  .delivery-setup .delivery-jobs { --delivery-job-columns: minmax(0, 1.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(72px, 0.8fr); }
+  .delivery-setup .delivery-jobs-head > :first-child { display: none; }
+  .delivery-setup .delivery-job-name, .delivery-setup .delivery-does, .delivery-setup .delivery-job > .delivery-roles-problems { grid-column: 1 / -1; }
+  .delivery-setup .delivery-job-none { grid-column: 2 / -1; }
+  .delivery-setup .delivery-route-step { grid-template-columns: 12px minmax(0, 1fr) minmax(0, 1fr); }
+  .delivery-setup .delivery-route-model { grid-column: 3; }
+}
 .delivery-setup .delivery-check-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .delivery-setup .delivery-check-status { font-size: 13px; }
 .delivery-setup .delivery-check-status.passed { color: var(--ok); }
 .delivery-setup .delivery-check-status.problems { color: var(--error); }
 .delivery-setup .delivery-check .check-row { font-size: 13px; }
 .delivery-setup .delivery-detail { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.delivery-setup .delivery-notice { color: var(--waits); }
 .delivery-setup .delivery-mcp-servers { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .delivery-setup > .editor-section:nth-last-child(2) { border-bottom: none; padding-bottom: 0; }
 .delivery-setup .delivery-footer { display: flex; flex-direction: column; gap: var(--space-2); }

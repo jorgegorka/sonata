@@ -1,31 +1,44 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ofOtherProject, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Workflow } from "../api";
-import { BOT_CHECKS, ROLES, checkLines, companyWarning, draftOf, inputOf, roleProblems, sameProblem, targetOf, withPackHelpers, type DeliveryDraft } from "../delivery";
+import { ofOtherProject, type Bot, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Provider, type ProviderStatus, type Workflow } from "../api";
+import { PROVIDERS, modelPlaceholderKey } from "../botForm";
+import {
+  BOT_CHECKS, ROLES, adviceByJob, botUpdate, changedBots, checkLines, companyWarning, draftOf, editNotesOf, editOf, inputOf,
+  stepsByWorkflow, stepsOfJob, targetOf, withBotEdits, withPackHelpers, withTool, type BotEdit, type DeliveryDraft, type StepDoer,
+} from "../delivery";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
+import { availableProviders } from "../setup";
 import { toggleId } from "../skills";
 import { usesRoles, vendorName, vendorOf } from "../workflows";
 import { Button, EditorSection, Field, Icon, PageHeader } from "./ui";
 import { useFormGuard } from "./useFormGuard";
 
 const FORGES: Forge[] = ["github", "gitlab"];
-const problemKey = (p: DeliveryProblem) => `${p.code}:${JSON.stringify(p.params)}`;
+const problemKey = (p: { code: string; params: Record<string, string> }) => `${p.code}:${JSON.stringify(p.params)}`;
 
 interface Props {
   project: Project;
   /** The project's bots and workflows. */
   bots: BotView[];
   workflows: Workflow[];
+  /** The coding tools on this computer; null until they are checked. */
+  providers: ProviderStatus[] | null;
+  /** The ids of the project's bots with open chats, which a new tool or model reaches. */
+  chatting: string[];
+  /** A bot whose tool or model Save changed, as it was saved. `update_bot` sends no `bot_updated` event, so the app
+   * learns of it from here. */
+  onBotSaved: (bot: Bot) => void;
   onBack: () => void;
   /** Opens a task of the project on its board. */
   onOpenTask: (taskId: string) => void;
 }
 
 /** How the project delivers code, set up once by whoever looks after the code: where it is, which workflows change
- * it, how to test it, which bots write, review and test it, and whether Sonata may open draft pull requests. */
-export default function DeliverySetup({ project, bots, workflows, onBack, onOpenTask }: Props) {
+ * it, how to test it, which bots write, review and test it, and whether Sonata may open draft pull requests. Each
+ * job shows its bot's coding tool and model, which Save keeps on that bot, and the steps it does. */
+export default function DeliverySetup({ project, bots, workflows, providers, chatting, onBotSaved, onBack, onOpenTask }: Props) {
   const { t } = useTranslation();
   const api = useProjectApi();
   const id = useId();
@@ -38,7 +51,10 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   const [pickerError, setPickerError] = useState<unknown>(null);
   const [checkBusy, setCheckBusy] = useState(false);
   const [checkError, setCheckError] = useState<unknown>(null);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(baseline);
+  /** The admin's unsaved tool and model of each bot they edited, by bot id: a bot chosen for two jobs is edited once. */
+  const [botEdits, setBotEdits] = useState<Record<string, BotEdit>>({});
+  const changed = changedBots(bots, draft.roles, botEdits);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(baseline) || changed.length > 0;
   const guard = useFormGuard(dirty, onBack);
   const mounted = useRef(true);
   /** Counts the reads of the view, so that an older read never replaces a newer view. */
@@ -79,6 +95,9 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   }, [api, running, project.id]);
 
   const edit = (change: Partial<DeliveryDraft>) => { setDraft((d) => ({ ...d, ...change })); setSaved(false); };
+  const editBot = (bot: BotView, change: Partial<BotEdit>) => {
+    setBotEdits((edits) => ({ ...edits, [bot.id]: { ...editOf(bot, edits), ...change } })); setSaved(false);
+  };
   const ready = draft.repository !== "" && draft.base_branch.trim() !== "";
 
   async function chooseFolder() {
@@ -94,9 +113,15 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   function submit(event: FormEvent) {
     event.preventDefault();
     if (guard.locked || !ready) return;
-    void guard.save(() => api.saveDeliverySettings(inputOf(draft, workflows)), (next) => {
+    // The bots first, one at a time: one that fails stops the save, so the settings wait until every bot's tool and
+    // model are kept. The bots saved before it stay saved.
+    void guard.save(async () => {
+      for (const bot of changed) onBotSaved(await api.updateBot(bot.id, botUpdate(bot, botEdits[bot.id])));
+      return api.saveDeliverySettings(inputOf(draft, workflows));
+    }, (next) => {
       reads.current++;
       adopt(next);
+      setBotEdits({});
       setSaved(true);
     });
   }
@@ -114,12 +139,16 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   }
 
   const word = (p: DeliveryProblem) => errorMessage(t, p);
-  const company = (bot: BotView) => {
+  const company = (bot: Pick<BotView, "provider" | "model">) => {
     const vendor = vendorOf(bot.provider, bot.model);
-    return vendor
-      ? t("deliverySetup.companyOf", { bot: bot.display_name, company: vendorName(vendor) })
-      : t("deliverySetup.companyUnknown", { bot: bot.display_name });
+    return vendor ? vendorName(vendor) : t("deliverySetup.companyUnknown");
   };
+  /** The AI company and model of a step's bot; no model is its tool's default. */
+  const companyAndModel = (bot: BotView) =>
+    `${company(bot)} · ${bot.model ?? t("deliverySetup.defaultModel", { tool: t(`providers.${bot.provider}`) })}`;
+  /** A bot's name, with its handle while another bot of the project has the same name. */
+  const botName = (bot: BotView) =>
+    bots.some((b) => b.id !== bot.id && b.display_name === bot.display_name) ? `${bot.display_name} (@${bot.handle})` : bot.display_name;
   const header = <PageHeader title={t("deliverySetup.title")} description={`${project.name} · ${t("deliverySetup.intro")}`}
     actions={<Button variant="ghost" disabled={guard.locked} onClick={() => void guard.requestClose()}>{t("deliverySetup.back")}</Button>} />;
   if (!view) {
@@ -129,9 +158,15 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
     </div>;
   }
 
-  const warnings = roleProblems(draft.roles, bots);
-  // The rules the saved setup broke since; one the admin's choice still breaks shows once, by the bots.
-  const problems = view.problems.filter((p) => !warnings.some((w) => sameProblem(w, p)));
+  // The bots as Save would keep them: the jobs' advice, companies and steps follow the admin's edits as they type.
+  const edited = withBotEdits(bots, draft.roles, botEdits);
+  const advice = adviceByJob(draft.roles, edited);
+  const routes = stepsByWorkflow(workflows, draft.workflows, draft.roles, edited);
+  const available = availableProviders(providers, PROVIDERS);
+  const notes = changed.filter((b) => chatting.includes(b.id)).map((b) => ({ bot: b, keys: editNotesOf(b, botEdits[b.id]) }));
+  // The rules the saved setup broke since. Advice on the AI companies shows where it applies instead: by the jobs,
+  // and by the steps.
+  const problems = view.problems.filter((p) => !companyWarning(p));
   const lines = checkLines(view.check);
   // The forge whose sign-in the check looked at: the one saved, which the check reads.
   const forge = t(`deliverySetup.forge_${view.settings?.publication?.forge ?? draft.forge}`);
@@ -141,7 +176,7 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
   return <form className="editor-page delivery-setup" onSubmit={submit} aria-busy={guard.busy}>
     {header}
     {problems.length > 0 && <ul className="notes delivery-problems">
-      {problems.map((p) => <li key={problemKey(p)} className={companyWarning(p) ? "warning-text" : "error-text"}>{word(p)}</li>)}
+      {problems.map((p) => <li key={problemKey(p)} className="error-text">{word(p)}</li>)}
     </ul>}
     <fieldset className="delivery-fields" disabled={guard.locked}>
       <EditorSection title={t("deliverySetup.code")}>
@@ -189,16 +224,57 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
           onChange={(on) => edit({ allow_no_review: on })} />
       </EditorSection>
       <EditorSection title={t("deliverySetup.bots")}>
-        <p className="muted">{t("deliverySetup.rolesHint")}</p>
-        <div className="delivery-grid">{ROLES.map((role) => <Field key={role} label={t(`deliverySetup.${role}`)}>
-          <select value={draft.roles[role]} onChange={(e) => edit({ roles: { ...draft.roles, [role]: e.target.value } })}>
-            <option value="">{t("deliverySetup.roleNone")}</option>
-            {bots.map((b) => <option key={b.id} value={b.id}>{company(b)}</option>)}
-          </select>
-        </Field>)}</div>
-        <div className="delivery-roles-problems">
-          {warnings.map((p) => <p key={problemKey(p)} className="warning-text" role="status">{word(p)}</p>)}
+        <p className="muted">{t("deliverySetup.rolesHint")} {t("deliverySetup.toolHint")}</p>
+        <div className="delivery-jobs">
+          <div className="delivery-jobs-head">
+            <span>{t("deliverySetup.job")}</span>
+            <span>{t("deliverySetup.bot")}</span>
+            <span id={`${id}-tool`}>{t("deliverySetup.tool")}</span>
+            <span id={`${id}-model`}>{t("deliverySetup.model")}</span>
+            <span>{t("deliverySetup.company")}</span>
+          </div>
+          {ROLES.map((role) => {
+            const bot = bots.find((b) => b.id === draft.roles[role]);
+            const botEdit = bot && editOf(bot, botEdits);
+            const steps = stepsOfJob(role, workflows);
+            const labelled = (column: string) => `${id}-${role} ${id}-${column}`;
+            return <div key={role} className="delivery-job">
+              <label>
+                <span id={`${id}-${role}`} className="field-label delivery-job-name">{t(`deliverySetup.${role}`)}</span>
+                <select value={draft.roles[role]} aria-describedby={`${id}-${role}-does`}
+                  onChange={(e) => edit({ roles: { ...draft.roles, [role]: e.target.value } })}>
+                  <option value="">{t("deliverySetup.roleNone")}</option>
+                  {bots.map((b) => <option key={b.id} value={b.id}>{botName(b)}</option>)}
+                </select>
+              </label>
+              {bot && botEdit ? <BotControls bot={bot} edit={botEdit} available={available} labelled={labelled}
+                company={company(botEdit)} onEdit={(change) => editBot(bot, change)} />
+                : <span className="delivery-job-none muted">{t("deliverySetup.noBot")}</span>}
+              <p id={`${id}-${role}-does`} className="delivery-does muted">
+                {steps.length > 0 ? t("deliverySetup.does", { steps: steps.join(", ") }) : t("deliverySetup.doesNothing")}
+              </p>
+              <div className="delivery-roles-problems">
+                {advice[role].map((p) => <p key={problemKey(p)} className="warning-text" role="status">{word(p)}</p>)}
+              </div>
+            </div>;
+          })}
         </div>
+        {notes.length > 0 && <ul className="notes delivery-bot-notes">{notes.map(({ bot, keys }) => <li key={bot.id} className="muted">
+          {t("deliverySetup.botNotes", { bot: bot.display_name, notes: keys.map((key) => t(key)).join(" ") })}
+        </li>)}</ul>}
+        {routes.length > 0 && <details className="delivery-by-workflow">
+          <summary>{t("deliverySetup.stepsByWorkflow")}</summary>
+          {routes.map((w) => <section key={w.id} className="delivery-route" aria-labelledby={`${id}-route-${w.id}`}>
+            <h3 id={`${id}-route-${w.id}`}>{w.name}</h3>
+            <ul>{w.steps.map((s) => <li key={s.id} className="delivery-route-step">
+              <span className="delivery-advice-mark warning-text" aria-hidden="true">{s.advice.length > 0 ? "!" : ""}</span>
+              <span className="delivery-route-name">{s.name}</span>
+              <StepWho doer={s.doer} />
+              <span className="delivery-route-model muted">{s.doer.kind !== "approval" && s.doer.bot ? companyAndModel(s.doer.bot) : ""}</span>
+              {s.advice.map((p) => <span key={problemKey(p)} className="delivery-route-advice warning-text">{word(p)}</span>)}
+            </li>)}</ul>
+          </section>)}
+        </details>}
       </EditorSection>
       <EditorSection title={t("deliverySetup.publication")}>
         <Toggle label={t("deliverySetup.publicationAllow")} hint={`${t("deliverySetup.draftsOnly")} ${t("deliverySetup.publicationLater")}`}
@@ -259,6 +335,39 @@ export default function DeliverySetup({ project, bots, workflows, onBack, onOpen
       <p className="muted">{t("deliverySetup.saveNote")}</p>
     </footer>
   </form>;
+}
+
+/** A job's bot's coding tool and model, edited in place, and the AI company they give it. As in the bot editor, a
+ * tool that isn't installed can't be chosen, unless the bot uses it already. A new tool starts at its default model
+ * (`withTool`). */
+function BotControls({ bot, edit, available, labelled, company, onEdit }: {
+  bot: BotView; edit: BotEdit; available: Provider[]; labelled: (column: string) => string; company: string;
+  onEdit: (change: Partial<BotEdit>) => void;
+}) {
+  const { t } = useTranslation();
+  const selectable = (p: Provider) => available.includes(p) || p === bot.provider;
+  const tools = PROVIDERS.includes(bot.provider) ? PROVIDERS : [...PROVIDERS, bot.provider];
+  return <>
+    <select className="delivery-tool" aria-labelledby={labelled("tool")} value={edit.provider}
+      onChange={(e) => onEdit(withTool(bot, e.target.value as Provider))}>
+      {tools.map((p) => <option key={p} value={p} disabled={!selectable(p)}>
+        {selectable(p) ? t(`providers.${p}`) : t("createBot.notInstalled", { name: t(`providers.${p}`) })}
+      </option>)}
+    </select>
+    <input className="delivery-model" aria-labelledby={labelled("model")} value={edit.model} spellCheck={false}
+      placeholder={t(modelPlaceholderKey(edit.provider))} onChange={(e) => onEdit({ model: e.target.value })} />
+    <span className="delivery-company">{company}</span>
+  </>;
+}
+
+/** Who does a step: the user, or its bot with the job it does the step for, or as the workflow names it. */
+function StepWho({ doer }: { doer: StepDoer<BotView> }) {
+  const { t } = useTranslation();
+  if (doer.kind === "approval") return <span className="delivery-route-who">{t("deliverySetup.youApprove")}</span>;
+  const how = doer.kind === "job" ? t(`deliverySetup.${doer.role}`) : doer.bot && t("deliverySetup.setInWorkflow");
+  return <span className="delivery-route-who">
+    {doer.bot?.display_name ?? t("deliverySetup.noBot")}{how && <> <span className="muted">{how}</span></>}
+  </span>;
 }
 
 /** A checkbox, with what it means below it. */

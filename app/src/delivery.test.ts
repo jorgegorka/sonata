@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { BotView, CheckItem, DeliverySettings, SetupCheck } from "./api";
-import { CHECK_ITEMS, checkLines, companyWarning, draftOf, hasRoutes, inputOf, inRouteOrder, roleProblems, ROUTES, type DeliveryDraft } from "./delivery";
+import type { Bot, BotView, CheckItem, DeliverySettings, SetupCheck, Workflow, WorkflowStep } from "./api";
+import {
+  CHECK_ITEMS, adviceByJob, botUpdate, changedBots, checkLines, companyWarning, draftOf, editNotesOf, editOf, hasRoutes, inputOf,
+  inRouteOrder, roleProblems, ROUTES, stepsByWorkflow, stepsOfJob, withBotEdits, withTool, type DeliveryDraft,
+} from "./delivery";
 
 type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
 const bot = (id: string, provider: BotView["provider"], model: string | null = null): RoleBot => ({ id, handle: id, provider, model });
@@ -116,6 +119,147 @@ describe("the AI company advice on the Delivery bots", () => {
     for (const problem of roleProblems(roles("coder", "mystery", "tester"), bots)) expect(companyWarning(problem)).toBe(true);
     expect(companyWarning({ code: "deliveryRolesBreakWorkflow", params: { workflow: "Critique", step: "Check", other: "Write", vendor: "Anthropic" } })).toBe(true);
     expect(companyWarning({ code: "deliveryRoleMissing", params: { role: "writer" } })).toBe(false);
+  });
+});
+
+describe("the AI company advice by job", () => {
+  it("shows each pair's advice with the reviewer or the tester", () => {
+    expect(adviceByJob(roles("coder", "tester", "tester"), bots)).toEqual({
+      writer: [],
+      reviewer: [{ code: "deliveryReviewerSameVendor", params: { vendor: "Anthropic" } }],
+      qa: [{ code: "deliveryTesterSameVendor", params: { vendor: "Anthropic" } }],
+    });
+  });
+
+  it("shows a bot whose company is unknown with the first job it does", () => {
+    const unknown = [{ code: "deliveryRoleVendorUnknown", params: { bot: "mystery" } }];
+    expect(adviceByJob(roles("mystery", "critic"), bots)).toEqual({ writer: unknown, reviewer: [], qa: [] });
+    expect(adviceByJob(roles("coder", "", "mystery"), bots)).toEqual({ writer: [], reviewer: [], qa: unknown });
+  });
+
+  it("gives none while every pair is fine", () => {
+    expect(adviceByJob(roles("coder", "critic", "gateway"), bots)).toEqual({ writer: [], reviewer: [], qa: [] });
+  });
+});
+
+describe("the tool and model of a job's bot, edited in Delivery setup", () => {
+  const saved: Bot = { project_id: "shop", id: "critic", handle: "critic", display_name: "Critic", color: "#123456", provider: "codex",
+    model: "gpt-5", instructions: "Review the diff.", config_version: 3, skill_ids: ["checklist"], created_at: "t", updated_at: "t" };
+  const coder: Bot = { ...saved, id: "coder", handle: "coder", display_name: "Coder", provider: "claude", model: null };
+  const team = [coder, saved];
+
+  it("starts from the bot's own, with no model as the tool's default", () => {
+    expect(editOf(saved, {})).toEqual({ provider: "codex", model: "gpt-5" });
+    expect(editOf(coder, {})).toEqual({ provider: "claude", model: "" });
+    expect(editOf(coder, { coder: { provider: "grok", model: "" } })).toEqual({ provider: "grok", model: "" });
+  });
+
+  it("changes the bots chosen for a job whose tool or trimmed model differ", () => {
+    const chosen = roles("coder", "critic");
+    expect(changedBots(team, chosen, { critic: { provider: "codex", model: " gpt-5 " }, coder: { provider: "claude", model: "  " } })).toEqual([]);
+    expect(changedBots(team, chosen, { critic: { provider: "codex", model: "gpt-5.1" } })).toEqual([saved]);
+    expect(changedBots(team, chosen, { coder: { provider: "codex", model: "" } })).toEqual([coder]);
+  });
+
+  it("changes a bot chosen for two jobs once", () => {
+    expect(changedBots(team, roles("coder", "critic", "critic"), { critic: { provider: "claude", model: "" } })).toEqual([saved]);
+  });
+
+  it("keeps the edit of a bot no longer chosen for a job unsaved", () => {
+    const edits = { critic: { provider: "claude" as const, model: "" } };
+    expect(changedBots(team, roles("coder"), edits)).toEqual([]);
+    expect(withBotEdits(team, roles("coder"), edits)).toEqual(team);
+  });
+
+  it("gives the edited bots their new tool and trimmed model, and leaves the others as they are", () => {
+    const edited = withBotEdits(team, roles("coder", "critic"), { critic: { provider: "opencode", model: " openai/gpt-5 " } });
+    expect(edited).toEqual([coder, { ...saved, provider: "opencode", model: "openai/gpt-5" }]);
+    expect(edited[0]).toBe(coder);
+    expect(withBotEdits(team, roles("coder", "critic"), { critic: { provider: "codex", model: "" } })[1].model).toBeNull();
+  });
+
+  it("saves the bot's name, color, instructions and skills as they are", () => {
+    expect(botUpdate(saved, { provider: "claude", model: " claude-opus-4-5 " })).toEqual({
+      display_name: "Critic", color: "#123456", provider: "claude", model: "claude-opus-4-5", instructions: "Review the diff.",
+      skill_ids: ["checklist"],
+    });
+    expect(botUpdate(saved, { provider: "codex", model: "" }).model).toBeNull();
+  });
+
+  it("starts a new tool at its default model, and gives the bot's own tool its model back", () => {
+    expect(withTool(saved, "claude")).toEqual({ provider: "claude", model: "" });
+    expect(withTool(saved, "codex")).toEqual({ provider: "codex", model: "gpt-5" });
+    expect(withTool(coder, "claude")).toEqual({ provider: "claude", model: "" });
+    expect(changedBots(team, roles("coder", "critic"), { critic: withTool(saved, "codex") }), "back and forth leaves no edit").toEqual([]);
+  });
+
+  it("notes what the bot editor notes on the same change, in this screen's words where they speak of a chat", () => {
+    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5" })).toEqual([]);
+    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5.1" })).toEqual(["botForm.appliesNext"]);
+    expect(editNotesOf(saved, { provider: "claude", model: "" })).toEqual(["botForm.appliesNext", "deliverySetup.providerSwitch"]);
+    const grok = { ...saved, provider: "grok" as const, model: "grok-4" };
+    expect(editNotesOf(grok, { provider: "grok", model: "grok-4-fast" })).toEqual(["botForm.appliesNext", "deliverySetup.grokNewConversation"]);
+    const opencode = { ...saved, provider: "opencode" as const, model: "opencode-go/kimi-k3" };
+    expect(editNotesOf(opencode, { provider: "opencode", model: "opencode-go/glm-5" })).toEqual([
+      "botForm.appliesNext", "deliverySetup.opencodeNewModel"]);
+  });
+});
+
+describe("the steps each job does", () => {
+  const step = (id: string, name: string, more: Partial<WorkflowStep> = {}): WorkflowStep =>
+    ({ id, name, bot_id: "", instructions: "Do it.", arrows: [], pos: null, ...more });
+  const flow = (id: string, name: string, steps: WorkflowStep[]): Pick<Workflow, "id" | "name" | "def"> =>
+    ({ id, name, def: { version: 2, start: steps[0]?.id ?? null, steps, start_pos: null, done_pos: null } });
+  const feature = flow("feature", "Dev: Feature", [step("spec", "Write the spec", { role: "writer" }),
+    step("approve", "Approve the spec", { kind: "approval" }), step("change", "Make the change", { role: "writer" }),
+    step("review", "Review the change", { role: "reviewer", independent_of: ["change"] }),
+    step("check", "Check the requirements", { role: "qa", independent_of: ["change"] })]);
+  const quick = flow("quick", "Dev: Quick fix", [step("change", " Make the change ", { role: "writer" }),
+    step("review", "Review the change", { role: "reviewer", independent_of: ["change"] })]);
+  const hotfix = flow("hotfix", "Hotfix", [step("patch", "Patch it", { role: "writer" }), step("look", "Look it over", { role: "reviewer", bot_id: "critic" })]);
+  const chores = flow("chores", "Chores", [step("tidy", "Tidy up", { bot_id: "coder" })]);
+
+  it("names each step once, the pack's routes first in the pack's order, then the other workflows", () => {
+    expect(stepsOfJob("writer", [hotfix, feature, quick])).toEqual(["Make the change", "Write the spec", "Patch it"]);
+    expect(stepsOfJob("reviewer", [hotfix, feature, quick])).toEqual(["Review the change"]);
+    expect(stepsOfJob("qa", [hotfix, feature, quick])).toEqual(["Check the requirements"]);
+  });
+
+  it("leaves out a step that names its own bot, and workflows that take no bot from the jobs", () => {
+    expect(stepsOfJob("reviewer", [hotfix, chores])).toEqual([]);
+    expect(stepsOfJob("writer", [chores])).toEqual([]);
+  });
+
+  it("lists the workflows that change code with who does each step and the advice on it", () => {
+    const lines = stepsByWorkflow([chores, hotfix, feature, flow("audit", "Audit", [])], ["chores", "audit"], roles("coder", "tester", "critic"), bots);
+    expect(lines.map((w) => w.name)).toEqual(["Dev: Feature", "Chores", "Hotfix"]);
+    const [dev, tidy, fix] = lines;
+    expect(dev.steps.map((s) => [s.name, s.doer, s.advice.map((p) => p.code)])).toEqual([
+      ["Write the spec", { kind: "job", role: "writer", bot: bots[0] }, []],
+      ["Approve the spec", { kind: "approval" }, []],
+      ["Make the change", { kind: "job", role: "writer", bot: bots[0] }, []],
+      ["Review the change", { kind: "job", role: "reviewer", bot: bots[2] }, ["workflowSameVendor"]],
+      ["Check the requirements", { kind: "job", role: "qa", bot: bots[1] }, []],
+    ]);
+    expect(tidy.steps.map((s) => s.doer)).toEqual([{ kind: "fixed", bot: bots[0] }]);
+    expect(fix.steps.map((s) => s.doer)).toEqual([{ kind: "job", role: "writer", bot: bots[0] }, { kind: "fixed", bot: bots[1] }]);
+  });
+
+  it("leaves out a workflow with no steps, ticked or not", () => {
+    expect(stepsByWorkflow([flow("audit", "Audit", []), flow("empty", "Dev: Feature", [])], ["audit"], roles("coder"), bots)).toEqual([]);
+  });
+
+  it("shows a job with no bot, and a bot the workflow names that is gone, as none", () => {
+    const gone = flow("gone", "Gone", [step("old", "Old step", { bot_id: "deleted" })]);
+    const [dev, left] = stepsByWorkflow([feature, gone], ["gone"], roles("", "critic"), bots);
+    expect(dev.steps[0].doer).toEqual({ kind: "job", role: "writer", bot: null });
+    expect(dev.steps[3].advice, "a job with no bot yet waits").toEqual([]);
+    expect(left.steps[0].doer).toEqual({ kind: "fixed", bot: null });
+  });
+
+  it("marks the step whose bot's company is unknown", () => {
+    const [dev] = stepsByWorkflow([feature], [], roles("mystery", "critic", "critic"), bots);
+    expect(dev.steps.flatMap((s) => s.advice.map((p) => [s.id, p.code, p.params.bot]))).toEqual([["change", "workflowVendorUnknown", "mystery"]]);
   });
 });
 

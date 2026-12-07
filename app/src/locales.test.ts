@@ -240,12 +240,14 @@ describe("en.json", () => {
     for (const key of [
       "title", "intro", "back", "code", "repository", "repositoryHint", "chooseFolder", "baseBranch", "separateCopies",
       "separateCopiesHint", "workflows", "workflowsHint", "workflowsNone", "tests", "testCommand", "testEnvironment",
-      "testEnvironmentHint", "browserQa", "bots", "writer", "reviewer", "qa", "roleNone", "rolesHint", "companyOf",
-      "companyUnknown", "publication", "publicationAllow", "forge", "forge_github", "forge_gitlab", "remote", "target",
+      "testEnvironmentHint", "browserQa", "bots", "writer", "reviewer", "qa", "roleNone", "rolesHint", "companyUnknown",
+      "toolHint", "job", "bot", "tool", "model", "company", "noBot", "does", "doesNothing", "botNotes", "providerSwitch",
+      "grokNewConversation", "opencodeNewModel", "stepsByWorkflow",
+      "youApprove", "setInWorkflow", "defaultModel", "publication", "publicationAllow", "forge", "forge_github", "forge_gitlab", "remote", "target",
       "draftsOnly", "publicationLater", "check", "checking", "checkTaskTitle", "checkOpenTask",
       ...["not_checked", "checking", "passed", "problems", "outdated"].map((status) => `status_${status}`),
       ...["repository", "copy", "roles", "publication", "forge", "tests", "browser"].map((item) => `item_${item}`),
-      ...["passed", "failed", "skipped"].map((result) => `result_${result}`),
+      ...["passed", "failed", "skipped", "already_failing", "warning"].map((result) => `result_${result}`),
       "notReported", "running", "save", "saved", "saveNote", "saveFirst", "mcpServers", "mcpServer",
     ]) {
       expect(en).toHaveProperty(["deliverySetup", key]);
@@ -257,6 +259,8 @@ describe("en.json", () => {
     expect(en.deliverySetup.mcpServers).toBe("Bots can also use these tools from your own setup: {{names}}");
     expect(en.deliverySetup.item_forge).toBe("Sign-in to {{forge}}");
     expect(en.deliverySetup.publicationLater).toBe("The person running a delivery opens its draft pull request when it is done.");
+    expect(en.deliverySetup.result_warning).toBe("Passed, with advice");
+    expect(en.deliverySetup).not.toHaveProperty("companyOf");
   });
 
   it("words a program's failure as the program's words, which the engine quotes", () => {
