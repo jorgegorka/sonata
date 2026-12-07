@@ -6,7 +6,7 @@
 
 Signed and notarized Apple Silicon macOS app and DMG with the rebuilt Development
 Delivery. The homepage download and signed update feed offer 2.0.0.
-The Omarchy package remains 1.0.15.
+The x86_64 Omarchy package remains 1.0.17.
 
 A major release: the earlier pack's Dev: Deliver batch is retired, and Sonata 1.x
 can't open a database that 2.0.0 has upgraded.
@@ -117,7 +117,8 @@ the code sets the project up once.
 
 Signed and notarized Apple Silicon macOS app and DMG with the project Overview
 dashboard. The homepage download and signed update feed offer 1.0.17.
-The Omarchy package remains 1.0.15.
+The x86_64 Omarchy package offers 1.0.17. Quit Sonata before upgrading; saved
+data stays in place. AppImage and DEB packages are still pending.
 
 ### Project overview
 
