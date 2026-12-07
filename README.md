@@ -38,12 +38,12 @@ your approval.
 - **Skills** — a shared library of `SKILL.md` folders, copied into each bot that uses them.
 - **Workflows** — hand a request from bot to bot, one step at a time, branching on each step's
   outcome until it reaches `Done`. Steps can wait for your approval, repeat a review a limited
-  number of rounds, require evidence, ask you product questions, and require a checker from
+  number of rounds, require evidence, ask you product questions, and recommend a checker from
   another AI company. Build them on a visual canvas or in a plain-text format.
 - **Development delivery** — an optional workflow pack with four routes for changing a
   project's code: Quick fix, Fix a defect, Feature and Large feature. Specs you approve, review
-  by another AI company, recorded evidence, lessons, a separate copy of the code for each
-  delivery, and optional draft pull requests.
+  by another bot (ideally from another AI company; one company works too), recorded evidence,
+  lessons, a separate copy of the code for each delivery, and optional draft pull requests.
 - **Recurring tasks** — give a bot the same request in a fresh session every few days, at a time
   you choose, while Sonata is running.
 - **Built-in browser** — open pages next to the chat, pick an element on the page and send a
@@ -90,9 +90,10 @@ resource from that proposal, generate a fresh proposal so your changes are prese
 
 The optional **Development Delivery** pack, adapted from [Flow Next](https://flow-next.dev/),
 adds four workflows, called routes, for changing a project's code. Bots do the steps, and
-Sonata enforces the rules: your approval of the spec, a reviewer and a tester from another AI
-company than the writer, a limited number of review rounds, and evidence for every requirement
-you approved. The [pack guide](workflow-packs/development/README.md) has the details.
+Sonata enforces the rules: your approval of the spec, a limited number of review rounds, and
+evidence for every requirement you approved. A reviewer and a tester from another AI company
+than the writer are recommended, not required: bots of one company work too. The
+[pack guide](workflow-packs/development/README.md) has the details.
 
 1. **Install the pack.** Open **Workflows → Install Development Delivery**, check each helper
    bot's AI provider and model, and choose **Install**. The pack ships inside Sonata and
@@ -100,11 +101,11 @@ you approved. The [pack guide](workflow-packs/development/README.md) has the det
    up and asks before replacing it.
 2. **Set up delivery, once per project.** Whoever looks after the code opens **Manage projects
    → Delivery setup** and chooses the code folder and base branch, a separate copy of the code
-   for each task, the bots that write, review and test, the test command and what the tests
-   need, and whether tasks may need browser testing. Two options are off until you turn them
-   on: skipping the review of small changes, and draft pull requests. Then choose **Check
-   setup**: a bot runs the tests and, if asked, tries a browser, and each item is reported in
-   plain words.
+   for each task, the bots that write, review and test, with each one's coding tool and model,
+   the test command and what the tests need, and whether tasks may need browser testing. Two
+   options are off until you turn them on: skipping the review of small changes, and draft pull
+   requests. Then choose **Check setup**: a bot runs the tests and, if asked, tries a browser,
+   and each item is reported in plain words.
 3. **Start a delivery.** On the project's **Overview**, choose **New delivery** (Dev: Feature is
    selected), or pick another route in **New task**, and describe what you need. Master can
    also suggest a route as a card for you to review and create.
@@ -118,7 +119,7 @@ you approved. The [pack guide](workflow-packs/development/README.md) has the det
 | Route | Use it for |
 | --- | --- |
 | **Dev: Quick fix** | A small, clear change. A bot makes it and another reviews it. |
-| **Dev: Fix a defect** | Something that doesn't work. A bot commits a test that fails because of the defect, a bot from another AI company confirms it, then the defect is fixed and the review sees the same test pass. |
+| **Dev: Fix a defect** | Something that doesn't work. A bot commits a test that fails because of the defect, another bot, ideally from another AI company, confirms it, then the defect is fixed and the review sees the same test pass. |
 | **Dev: Feature** | A change to agree on first. A bot writes a spec, another reviews it and you approve it; then the change is made, reviewed, and every requirement you approved is checked. |
 | **Dev: Large feature** | A Feature too big for one go. After your approval it is split into parts, built and reviewed one at a time. |
 

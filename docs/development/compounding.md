@@ -24,6 +24,7 @@ one at a time with the commit each started from, the Overview from engine state,
 trial harness (`examples/delivery_routes_trial.rs`), `failed_before` anchored to the setup check
 (`gates::failed_before`, `workflow/gates.rs:522`), launch guards (`provider.rs:126-137`, `CODEX_OFF`), the planner
 left alone while its parts run (e79a25f), and the running part on the Overview (3727958).
+2026-12-07: independence by AI company is advice only (workflow-gates.md §3.4).
 
 **What this document designs.** Five items (§2.1 to §2.5) and six open items from the live runs (§2.6).
 
@@ -121,12 +122,13 @@ only if a trial shows a part misled by stale instructions (§8, Q3). The design,
   the passed arrow. Otherwise it opens the review with one reviewer and posts `review_not_skipped`, which says why.
   The maker learns of it from an engine line in its "Your step": "No review follows this step. Hand in a receipt with
   your test run (--receipt), or @<reviewer> reviews the change." Independence is not checked for a skipped visit,
-  since no bot reviews. A run in which Sonata skipped a review finishes with `workflow_finished_review_skipped` in
-  place of `workflow_finished`: its params plus `bot`, the maker whose test run stood in for the latest skipped
-  review, so the chat says what the card says (live-trial.md, findings, fifth run, 4: the chat read only "Dev: Quick
-  fix finished at step Make the change").
+  since no bot reviews (2026-12-07: nor for any visit; advice only, see workflow-gates.md §3.4). A run in which
+  Sonata skipped a review finishes with `workflow_finished_review_skipped` in place of `workflow_finished`: its params
+  plus `bot`, the maker whose test run stood in for the latest skipped review, so the chat says what the card says
+  (live-trial.md, findings, fifth run, 4: the chat read only "Dev: Quick fix finished at step Make the change").
 - **Depth three (should wait).** A panel needs three bots, so it needs two more in Delivery setup ("Second and third
-  reviewer", each of another company than the writer, checked by `check_pairs`, `workflow/gates.rs:769`). Distinct
+  reviewer", each of another company than the writer, checked by `check_pairs`, `workflow/gates.rs:769`; 2026-12-07:
+  `check_pairs` is gone and the company rule is advice only, see workflow-gates.md §3.4). Distinct
   bots keep one session each per run (`workflow_run_sessions`, primary key `(run_id, bot_id)`, `store.rs:166-168`), so
   no new session table is needed; visits get a `seat`. Seats run one after another in the one copy, like parts. A
   round passes when every seat passed; otherwise the maker gets every seat's result of the round (they are already
@@ -502,7 +504,8 @@ Locales: no.
 - **Skipping review lets a defect through.** Admin-gated, off by default, only on scaled loops, and only with the
   writer's committed, passing test run of the configured test command. Feature's requirements check still runs.
 - **A test that fails for the wrong reason.** The engine proves order and commands, not meaning. The confirm step,
-  by another company's bot, judges the reason.
+  by another company's bot, judges the reason. (2026-12-07: another company is advised, not required; see
+  workflow-gates.md §3.4.)
 - **Publishing the wrong thing, or twice.** Pinned head, branch check, the remote re-read, look first, `uncertain`
   instead of a blind retry, no force, no tags, explicit `--repo`, a push to the verified URL that writes no
   remote-tracking ref. Left: bots run with the user's Git credentials in the copy and could push themselves; only the

@@ -26,7 +26,9 @@ needs nothing technical from you.
   - which workflows change code;
   - how to run the tests, and what the tests need;
   - which bots write, review and test (Sonata checks that the reviewer and the
-    tester use a different AI company than the writer);
+    tester use a different AI company than the writer; 2026-12-07: advice only,
+    see [workflow-gates.md](workflow-gates.md) §3.4, and each job also shows and
+    changes its bot's coding tool and model, §5.1);
   - whether Sonata may open draft pull requests, and where. Sonata only ever opens
     drafts, and only when the PM asks for a finished delivery's
     ([compounding.md](compounding.md) §2.5).
@@ -54,7 +56,8 @@ needs nothing technical from you.
 - **Bot editor warning.** If you change a bot so that a workflow's "different AI
   company" rule no longer holds, the bot editor tells you which workflow and steps
   are affected. You can still save. Affected runs stop at that step and ask you,
-  as in Phase 1.
+  as in Phase 1. (2026-12-07: advice only, see workflow-gates.md §3.4. Runs no
+  longer stop on it.)
 
 A PM never sees a path, branch, worktree or state file. The only new things on the
 board are the "Check delivery setup" task and a clear failure if a copy of the code
@@ -297,7 +300,9 @@ break later. They come back in `problems`, and nothing is blocked.
      `<data_dir>/deliveries/<project>/check-<ulid>` from the base commit, then
      removes it. Skipped when separate copies are off, or when `repository`
      failed, since there is nothing to copy from.
-   - `roles`: §4.1 rules. Skipped when no role is set.
+   - `roles`: §4.1 rules. Skipped when no role is set. (2026-12-07: a role whose
+     bot left the project fails it; the AI company rules only warn, result
+     `warning`, shown as "Passed, with advice".)
    - `publication`: the remote still has exactly one push URL, and it equals the
      recorded `remote_url`. Skipped when draft pull requests are not allowed, or
      when Git is missing or the folder is not the checkout root. It still runs
@@ -1006,9 +1011,9 @@ the Git tests use the system `git` on both.
 | `deliveryWorkflowOwnCopy` {workflow} | a step bot of the workflow has the `dev-delivery` skill (§6) | {{workflow}} prepares its own copy of the code. Leave it unticked. |
 | `deliveryTestCommandLines` | the test command has a line break | Write the test command on one line. |
 | `deliveryRoleMissing` | a role names a bot that is not in this project | A bot chosen in Delivery setup is no longer in this project. Choose another. |
-| `deliveryRoleVendorUnknown` {bot} | `gates::vendor` (`workflow/gates.rs:51-61`) is None for a bot in a pair | Sonata can't tell which AI company @{{bot}} uses. Use a Claude, Codex or Grok bot, or write its model as company/model, for example anthropic/claude-sonnet-4-5. |
-| `deliveryReviewerSameVendor` {vendor} | writer and reviewer at one company | The bot that reviews the code must use a different AI company than the bot that writes it, but both use {{vendor}}. |
-| `deliveryTesterSameVendor` {vendor} | writer and tester at one company | The bot that tests the result must use a different AI company than the bot that writes the code, but both use {{vendor}}. |
+| `deliveryRoleVendorUnknown` {bot} | `gates::vendor` (`workflow/gates.rs:51-61`) is None for a bot in a pair; advice only since 2026-12-07 | Sonata can't tell which AI company @{{bot}} uses, so it can't tell whether its checks come from another company. Deliveries run either way. To name it, choose a Claude, Codex or Grok tool, or write the model as company/model, for example anthropic/claude-sonnet-4-5. |
+| `deliveryReviewerSameVendor` {vendor} | writer and reviewer at one company; advice only since 2026-12-07 | The bot that reviews the code uses {{vendor}}, like the bot that writes it. Deliveries run either way; a reviewer from another AI company catches more mistakes. To change it, choose another tool or bot for Reviews the code. |
+| `deliveryTesterSameVendor` {vendor} | writer and tester at one company; advice only since 2026-12-07 | The bot that tests the result uses {{vendor}}, like the bot that writes the code. Deliveries run either way; a tester from another AI company catches more mistakes. To change it, choose another tool or bot for Tests the result. |
 | `deliveryRemoteUnknown` {remote} | `git remote get-url <remote>` fails | The repository has no remote {{remote}}. |
 | `deliveryRemoteUnsupported` {remote} | not exactly one https/ssh push URL | Sonata can't tell where {{remote}} sends changes. It needs one https or ssh address. |
 | `deliveryTargetRequired` | publication on, target empty or not a valid branch name | Name the branch pull requests go into. |
@@ -1019,6 +1024,12 @@ are optional in Phase 2, and the reviewer and tester may share a company.
 `deliveryRoleMissing`, `deliveryRoleVendorUnknown`, the two same-company codes and
 `deliveryWorkflowOwnCopy` also appear in `DeliveryView.problems` when a later edit
 breaks them.
+
+2026-12-07: `deliveryRoleVendorUnknown` and the two same-company codes are advice
+(workflow-gates.md §3.4). Delivery setup saves with them (since 2.0.1), shows them
+by the job they concern, and no task or run stops on them. The texts above are
+their current wording; until then they said the bots "must use a different AI
+company".
 
 ### 4.2 Starting tasks and checking
 
@@ -1067,6 +1078,12 @@ Sections, top to bottom:
    Each option shows the bot's AI company (`vendorOf`/`vendorName`,
    `app/src/workflows.ts:69-92`). Same-company and unknown-company problems show
    inline as you choose, mirroring §4.1. The engine has the final say.
+   (2026-12-07: each job also shows its bot's coding tool, model and AI company.
+   Tool and model can be changed there and are saved to that bot with Save;
+   changing the tool resets the model to the tool's default. Each job lists the
+   steps it does, and a collapsible "Steps by workflow" list shows every step
+   with its bot, company and model and marks the steps with advice. The company
+   problems are advice, shown by the job and the step they concern.)
 5. **Pull requests**: **Allow Sonata to open draft pull requests**. When ticked:
    service (GitHub/GitLab), remote (default `origin`), and into branch (default:
    the start branch). The note says Sonata only opens drafts, never merges, and
@@ -1128,7 +1145,8 @@ above the notes (`:237-245`) in the warning style (`error-text`, `role="status"`
 - A new bot loads nothing, because no rule can name it yet.
 - **Save stays enabled.** `submit` (`:88-107`) does not change.
 
-At runtime, Phase 1 already pauses affected runs with Check again.
+At runtime, Phase 1 already pauses affected runs with Check again. (2026-12-07:
+advice only, see workflow-gates.md §3.4. No run pauses on it now.)
 
 ### 5.3 Board and task
 
@@ -1168,6 +1186,9 @@ the changed-file line. The check task is an ordinary task.
   - `deliveryRoleBreaks`: "Delivery setup: @{{bot}} writes the code and @{{other}}
     checks it, but both would use {{vendor}}. They must use different AI
     companies."
+  - 2026-12-07: all three are reworded as advice: runs and deliveries go on, and
+    a check from another AI company catches more mistakes (workflow-gates.md
+    §3.4).
 
   The last two name the screen as `deliverySetup.title` does in each language.
   `locales.test.ts` checks this.

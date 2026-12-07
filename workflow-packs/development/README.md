@@ -3,9 +3,11 @@
 This optional pack adds four workflows, called routes, for changing a project's
 code. Each route is a short list of steps you can follow on the board. Bots do
 the steps, using the bots chosen in the project's Delivery setup, and Sonata
-enforces every rule in them: a reviewer and a tester from another AI company than
-the bot that writes the code, your approval of the spec, and a final check of
-every requirement you approved.
+enforces their rules: your approval of the spec and a final check of every
+requirement you approved. A reviewer and a tester from another AI company than
+the bot that writes the code are recommended, since they catch more mistakes, but
+not required: with bots of one company the routes run the same, and Sonata shows
+it as advice.
 
 The practices are inspired by Flow Next; see NOTICE and FLOW-NEXT-LICENSE.
 
@@ -17,7 +19,8 @@ installs offline, without a download. It adds to the project:
 
 - three helper bots: **dev-writer** writes specs and code, **dev-reviewer**
   reviews them, and **dev-qa** tests the result. By default the writer uses Codex
-  and the other two use Claude, so the writer is at a different AI company;
+  and the other two use Claude, so another AI company checks the writer's work.
+  If you can use only one AI company, choose it for all three;
 - the **dev-delivery** skill: guidance for the bots on specs, reviews, parts,
   tests and evidence;
 - the routes **Dev: Quick fix**, **Dev: Fix a defect**, **Dev: Feature** and
@@ -38,9 +41,13 @@ setup** and chooses:
 - whether each task gets its own copy of the code (recommended): the bots then
   work on a new branch in a separate copy, and your own folder stays as you left
   it;
-- the bots that write the code, review the code and test the result. The pack's
-  helpers are a good start. The reviewer and the tester must use a different AI
-  company than the writer;
+- the bots that write the code, review the code and test the result, with each
+  bot's coding tool and model. A tool or model you change there is saved to that
+  bot with **Save**; a new tool starts on its default model. The pack's helpers
+  are a good start. A reviewer and a tester from another AI company than the
+  writer are recommended; one company works too, and the screen shows it as
+  advice. Each job lists the steps it does, and **Steps by workflow** shows every
+  step with its bot, AI company and model;
 - the test command, anything the test environment needs, and whether tasks may
   need browser testing;
 - whether tasks may skip the review of small changes (off at first; see "No

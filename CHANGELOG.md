@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+One AI company is enough. A reviewer and a tester from another company than the
+writer still catch more mistakes, so Sonata recommends them, but it shows this only
+as advice: deliveries and workflows never stop over it.
+
+### Delivery setup
+
+- See each job's coding tool, model and AI company: Writes the code, Reviews the
+  code and Tests the result. Change the tool or the model there, and **Save** saves
+  them to that job's bot. Changing the tool picks that tool's default model.
+- See the steps each job does, and under **Steps by workflow** every step with its
+  bot, AI company and model. Steps with advice about their AI company are marked.
+- **Check setup** reports a reviewer or a tester at the writer's AI company, or a
+  bot whose company Sonata can't tell, as "Passed, with advice".
+
+### Workflows
+
+- Saving, importing, installing and exporting a workflow, starting a task and
+  opening a step no longer stop when a review or test step uses the same AI
+  company as the step it checks. The workflow editor saves and shows the advice in
+  amber.
+- A delivery no longer pauses at a step until the companies differ. One that an
+  earlier version paused there goes on when you choose **Check again**.
+
 ## 2.0.1 — 2026-12-07
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

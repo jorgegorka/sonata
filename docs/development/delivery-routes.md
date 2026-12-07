@@ -38,7 +38,9 @@ one is a short list of steps that you can see, and Sonata enforces every rule in
   code", "the bot that reviews the code" or "the bot that tests the result". Sonata
   fills in the bots chosen in the project's Delivery setup. You never pick bots, and
   the rule that the reviewer and the tester use a different AI company than the
-  writer is always checked.
+  writer is always checked. (2026-12-07: advice only, see
+  [workflow-gates.md](workflow-gates.md) §3.4. Sonata shows it and never stops a
+  delivery on it, so bots of one company work.)
 - **Sonata can suggest the route.** Tell Master what you need. Master suggests a
   route, with one sentence on why, as a card in the chat. **Review and create**
   opens the task form with everything filled in. You can change the route, the
@@ -102,8 +104,9 @@ has `bot_id: ""`, like an approval step. In a run's definition snapshot the same
 step has the resolved `bot_id` and still names its role. That is how every runtime
 path that reads `step.bot_id` keeps working unchanged: the roster
 (`engine/workflows.rs:106-117`), the independence check at dispatch
-(`engine/workflows.rs:212`), the bot-missing pause (`workflow/mod.rs:187-195`), the
-run glance's handle (`engine/workflows.rs:959-962`) and the export of runs.
+(`engine/workflows.rs:212`; 2026-12-07: removed, see workflow-gates.md §3.4), the
+bot-missing pause (`workflow/mod.rs:187-195`), the run glance's handle
+(`engine/workflows.rs:959-962`) and the export of runs.
 
 ### 2.2 Requirement coverage on a verdict (`model.rs`)
 
@@ -145,7 +148,9 @@ In plain text it is `Verdict: with evidence for every approved requirement`.
   `gates::companies_now` computes it in `check_pair`'s order. Check again checks every
   step the paused one must differ from, so the view's `other` is the first of them it
   still doesn't differ from (`gates::check_pairs`), and `Fixed` only once they all
-  differ.
+  differ. (2026-12-07: `check_pairs` is gone. The view shows only on a run an
+  earlier version paused, and Check again opens the step whatever `now` says;
+  workflow-gates.md §3.4.)
 
   Today `independence_of` (`engine/workflows.rs:989-1004`) returns `vendor: None`
   both when a company is unknown and when the admin already fixed the bots, so the
@@ -513,7 +518,9 @@ at the step where the run is paused:
   new one. A step with a fixed bot is refused as today (`workflowRunNotPaused`).
 - **Paused on independence** (`PauseReason::NotIndependent`). `check_again`
   (`engine/gates.rs:38`) first resolves the paused step again when it is a role
-  step, then checks the pair as today.
+  step, then checks the pair as today. (2026-12-07: it no longer checks the pair
+  and opens the step whatever companies the bots use; only a run an earlier
+  version paused is in this state. See workflow-gates.md §3.4.)
 
 Only the paused step is resolved again. The steps it must differ from keep the bots
 that did their work, so independence is checked against the bot that actually
@@ -521,8 +528,19 @@ wrote what is under review. A new store function `set_run_step_bot(run, step, bo
 updates the step in `workflow_runs.definition` of a paused run, and ends a visit of
 that step whose bot was deleted while it was open. A refused **Check again** on
 independence keeps the new bot, so the run view names the bot the next check uses.
+(2026-12-07: Check again on independence is no longer refused.)
 
 ### 3.3 Independence with roles
+
+**2026-12-07: advice only** (workflow-gates.md §3.4). Of the rules below, save and
+install still refuse a role on an approval step and `workflowStepRoleAndBot`.
+`workflowSameRole` and the pairs checked with the Delivery roles are advice
+(`gates::company_advice`, `gates::role_company_advice`). Delivery setup saves with
+`deliveryRolesBreakWorkflow` and `deliveryRoleVendorUnknown` as advice, names each
+job pair (writer with reviewer, writer with tester) once instead of once per route
+(`job_pair`, `engine/delivery.rs`), and the setup check's roles item reads
+"Passed, with advice" (`CheckResult::Warning`). Dispatch checks no pair. The
+design below is kept as it was.
 
 `independent_of` keeps its Phase 1 meaning. Roles change only when Sonata can know
 the bots.
@@ -534,7 +552,8 @@ the bots.
   - a step that names both a bot and a role is refused (`workflowStepRoleAndBot`);
   - a role step is not refused for having no bot (`workflow/mod.rs:82` skips it);
   - two steps with the same role that must differ are refused
-    (`workflowSameRole { step, other, role }`), since no setup can satisfy them;
+    (`workflowSameRole { step, other, role }`), since no setup can satisfy them
+    (2026-12-07: advice only);
   - other pairs are checked with the roles resolved from the project's Delivery
     setup, when set. A pair with a role that has no bot yet is skipped, so the pack
     installs before anyone fills in Delivery setup. `check_pair` and
@@ -544,9 +563,10 @@ the bots.
   writer-versus-reviewer and writer-versus-tester rules stay
   (`engine/delivery.rs:964-982`). New: every workflow of the project with a role
   step is checked with the new roles. A broken pair refuses with
-  `deliveryRolesBreakWorkflow { workflow, step, other, vendor }`. The routes only
-  pair the writer with the reviewer or the tester, so the existing rules already
-  cover them; the new rule protects custom workflows. A pair whose bot's company
+  `deliveryRolesBreakWorkflow { workflow, step, other, vendor }` (2026-12-07:
+  advice only). The routes only pair the writer with the reviewer or the tester,
+  so the existing rules already cover them; the new rule protects custom
+  workflows. A pair whose bot's company
   Sonata can't tell refuses with `deliveryRoleVendorUnknown { bot }`, as the role
   pairs do. A pair whose fixed bot left the project is the workflow's own problem
   and is skipped here. The same rule shows in the saved setup's problems and in
@@ -555,7 +575,8 @@ the bots.
   role bots. No change.
 - **Dispatch.** Unchanged. The resolved snapshot goes through `check_pairs` before
   each visit (`engine/workflows.rs:212`), and a change of company mid-run pauses as
-  in Phase 1.
+  in Phase 1. (2026-12-07: no longer; dispatch checks no pair and no run pauses
+  on it.)
 
 ### 3.4 A workflow with roles runs in a delivery
 
@@ -1261,11 +1282,11 @@ delivery's copy of the code.
 | Code | When | en text |
 |---|---|---|
 | `workflowStepRoleAndBot { step }` | a step names a bot and a role | Step {{step}} names a bot and a Delivery role. Choose one. |
-| `workflowSameRole { step, other, role }` | two steps of one role must differ | {{step}} must use a different AI company than {{other}}, but both use the bot chosen for “{{role}}” in Delivery setup. |
+| `workflowSameRole { step, other, role }` | two steps of one role must differ; advice only since 2026-12-07 | {{step}} and {{other}} both take the bot chosen for “{{role}}” in Delivery setup, so they always use the same AI company. The workflow runs either way. |
 | `workflowCoverageNeedsReceipt { step }` | `covers_approved` without a receipt | Step {{step}} can check approved requirements only if it hands in a receipt. |
 | `workflowProofNeedsReceipt { step }` | `proves` without a receipt (T26) | Step {{step}} can prove a defect with a test only if it hands in a receipt. |
 | `workflowBadDefinition` (existing) | a role on an approval step | (unchanged) |
-| `workflowSameVendor`, `workflowVendorUnknown` (existing) | a resolvable pair fails | (unchanged) |
+| `workflowSameVendor`, `workflowVendorUnknown` (existing) | a resolvable pair fails; advice only since 2026-12-07 | (reworded as advice, workflow-gates.md §4.1) |
 
 `{{role}}` is filled by the client with `deliverySetup.writer`, `.reviewer` or `.qa`
 ("Writes the code", "Reviews the code", "Tests the result"). `app/src/errors.ts`
@@ -1277,7 +1298,7 @@ translates the `role` param before interpolation.
 |---|---|---|
 | `deliveryRoleMissing { role }` (changed: adds `role`) | a role's bot left the project | The bot chosen for “{{role}}” is no longer in this project. Choose another in Delivery setup. |
 | `deliveryWorkflowGone` (new; replaces `workflowNotFound` here) | a ticked workflow was deleted | A workflow ticked here was deleted. Tick the workflows again. |
-| `deliveryRolesBreakWorkflow { workflow, step, other, vendor }` | §3.3 | In {{workflow}}, {{step}} must use a different AI company than {{other}}, but with these bots both use {{vendor}}. |
+| `deliveryRolesBreakWorkflow { workflow, step, other, vendor }` | §3.3; advice only since 2026-12-07 | In {{workflow}}, {{step}} and {{other}} both use {{vendor}}. Deliveries run either way; a check from another AI company catches more mistakes. |
 | `deliveryWorkflowOwnCopy` (narrowed, §3.13) | a ticked workflow's fixed step bot has the old `dev-delivery` skill, the one with `scripts/coordinator.py` | (unchanged) |
 
 `delete_workflow` (`engine/workflows.rs:78`) also unticks the workflow in Delivery
@@ -1388,6 +1409,10 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   removed, so this run can't go on. Stop it, then start the task again once
   {{step}} has a bot." for any other removed bot, whose card offers only Stop the
   run (Check again asks only for the paused step's role bot);
+  2026-12-07: only a run an earlier version paused shows the
+  `workflowPaused_not_independent*` texts. The same-company and `_unknown` texts
+  now say that an earlier version paused the step, that Sonata no longer waits for
+  this, and to choose Check again (workflow-gates.md §3.4);
   `board.waitingTurn` = "Waits for its turn: parts of one delivery run one at a
   time because they share one copy of the code."; `receipt.recorded` = "Recorded by
   Sonata"; `receipt.reported` = "Reported by the bot".
@@ -1457,7 +1482,10 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   its chats: {{bots}}". `builtinPack.requirements` changes to "Three helpers write,
   review and test the code. Sign in to their coding tools in Settings, and give the
   reviewer and the tester a different AI company than the writer. Then fill in this
-  project's Delivery setup once, in Manage projects." (no coordinator).
+  project's Delivery setup once, in Manage projects." (no coordinator). (2026-12-07:
+  "… Sign in to their coding tools in Settings. One AI company is enough, though a
+  reviewer and a tester from another company than the writer catch more mistakes.
+  …")
 - **Removed:** `overview.connect`, `connectHint`, `chooseDelivery`, `ownerTask`,
   `chooseTask`, `deliveryName`, `relatedTasks`, `coordinatorState`, `stateHint`,
   `chooseState`, `removeState`, `saveConnection`, `connections`, `unconnected`,
@@ -1560,6 +1588,8 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
   `sourceResult` (`WorkflowPause.tsx:152-159`).
 - Independence uses `IndependenceNow`: same company, unknown (the text names the
   bot whose company Sonata can't tell), or fixed with "Choose Check again".
+  (2026-12-07: only for a run an earlier version paused; the same-company and
+  unknown texts say Sonata no longer waits for this. See workflow-gates.md §3.4.)
 - The review round shows whenever the run is in a loop (§2.3).
 - **Run map after Continue anyway.** `runMapState` (`app/src/workflows.ts:988-1038`)
   draws the arrow a visit took from its verdict. After **Continue anyway**, the last
@@ -1756,7 +1786,8 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
   spec a PM can approve, with `- **R1:**` criteria. What a reviewer looks for. How
   to size and order parts. How to test what a user sees. What a good receipt
   shows. No rules the engine enforces: rounds, independence, approvals, coverage,
-  where to commit, publication.
+  where to commit, publication. (2026-12-07: independence is advice only, see
+  workflow-gates.md §3.4.)
 - `skills/dev-delivery/references/receipts.md` and
   `docs/development/receipt-contract.md` describe version 2. They must stay
   identical (`crates/sonata-core/tests/development_pack.rs` checks it).
@@ -1966,7 +1997,8 @@ steps), `workflow/text.rs`, `refusal.rs`, `app/src/api.ts`,
 `app/src/components/WorkflowEditor.tsx`, locales. *Tests first:*
 - one case per §4.1 and §4.2 code;
 - a role workflow saves before Delivery setup exists;
-- with roles set, a same-company pair is refused at save and at Delivery save;
+- with roles set, a same-company pair is refused at save and at Delivery save
+  (2026-12-07: advice only, see workflow-gates.md §3.4);
 - files round-trip `role` as version 3, and a file with gates and roles imports;
 - text round-trips `Role: writer`;
 - the editor offers roles and shows the current bot;

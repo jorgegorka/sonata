@@ -29,7 +29,8 @@ use them:
 - **A second opinion from another AI company.** A step can require that its bot
   comes from a different AI company than another step's bot (for example, the
   reviewer is OpenAI when the writer is Anthropic). Sonata checks this when you
-  save the workflow and again before the step starts.
+  save the workflow and again before the step starts. (2026-12-07: advice only,
+  see §3.4. Sonata shows it as advice and never stops a save or a run on it.)
 - **Moving on needs a verdict.** A step can be required to report a verdict, and
   only the verdicts you draw arrows for move the run on. Anything else stops the
   run for you. For code, the verdict can be required to come with evidence (test
@@ -224,6 +225,7 @@ pub enum PauseReason {
     ReviewRounds { step_id, rounds: u32 },    // step_id = the review step
     Verdict { step_id, verdict: Verdict },    // a verdict without an arrow
     NotIndependent { step_id, other_step_id },// dispatch refused: same or unknown company
+                                              // 2026-12-07: no longer set; an old run still loads (§3.4)
 }
 pub struct Visit { …, pub verdict: Option<Verdict> }             // model.rs:718-732
 pub struct WorkflowMark { …, #[serde(default, skip_serializing_if = "Option::is_none")] pub verdict: Option<Verdict> }
@@ -234,6 +236,7 @@ pub struct RunGlance {                                              // model.rs:
                                               //  artifacts:[{name, sha256}], changed:[name], source_step}
     pub decision: Option<DecisionView>,       // {decision_id, step, handle, question, options, result_message_id}
     pub independence: Option<IndependenceView>, // {step, other, bot, other_bot, vendor: Option<String>}
+                                                // 2026-12-07: only for a run an earlier version paused (§3.4)
 }
 pub struct WorkItem { …, #[serde(skip_serializing_if = "Option::is_none")] pub waiting: Option<RunGlance> }
 ```
@@ -329,8 +332,8 @@ run. When the user resolves a stop, the pipeline continues *from the next check*
    are used up → `Pause(ReviewRounds)` (§3.3).
 5. **Freshness.** The result changes an approved file → re-approval (§3.5).
 6. **Target.** Approval step → `Approve`. Done → `Finish`. Bot step → bot missing
-   (`BotMissing`), independence (`NotIndependent`, §3.4), visit cap (`VisitCap`),
-   else `Visit`.
+   (`BotMissing`), independence (`NotIndependent`, §3.4; 2026-12-07: no longer
+   checked), visit cap (`VisitCap`), else `Visit`.
 
 ### 3.2 Verdicts and evidence policy
 
@@ -440,8 +443,9 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   passed arrow as a passed review would (`gates::skipped` tells such a visit
   apart). Independence is not checked for it, since no bot reviews; a pause
   for independence or a missing reviewer gives way to the skip on the main
-  path. Otherwise the review opens as usual with one reviewer, and the engine
-  posts `review_not_skipped` in the maker's chat. A skipped visit is left out
+  path. (2026-12-07: no visit checks independence now, §3.4, so only a missing
+  reviewer gives way.) Otherwise the review opens as usual with one reviewer,
+  and the engine posts `review_not_skipped` in the maker's chat. A skipped visit is left out
   of "Results so far" and of the run's finished message, and the run map marks
   the step "Skipped". A run with no opener that skipped a review finishes with
   the notice `workflow_finished_review_skipped`, not `workflow_finished`: "Dev:
@@ -456,6 +460,31 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   `1..=3` to `>= 1`. `coordinator.py` keeps its own cap until Phase 3.
 
 ### 3.4 Independence
+
+**2026-12-07: advice only** (commits 41ceb8a, 3020382). The product owner decided
+that one AI company must be enough, since not every developer has access to more
+than one model: a warning in the configuration is fine, but it must not stop work.
+Now:
+
+- `independent_of: [step_id]` means "this step's bot *should* come from a
+  different company than each listed step's bot". A listed step that is not
+  another bot step of the workflow is still refused
+  (`WorkflowIndependentTarget`, `check_step`).
+- **Save, import, install, export and start** never refuse over companies:
+  `check_workflow` (`workflow/mod.rs`) checks no pair.
+  `gates::company_advice` lists the rules the bots break (`WorkflowSameVendor`,
+  `WorkflowVendorUnknown`, and `WorkflowSameRole` for two steps of one Delivery
+  role) as advice. The workflow editor shows it in amber (`workflowAdvice`,
+  `app/src/workflows.ts`) and saves; the bot editor and Delivery setup show it
+  too.
+- **Dispatch** checks no pair: `visit_open` and check 6 open the step whatever
+  companies the bots use, so no run pauses on `NotIndependent`.
+- **A run an earlier version paused** on `NotIndependent` still loads. **Check
+  again** (`retry_step` → `check_again`, `engine/gates.rs`) opens the step
+  whatever companies the bots use, after resolving a role step's bot again. The
+  run view says an earlier version paused it.
+
+The original Phase 1 design follows.
 
 `independent_of: [step_id]` means "this step's bot must come from a different
 company than each listed step's bot". Both bots must have a known company.
@@ -555,7 +584,7 @@ State machine for one approval visit:
 | `decision` | Answer (`answer_decision`) | check 2 |
 | `review_rounds` | Allow another round (`another_round`); [Continue anyway, Q1]; Stop | loop arrow / `passed` arrow |
 | `verdict` | Ask @bot to try again, optional note (`retry_step`: new visit of the same step, +1 extra visit); Stop | check 6 for the same step |
-| `not_independent` | Check again (`retry_step`); Stop | check 6 |
+| `not_independent` | Check again (`retry_step`); Stop. 2026-12-07: only a run an earlier version paused; Check again opens the step (§3.4) | check 6 |
 | `visit_cap`, `no_result`, `bot_missing` | unchanged | unchanged |
 
 A note given with "try again" reaches the bot as an extra `Seen` entry from
@@ -601,9 +630,14 @@ A note given with "try again" reaches the bot as an extra `Seen` entry from
 | `workflowReviewTarget` {step} | `maker` missing, itself, or an approval step | Step {{step}} reviews a step that is not a bot step of this workflow. |
 | `workflowReviewArrows` {step, maker} | no `passed` arrow, or `changes_needed` not → maker | Review step {{step}} needs a Passed arrow and a Changes needed arrow back to {{maker}}. |
 | `workflowReviewRounds` {step, max} | `max_rounds` ∉ 1..=5 | Step {{step}} can allow 1 to {{max}} review rounds. |
-| `workflowIndependentTarget` {step} | unknown, self or approval step listed | Step {{step}} must use a different AI company than a step that is not a bot step of this workflow. |
-| `workflowVendorUnknown` {step, bot} | company unknown for a bot in a rule | Sonata can't tell which AI company @{{bot}} uses (step {{step}}). Use a Claude, Codex or Grok bot, or write its model as company/model, for example anthropic/claude-sonnet-4-5. |
-| `workflowSameVendor` {step, other, vendor} | same company | {{step}} and {{other}} must use different AI companies, but both bots use {{vendor}}. Choose another bot for one of them. |
+| `workflowIndependentTarget` {step} | unknown, self or approval step listed | Step {{step}} names a step to differ from that is not another bot step of this workflow. |
+| `workflowVendorUnknown` {step, bot} | company unknown for a bot in a rule; advice only since 2026-12-07 | Sonata can't tell which AI company @{{bot}} uses (step {{step}}), so it can't tell whether this check comes from another company. The workflow runs either way. To name it, use a Claude, Codex or Grok bot, or write its model as company/model, for example anthropic/claude-sonnet-4-5. |
+| `workflowSameVendor` {step, other, vendor} | same company; advice only since 2026-12-07 | {{step}} and {{other}} both use {{vendor}}. The workflow runs either way, but a check from another AI company catches more mistakes: if you have a bot from another company, choose it for one of them. |
+
+2026-12-07: `workflowVendorUnknown` and `workflowSameVendor` (and Phase 3's
+`workflowSameRole`) are advice, not refusals (§3.4), and the texts above are their
+current wording. Until then they refused the save, and their texts said the two
+steps "must use different AI companies".
 
 `workflowStepNoBot` and `workflowStepInstructionsRequired` no longer apply to
 approval steps. Malformed combinations the UI cannot produce (gate fields on an
@@ -655,6 +689,8 @@ Dispatch failures pause the run (§3.4). They are never errors. The app's action
 `workflowAnswerRequired` "Write or pick an answer.",
 `workflowOwnVerdict` "This step must report its own verdict. Remind the bot or stop the run."
 **Check again** on a still-invalid pair returns `workflowSameVendor`/`workflowVendorUnknown`.
+(2026-12-07: no longer; Check again opens the step whatever companies the bots
+use, §3.4.)
 
 ## 5. UI
 
@@ -674,11 +710,14 @@ Step panel (`:347-379`):
     Choosing a step labels the forward arrow Passed, adds the Changes needed
     arrow back to that step, and ticks the next option.
   - "Must use a different AI company than: [steps]". It shows each bot's company
-    (via the TS `vendorOf` port) and warns inline when they match.
+    (via the TS `vendorOf` port) and warns inline when they match. (2026-12-07:
+    "Ideally a different AI company than"; the warning is advice in amber, and
+    the workflow saves with it, §3.4.)
 - Arrow panel (`:381-391`): verdict and approval steps get a dropdown of the
   allowed words instead of free text. Edge labels show the localized words.
 - Client checks in `workflowProblems` (`app/src/workflows.ts:46`) mirror §4.1,
-  using the same error keys, for instant feedback.
+  using the same error keys, for instant feedback. (2026-12-07: the company
+  rules moved to `workflowAdvice`, which never turns Save off.)
 
 ### 5.2 Board and task dialog
 
@@ -698,7 +737,10 @@ renders one block per pause kind:
 - **verdict:** "Implement reported Blocked." **Ask @writer to try again** (optional note), **Stop**.
 - **not_independent:** "Review and Write both use Anthropic. They must use
   different AI companies. Change one of the bots, then check again."
-  **Check again**, **Stop**.
+  **Check again**, **Stop**. (2026-12-07: only a run an earlier version paused
+  shows it, now as "An earlier version of Sonata paused Review because it and
+  Write both use Anthropic. Sonata no longer waits for this: choose Check again
+  to go on."; §3.4.)
 
 The card line (`glanceLine`, `app/src/workflows.ts:553`) adds the round while a
 loop runs: "Review spec (@reviewer) · round 2 of 3". `stateText`
@@ -770,10 +812,11 @@ progress (`deliveryView`) is untouched until Phase 3. Native notifications
 ## 7. Out of scope and later phases
 
 - **Phase 2 (project delivery settings):** roles mapped to bots and validated
-  for independence once, per project; engine-managed worktrees. These make it
-  possible to bind approvals to repository files (path + git blob hash) and
-  detect on-disk edits. Also: evidence retention and cleanup, and warnings when
-  editing a bot that breaks a workflow's rule.
+  for independence once, per project (2026-12-07: advice only, see §3.4);
+  engine-managed worktrees. These make it possible to bind approvals to
+  repository files (path + git blob hash) and detect on-disk edits. Also:
+  evidence retention and cleanup, and warnings when editing a bot that breaks a
+  workflow's rule.
 - **Phase 3 (Development Delivery rebuilt):** Quick fix (implement → review
   loop), Feature (spec → review loop → approve spec → implement → review loop)
   and Large (Feature + parallel breakdown) become plain workflows. Each
@@ -803,7 +846,7 @@ locales, `locales.test.ts`, and the 18 `Step {…}` literals in tests (add a
 JSON loads, a plain step serializes without new keys, and a gated step
 round-trips; `required_format`; `vendor` against `tests/fixtures/vendors.json`;
 in `tests/workflows.rs`, save refuses a same-company pair and start refuses
-after a bot edit.
+after a bot edit (2026-12-07: advice only, see §3.4).
 *Verify:* `cargo test -p sonata-core --lib workflow`,
 `cargo test -p sonata-core --test workflows`, `npm --prefix app test -- locales`.
 
@@ -814,8 +857,8 @@ after a bot edit.
 definition prints exactly as before; parse errors; a gate-free export keeps
 version 1/2 and the same YAML, a gated one writes 3, and `from_yaml` refuses 4;
 import keeps the gates; a provider choice that puts writer and reviewer at one
-company makes the row `Invalid` with `workflowSameVendor`; the built-in pack
-preview is unchanged.
+company makes the row `Invalid` with `workflowSameVendor` (2026-12-07: advice
+only, see §3.4); the built-in pack preview is unchanged.
 *Verify:* `cargo test -p sonata-core --test config_transfer --test workflow_transfer --test builtin_pack`,
 `cargo test -p sonata-core --lib workflow::text config_file`.
 
@@ -839,8 +882,9 @@ This is the largest task; split it at the review-loop boundary if needed.
 rounds per pass. In a new `tests/gates.rs`: each §4.2 refusal leaves the run
 unmoved; `changes_needed` loops, pauses at 3/3, and another round continues;
 `blocked` pauses and `retry_step` opens visit n+1; a mid-run bot edit pauses
-`not_independent`; a held result keeps its verdict; `--verdict blocked` to Done
-finishes the item `blocked`; a v18 database migrates.
+`not_independent` (2026-12-07: advice only, see §3.4); a held result keeps its
+verdict; `--verdict blocked` to Done finishes the item `blocked`; a v18 database
+migrates.
 *Verify:* `cargo test -p sonata-core`, `cargo test -p bridge-proto`.
 
 **T4. Approval steps and freshness.**
