@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 2.0.0 — 2026-12-07
+
+Signed and notarized Apple Silicon macOS app and DMG with the rebuilt Development
+Delivery. The homepage download and signed update feed offer 2.0.0.
+The Omarchy package remains 1.0.15.
+
+A major release: the earlier pack's Dev: Deliver batch is retired, and Sonata 1.x
+can't open a database that 2.0.0 has upgraded.
+
 Development Delivery is rebuilt so that Sonata itself runs the process: approvals,
 review rounds and the rule that a different AI company checks the work are enforced
 by the app, not left to a bot following instructions. Product managers pick a route,

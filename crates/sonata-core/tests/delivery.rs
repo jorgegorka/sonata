@@ -305,7 +305,7 @@ fn new_work_starts_from_a_local_branch_that_exists() {
     }
 }
 
-/// The Development pack's skill, as the pack has it since 1.0.18: no coordinator.
+/// The Development pack's skill, as the pack has it since 2.0.0: no coordinator.
 fn pack_skill(s: &Setup) -> Skill {
     let skill = s.h.engine.create_skill(skill("dev-delivery", "Write, review and test code.")).unwrap();
     assert_eq!(skill.slug, "dev-delivery");
