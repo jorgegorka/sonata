@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 2.0.2 — 2026-12-07
+
+x86_64 Omarchy package. The signed Apple Silicon download on the homepage
+remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
+AppImage and DEB packages are still pending.
+
 One AI company is enough. A reviewer and a tester from another company than the
 writer still catch more mistakes, so Sonata recommends them, but it shows this only
 as advice: deliveries and workflows never stop over it.
