@@ -443,12 +443,18 @@ pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
     };
     let example = checks.first().map(|(_, start)| start.as_str()).unwrap_or_default();
     // Delivery setup shows tests that run and fail as a notice, which later deliveries rely on, and tests that can't
-    // run as a problem: the bot tells the two apart.
-    let tests = if command.is_empty() {
-        ""
+    // run as a problem: the bot tells the two apart. Its report, which the board's card and the chat show, says so
+    // too, while the receipt's verdict stays `failed`.
+    let (tests, report) = if command.is_empty() {
+        ("", "")
     } else {
-        " When the tests ran and some failed, `tests` is `failed` and its reason names the failing tests; when they \
-         could not run, it is `blocked`."
+        (
+            " When the tests ran and some failed, `tests` is `failed` and its reason names the failing tests; when \
+             they could not run, it is `blocked`.",
+            " When the tests ran and some failed and every other check passed, say in the report that the tests run \
+             here and name the failing ones. Do not call the setup or the check failed: Sonata treats those tests as \
+             already failing.",
+        )
     };
     format!(
         "Check that this project's code can be tested here, so that later tasks can rely on it. Change no code and \
@@ -461,7 +467,7 @@ pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
          [{example}\"status\": \"passed\", \"evidence\": [\"<full path of the file>\"]}}], \"coverage\": [], \
          \"limitations\": []}}\n\n\
          When you are done, send the result with its evidence receipt: `sbot result --receipt <file> --file \
-         <evidence>`, with one `--file` for each evidence file and a short report on stdin.",
+         <evidence>`, with one `--file` for each evidence file and a short report on stdin.{report}",
         steps.join("\n")
     )
 }
@@ -1814,9 +1820,18 @@ mod tests {
              \"tests\", \"command\": \"npm test\", \"exit_code\": 0, \"status\": \"passed\", \"evidence\": [\"<full path \
              of the file>\"]}], \"coverage\": [], \"limitations\": []}\n\n\
              When you are done, send the result with its evidence receipt: `sbot result --receipt <file> --file \
-             <evidence>`, with one `--file` for each evidence file and a short report on stdin."
+             <evidence>`, with one `--file` for each evidence file and a short report on stdin. When the tests ran \
+             and some failed and every other check passed, say in the report that the tests run here and name the \
+             failing ones. Do not call the setup or the check failed: Sonata treats those tests as already failing."
         );
     }
+
+    /// Delivery setup passes a check whose tests run and some fail, with a notice. A live trial's bot still headed its
+    /// report, which the board's card and the chat show, "Setup probe: failed".
+    const FAILING_TESTS_REPORT: &str = "a short report on stdin. When the tests ran and some failed and every other \
+                                        check passed, say in the report that the tests run here and name the failing \
+                                        ones. Do not call the setup or the check failed: Sonata treats those tests \
+                                        as already failing.";
 
     #[test]
     fn the_setup_check_asks_only_for_what_the_settings_ask() {
@@ -1827,11 +1842,14 @@ mod tests {
         );
         assert!(tests.contains("Keep the files in a folder outside the code.") && tests.contains("the check `tests`."));
         assert!(!tests.contains("browser") && !tests.contains("environment"), "{tests}");
+        assert!(tests.ends_with(FAILING_TESTS_REPORT), "the report names the tests that already fail: {tests}");
         let browser = setup_check_instructions(&checked("", true, true, ""));
         assert!(
             browser.contains("\n1. Start the app if it needs starting") && browser.contains("the check `browser`.")
         );
         assert!(!browser.contains("`tests`") && !browser.contains("failing tests"), "{browser}");
+        assert!(browser.ends_with("a short report on stdin."), "no tests, nothing said of them: {browser}");
+        assert!(!browser.contains("already failing") && !browser.contains("tests run here"), "{browser}");
         let check = &example(&browser).checks[0];
         assert_eq!((check.name.as_str(), check.command.as_deref(), check.exit_code), ("browser", None, None));
     }

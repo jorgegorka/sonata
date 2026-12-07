@@ -333,7 +333,10 @@ break later. They come back in `problems`, and nothing is blocked.
    the test command, and, if browser QA is on, open a page with its browser tool
    and take a screenshot. The bot hands in a receipt with stage `qa_probe`
    (`crates/bridge-proto/src/receipt.rs:17`) and checks named `tests` and
-   `browser`, each with its command, exit code and attached output.
+   `browser`, each with its command, exit code and attached output, and a short
+   report. When the tests ran and some fail and every other check passed, the
+   report names the failing tests and doesn't call the setup failed
+   ([delivery-routes.md](delivery-routes.md) §3.17).
 5. **Results are worked out when the view is read**, so nothing has to hook task
    completion. While the task is unfinished, the status is `checking`, and
    `items` holds only what `probe.engine` stored: an asked bot check is not there

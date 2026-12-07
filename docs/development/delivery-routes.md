@@ -1130,7 +1130,12 @@ provisional until the product owner confirms it (§10, Q10).
   the status `problems`: Delivery setup shows "The tests run here; some already
   fail: “<reason>”. Deliveries will treat these as already failing." as a notice.
   `blocked`, `skipped` and missing tests stay a problem, and so does a failed
-  browser check.
+  browser check. The bot's short report, which the board's card and the chat
+  show, once headed "Setup probe: failed" beside that notice. So, with a test
+  command, the instructions end: "When the tests ran and some failed and every
+  other check passed, say in the report that the tests run here and name the
+  failing ones. Do not call the setup or the check failed: Sonata treats those
+  tests as already failing." The receipt's rules and verdict are unchanged.
 - **What the bots are told.** The Code section follows the tests line with "The
   setup check's bot, @<handle>, reported these already failing: “<reason>”."
   (`code_section`, `workflow/prompts.rs`), for every bot whatever its role, or
