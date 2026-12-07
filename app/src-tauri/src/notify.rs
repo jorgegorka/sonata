@@ -452,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn a_review_loop_or_a_company_rule_says_why_the_run_paused() {
+    fn a_review_loop_or_an_earlier_company_pause_says_why_the_run_paused() {
         let rounds = PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 };
         let rounds = run_changed(RunStatus::Paused, Some(rounds), Some("Review spec"));
         assert_eq!(notice_for(&rounds, || false, names).unwrap().body, "Review spec used all 3 review rounds.");
@@ -460,7 +460,8 @@ mod tests {
         let pair = run_changed(RunStatus::Paused, Some(pair), Some("Review spec"));
         assert_eq!(
             notice_for(&pair, || false, names).unwrap().body,
-            "Review spec must use a different AI company before it can start."
+            "Review spec is still paused by an earlier version of Sonata. Choose Check again to go on.",
+            "only an earlier version paused a run on two steps' AI companies"
         );
     }
 

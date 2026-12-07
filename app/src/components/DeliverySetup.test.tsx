@@ -232,13 +232,13 @@ describe("the Delivery setup screen", () => {
     expect(warnings()).toEqual([]);
     await choose(select("Reviews the code"), "tester");
     expect(warnings()).toEqual([
-      "The bot that reviews the code must use a different AI company than the bot that writes it, but both use Anthropic.",
+      "The bot that reviews the code uses Anthropic, like the bot that writes it. Deliveries run either way; a reviewer from another AI company catches more mistakes. To change it, choose another tool or bot for Reviews the code.",
     ]);
     await choose(select("Reviews the code"), "critic");
     expect(warnings()).toEqual([]);
     await choose(select("Tests the result"), "tester");
     expect(warnings()).toEqual([
-      "The bot that tests the result must use a different AI company than the bot that writes the code, but both use Anthropic.",
+      "The bot that tests the result uses Anthropic, like the bot that writes the code. Deliveries run either way; a tester from another AI company catches more mistakes. To change it, choose another tool or bot for Tests the result.",
     ]);
     expect(host.querySelector(".delivery-roles-problems .error-text")).toBeNull();
     expect(alerts()).toEqual([]);
@@ -253,7 +253,7 @@ describe("the Delivery setup screen", () => {
     });
     await render();
     expect(warnings()).toEqual([
-      "Sonata can't tell which AI company @mystery uses. Use a Claude, Codex or Grok bot, or write its model as company/model, for example anthropic/claude-sonnet-4-5.",
+      "Sonata can't tell which AI company @mystery uses, so it can't tell whether its checks come from another company. Deliveries run either way. To name it, choose a Claude, Codex or Grok tool, or write the model as company/model, for example anthropic/claude-sonnet-4-5.",
     ]);
     expect(host.querySelector(".delivery-roles-problems .warning-text")).not.toBeNull();
     expect(host.querySelector(".error-text, [role=alert]")).toBeNull();
@@ -267,7 +267,7 @@ describe("the Delivery setup screen", () => {
     await render();
     const noted = host.querySelector(".delivery-problems li");
     expect(noted?.className).toBe("warning-text");
-    expect(noted?.textContent).toBe("In Critique, Check must use a different AI company than Write, but with these bots both use Anthropic.");
+    expect(noted?.textContent).toBe("In Critique, Check and Write both use Anthropic. Deliveries run either way; a check from another AI company catches more mistakes.");
     expect(alerts()).toEqual([]);
   });
 
@@ -375,7 +375,7 @@ describe("the setup check", () => {
     expect(row("A separate copy of the code").querySelector("figure"), "Git's words, not a bot's").toBeNull();
     expect(row("Bots' AI companies").className).toContain("failed");
     expect(row("Bots' AI companies").querySelector(".warning-text")?.textContent).toContain(
-      "The bot that reviews the code must use a different AI company than the bot that writes it, but both use Anthropic.");
+      "The bot that reviews the code uses Anthropic, like the bot that writes it. Deliveries run either way; a reviewer from another AI company catches more mistakes. To change it, choose another tool or bot for Reviews the code.");
     expect(row("Bots' AI companies").querySelector(".error-text")).toBeNull();
     expect(row("Where pull requests go").textContent).toBe("Where pull requests goSkipped");
     expect(row("Tests").textContent).toContain("Failed");

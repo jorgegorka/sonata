@@ -230,7 +230,7 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
         </ul>
       </fieldset>
       {warnings.map((w) => (
-        <p key={JSON.stringify([w.key, w.params])} className="error-text" role="status">
+        <p key={JSON.stringify([w.key, w.params])} className="warning-text" role="status">
           {t(w.key, w.params)}
         </p>
       ))}

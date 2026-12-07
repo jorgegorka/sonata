@@ -45,8 +45,10 @@ import {
   toFlow,
   vendorName,
   vendorOf,
+  workflowAdvice,
   workflowProblems,
   type Roster,
+  type WorkflowProblem,
 } from "./workflows";
 
 let t: TFunction;
@@ -475,24 +477,6 @@ describe("workflowProblems with gates", () => {
         { step: "Test" },
         "test",
       ],
-      [
-        (w) => (review(w).bot_id = "b-cursor"),
-        "workflowVendorUnknown",
-        { step: "Review", bot: "cursor" },
-        "review",
-      ],
-      [
-        (w) => (w.def.steps[1].bot_id = "b-cursor"),
-        "workflowVendorUnknown",
-        { step: "Implement", bot: "cursor" },
-        "implement",
-      ],
-      [
-        (w) => (review(w).bot_id = "b-plan"),
-        "workflowSameVendor",
-        { step: "Review", other: "Implement", vendor: "Anthropic" },
-        "review",
-      ],
     ];
     cases.forEach(([change, code, params, stepId], i) => {
       const w = gatedTicket();
@@ -532,24 +516,17 @@ describe("workflowProblems with gates", () => {
     ]);
   });
 
-  it("checks the AI companies last, and each pair once", () => {
+  it("refuses nothing on the AI companies the bots use", () => {
     const w = gatedTicket();
     review(w).bot_id = "b-plan";
     w.def.steps[0].name = "";
     expect(workflowProblems(w, BOTS, []).map((p) => p.code)).toEqual([
       "workflowStepNameRequired",
-      "workflowSameVendor",
     ]);
     const unknown = gatedTicket();
     review(unknown).bot_id = "b-cursor";
     review(unknown).independent_of = ["implement", "plan"];
-    expect(workflowProblems(unknown, BOTS, [])).toEqual([
-      {
-        code: "workflowVendorUnknown",
-        params: { step: "Review", bot: "cursor" },
-        stepId: "review",
-      },
-    ]);
+    expect(workflowProblems(unknown, BOTS, [])).toEqual([]);
   });
 
   it("leaves the AI companies of a step without a bot to its own problem", () => {
@@ -558,6 +535,7 @@ describe("workflowProblems with gates", () => {
     expect(workflowProblems(w, BOTS, []).map((p) => p.code)).toEqual([
       "workflowStepNoBot",
     ]);
+    expect(workflowAdvice(w.def, BOTS)).toEqual([]);
   });
 
   it("companyProblems lists what a step's own rule breaks", () => {
@@ -581,6 +559,75 @@ describe("workflowProblems with gates", () => {
   });
 });
 
+describe("workflowAdvice", () => {
+  const same = (other: string): WorkflowProblem => ({
+    code: "workflowSameVendor",
+    params: { step: "Review", other, vendor: "Anthropic" },
+    stepId: "review",
+  });
+  const unknown = (step: string, stepId: string): WorkflowProblem => ({
+    code: "workflowVendorUnknown",
+    params: { step, bot: "cursor" },
+    stepId,
+  });
+
+  it("advises on every pair a rule names, as the engine does, and refuses none", () => {
+    type Change = (w: NewWorkflow) => void;
+    const cases: [Change, WorkflowProblem[]][] = [
+      [() => {}, []],
+      [(w) => (review(w).bot_id = "b-cursor"), [unknown("Review", "review")]],
+      [(w) => (w.def.steps[1].bot_id = "b-cursor"), [unknown("Implement", "implement")]],
+      [(w) => (review(w).bot_id = "b-plan"), [same("Implement")]],
+      [
+        (w) => {
+          review(w).bot_id = "b-plan";
+          review(w).independent_of!.push("plan");
+        },
+        [same("Implement"), same("Plan")],
+      ],
+    ];
+    cases.forEach(([change, expected], i) => {
+      const w = gatedTicket();
+      change(w);
+      expect(workflowProblems(w, BOTS, []), `case ${i}`).toEqual([]);
+      expect(workflowAdvice(w.def, BOTS), `case ${i}`).toEqual(expected);
+    });
+  });
+
+  it("lists the advice of every step in step order, each once however many rules lead to it", () => {
+    const both = gatedTicket();
+    review(both).bot_id = "b-plan";
+    both.def.steps[3].bot_id = "b-feature";
+    both.def.steps[3].independent_of = ["implement"];
+    expect(workflowAdvice(both.def, BOTS)).toEqual([
+      same("Implement"),
+      {
+        code: "workflowSameVendor",
+        params: { step: "Test", other: "Implement", vendor: "Anthropic" },
+        stepId: "test",
+      },
+    ]);
+    const unsure = gatedTicket();
+    review(unsure).bot_id = "b-cursor";
+    review(unsure).independent_of = ["implement", "plan"];
+    expect(workflowAdvice(unsure.def, BOTS), "one bot, two rules").toEqual([unknown("Review", "review")]);
+    const checked = gatedTicket();
+    checked.def.steps[1].bot_id = "b-cursor";
+    checked.def.steps[3].independent_of = ["implement"];
+    expect(workflowAdvice(checked.def, BOTS), "Review and Test both check Implement").toEqual([
+      unknown("Implement", "implement"),
+    ]);
+  });
+
+  it("leaves a step to differ from that is not another bot step to its own problem", () => {
+    const w = gatedTicket();
+    review(w).bot_id = "b-plan";
+    review(w).independent_of = ["implement", "approve", "nope"];
+    expect(workflowProblems(w, BOTS, []).map((p) => p.code)).toEqual(["workflowIndependentTarget"]);
+    expect(workflowAdvice(w.def, BOTS)).toEqual([same("Implement")]);
+  });
+});
+
 describe("role steps", () => {
   /** The gated ticket whose Implement takes the bot that writes the code, and whose Review takes the bot that
    * reviews it. */
@@ -596,32 +643,34 @@ describe("role steps", () => {
     qa: null,
   });
 
-  it("a role step needs no bot, and a pair whose role has no bot yet waits", () => {
+  it("a role step needs no bot, and a pair whose role has no bot yet gets no advice", () => {
     expect(workflowProblems(byRoles(), BOTS, [])).toEqual([]);
-    expect(workflowProblems(byRoles(), BOTS, [], roles("b-plan"))).toEqual([]);
+    expect(workflowAdvice(byRoles().def, BOTS)).toEqual([]);
+    expect(workflowAdvice(byRoles().def, BOTS, roles("b-plan"))).toEqual([]);
     expect(
-      workflowProblems(byRoles(), BOTS, [], roles("gone", "b-plan")),
+      workflowAdvice(byRoles().def, BOTS, roles("gone", "b-plan")),
       "a role whose bot left the project has none",
     ).toEqual([]);
   });
 
-  it("a pair with a role step is checked with the bot chosen for the role", () => {
+  it("a pair with a role step gets advice with the bot chosen for the role", () => {
     const w = byRoles();
-    expect(workflowProblems(w, BOTS, [], roles("b-plan", "b-feature"))).toEqual([
+    expect(workflowAdvice(w.def, BOTS, roles("b-plan", "b-feature"))).toEqual([
       {
         code: "workflowSameVendor",
         params: { step: "Review", other: "Implement", vendor: "Anthropic" },
         stepId: "review",
       },
     ]);
-    expect(workflowProblems(w, BOTS, [], roles("b-plan", "b-review"))).toEqual([]);
-    expect(workflowProblems(w, BOTS, [], roles("b-cursor", "b-review"))).toEqual([
+    expect(workflowAdvice(w.def, BOTS, roles("b-plan", "b-review"))).toEqual([]);
+    expect(workflowAdvice(w.def, BOTS, roles("b-cursor", "b-review"))).toEqual([
       {
         code: "workflowVendorUnknown",
         params: { step: "Implement", bot: "cursor" },
         stepId: "implement",
       },
     ]);
+    expect(workflowProblems(w, BOTS, []), "advice never refuses the workflow").toEqual([]);
   });
 
   it("each role rule has the engine's refusal", () => {
@@ -634,12 +683,21 @@ describe("role steps", () => {
     const approval = byRoles();
     approve(approval).role = "qa";
     expect(first(approval)).toEqual({ code: "workflowBadDefinition", params: {} });
+  });
+
+  it("two steps of one role that should differ get advice, whatever bot the role has", () => {
     const same = byRoles();
     review(same).role = "writer";
-    expect(first(same)).toEqual({
+    expect(workflowProblems(same, BOTS, [])).toEqual([]);
+    const advice: WorkflowProblem = {
       code: "workflowSameRole",
       params: { step: "Review", other: "Implement", role: "writer" },
-    });
+      stepId: "review",
+    };
+    for (const chosen of [null, roles("b-plan", "b-review")]) {
+      expect(workflowAdvice(same.def, BOTS, chosen), JSON.stringify(chosen)).toEqual([advice]);
+    }
+    expect(companyProblems(same.def, BOTS, review(same))).toEqual([advice]);
   });
 
   it("setWho approval clears the role", () => {
@@ -740,7 +798,7 @@ describe("companyRuleWarnings", () => {
       },
     ]);
     expect(texts(warnings)).toEqual([
-      "Ticket to merge request: Review and Implement would both use Anthropic. Runs stop at that step until you change one of the bots.",
+      "Ticket to merge request: Review and Implement would both use Anthropic. Runs go on; a check from another AI company catches more mistakes.",
     ]);
     expect(
       warn("b-feature", as("codex"), [gatedTicket()]).map((w) => w.params),
@@ -783,13 +841,13 @@ describe("companyRuleWarnings", () => {
     expect(warn("b-feature", as("claude", "opus"), [w])).toEqual([]);
     expect(warn("b-plan", as("claude", "opus"), [w])).toEqual([]);
     expect(texts(warn("b-testing", as("claude"), [w]))).toEqual([
-      "Ticket to merge request: Test and Implement would both use Anthropic. Runs stop at that step until you change one of the bots.",
+      "Ticket to merge request: Test and Implement would both use Anthropic. Runs go on; a check from another AI company catches more mistakes.",
     ]);
     expect(
       texts(warn("b-feature", as("grok"), [w])),
       "Review is fixed, Test breaks",
     ).toEqual([
-      "Ticket to merge request: Test and Implement would both use xAI. Runs stop at that step until you change one of the bots.",
+      "Ticket to merge request: Test and Implement would both use xAI. Runs go on; a check from another AI company catches more mistakes.",
     ]);
     const unknown = gatedTicket();
     review(unknown).bot_id = "b-cursor";
@@ -1525,7 +1583,7 @@ describe("pauseText", () => {
     );
   });
 
-  it("says where two steps that must use different AI companies stand now", () => {
+  it("says an earlier version paused a run on two steps' AI companies, and that Check again goes on", () => {
     const independence = (now: IndependenceNow) =>
       paused(
         { kind: "not_independent", step_id: "review", other_step_id: "write" },
@@ -1533,15 +1591,21 @@ describe("pauseText", () => {
       );
     const same = independence({ kind: "same_company", vendor: "Anthropic" });
     expect(pauseText(same, t)).toBe(
-      "Review and Write both use Anthropic. They must use different AI companies. Change one of the bots, then check again.",
+      "An earlier version of Sonata paused Review because it and Write both use Anthropic. Sonata no longer waits for this: choose Check again to go on.",
+    );
+    expect(pauseText(same, tEs)).toBe(
+      "Una versión anterior de Sonata pausó Review porque este paso y Write usan los dos Anthropic. Sonata ya no espera por esto: elige Comprobar de nuevo para continuar.",
     );
     const unknown = independence({ kind: "unknown", bot: "writer" });
     expect(pauseText(unknown, t)).toBe(
-      "Sonata can't tell which AI company @writer uses, so it can't check that Review and Write use different ones. Choose a model for @writer, or another bot, then Check again.",
+      "An earlier version of Sonata paused Review because it couldn't tell which AI company @writer uses for Review and Write. Sonata no longer waits for this: choose Check again to go on.",
     );
     expect(pauseText(unknown, tEs)).toBe(
-      "Sonata no sabe qué empresa de IA usa @writer, así que no puede comprobar que Review y Write usen empresas distintas. Elige un modelo para @writer u otro bot y luego pulsa Comprobar de nuevo.",
+      "Una versión anterior de Sonata pausó Review porque no sabía qué empresa de IA usa @writer para Review y Write. Sonata ya no espera por esto: elige Comprobar de nuevo para continuar.",
     );
+    for (const text of [same, unknown].map((g) => pauseText(g, t))) {
+      expect(text).not.toMatch(/must|Change one of the bots/);
+    }
     const fixed = independence({ kind: "fixed" });
     expect(pauseText(fixed, t)).toBe(
       "Review and Write now use different AI companies. Choose Check again to go on.",
@@ -1551,29 +1615,57 @@ describe("pauseText", () => {
     );
   });
 
-  it("says the bot was removed when Sonata can't tell a company because the bot is gone", () => {
+  describe("when a bot of the two steps was removed", () => {
     const gone = (removed: Partial<IndependenceView>, role: RunGlance["role"] = null) =>
       paused(
         { kind: "not_independent", step_id: "review", other_step_id: "write" },
         { independence: { ...pair({ kind: "unknown", bot: "" }), ...removed }, role },
       );
-    // Check again gives a new bot only to the paused step, and only through its role: else the run can only stop.
-    const stuck = (step: string) =>
-      `The bot for ${step} was removed, so this run can't go on. Stop it, then start the task again once ${step} has a bot.`;
-    expect(pauseText(gone({ bot: "" }), t)).toBe(stuck("Review"));
-    expect(pauseText(gone({ bot: "" }), tEs)).toBe(
-      "Se eliminó el bot de Review, así que esta ejecución no puede continuar. Detenla y vuelve a iniciar la tarea cuando Review tenga un bot.",
-    );
-    expect(pauseText(gone({ other_bot: "" }), t)).toBe(stuck("Write"));
-    expect(pauseText(gone({ other_bot: "" }, "reviewer"), t)).toBe(stuck("Write"));
-    expect(pauseText(gone({ bot: "" }, "reviewer"), t)).toBe(
-      "The bot chosen for “Reviews the code” was removed. Choose another in Delivery setup, then Check again.",
-    );
-    const all = [gone({ bot: "" }), gone({ other_bot: "" }), gone({ other_bot: "" }, "reviewer"), gone({ bot: "" }, "reviewer")];
-    for (const text of all.map((g) => pauseText(g, t))) expect(text).not.toContain("@");
-    expect(all.map(checksAgain)).toEqual([false, false, false, true]);
-    const same = { ...gone({}), independence: pair({ kind: "same_company", vendor: "Anthropic" }) };
-    expect(checksAgain(same)).toBe(true);
+
+    it("says the run can't go on, without Check again, when the paused step's own bot is gone for good", () => {
+      // Check again would only pause it again as bot_missing: no Delivery role gives the step another bot.
+      const own = gone({ bot: "" });
+      expect(pauseText(own, t)).toBe(
+        "The bot for Review was removed, so this run can't go on. Stop it, then start the task again once Review has a bot.",
+      );
+      expect(pauseText(own, tEs)).toBe(
+        "Se eliminó el bot de Review, así que esta ejecución no puede continuar. Detenla y vuelve a iniciar la tarea cuando Review tenga un bot.",
+      );
+      expect(checksAgain(own)).toBe(false);
+    });
+
+    it("asks for another bot in Delivery setup, then Check again, when the paused step takes its bot from a role", () => {
+      const role = gone({ bot: "" }, "reviewer");
+      expect(pauseText(role, t)).toBe(
+        "The bot chosen for “Reviews the code” was removed. Choose another in Delivery setup, then Check again.",
+      );
+      expect(checksAgain(role)).toBe(true);
+    });
+
+    it("says Check again goes on when the other step's bot is gone, since the paused step still has its own", () => {
+      const earlier =
+        "An earlier version of Sonata paused Review over the AI companies of its bots. Sonata no longer waits for this: choose Check again to go on.";
+      for (const role of [null, "reviewer"] as const) {
+        const other = gone({ other_bot: "" }, role);
+        expect(pauseText(other, t), String(role)).toBe(earlier);
+        expect(pauseText(other, t)).not.toContain("can't go on");
+        expect(checksAgain(other), String(role)).toBe(true);
+      }
+      expect(pauseText(gone({ other_bot: "" }), tEs)).toBe(
+        "Una versión anterior de Sonata pausó Review por las empresas de IA de sus bots. Sonata ya no espera por esto: elige Comprobar de nuevo para continuar.",
+      );
+    });
+
+    it("names no bot, and offers Check again for every other pause on two steps' AI companies", () => {
+      const all = [gone({ bot: "" }), gone({ other_bot: "" }), gone({ other_bot: "" }, "reviewer"), gone({ bot: "" }, "reviewer")];
+      for (const text of all.map((g) => pauseText(g, t))) expect(text).not.toContain("@");
+      const others: IndependenceNow[] = [
+        { kind: "same_company", vendor: "Anthropic" },
+        { kind: "unknown", bot: "writer" },
+        { kind: "fixed" },
+      ];
+      for (const now of others) expect(checksAgain(gone({ now })), now.kind).toBe(true);
+    });
   });
 
   it("tells the user to choose another bot in Delivery setup when a role step's bot was removed", () => {

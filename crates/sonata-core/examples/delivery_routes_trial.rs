@@ -1283,19 +1283,19 @@ fn pause_text(g: &Value, w: &Words) -> String {
                 Some("fixed") => return w.t("board.workflowPaused_not_independent_fixed", &names(vec![])),
                 _ => {}
             }
-            // removedBot: the step of the two whose bot was removed, stuck when Check again can't give it one.
-            let removed =
-                pair.filter(|p| p["now"]["kind"] == "unknown" && text(&p["now"]["bot"]).is_empty()).map(|p| {
-                    let own = text(&p["bot"]).is_empty();
-                    let stuck = !(own && present(&g["role"]).is_some());
-                    (if own { text(&p["step"]) } else { text(&p["other"]) }, stuck)
-                });
+            // removedBot: whether the paused step's own bot was removed (true) or the other step's (false). Only a
+            // role gives the paused step another; the other step's bot being gone leaves the paused step its own.
+            let removed = pair
+                .filter(|p| p["now"]["kind"] == "unknown" && text(&p["now"]["bot"]).is_empty())
+                .map(|p| text(&p["bot"]).is_empty());
+            let paused = pair.map_or(step.clone(), |p| text(&p["step"]));
             match removed {
-                Some((step, true)) => w.t("board.workflowPaused_not_independent_removed", &[("step", step)]),
-                Some(_) if present(&g["role"]).is_some() => {
+                Some(true) if present(&g["role"]).is_some() => {
                     w.t("board.workflowPaused_bot_missing_role", &[("role", role(&g["role"]))])
                 }
-                _ => {
+                Some(true) => w.t("board.workflowPaused_not_independent_removed", &[("step", paused)]),
+                Some(false) => w.t("board.workflowPaused_not_independent_earlier", &[("step", paused)]),
+                None => {
                     let bot = now.map_or(String::new(), |n| text(&n["bot"]));
                     w.t("board.workflowPaused_not_independent_unknown", &names(vec![("bot", bot)]))
                 }
@@ -7370,7 +7370,15 @@ mod tests {
         let same = json!({"step": "Review the change", "pause": {"kind": "not_independent", "step_id": "review", "other_step_id": "change"},
                           "independence": {"step": "Review the change", "other": "Make the change", "bot": "dev-reviewer", "other_bot": "dev-writer",
                                            "now": {"kind": "same_company", "vendor": "OpenAI"}}});
-        assert!(pause_text(&same, &w).starts_with("Review the change and Make the change both use OpenAI."));
+        assert!(pause_text(&same, &w).starts_with(
+            "An earlier version of Sonata paused Review the change because it and Make the change both use OpenAI."
+        ));
+        let other_gone = json!({"step": "Review the change", "pause": {"kind": "not_independent", "step_id": "review", "other_step_id": "change"},
+                                "role": null,
+                                "independence": {"step": "Review the change", "other": "Make the change", "bot": "dev-reviewer", "other_bot": "",
+                                                 "now": {"kind": "unknown", "bot": ""}}});
+        assert!(pause_text(&other_gone, &w)
+            .starts_with("An earlier version of Sonata paused Review the change over the AI companies of its bots."));
         let missing =
             json!({"step": "Make the change", "pause": {"kind": "bot_missing", "step_id": "change"}, "role": "writer"});
         assert!(pause_text(&missing, &w).contains("“Writes the code”"));

@@ -59,7 +59,7 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("the bot editor's AI company warnings", () => {
-  it("warns when an edit would break a company rule, and saves anyway", async () => {
+  it("advises when an edit would break a company rule, and saves anyway", async () => {
     await render(bots[1]);
     expect(calls("list_workflows")).toEqual([{ projectId: "shop" }]);
     expect(calls("get_delivery_settings")).toEqual([{ projectId: "shop" }]);
@@ -67,9 +67,12 @@ describe("the bot editor's AI company warnings", () => {
 
     await runOn("claude");
     expect(warnings()).toEqual([
-      "Build a feature: Review and Write would both use Anthropic. Runs stop at that step until you change one of the bots.",
-      "Delivery setup: @coder writes the code and @critic checks it, but both would use Anthropic. They must use different AI companies.",
+      "Build a feature: Review and Write would both use Anthropic. Runs go on; a check from another AI company catches more mistakes.",
+      "Delivery setup: @coder writes the code and @critic checks it, and both would use Anthropic. Deliveries go on; a check from another AI company catches more mistakes.",
     ]);
+    const shown = [...host.querySelectorAll('[role="status"]')];
+    expect(shown.map((node) => node.className), "advice, not an error").toEqual(["warning-text", "warning-text"]);
+    expect(host.querySelector(".error-text")).toBeNull();
     expect(save().disabled).toBe(false);
 
     await act(async () => save().click());

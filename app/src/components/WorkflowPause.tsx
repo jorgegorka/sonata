@@ -73,6 +73,8 @@ export default function WorkflowPause({ glance, onError, headline = true }: Prop
       body = <TryAgainBlock {...acting} />;
       break;
     case "not_independent":
+      // Only an earlier version of Sonata paused a run on two steps' AI companies. Check again goes on with it,
+      // unless the paused step's own bot was removed and no Delivery role gives it another.
       body = (
         <div className="task-actions">
           {checksAgain(glance) && (

@@ -47,6 +47,7 @@ import {
   vendorName,
   withBot,
   withoutEmptyGates,
+  workflowAdvice,
   workflowProblems,
 } from "../workflows";
 import {
@@ -179,15 +180,17 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
 
   const botIds = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
   const roster = useMemo(() => rosterOf(bots), [bots]);
-  const problems = useMemo(
-    () => workflowProblems(draft, roster, otherNames, roles),
-    [draft, roster, otherNames, roles],
-  );
+  // Problems the engine would refuse the workflow for keep Save off. Advice on the AI companies the bots use never
+  // does: a team with bots of one AI company can work.
+  const problems = useMemo(() => workflowProblems(draft, roster, otherNames), [draft, roster, otherNames]);
   const problemTexts = [...new Set(problems.map((p) => errorMessage(t, p)))];
+  const advice = useMemo(() => workflowAdvice(def, roster, roles), [def, roster, roles]);
+  const adviceTexts = [...new Set(advice.map((p) => errorMessage(t, p)))];
 
   const flow = useMemo(() => {
     const { nodes, edges } = toFlow(def, bots, problems, t, roles);
     const noStart = problems.some((p) => p.code === "workflowNoStart");
+    const advised = new Set(advice.map((p) => p.stepId));
     const bad = new Set(
       problems.flatMap((p) =>
         p.stepId !== undefined && p.arrowIndex !== undefined ? [`${p.stepId}:${p.arrowIndex}`] : [],
@@ -199,7 +202,12 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
           ...n,
           selected: selected?.kind === "node" && selected.id === n.id,
           deletable: n.type === "step",
-          className: n.data.problem || (n.id === START && noStart) ? "wf-problem" : undefined,
+          className:
+            n.data.problem || (n.id === START && noStart)
+              ? "wf-problem"
+              : advised.has(n.id)
+                ? "wf-advice"
+                : undefined,
         }),
       ),
       edges: edges.map((e): ArrowEdge => {
@@ -220,7 +228,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
         };
       }),
     };
-  }, [def, bots, problems, selected, editDef, t, roles]);
+  }, [def, bots, problems, advice, selected, editDef, t, roles]);
   const nodes = useMemo(() => measured(flow.nodes), [measured, flow.nodes]);
   const labels = useMemo(() => flowLabels(t), [t]);
 
@@ -522,7 +530,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                 </fieldset>
               )}
               {warnings.map((text) => (
-                <p key={text} className="error-text" role="status">
+                <p key={text} className="warning-text" role="status">
                   {text}
                 </p>
               ))}
@@ -624,7 +632,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
             {busy ? t("workflowEditor.saving") : t("workflowEditor.save")}
           </button>
         </div>
-        {(problemTexts.length > 0 || error) && (
+        {(problemTexts.length > 0 || adviceTexts.length > 0 || error) && (
           <ul className="wf-problems">
             {error && (
               <li className="error-text" role="alert">
@@ -633,6 +641,11 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
             )}
             {problemTexts.map((text) => (
               <li key={text} className="error-text">
+                {text}
+              </li>
+            ))}
+            {adviceTexts.map((text) => (
+              <li key={`advice:${text}`} className="warning-text">
                 {text}
               </li>
             ))}

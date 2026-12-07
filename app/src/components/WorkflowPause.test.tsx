@@ -338,6 +338,7 @@ describe("a paused run's block", () => {
     });
   });
 
+  /** Only an earlier version of Sonata paused a run on two steps' AI companies: Check again goes on with it. */
   describe("two steps on one AI company", () => {
     const anthropic: IndependenceNow = { kind: "same_company", vendor: "Anthropic" };
     const pair = (now: IndependenceNow) =>
@@ -349,10 +350,10 @@ describe("a paused run's block", () => {
         },
       );
 
-    it("names the company, checks again and stops", async () => {
+    it("says an earlier version paused it on one company, checks again and stops", async () => {
       await mount(pair(anthropic));
       expect(host.textContent).toContain(
-        "Review and Write both use Anthropic. They must use different AI companies. Change one of the bots, then check again.",
+        "An earlier version of Sonata paused Review because it and Write both use Anthropic. Sonata no longer waits for this: choose Check again to go on.",
       );
       expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
       await press("Check again");
@@ -363,12 +364,14 @@ describe("a paused run's block", () => {
       ]);
     });
 
-    it("names the bot whose company it can't tell", async () => {
+    it("names the bot whose company it couldn't tell, and checks again", async () => {
       await mount(pair({ kind: "unknown", bot: "reviewer" }));
       expect(host.textContent).toContain(
-        "Sonata can't tell which AI company @reviewer uses, so it can't check that Review and Write use different ones.",
+        "An earlier version of Sonata paused Review because it couldn't tell which AI company @reviewer uses for Review and Write.",
       );
       expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+      await press("Check again");
+      expect(actions()).toEqual([["retry_step", { runId: "r1", note: null }]]);
     });
 
     it("says when the bots use different companies now, and offers Check again", async () => {
@@ -378,7 +381,7 @@ describe("a paused run's block", () => {
       expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
     });
 
-    it("offers only Stop when a bot of the pair was removed and Check again can't give it one", async () => {
+    describe("when a bot of the pair was removed", () => {
       const gone = (removed: { bot?: string; other_bot?: string }, role: RunGlance["role"] = null) =>
         paused(
           { kind: "not_independent", step_id: "review", other_step_id: "write" },
@@ -395,25 +398,39 @@ describe("a paused run's block", () => {
             },
           },
         );
-      await mount(gone({ other_bot: "" }, "reviewer"));
-      expect(host.textContent).toContain(
-        "The bot for Write was removed, so this run can't go on. Stop it, then start the task again once Write has a bot.",
-      );
-      expect(buttons().map((b) => b.textContent)).toEqual(["Stop the run"]);
-      const remount = async (glance: RunGlance) => {
-        await act(async () => root.unmount());
-        host.remove();
-        await mount(glance);
-      };
-      await remount(gone({ bot: "" }));
-      expect(buttons().map((b) => b.textContent)).toEqual(["Stop the run"]);
-      await remount(gone({ bot: "" }, "reviewer"));
-      expect(host.textContent).toContain("Choose another in Delivery setup, then Check again.");
-      expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+
+      it("offers only Stop when the paused step's own bot is gone and no Delivery role gives it another", async () => {
+        await mount(gone({ bot: "" }));
+        expect(host.textContent).toContain(
+          "The bot for Review was removed, so this run can't go on. Stop it, then start the task again once Review has a bot.",
+        );
+        expect(buttons().map((b) => b.textContent)).toEqual(["Stop the run"]);
+      });
+
+      it("asks for another bot in Delivery setup and checks again when the paused step takes its bot from a role", async () => {
+        await mount(gone({ bot: "" }, "reviewer"));
+        expect(host.textContent).toContain(
+          "The bot chosen for “Reviews the code” was removed. Choose another in Delivery setup, then Check again.",
+        );
+        expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+        await press("Check again");
+        expect(actions()).toEqual([["retry_step", { runId: "r1", note: null }]]);
+      });
+
+      it("checks again when the other step's bot is gone, since the paused step still has its own", async () => {
+        await mount(gone({ other_bot: "" }, "reviewer"));
+        expect(host.textContent).toContain(
+          "An earlier version of Sonata paused Review over the AI companies of its bots. Sonata no longer waits for this: choose Check again to go on.",
+        );
+        expect(host.textContent).not.toContain("can't go on");
+        expect(buttons().map((b) => b.textContent)).toEqual(["Check again", "Stop the run"]);
+        await press("Check again");
+        expect(actions()).toEqual([["retry_step", { runId: "r1", note: null }]]);
+      });
     });
 
     it("hands a refusal to onError", async () => {
-      const refusal = { code: "workflowSameVendor", params: { step: "Review", other: "Write", vendor: "Anthropic" } };
+      const refusal = { code: "workflowRunNotPaused", params: {} };
       tauri.refusal = refusal;
       await mount(pair(anthropic));
       await press("Check again");

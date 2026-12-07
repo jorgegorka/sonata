@@ -206,14 +206,13 @@ export interface WorkflowProblem {
   arrowIndex?: number;
 }
 
-/** The problems the engine would refuse `input` for. `roles` are the bots the
- * Delivery setup chose: a pair with a role step is checked with them, and
- * waits while its role has no bot in `roster`. */
+/** The problems the engine would refuse `input` for (`check_workflow`). Which
+ * AI companies the bots use is never one of them, nor which bots the Delivery
+ * setup chose: that is advice (`workflowAdvice`). */
 export function workflowProblems(
   input: NewWorkflow,
   roster: Roster,
   otherNames: string[],
-  roles: DeliveryRoles | null = null,
 ): WorkflowProblem[] {
   const out: WorkflowProblem[] = [];
   const add = (
@@ -329,7 +328,6 @@ export function workflowProblems(
     if (!seen.has(s.id))
       add("workflowUnreachable", { step: s.name.trim() }, s.id);
   }
-  for (const s of def.steps) out.push(...companyProblems(def, roster, s, roles));
   return out;
 }
 
@@ -392,52 +390,82 @@ function gateProblems(def: WorkflowDef, s: WorkflowStep): WorkflowProblem[] {
     if (!Number.isInteger(rounds) || rounds < 1 || rounds > LIMITS.reviewRounds)
       add("workflowReviewRounds", { step, max: String(LIMITS.reviewRounds) });
   }
+  // The step it should differ from is another bot step. Which AI companies
+  // their bots use is advice only (`workflowAdvice`).
   if ((s.independent_of ?? []).some((id) => !otherBotStep(def, s, id)))
     add("workflowIndependentTarget", { step });
-  else if (s.role) {
-    // Both would always get the one bot their role has.
-    const other = (s.independent_of ?? [])
-      .map((id) => def.steps.find((o) => o.id === id))
-      .find((o) => o?.role === s.role);
-    if (other)
-      add("workflowSameRole", { step, other: other.name.trim(), role: s.role });
-  }
   return out;
 }
 
-/** What the "different AI company" rule of `s` breaks, with the bots as
- * `roster` has them (`gates::check_pairs`), and a role step's bot as `roles`
- * chose it. A pair whose step has a problem of its own, a missing bot or a
- * target that is not another bot step, is left to that problem; a pair whose
- * role has no bot yet waits. */
+const sameAdvice = (a: WorkflowProblem, b: WorkflowProblem) =>
+  a.code === b.code &&
+  a.stepId === b.stepId &&
+  JSON.stringify(a.params) === JSON.stringify(b.params);
+
+/** The advice on `s` and the step it should differ from, `other`
+ * (`gates::advice`): two steps of one role always share its bot; else a bot
+ * whose company Sonata can't tell, or the one company both bots use. None
+ * while their bots differ, or while a bot is not in `roster`: a missing bot is
+ * a problem of its own, and a role with no bot yet waits. */
+function pairAdvice(
+  s: WorkflowStep,
+  other: WorkflowStep,
+  roster: Roster,
+  roles: DeliveryRoles | null,
+): WorkflowProblem | null {
+  const step = s.name.trim();
+  if (s.role && other.role === s.role) {
+    const params = { step, other: other.name.trim(), role: s.role };
+    return { code: "workflowSameRole", params, stepId: s.id };
+  }
+  const mine = roster.get(botOf(s, roles));
+  const theirs = roster.get(botOf(other, roles));
+  if (!mine || !theirs) return null;
+  const unknown = (of: WorkflowStep, bot: string): WorkflowProblem => ({
+    code: "workflowVendorUnknown",
+    params: { step: of.name.trim(), bot },
+    stepId: of.id,
+  });
+  if (mine.vendor === null) return unknown(s, mine.handle);
+  if (theirs.vendor === null) return unknown(other, theirs.handle);
+  if (theirs.vendor !== mine.vendor) return null;
+  const params = { step, other: other.name.trim(), vendor: vendorName(mine.vendor) };
+  return { code: "workflowSameVendor", params, stepId: s.id };
+}
+
+/** The advice on the "different AI company" rules of `s`, with the bots as
+ * `roster` has them and a role step's bot as `roles` chose it, each once. A
+ * step it names that is not another bot step is a problem of its own
+ * (`workflowIndependentTarget`). Advice never stops a save or a run. */
 export function companyProblems(
   def: WorkflowDef,
   roster: Roster,
   s: WorkflowStep,
   roles: DeliveryRoles | null = null,
 ): WorkflowProblem[] {
-  const mine = roster.get(botOf(s, roles));
-  if (isApproval(s) || !mine) return [];
-  const others = (s.independent_of ?? []).flatMap((id) => {
+  if (isApproval(s)) return [];
+  const out: WorkflowProblem[] = [];
+  for (const id of s.independent_of ?? []) {
     const other = otherBotStep(def, s, id);
-    const member = other && roster.get(botOf(other, roles));
-    return other && member ? [{ other, member }] : [];
-  });
-  if (others.length === 0) return [];
-  const step = s.name.trim();
-  const unknown = (of: WorkflowStep, bot: string): WorkflowProblem => ({
-    code: "workflowVendorUnknown",
-    params: { step: of.name.trim(), bot },
-    stepId: of.id,
-  });
-  if (mine.vendor === null) return [unknown(s, mine.handle)];
-  return others.flatMap(({ other, member }): WorkflowProblem[] => {
-    if (member.vendor === null) return [unknown(other, member.handle)];
-    if (member.vendor !== mine.vendor) return [];
-    const vendor = vendorName(mine.vendor);
-    const params = { step, other: other.name.trim(), vendor };
-    return [{ code: "workflowSameVendor", params, stepId: s.id }];
-  });
+    const advice = other && pairAdvice(s, other, roster, roles);
+    if (advice && !out.some((p) => sameAdvice(p, advice))) out.push(advice);
+  }
+  return out;
+}
+
+/** Advice on every "different AI company" rule of `def` its bots break
+ * (`gates::company_advice`), each once, with the step to mark: two steps of
+ * one role, a bot whose company Sonata can't tell, or one company both bots
+ * use. `roles` are the bots the Delivery setup chose for the steps that take
+ * theirs from a role. The rule only advises: a workflow with advice saves and
+ * runs, so a team with bots of one AI company can work. */
+export function workflowAdvice(
+  def: WorkflowDef,
+  roster: Roster,
+  roles: DeliveryRoles | null = null,
+): WorkflowProblem[] {
+  const all = def.steps.flatMap((s) => companyProblems(def, roster, s, roles));
+  return all.filter((p, i) => all.findIndex((o) => sameAdvice(o, p)) === i);
 }
 
 type RuleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
@@ -449,7 +477,7 @@ export interface CompanyWarning {
 }
 
 /** Each "different AI company" rule of `def` on its own: a step that names
- * one step it must not share a company with. */
+ * one step it should not share a company with. */
 const workflowRules = (def: WorkflowDef): WorkflowStep[] =>
   def.steps.flatMap((s) =>
     (s.independent_of ?? []).map((id) => ({ ...s, independent_of: [id] })),
@@ -518,8 +546,7 @@ function deliveryWarnings(
  * in the project's `workflows`, and between the Delivery setup's bots. A
  * rule the saved bot breaks already is not blamed on the edit, and an
  * unknown company is told once. The warnings only advise: the edit may be
- * saved anyway, and a workflow run then pauses at the step with Check
- * again. */
+ * saved anyway, and runs and deliveries go on with it. */
 export function companyRuleWarnings(
   bot: RuleBot,
   draft: Pick<BotDraft, "provider" | "model">,
@@ -1121,22 +1148,26 @@ export function glanceLine(g: RunGlance, t: Translate): string {
 const verdictWord = (verdict: Verdict, t: Translate) =>
   t(`verdict.${verdict}`);
 
-/** What a paused run waits for, in the user's words; "" while it goes on. */
-/** The step of two that must use different AI companies whose bot was removed, if one was: the bot is gone,
- * not of an unknown company. `stuck` when Check again can't give it a bot: it asks again only for the paused step's
- * own bot, and only a step that takes its bot from a Delivery role gets another. */
-function removedBot(g: RunGlance): { step: string; stuck: boolean } | null {
+/** Of the two steps an earlier version of Sonata paused a run on over their bots' AI companies, the one whose bot
+ * was removed, if one was: the bot is gone, not of an unknown company. `own`: the paused step's bot, which Check
+ * again replaces only for a step that takes its bot from a Delivery role (`g.role`); else the run can't go on, and
+ * Check again would only pause it again as `bot_missing`. `other`: the bot of the step it should differ from; the
+ * paused step still has its bot, so Check again opens it and the run goes on. */
+function removedBot(g: RunGlance): "own" | "other" | null {
   const pair = g.independence;
   if (pair === null || pair.now.kind !== "unknown" || pair.now.bot !== "") return null;
-  const own = pair.bot === "";
-  return { step: own ? pair.step : pair.other, stuck: !(own && g.role) };
+  return pair.bot === "" ? "own" : "other";
 }
 
-/** Whether Check again can still move on a run that waits on two steps' AI companies. */
+/** Whether Check again can move on a run an earlier version of Sonata paused on two steps' AI companies: always,
+ * but when the paused step's own bot was removed and no Delivery role gives it another. */
 export function checksAgain(g: RunGlance): boolean {
-  return !removedBot(g)?.stuck;
+  return !(removedBot(g) === "own" && !g.role);
 }
 
+/** What a paused run waits for, in the user's words; "" while it goes on. Only a run an earlier version of Sonata
+ * paused can wait on two steps' AI companies (`not_independent`): Check again goes on with it, unless the paused
+ * step's own bot was removed (`checksAgain`). */
 export function pauseText(g: RunGlance, t: Translate): string {
   const { pause } = g;
   if (pause === null) return "";
@@ -1174,13 +1205,17 @@ export function pauseText(g: RunGlance, t: Translate): string {
       if (now?.kind === "fixed")
         return t("board.workflowPaused_not_independent_fixed", names);
       const removed = removedBot(g);
-      if (removed?.stuck)
-        return t("board.workflowPaused_not_independent_removed", {
-          step: removed.step,
-        });
-      if (removed && g.role)
+      if (removed === "own" && g.role)
         return t("board.workflowPaused_bot_missing_role", {
           role: t(`deliverySetup.${g.role}`),
+        });
+      if (removed === "own")
+        return t("board.workflowPaused_not_independent_removed", {
+          step: names.step,
+        });
+      if (removed === "other")
+        return t("board.workflowPaused_not_independent_earlier", {
+          step: names.step,
         });
       return t("board.workflowPaused_not_independent_unknown", {
         ...names,

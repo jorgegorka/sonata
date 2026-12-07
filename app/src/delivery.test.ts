@@ -68,8 +68,9 @@ describe("what the Delivery setup saves", () => {
   });
 });
 
-describe("the AI company rule of the Delivery bots", () => {
-  it("passes when the reviewer and the tester work for another company than the writer", () => {
+/** Advice only: the admin saves any bots, and deliveries run with them. */
+describe("the AI company advice on the Delivery bots", () => {
+  it("gives none when the reviewer and the tester work for another company than the writer", () => {
     expect(roleProblems(roles("coder", "critic", "gateway"), bots)).toEqual([]);
   });
 
@@ -86,6 +87,13 @@ describe("the AI company rule of the Delivery bots", () => {
   it("names the company a tester shares with the writer", () => {
     expect(roleProblems(roles("critic", "", "gateway"), bots)).toEqual([
       { code: "deliveryTesterSameVendor", params: { vendor: "OpenAI" } },
+    ]);
+  });
+
+  it("names each job pair once when one company does every job", () => {
+    expect(roleProblems(roles("coder", "tester", "tester"), bots)).toEqual([
+      { code: "deliveryReviewerSameVendor", params: { vendor: "Anthropic" } },
+      { code: "deliveryTesterSameVendor", params: { vendor: "Anthropic" } },
     ]);
   });
 
@@ -116,6 +124,12 @@ describe("the setup check lines", () => {
     const items = [item("repository"), item("copy", "failed"), item("roles", "skipped"), item("publication", "skipped"),
       item("tests"), item("browser", "skipped")];
     expect(checkLines(check("problems", items))).toEqual(items);
+  });
+
+  it("keep a roles item that only advises on the AI companies as a warning of a passed check", () => {
+    const roles = { ...item("roles", "warning"), problems: [{ code: "deliveryReviewerSameVendor", params: { vendor: "Anthropic" } }] };
+    const items = [item("repository"), item("copy"), roles, item("publication", "skipped"), item("tests"), item("browser")];
+    expect(checkLines(check("passed", items))).toEqual(items);
   });
 
   it("show the bot's checks as running, in order, while its task runs", () => {

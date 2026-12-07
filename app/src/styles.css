@@ -415,6 +415,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .wf-current { background: var(--mine); box-shadow: 0 0 0 2px var(--accent); }
 .react-flow__node.selected .wf-node { outline: 2px solid var(--accent); outline-offset: 2px; }
 .react-flow__node.wf-problem .wf-node { border-color: var(--error); box-shadow: 0 0 0 1px var(--error); }
+/* Advice, such as two steps on one AI company: a thinner outline than a problem's, and Save stays on. */
+.react-flow__node.wf-advice .wf-node { border-color: var(--waits); }
 .react-flow__edge.wf-problem .react-flow__edge-path { stroke: var(--error); }
 .react-flow__edge.wf-taken .react-flow__edge-path { stroke: var(--accent); stroke-width: 2.5; }
 .wf-edge-label { position: absolute; pointer-events: all; padding: 1px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text); font-size: 12px; white-space: nowrap; }

@@ -606,17 +606,19 @@ export interface RoundView {
   max: number;
 }
 
-/** Where two bots that must use different AI companies stand now: both
+/** Where two bots that should use different AI companies stand now: both
  * still use `vendor`; Sonata can't tell the company of the bot with handle
- * `bot` ("" for a removed bot); or they differ now and Check again will open
- * the step. */
+ * `bot` ("" for a removed bot); or they differ now. Only a run an earlier
+ * version of Sonata paused on them has one, and Check again opens its step
+ * whatever they use. */
 export type IndependenceNow =
   | { kind: "same_company"; vendor: string }
   | { kind: "unknown"; bot: string }
   | { kind: "fixed" };
 
-/** Two steps that must use different AI companies, by name; their bots'
- * handles ("" for a removed bot) and where they stand now. */
+/** Two steps that should use different AI companies, by name, that an
+ * earlier version of Sonata paused a run on; their bots' handles ("" for a
+ * removed bot) and where they stand now. */
 export interface IndependenceView {
   step: string;
   other: string;

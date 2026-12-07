@@ -155,7 +155,7 @@ describe("en.json", () => {
       "workflowAnotherRound", "workflowGoOn", "workflowRemind", "workflowStop",
       "workflowPaused_approval", "workflowPaused_decision", "workflowPaused_review_rounds", "workflowPaused_verdict",
       "workflowPaused_not_independent", "workflowPaused_not_independent_unknown", "workflowPaused_not_independent_removed",
-      "workflowPaused_not_independent_fixed", "workflowApprove",
+      "workflowPaused_not_independent_fixed", "workflowPaused_not_independent_earlier", "workflowApprove",
       "workflowRequestChanges", "workflowApprovalNote", "workflowChangesComment", "workflowApprovalFiles",
       "workflowApprovalText", "workflowApprovalChanged", "workflowApprovalRemoved", "workflowAnswer",
       "workflowOtherAnswer", "workflowWhy",
@@ -320,12 +320,12 @@ describe("en.json", () => {
     expect(en.builtinPack).toHaveProperty("unused");
   });
 
-  it("has the bot editor's warnings about the AI company rules", () => {
+  it("has the bot editor's advice on the AI company rules", () => {
     for (const key of ["companyRuleBreaks", "companyRuleUnknown", "deliveryRoleBreaks"]) {
       expect(en.botForm).toHaveProperty(key);
     }
     expect(en.botForm.companyRuleBreaks).toBe(
-      "{{workflow}}: {{step}} and {{other}} would both use {{vendor}}. Runs stop at that step until you change one of the bots.",
+      "{{workflow}}: {{step}} and {{other}} would both use {{vendor}}. Runs go on; a check from another AI company catches more mistakes.",
     );
   });
 
@@ -367,6 +367,58 @@ describe("Delivery setup refusals", () => {
       "The bot chosen for “{{role}}” is no longer in this project. Choose another in Delivery setup.",
     );
     expect(en.errors.deliveryWorkflowGone).toBe("A workflow ticked here was deleted. Tick the workflows again.");
+  });
+});
+
+/** Which AI companies the bots use only advises: one company is enough to work. */
+describe("the AI company advice", () => {
+  const advice = (file: typeof en) => [
+    file.builtinPack.requirements,
+    file.board.workflowPaused_not_independent,
+    file.board.workflowPaused_not_independent_unknown,
+    file.board.workflowPaused_not_independent_earlier,
+    file.notifications.workflowPaused_not_independent,
+    file.botForm.companyRuleBreaks,
+    file.botForm.deliveryRoleBreaks,
+    file.botForm.companyRuleUnknown,
+    file.workflowEditor.independentOf,
+    file.errors.workflowIndependentTarget,
+    file.errors.workflowVendorUnknown,
+    file.errors.workflowSameVendor,
+    file.errors.workflowSameRole,
+    file.errors.deliveryRoleVendorUnknown,
+    file.errors.deliveryRolesBreakWorkflow,
+    file.errors.deliveryReviewerSameVendor,
+    file.errors.deliveryTesterSameVendor,
+    file.deliverySetup.rolesHint,
+  ];
+  const required = { en: /\bmust\b|\bneeds?\b/i, es: /\bdeben?\b|necesita/i, fr: /\bdoi(t|vent)\b|exige/i, de: /\bmüssen\b|\bmuss\b|verlangt/i };
+
+  for (const [code, file] of [["en", en], ["es", es], ["fr", fr], ["de", de]] as const) {
+    it(`${code}.json never says a bot must use another AI company`, () => {
+      for (const text of advice(file)) expect(text).not.toMatch(required[code]);
+    });
+
+    it(`${code}.json names the Delivery setup's jobs as its screen does`, () => {
+      expect(file.errors.deliveryReviewerSameVendor).toContain(file.deliverySetup.reviewer);
+      expect(file.errors.deliveryTesterSameVendor).toContain(file.deliverySetup.qa);
+    });
+  }
+
+  it("says in en.json that work goes on, and that a check from another company catches more", () => {
+    expect(en.errors.workflowSameVendor).toBe(
+      "{{step}} and {{other}} both use {{vendor}}. The workflow runs either way, but a check from another AI company catches more mistakes: if you have a bot from another company, choose it for one of them.",
+    );
+    expect(en.errors.deliveryReviewerSameVendor).toBe(
+      "The bot that reviews the code uses {{vendor}}, like the bot that writes it. Deliveries run either way; a reviewer from another AI company catches more mistakes. To change it, choose another tool or bot for Reviews the code.",
+    );
+    expect(en.notifications.workflowPaused_not_independent).toBe(
+      "{{step}} is still paused by an earlier version of Sonata. Choose Check again to go on.",
+    );
+    expect(en.workflowEditor.independentOf).toBe("Ideally a different AI company than");
+    expect(en.board.workflowPaused_not_independent_earlier).toBe(
+      "An earlier version of Sonata paused {{step}} over the AI companies of its bots. Sonata no longer waits for this: choose Check again to go on.",
+    );
   });
 });
 

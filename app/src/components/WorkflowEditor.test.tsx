@@ -226,6 +226,9 @@ const node = (id: string) => host.querySelector<HTMLButtonElement>(`[data-node="
 const labelled = (label: string) =>
   [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label));
 const panel = () => host.querySelector<HTMLElement>(".wf-panel")!;
+/** The amber advice under the selected step's checks, and in the list under the toolbar. */
+const panelAdvice = () => [...panel().querySelectorAll(".warning-text")].map((p) => p.textContent);
+const listedAdvice = () => [...host.querySelectorAll(".wf-problems .warning-text")].map((li) => li.textContent);
 const edgeLabels = () => [...host.querySelectorAll(".wf-edge-label")].map((l) => l.textContent);
 const options = (select: HTMLSelectElement) => [...select.options].map((o) => [o.value, o.textContent]);
 const edge = (id: string) => host.querySelector<HTMLButtonElement>(`[data-edge="${id}"]`);
@@ -574,29 +577,72 @@ describe("the workflow editor", () => {
     expect(saved("update_workflow").def.steps[1].verdict).toEqual({ evidence: "receipt", proves: "passes_after" });
   });
 
-  it("warns inline when both steps use the same AI company, or one is unknown", async () => {
+  it("advises inline when both steps use the same AI company, or one is unknown, and still saves", async () => {
     await mount(plain);
     await click(node("review")!);
     expect(panel().textContent).toContain("AI company: Anthropic");
     await choose(field<HTMLSelectElement>("Reviews another step"), "write");
-    const same = "Review and Write must use different AI companies, but both bots use Anthropic.";
+    const same = "Review and Write both use Anthropic. The workflow runs either way";
     expect(labelled("Write")?.textContent).toContain("AI company: Anthropic");
-    expect(panel().textContent).toContain(same);
-    expect(button("Save").disabled).toBe(true);
+    expect(panelAdvice()).toEqual([expect.stringContaining(same)]);
+    expect(listedAdvice()).toEqual([expect.stringContaining(same)]);
+    expect(host.querySelector(".error-text")).toBeNull();
+    expect(node("review")?.className).toBe("wf-advice");
+    expect(button("Save").disabled).toBe(false);
 
     await choose(field<HTMLSelectElement>("Bot"), "b-review");
     expect(panel().textContent).toContain("AI company: OpenAI");
     expect(host.textContent).not.toContain(same);
+    expect(host.querySelector(".warning-text")).toBeNull();
+    expect(node("review")?.className).toBe("");
     expect(button("Save").disabled).toBe(false);
 
     await choose(field<HTMLSelectElement>("Bot"), "b-any");
     expect(panel().textContent).toContain("AI company: unknown");
-    expect(panel().textContent).toContain("Sonata can't tell which AI company @any uses (step Review).");
-    expect(button("Save").disabled).toBe(true);
+    const unknown = "Sonata can't tell which AI company @any uses (step Review), so it can't tell whether this check";
+    expect(panelAdvice()).toEqual([expect.stringContaining(unknown)]);
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[1]).toMatchObject({ bot_id: "b-any", independent_of: ["write"] });
+    expect(handlers.onSaved).toHaveBeenCalledTimes(1);
 
     await click(field<HTMLInputElement>("Write"));
     expect(host.textContent).not.toContain("Sonata can't tell");
+    expect(host.querySelector(".warning-text")).toBeNull();
+  });
+
+  it("saves a workflow whose only issue is advice on its AI companies", async () => {
+    // Write and Review both run on Anthropic, and Review should differ from Write: a team with one AI company.
+    const oneCompany: Workflow = { ...spec, def: { ...spec.def, steps: spec.def.steps.map((s) =>
+      s.id === "review" ? { ...s, bot_id: "b-feature" } : s) } };
+    await mount(oneCompany);
+    expect(listedAdvice()).toEqual([
+      "Review and Write both use Anthropic. The workflow runs either way, but a check from another AI company catches more mistakes: if you have a bot from another company, choose it for one of them.",
+    ]);
+    expect(host.querySelector(".wf-problems .error-text")).toBeNull();
+    expect(node("review")?.className).toBe("wf-advice");
+    expect(node("write")?.className).toBe("");
     expect(button("Save").disabled).toBe(false);
+
+    await click(button("Save"));
+    expect(tauri.invoked.map(([name]) => name).filter((name) => name !== "get_delivery_settings")).toEqual([
+      "update_workflow",
+    ]);
+    expect(saved("update_workflow").def.steps[1]).toMatchObject({ id: "review", bot_id: "b-feature", independent_of: ["write"] });
+    expect(handlers.onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: "w2" }));
+  });
+
+  it("lists advice after the problems, which alone keep Save off", async () => {
+    const both: Workflow = { ...spec, def: { ...spec.def, steps: spec.def.steps.map((s) =>
+      s.id === "review" ? { ...s, bot_id: "b-feature", instructions: " " } : s) } };
+    await mount(both);
+    const items = [...host.querySelectorAll(".wf-problems li")].map((li) => [li.className, li.textContent]);
+    expect(items).toEqual([
+      ["error-text", "Write instructions for step Review."],
+      ["warning-text", expect.stringContaining("Review and Write both use Anthropic.")],
+    ]);
+    expect(node("review")?.className, "a problem outlines the step as a problem").toBe("wf-problem");
+    expect(button("Save").disabled).toBe(true);
   });
 
   it("verdict and approval arrows take a word from a list instead of free text", async () => {
@@ -738,14 +784,19 @@ describe("the workflow editor", () => {
     expect(build).not.toHaveProperty("role");
   });
 
-  it("checks a role step's AI company with the bot chosen for its role", async () => {
+  it("advises on a role step's AI company with the bot chosen for its role, and still saves", async () => {
     tauri.roles = { writer: "b-review", reviewer: null, qa: null };
     await mount(spec);
     await click(node("write")!);
     await choose(field<HTMLSelectElement>("Bot"), "role:writer");
     expect(panel().textContent).toContain("Now @review");
-    expect(host.textContent).toContain("Review and Write must use different AI companies, but both bots use OpenAI.");
-    expect(button("Save").disabled).toBe(true);
+    expect(listedAdvice()).toEqual([expect.stringContaining("Review and Write both use OpenAI. The workflow runs either way")]);
+    expect(node("review")?.className).toBe("wf-advice");
+    expect(host.querySelector(".error-text")).toBeNull();
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+    expect(saved("update_workflow").def.steps[0]).toMatchObject({ id: "write", bot_id: "", role: "writer" });
+    expect(handlers.onSaved).toHaveBeenCalledTimes(1);
   });
 
   it("checks no AI company for a role that has no bot yet", async () => {
@@ -753,20 +804,28 @@ describe("the workflow editor", () => {
     await click(node("write")!);
     await choose(field<HTMLSelectElement>("Bot"), "role:writer");
     expect(panel().textContent).toContain("No bot chosen in Delivery setup yet");
-    expect(host.textContent).not.toContain("must use different AI companies");
+    expect(host.textContent).not.toContain("both use");
+    expect(host.querySelector(".warning-text")).toBeNull();
     expect(button("Save").disabled).toBe(false);
   });
 
-  it("refuses two steps that must differ but take the bot of one role", async () => {
+  it("advises on two steps that should differ but take the bot of one role, and still saves", async () => {
     await mount(spec);
     await click(node("write")!);
     await choose(field<HTMLSelectElement>("Bot"), "role:writer");
     await click(node("review")!);
     await choose(field<HTMLSelectElement>("Bot"), "role:writer");
-    expect(host.textContent).toContain(
-      "Review must use a different AI company than Write, but both use the bot chosen for “Writes the code” in Delivery setup.",
-    );
-    expect(button("Save").disabled).toBe(true);
+    const sameRole =
+      "Review and Write both take the bot chosen for “Writes the code” in Delivery setup, so they always use the same AI company. The workflow runs either way.";
+    expect(panelAdvice()).toEqual([sameRole]);
+    expect(listedAdvice()).toEqual([sameRole]);
+    expect(node("review")?.className).toBe("wf-advice");
+    expect(host.querySelector(".error-text")).toBeNull();
+    expect(button("Save").disabled).toBe(false);
+    await click(button("Save"));
+    const [write, review] = saved("update_workflow").def.steps;
+    expect([write, review]).toMatchObject([{ role: "writer" }, { role: "writer", independent_of: ["write"] }]);
+    expect(handlers.onSaved).toHaveBeenCalledTimes(1);
   });
 
   it("the run map says a review Sonata skipped was skipped", async () => {
