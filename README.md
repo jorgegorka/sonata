@@ -14,9 +14,9 @@ your approval.
 > with `--always-approve`, OpenCode with `--auto`), so bots run commands and read and write files
 > **without asking first, with the same access as your user account**. A bot's folder is where it
 > works, not a sandbox. Only give bots work, skills and imported configurations you trust.
-> Sonata does keep Claude Code's Claude in Chrome and Codex's computer use, browser control and
-> memories off for its bots (`--no-chrome`; `-c features.computer_use=false` and others), but
-> MCP servers you added yourself stay on.
+> Sonata does keep some of each CLI's own reach off for its bots: Claude Code's Claude in Chrome,
+> automatic memory and claude.ai connectors; Codex's computer use, browser control and memories;
+> Grok's memory. MCP servers you added yourself stay on, so a bot can use them when you ask.
 
 ## Features
 
@@ -26,17 +26,24 @@ your approval.
 - **Guided setup** — describe your job and regular tasks, then choose tailored workflows with
   the bots and skills they need. Skip and return from Settings at any time.
 - **Master** — a coordinator bot that discovers your bots, skills and workflows, routes requests,
-  verifies results and proposes new bots and skills for you to approve.
+  verifies results, suggests tasks for you to review and create, and proposes new bots and
+  skills for you to approve.
 - **Bots** — each with a handle, color, provider, model, instructions and skills, working in its
   own folder. Chat with any bot directly, or let them message each other.
 - **Board** — follow every request from the moment you send it to its result, including the work
   bots handed to each other on the way. Hover over a card title to read it in full, including
   the original first line when Sonata generated a shortened title.
+- **Project Overview** — each delivery's steps and where it stands, what needs you, and the
+  lessons your bots get.
 - **Skills** — a shared library of `SKILL.md` folders, copied into each bot that uses them.
 - **Workflows** — hand a request from bot to bot, one step at a time, branching on each step's
-  outcome until it reaches `Done`. Build them on a visual canvas or in a plain-text format.
-- **Development delivery** — an optional workflow pack for specifications, independent code
-  review, browser verification and recorded evidence, with a separate Git worktree for each batch.
+  outcome until it reaches `Done`. Steps can wait for your approval, repeat a review a limited
+  number of rounds, require evidence, ask you product questions, and require a checker from
+  another AI company. Build them on a visual canvas or in a plain-text format.
+- **Development delivery** — an optional workflow pack with four routes for changing a
+  project's code: Quick fix, Fix a defect, Feature and Large feature. Specs you approve, review
+  by another AI company, recorded evidence, lessons, a separate copy of the code for each
+  delivery, and optional draft pull requests.
 - **Recurring tasks** — give a bot the same request in a fresh session every few days, at a time
   you choose, while Sonata is running.
 - **Built-in browser** — open pages next to the chat, pick an element on the page and send a
@@ -81,72 +88,70 @@ resource from that proposal, generate a fresh proposal so your changes are prese
 
 ## Development workflows (optional)
 
-Sonata 1.0.16 and later include the optional **Development Delivery** pack, adapted from
-[Flow Next](https://flow-next.dev/). Sonata runs its stages through normal tasks and
-workflows. The pack includes eight workflows, four helper bots and the `dev-delivery` skill.
+The optional **Development Delivery** pack, adapted from [Flow Next](https://flow-next.dev/),
+adds four workflows, called routes, for changing a project's code. Bots do the steps, and
+Sonata enforces the rules: your approval of the spec, a reviewer and a tester from another AI
+company than the writer, a limited number of review rounds, and evidence for every requirement
+you approved. The [pack guide](workflow-packs/development/README.md) has the details.
 
-**Install the built-in pack:**
-
-1. Select the destination project and set its source directory to your repository.
-   Install and sign in to the coding CLIs you want the helper bots to use.
-2. Open **Workflows → Install Development Delivery**. The complete pack ships
-   inside Sonata; installation works offline and needs no downloaded file or source checkout.
-3. Review the four helper providers. The defaults are shown below; model overrides
-   can remain empty to use provider defaults. Existing helper choices are preserved.
-4. Choose **Install**, then **Start a development task** to open the task dialog
-   with **Dev: Deliver batch** selected. Installation does not start work automatically.
-
-If local components differ, the preview lists changed fields/files and projects
-using the shared skill. **Replace listed components** backs up those components
-before replacing them; **Cancel** preserves them. Reopening setup recognizes a
-complete installation and can repair missing components without duplicates.
-Your project's Master is preserved.
-
-For Sonata **1.0.15**, download the complete
-[development.sonata.yaml](https://jorgegorka.github.io/sonata/downloads/development.sonata.yaml),
-then use **Settings → Configuration → Import into project**, assign providers,
-and choose **Add new**. Import all eight workflows together and retain their exact
-`Dev: …` names: **Dev: Deliver batch** selects its stages by name.
+1. **Install the pack.** Open **Workflows → Install Development Delivery**, check each helper
+   bot's AI provider and model, and choose **Install**. The pack ships inside Sonata and
+   installs offline. If you changed part of an installed pack, the preview lists it, backs it
+   up and asks before replacing it.
+2. **Set up delivery, once per project.** Whoever looks after the code opens **Manage projects
+   → Delivery setup** and chooses the code folder and base branch, a separate copy of the code
+   for each task, the bots that write, review and test, the test command and what the tests
+   need, and whether tasks may need browser testing. Two options are off until you turn them
+   on: skipping the review of small changes, and draft pull requests. Then choose **Check
+   setup**: a bot runs the tests and, if asked, tries a browser, and each item is reported in
+   plain words.
+3. **Start a delivery.** On the project's **Overview**, choose **New delivery** (Dev: Feature is
+   selected), or pick another route in **New task**, and describe what you need. Master can
+   also suggest a route as a card for you to review and create.
 
 | Helper | Initial provider | Role |
 | --- | --- | --- |
-| `dev-coordinator` | Codex | Coordinates stages and checks their results |
-| `dev-writer` | Codex | Writes specifications and implements approved changes |
-| `dev-reviewer` | Claude | Independently reviews specifications and code |
-| `dev-qa` | Claude | Verifies requirements against the finished app |
+| `dev-writer` | Codex | Writes specs and code |
+| `dev-reviewer` | Claude | Reviews specs and code |
+| `dev-qa` | Claude | Tests the result, in a browser when the change needs it |
 
-The writer and reviewers must use different model families. For UI work, configure
-browser tools for the QA bot. The coordinator probes the actual required tools before
-implementation; a provider selection alone does not establish browser capability.
+| Route | Use it for |
+| --- | --- |
+| **Dev: Quick fix** | A small, clear change. A bot makes it and another reviews it. |
+| **Dev: Fix a defect** | Something that doesn't work. A bot commits a test that fails because of the defect, a bot from another AI company confirms it, then the defect is fixed and the review sees the same test pass. |
+| **Dev: Feature** | A change to agree on first. A bot writes a spec, another reviews it and you approve it; then the change is made, reviewed, and every requirement you approved is checked. |
+| **Dev: Large feature** | A Feature too big for one go. After your approval it is split into parts, built and reviewed one at a time. |
 
-Start **Workflows → Dev: Deliver batch → Run** with a small, supervised request:
+While a delivery runs:
 
-```text
-Add [small feature] to [absolute repository path].
-Create a separate worktree and feature branch.
-Write and review the specification, then ask for my approval.
-After approval, implement, independently review, and verify it.
-You may create local commits for this task.
-Keep delivery local: no push, PR, merge, or release.
-Test command: [...]
-App start command and local URL: [...]
-```
+- **Approve the spec** waits for you on the Overview and in the task. Choose **Approve**, or
+  **Request changes** with a note. Sonata records who approved which version of the spec, and
+  asks again if it changes.
+- Reviews can send the work back up to three times, and the final check twice. When the rounds
+  run out, the delivery waits for you.
+- The bots work on a new branch in the delivery's own copy of the code. They commit there and
+  never push, and your own folder stays as you left it. When the task ends, Sonata stops any
+  program a bot left running in the copy and removes the copy; the branch stays.
+- The **Overview** shows each delivery's steps, where it stands and what it needs from you,
+  such as "Ready for your approval" or "Verified: 3/3 requirements". **View result** opens the
+  final report under the name of the bot that wrote it, with its evidence.
+- **Lessons.** When a review passes work it first sent back, the reviewer may suggest a one-line
+  lesson about your project. Only the lessons you keep reach the bots of later deliveries.
+- **No review for small changes.** When Delivery setup allows it, a task can ask for **No
+  review**. Sonata skips the review only when the writer's full test run passed; otherwise a
+  reviewer still runs.
+- **Draft pull requests.** When Delivery setup allows them, on GitHub or GitLab, the card of a
+  delivery that succeeded offers **Open a draft pull request**. Sonata pushes the reviewed commit, runs
+  your `pre-push` hook, and opens the draft with your own `gh` or `glab` sign-in. It never
+  merges.
 
-The coordinator selects the stages, requests approval of the exact specification,
-and creates self-contained child tasks. Specifications are committed under
-`.sonata/specs/`. Work runs in the batch's worktree, with one writer, reviewer or QA
-task at a time. Review scopes allow up to three recorded rounds; unresolved issues
-return to you. Publication requires separate authorization.
+**Upgrading from the earlier pack.** Sonata 1.0.15 to 1.0.17 shipped an earlier version of the
+pack, whose work ran through **Dev: Deliver batch**. Update the pack from **Workflows** once
+those batches have finished: the update preview names the unfinished tasks, which stop working
+after the update. Earlier deliveries stay on the Overview, read only. To carry on with one,
+start a new delivery and attach its spec; you approve it again.
 
-Task results preserve each source receipt, including reported checks, exit codes,
-requirement coverage, limitations and the candidate reviewed. The details panel
-shows recorded attachment hashes and parent decisions alongside the reports.
-Missing required checks prevent a passed final verification.
-
-See the [pack guide](workflow-packs/development/README.md) for individual stages,
-recovery and publication, and the [validation report](docs/development/implementation-validation.md)
-for what the live trial exercised and its limits. Start with a supervised local
-change: the recorded trial covered review and browser QA with an inspection-only writer.
+The [live route trial](docs/development/live-trial.md) records what real bots did on each route.
 
 ## Tasks and subtasks
 
@@ -221,18 +226,11 @@ and workflows. The selector appears when more than one project is active, and
 Sonata remembers your selection. Work continues in the other projects when you switch.
 **Pause all bots** applies to every project.
 
-In 1.0.17, projects open on **Overview** with a development roadmap and a clear
-next action. Approved specifications lead to **Plan implementation**; changed
-specifications return to review. Expand each phase to inspect its tasks and
-results, and use the attention and pending-work panels to see what needs input.
-Next actions prepare a message in the owning conversation or a new delivery task
-for you to review and submit. The task board remains available in the sidebar.
-
-Existing stage work appears automatically. **Connect existing work** groups related
-tasks and can attach their coordinator state. Update a previously installed
-Development Delivery pack through its replacement preview to enable automatic
-registration of new and resumed batches. See the
-[workflow guide](workflow-packs/development/README.md#follow-project-progress).
+Projects open on **Overview**. It lists each delivery with its route, the step it has
+reached and anything it needs from you, the tasks that need you or wait to start, and the
+project's lessons. **New delivery** starts a change to the project's code; see
+[Development workflows](#development-workflows-optional). The task board remains available
+in the sidebar.
 
 New bots inherit the project's provider unless you choose another. Changing the
 default does not change existing bots. Source-directory changes update managed
@@ -240,7 +238,8 @@ instructions on the next context start; custom instructions stay intact. Bot
 workspaces remain separate from source directories, with independent memory and
 inboxes for each project. The skill library is shared across projects.
 
-**Manage projects** lets you edit, archive, and restore projects. Finish or stop
+**Manage projects** lets you edit, archive, and restore projects, and set up how
+development deliveries work in each project under **Delivery setup**. Finish or stop
 active, queued, and background work and unfinished workflows before archiving.
 Archiving preserves history and completion states and suspends schedules. Restoration
 resumes enabled schedules at their next future occurrence, without replaying missed runs.
@@ -610,6 +609,10 @@ SONATA_HERDR_BIN="$PWD/.tools/herdr/herdr" \
 
 They need the CLIs they name to be installed and signed in. `SONATA_LIVE_OPENCODE_MODEL` picks
 the OpenCode model they use. herdr-client's live tests run whenever `SONATA_HERDR_BIN` is set.
+
+The [live route trial](docs/development/live-trial.md) runs each development route with real
+bots on a practice repository, in data folders of its own. Its live runs are opt-in for the same
+reason; a dry run starts no AI provider. That page says how to run it and what it found.
 
 ## Configuration
 

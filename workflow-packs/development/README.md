@@ -42,7 +42,11 @@ setup** and chooses:
   helpers are a good start. The reviewer and the tester must use a different AI
   company than the writer;
 - the test command, anything the test environment needs, and whether tasks may
-  need browser testing.
+  need browser testing;
+- whether tasks may skip the review of small changes (off at first; see "No
+  review" below);
+- whether Sonata may open draft pull requests (off at first): the service, GitHub
+  or GitLab, the remote to push to and the branch to merge into.
 
 Then choose **Check setup**. A bot runs the tests and, if you asked for it, opens
 a page in a browser. Later tasks are told whether browser testing worked, and only
@@ -60,8 +64,10 @@ they can start. The bots commit their work in the task's copy and never push.
 | Dev: Feature | Write the spec → Review the spec → **Approve the spec** → Make the change → Review the change → Check the requirements | A change you want to agree on before any code is written. |
 | Dev: Large feature | Write the spec → Review the spec → **Approve the spec** → Plan the parts → Check the requirements | A feature too big to build in one go. |
 
-Start one from the board: **New task**, then pick the route under "Change the
-code" and describe what you need.
+Start one from the project's **Overview** with **New delivery**, which selects
+Dev: Feature, or from the board: **New task**, then pick the route under "Change
+the code". Describe what you need. Master can also suggest a route as a card,
+which you can change and create; it doesn't start the work itself.
 
 - **The spec** lists requirements as R1, R2 and so on, each something a person
   can check. The reviewing bot can send it back to the writer up to three times
@@ -83,6 +89,11 @@ code" and describe what you need.
 - **Plan the parts** (Large feature) splits the spec into parts. Each part runs as
   its own Quick fix, one at a time, in the order of the plan, and shows on the
   board under the delivery.
+- **No review.** When Delivery setup lets tasks skip the review of small changes,
+  the task form's **Review** offers **No review** for Quick fix and Feature. The
+  review of the change is then skipped only if the writer's own run of the test
+  command passed on committed work; otherwise the reviewer still runs, and the
+  task's chat says why. Feature still checks the requirements.
 - **Lessons.** When Review the change or Review the fix passes work it first sent
   back, the reviewing bot may suggest a lesson: one line about your project that
   later work should know. It waits for you; only the lessons you keep go to the
@@ -99,6 +110,18 @@ the fix and passes after it, and names the test's files if the fix changed them
 too. A delivery's card shows the lessons its reviews suggested, to keep or
 discard. Under **Lessons** you see every lesson, whether
 it is sent, and can edit, retire or delete one, or add your own.
+
+A finished delivery's **View result** opens its final report under the name of
+the bot that wrote it, with its evidence.
+
+## Draft pull requests
+
+When Delivery setup allows them, a delivery that succeeded on a branch of its own
+offers **Open a draft pull request**, on its Overview card and on the board. The
+person running the delivery chooses it; nothing opens one on its own. Sonata
+pushes the reviewed commit to the remote chosen in Delivery setup, which runs
+your `pre-push` hook, and opens a draft with your own `gh` or `glab` sign-in.
+Sonata only ever opens drafts and never merges.
 
 ## Deliveries made with the earlier pack
 

@@ -2,6 +2,108 @@
 
 ## Unreleased
 
+Development Delivery is rebuilt so that Sonata itself runs the process: approvals,
+review rounds and the rule that a different AI company checks the work are enforced
+by the app, not left to a bot following instructions. Product managers pick a route,
+approve with a button and follow each delivery on the Overview; whoever looks after
+the code sets the project up once.
+
+### Before you update
+
+- Finish or cancel running **Dev: Deliver batch** tasks, then update the Development
+  pack from Workflows. The update preview names the tasks that still use the earlier
+  workflows; they stop working after the update.
+- Projects that don't update keep Dev: Deliver batch as in 1.0.17. Their Overview
+  offers **Install development workflows**.
+- Earlier deliveries stay on the Overview, read only. To go on with one, start a new
+  delivery and attach its spec; it is approved again in the new run.
+- Set up each project once: **Manage projects → Delivery setup**, then **Check setup**.
+- Sonata upgrades its database on first start. The upgrade only adds data, but earlier
+  releases can't open the upgraded database.
+- A Master made by an earlier version keeps its earlier instructions. It still sees the
+  new routes in its workflow list.
+
+### Delivery routes
+
+- Choose the route that fits the change. **New delivery** starts with Dev: Feature.
+  - **Dev: Quick fix:** a bot makes the change and another reviews it.
+  - **Dev: Feature:** a bot writes a spec, another reviews it and you approve it. Then
+    the change is made, reviewed, and every requirement you approved is checked.
+  - **Dev: Large feature:** a Feature split into parts, built and reviewed one at a time.
+  - **Dev: Fix a defect:** a bot commits a test that fails because of the defect, a bot
+    from another AI company confirms it, then the defect is fixed and the review sees
+    the same test pass.
+- Approve or request changes with buttons on the Overview and in the task. Sonata
+  records who approved which version of each file, and asks again if an approved file
+  changes.
+- Reviews have a limited number of rounds. When they run out, the delivery waits for you.
+- Bots ask product questions in **Needs you**, and you answer in the app.
+- Master suggests a route as a card that you can edit and create. It doesn't start the
+  work itself.
+- Replace the coordinator helper, its state file and **Connect existing work**.
+
+### Overview
+
+- See each delivery's steps and where it stands, in plain words: waiting for your
+  approval, which review round, the part of a large feature that is running, and
+  "Verified" with the number of requirements checked.
+- See when a bot waits on a prompt in its terminal, or when its turn ended without a
+  result, instead of the terminal's text.
+- Open a finished delivery's result under the name of the bot that wrote it, with its
+  evidence.
+- See when a check passed although a test already failed before the change, and when a
+  defect's test failed first and passes after the fix.
+
+### Delivery setup
+
+- Choose the code folder, the base branch, the test command and what the tests need,
+  and the bots that write, review and test. Sonata checks that the writer and its
+  checkers come from different AI companies.
+- Give each delivery its own copy of the code on a new branch. Your own folder stays as
+  you left it, and you can keep working in it. Sonata stops any program a bot left
+  running in a copy before removing it.
+- **Check setup** runs the tests and tries browser testing once, and reports each item
+  in plain words. Tests that already fail are noted, and deliveries treat them as
+  already failing.
+- Optionally let tasks skip the review of small changes. The review is skipped only
+  when the writer's full test run passed; otherwise a reviewer still runs.
+- Optionally allow draft pull requests on GitHub or GitLab. When a delivery is done, the
+  person running it opens the draft with a button. Sonata pushes the reviewed commit,
+  runs your `pre-push` hook and uses your own `gh` or `glab` sign-in. It only ever
+  opens drafts and never merges.
+- See which MCP servers from your own setup the bots can use.
+
+### Lessons
+
+- A reviewer can suggest a short lesson when a change it asked for taught something.
+  Keep or delete it in the Overview's **Lessons**, or add your own. Only the lessons you
+  keep reach the bots of later deliveries, as notes.
+
+### Workflows
+
+- Use approval steps, review loops with a round limit, routing on a step's verdict,
+  required evidence, product questions, and a rule that the checker comes from a
+  different AI company in any workflow. Set them in the workflow editor. The bot editor
+  warns when an edit would break a company rule.
+
+### Bots
+
+- Start every bot without the tools that control your own browser, screen or apps, and
+  without the AI tool's own memory of earlier sessions (Claude, Codex and Grok). Lessons
+  you keep take the place of that memory. A browser tool that opens its own browser
+  still works for browser testing.
+- Start Claude bots without your claude.ai connectors. The MCP servers you configured
+  yourself stay available.
+- Tell bots to stop only the programs they started, by process or port.
+
+### Fixes
+
+- Show a task whose result reports blocked or failed as not succeeded.
+- Stop the earlier Development pack from freezing your own checkout during a batch.
+- Let Cancel finish while a task's bot is still starting, and end the task when you
+  stop its run.
+- Remove unused evidence copies at startup.
+
 ## 1.0.17 — 2026-12-04
 
 Signed and notarized Apple Silicon macOS app and DMG with the project Overview
