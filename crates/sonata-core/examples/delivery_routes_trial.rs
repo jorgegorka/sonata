@@ -510,6 +510,12 @@ const CHECKS: &[CheckDef] = &[
         "Every Claude bot started with ENABLE_CLAUDEAI_MCP_SERVERS=false and disableClaudeAiConnectors in its settings",
     ),
     check(
+        Runs::Live,
+        TRIAL,
+        "claude_memory_off",
+        "Every Claude bot started with CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 and autoMemoryEnabled false in its settings",
+    ),
+    check(
         Runs::Both,
         TRIAL,
         "forge_fakes_only",
@@ -2106,6 +2112,8 @@ impl Trial {
             let (status, detail) = connectors_off(&starts);
             let claude: Vec<&Value> = starts.iter().filter(|s| s["kind"] == "claude").collect();
             self.check("claude_connectors_off", status, detail, json!(claude));
+            let (status, detail) = memory_off(&starts);
+            self.check("claude_memory_off", status, detail, json!(claude));
         }
         let asked = forge_asked.lock().unwrap().clone();
         let (status, detail) = forge_status(&asked);
@@ -5792,11 +5800,7 @@ fn connectors_off(starts: &[Value]) -> (Status, String) {
         if start["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] != "false" {
             problems.push(format!("@{handle} started without ENABLE_CLAUDEAI_MCP_SERVERS=false"));
         }
-        let args: Vec<&str> =
-            start["args"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let settings =
-            args.windows(2).find(|w| w[0] == "--settings").and_then(|w| serde_json::from_str::<Value>(w[1]).ok());
-        if settings.is_none_or(|s| s["disableClaudeAiConnectors"] != true) {
+        if settings_arg(start).is_none_or(|s| s["disableClaudeAiConnectors"] != true) {
             problems.push(format!("@{handle} started without disableClaudeAiConnectors in its --settings"));
         }
     }
@@ -5810,6 +5814,44 @@ fn connectors_off(starts: &[Value]) -> (Status, String) {
     } else {
         (Status::Failed, problems.join("; "))
     }
+}
+
+/// `claude_memory_off`: every Claude bot started with Claude Code's automatic memory off (live trial T28, finding 1),
+/// read from the starts the runtime recorded (`bots_started`): `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment,
+/// and `autoMemoryEnabled: false` in the settings its `--settings` argument gives. Not observed when no Claude bot
+/// started; a start the dry runtime refused ran nothing.
+fn memory_off(starts: &[Value]) -> (Status, String) {
+    let claude: Vec<&Value> = starts.iter().filter(|s| s["kind"] == "claude" && s["refused"] != true).collect();
+    if claude.is_empty() {
+        return (Status::NotObserved, "no Claude bot started".into());
+    }
+    let mut problems = Vec::new();
+    for start in &claude {
+        let handle = text(&start["handle"]);
+        if start["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] != "1" {
+            problems.push(format!("@{handle} started without CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"));
+        }
+        if settings_arg(start).is_none_or(|s| s["autoMemoryEnabled"] != false) {
+            problems.push(format!("@{handle} started without autoMemoryEnabled: false in its --settings"));
+        }
+    }
+    if problems.is_empty() {
+        let detail = format!(
+            "{} Claude start(s), each with CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 and autoMemoryEnabled: false in its \
+             settings",
+            claude.len()
+        );
+        (Status::Passed, detail)
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// The settings a recorded bot start's `--settings` argument gives, when it is valid JSON.
+fn settings_arg(start: &Value) -> Option<Value> {
+    let args: Vec<&str> =
+        start["args"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    args.windows(2).find(|w| w[0] == "--settings").and_then(|w| serde_json::from_str(w[1]).ok())
 }
 
 /// `nd_dialog`: a `<scenario>-needs-you` snapshot, taken when a task needed the PM with no pause and no question,
@@ -7948,7 +7990,8 @@ not a line of the engine's
         json!({"handle": handle, "agent": "s1", "kind": kind, "pane": "p1", "env": env, "args": args, "at": "t"})
     }
 
-    const CLAUDE_SETTINGS: &str = r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#;
+    const CLAUDE_SETTINGS: &str =
+        r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false}"#;
 
     fn claude_started(handle: &str, env: Value, settings: Option<&str>) -> Value {
         let mut args = vec!["--dangerously-skip-permissions"];
@@ -8000,6 +8043,48 @@ not a line of the engine's
         // A start the dry runtime refused never ran a bot.
         let refused = json!({"handle": REVIEWER, "agent": "s1", "refused": true, "at": "t"});
         assert_eq!(connectors_off(&[refused]).0, Status::NotObserved);
+    }
+
+    #[test]
+    fn every_claude_bot_starts_without_claude_codes_automatic_memory() {
+        let off = json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "SBOT_SOCKET": "/private/tmp/x/sbot.sock"});
+        let codex = started(WRITER, "codex", json!({"SBOT_SOCKET": "/s"}), &["-c", "features.memories=false"]);
+        let (status, detail) = memory_off(std::slice::from_ref(&codex));
+        assert_eq!(status, Status::NotObserved, "no Claude bot started: {detail}");
+
+        let both = [
+            codex.clone(),
+            claude_started(REVIEWER, off.clone(), Some(CLAUDE_SETTINGS)),
+            claude_started(QA, off.clone(), Some(CLAUDE_SETTINGS)),
+        ];
+        let (status, detail) = memory_off(&both);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains('2'), "{detail}");
+
+        for (start, lacks) in [
+            (
+                claude_started(REVIEWER, json!({"SBOT_SOCKET": "/s"}), Some(CLAUDE_SETTINGS)),
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            ),
+            (
+                claude_started(REVIEWER, json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}), Some(CLAUDE_SETTINGS)),
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            ),
+            (
+                claude_started(QA, off.clone(), Some(r#"{"skipDangerousModePermissionPrompt":true}"#)),
+                "autoMemoryEnabled",
+            ),
+            (claude_started(QA, off.clone(), Some(r#"{"autoMemoryEnabled":true}"#)), "autoMemoryEnabled"),
+            (claude_started(QA, off.clone(), Some("not json")), "autoMemoryEnabled"),
+            (claude_started(QA, off.clone(), None), "autoMemoryEnabled"),
+        ] {
+            let (status, detail) = memory_off(&[both[1].clone(), start.clone()]);
+            assert_eq!(status, Status::Failed, "{start}: {detail}");
+            assert!(detail.contains(lacks) && detail.contains(&format!("@{}", start["handle"].as_str().unwrap())));
+        }
+        // A start the dry runtime refused never ran a bot.
+        let refused = json!({"handle": REVIEWER, "agent": "s1", "refused": true, "at": "t"});
+        assert_eq!(memory_off(&[refused]).0, Status::NotObserved);
     }
 
     /// An Overview snapshot as `results.json` lists it, with one delivery whose headline is of kind `kind`.

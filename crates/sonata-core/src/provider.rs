@@ -124,12 +124,15 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String> {
-        // `disableClaudeAiConnectors` backs up `launch_env`'s switch: an `env` block in the user's own settings
-        // could replace the variable, but this setting's `true` wins from any settings source.
+        // `disableClaudeAiConnectors` backs up `launch_env`'s connectors switch: an `env` block in the user's own
+        // settings could replace the variable, but this setting's `true` wins from any settings source.
+        // `autoMemoryEnabled` backs up the memory switch, and outranks the user's, project and local settings, but
+        // only while that variable is neither true nor false: a false one (`0`, say) turns memory on.
         let mut args = vec![
             "--dangerously-skip-permissions".to_string(),
             "--settings".to_string(),
-            r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#.to_string(),
+            r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false}"#
+                .to_string(),
             "--disallowedTools".to_string(),
             "AskUserQuestion".to_string(),
         ];
@@ -154,9 +157,14 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     // The claude.ai connectors (Gmail, Slack, Atlassian...) act as the user, from their account. Claude Code stops
-    // fetching them when this is `false`; one that doesn't know it ignores it, so no `--help` check is needed.
+    // fetching them when this is `false`. Its automatic memory would carry a bot's own notes into its later tasks,
+    // past the lessons the PM keeps; `1` turns it off. One that doesn't know a variable ignores it, so no `--help`
+    // check is needed.
     fn launch_env(&self, _bot: &Bot) -> Vec<(String, String)> {
-        vec![("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string())]
+        vec![
+            ("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()),
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string()),
+        ]
     }
 
     fn extra_context_files(&self) -> Vec<(PathBuf, String)> {
@@ -635,7 +643,7 @@ mod tests {
     const AUTONOMOUS: [&str; 5] = [
         "--dangerously-skip-permissions",
         "--settings",
-        r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#,
+        r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false}"#,
         "--disallowedTools",
         "AskUserQuestion",
     ];
@@ -696,7 +704,8 @@ mod tests {
     fn claude_starts_without_the_users_claude_ai_connectors() {
         let off = ("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string());
         for model in [None, Some("sonnet")] {
-            assert_eq!(ClaudeAdapter.launch_env(&test_bot("x", model)), vec![off.clone()]);
+            let env = ClaudeAdapter.launch_env(&test_bot("x", model));
+            assert!(env.contains(&off), "{env:?}");
         }
         for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
             let env = other.launch_env(&test_bot("x", Some("m")));
@@ -711,15 +720,49 @@ mod tests {
             let args = ClaudeAdapter.launch_args(&test_bot("x", Some("sonnet")), resume, &all);
             let at = args.iter().position(|a| a == "--settings").expect("--settings");
             let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).expect("valid JSON");
-            assert_eq!(
-                settings,
-                serde_json::json!({"skipDangerousModePermissionPrompt": true, "disableClaudeAiConnectors": true})
-            );
+            assert_eq!(settings["disableClaudeAiConnectors"], true, "{settings}");
             for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
                 let args = other.launch_args(&test_bot("x", Some("m")), resume, &all);
                 assert!(!args.iter().any(|a| a.contains("disableClaudeAiConnectors")), "{args:?}");
                 let env = other.launch_env(&test_bot("x", Some("m")));
                 assert!(!env.iter().any(|(_, v)| v.contains("disableClaudeAiConnectors")), "{env:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn claude_starts_without_claude_codes_automatic_memory() {
+        let off = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string());
+        let connectors_off = ("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string());
+        for model in [None, Some("sonnet")] {
+            assert_eq!(ClaudeAdapter.launch_env(&test_bot("x", model)), vec![connectors_off.clone(), off.clone()]);
+        }
+        for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+            let env = other.launch_env(&test_bot("x", Some("m")));
+            assert!(env.iter().all(|(name, _)| name != &off.0), "{:?}: {env:?}", other.provider());
+        }
+    }
+
+    #[test]
+    fn claudes_settings_turn_off_automatic_memory_on_a_start_and_a_resume() {
+        let all = CliHelp::new(format!("{CLAUDE_HELP}{GROK_HELP}"));
+        for resume in [None, Some("abc-123")] {
+            let args = ClaudeAdapter.launch_args(&test_bot("x", Some("sonnet")), resume, &all);
+            let at = args.iter().position(|a| a == "--settings").expect("--settings");
+            let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).expect("valid JSON");
+            assert_eq!(
+                settings,
+                serde_json::json!({
+                    "skipDangerousModePermissionPrompt": true,
+                    "disableClaudeAiConnectors": true,
+                    "autoMemoryEnabled": false
+                })
+            );
+            for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+                let args = other.launch_args(&test_bot("x", Some("m")), resume, &all);
+                assert!(!args.iter().any(|a| a.contains("autoMemoryEnabled")), "{args:?}");
+                let env = other.launch_env(&test_bot("x", Some("m")));
+                assert!(!env.iter().any(|(_, v)| v.contains("autoMemoryEnabled")), "{env:?}");
             }
         }
     }

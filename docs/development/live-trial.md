@@ -164,9 +164,12 @@ Besides the checks of the trial's own setup and cleanup above:
   as the user's own `gh`. `routes_exist` and `routes_resolve` cover the four routes, Dev: Fix a defect included.
 - Every live run: `claude_connectors_off` reads `bots_started`: every Claude bot started with
   `ENABLE_CLAUDEAI_MCP_SERVERS=false` in its environment and `"disableClaudeAiConnectors": true` in the settings of
-  its `--settings` argument; `not_observed` when no Claude bot started. `nd_dialog` passes when a
-  `<scenario>-needs-you` snapshot shows a bot's dialog on a delivery's headline, its own or its running part's; it is
-  `not_observed` when no task needed the PM that way or the dialog was gone when the Overview was read.
+  its `--settings` argument; `not_observed` when no Claude bot started. `claude_memory_off` reads it the same way:
+  every Claude bot started with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment and
+  `"autoMemoryEnabled": false` in its settings (fifth run, finding 1); `not_observed` when no Claude bot started.
+  `nd_dialog` passes when a `<scenario>-needs-you` snapshot shows a bot's dialog on a delivery's headline, its own or
+  its running part's; it is `not_observed` when no task needed the PM that way or the dialog was gone when the
+  Overview was read.
 
 By scenario:
 

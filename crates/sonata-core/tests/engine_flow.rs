@@ -50,7 +50,7 @@ async fn first_message_starts_bot_and_delivers_envelope() {
         [
             "--dangerously-skip-permissions",
             "--settings",
-            r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true}"#,
+            r#"{"skipDangerousModePermissionPrompt":true,"disableClaudeAiConnectors":true,"autoMemoryEnabled":false}"#,
             "--disallowedTools",
             "AskUserQuestion",
             "--session-id"
@@ -63,6 +63,7 @@ async fn first_message_starts_bot_and_delivers_envelope() {
     assert_eq!(
         spec.env,
         BTreeMap::from([
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_string(), "1".to_string()),
             ("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()),
             ("SBOT_SOCKET".to_string(), h.paths.bridge_socket().to_string_lossy().into_owned()),
         ])
@@ -175,6 +176,40 @@ async fn claude_starts_and_resumes_without_the_users_claude_ai_connectors_and_no
         assert_eq!(spec.kind, provider.as_str());
         assert!(!spec.env.contains_key(switch), "{provider:?}: {:?}", spec.env);
         assert!(!spec.args.iter().any(|a| a.contains("disableClaudeAiConnectors")), "{:?}", spec.args);
+    }
+}
+
+#[tokio::test]
+async fn claude_starts_and_resumes_without_claude_codes_automatic_memory_and_no_other_cli_gets_the_switch() {
+    let h = harness();
+    let switch = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+    let (bot, _) = bot_with_delivered(&h, "hello").await;
+    let chosen = saved_session(&h, &bot.id).await.expect("id stored once the start succeeded");
+    h.engine.on_runtime_event(RuntimeEvent::Exited { pane_id: "w1:p1".into() }).await;
+    settle().await;
+    h.engine.queue_user_message(&bot.id, "again").unwrap();
+    h.engine.pump(&bot.id).await;
+    {
+        let s = h.rt.state();
+        assert_eq!(s.starts[0].env.get(switch).map(String::as_str), Some("1"), "{:?}", s.starts[0].env);
+        assert_eq!(s.starts[1].env.get(switch).map(String::as_str), Some("1"), "{:?}", s.starts[1].env);
+        assert!(s.starts[1].args.ends_with(&["--resume".to_string(), chosen]), "{:?}", s.starts[1].args);
+        for start in &s.starts[..2] {
+            let at = start.args.iter().position(|a| a == "--settings").expect("--settings");
+            let settings: serde_json::Value = serde_json::from_str(&start.args[at + 1]).unwrap();
+            assert_eq!(settings["autoMemoryEnabled"], false, "{:?}", start.args);
+        }
+    }
+
+    for provider in [Provider::Codex, Provider::Grok, Provider::Opencode] {
+        let other = h.engine.create_bot(NewBot { provider, ..claude_bot(provider.as_str()) }).unwrap();
+        h.engine.queue_user_message(&other.id, "hello").unwrap();
+        h.engine.pump(&other.id).await;
+        let s = h.rt.state();
+        let spec = s.starts.last().unwrap();
+        assert_eq!(spec.kind, provider.as_str());
+        assert!(!spec.env.contains_key(switch), "{provider:?}: {:?}", spec.env);
+        assert!(!spec.args.iter().any(|a| a.contains("autoMemoryEnabled")), "{:?}", spec.args);
     }
 }
 

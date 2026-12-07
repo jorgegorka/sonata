@@ -625,11 +625,12 @@ The Code section's line on the user's own browser, screen and apps is only an
 instruction, and the bots run with their approval prompts off. So Sonata also
 starts every Claude, Codex and Grok bot, in a delivery or not, Master included,
 without the tools that act on the user's own desktop, browser and accounts, and
-without the memory of the user's other work (`provider.rs`,
-`ClaudeAdapter::launch_args` and `::launch_env`, `CODEX_OFF` and
-`GrokAdapter::launch_args`). The same options and environment go into a fresh
-start and a resume: the engine sets a bot's `LaunchSpec.env` from the adapter's
-`launch_env`, and Herdr starts the bot's terminal with it (`tab.create`).
+without the memory of the user's other work or a memory of their own
+(`provider.rs`, `ClaudeAdapter::launch_args` and `::launch_env`, `CODEX_OFF`
+and `GrokAdapter::launch_args`). The same options and environment go into a
+fresh start and a resume: the engine sets a bot's `LaunchSpec.env` from the
+adapter's `launch_env`, and Herdr starts the bot's terminal with it
+(`tab.create`).
 
 - **Claude Code: `--no-chrome`.** Claude in Chrome drives the user's real
   Chrome, signed in as them. Claude Code refuses an option it doesn't know
@@ -674,6 +675,25 @@ start and a resume: the engine sets a bot's `LaunchSpec.env` from the adapter's
   Neither is gated on `--help`: a Claude Code that doesn't know the variable
   ignores it. The docs don't say how a Claude Code older than the setting treats
   the unknown key in `--settings`; that is untested.
+- **Claude Code: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and
+  `"autoMemoryEnabled":false`.** Claude Code's automatic memory keeps a bot's
+  own notes for its later sessions, in a folder keyed by the bot's folder
+  (`~/.claude/projects/<its folder>/memory/`). In the fifth live trial the setup
+  check's `dev-qa` wrote a note there, and a fresh `dev-qa` session for another
+  task read it and added its own (`live-trial.md`, fifth run, finding 1). In
+  the app a bot's notes would reach its later tasks without the PM keeping them;
+  Sonata's lessons, which the PM keeps, are for that (`engine/lessons.rs`). It
+  is Claude's match for Codex's `features.memories=false` and Grok's
+  `--no-memory`. As with the connectors, the variable goes into the bot's
+  environment and the setting into the `--settings` JSON. In Claude Code
+  2.1.337 (read in its binary), the variable set to `1`, `true`, `yes` or `on`
+  turns automatic memory off before any setting is read, and set to `0`,
+  `false`, `no` or `off` turns it on whatever the settings say. Otherwise the
+  settings' `autoMemoryEnabled` decides, and `--settings` outranks the user's,
+  project and local settings (managed settings outrank it). So the setting backs
+  the variable up only while the variable is neither true nor false: an `env`
+  block in the user's own settings that set it to `0` could turn memory back
+  on. Neither is gated on `--help`.
 
 The MCP servers the user added can't be turned off safely. For Codex,
 `-c mcp_servers.<name>.enabled=false` for a server the user hasn't configured
