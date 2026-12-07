@@ -560,7 +560,9 @@ The product owner confirmed every recommendation below on 2026-12-06.
     the same command; names are bots' words and add receipt weight.
 13. **The user's own MCP servers.** (a) List them in the setup check; (b) an admin switch to start bots with only
     their own servers (`--strict-mcp-config` for Claude); (c) nothing. *Recommend (a)* now, (b) if a trial shows a
-    bot using one on the user's machine.
+    bot using one on the user's machine. *Decided after the fifth live trial: (a), and no switch.* The product
+    owner's answer: "If the user has configured MCP servers and asks us to use them, we should." Bots keep the user's
+    own servers so a request can use them; the setup check names them. The claude.ai connectors stay off (§2.6.5).
 14. **Terminal text when a step's turn ends without a result.** (a) A folded notice with the last line; (b) hide it;
     (c) as today. *Recommend (a).* The PM keeps the evidence without reading a terminal dump as a message.
 15. **Which refs may Sonata's push write in the user's checkout?** `git push <remote> …` also updates

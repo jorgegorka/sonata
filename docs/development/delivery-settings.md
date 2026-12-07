@@ -713,6 +713,13 @@ sessions were offered. So the setup check names them instead, as a notice under
 its items that is never a problem: "Bots can also use these tools from your own
 setup: node_repl (Codex)" (`deliverySetup.mcpServers`).
 
+They stay on by choice, not only because they can't be turned off. The product
+owner's answer after the fifth live trial: "If the user has configured MCP
+servers and asks us to use them, we should." A request that names one of the
+user's tools, such as their issue tracker, can have a bot use it. There is no
+admin switch to start bots without them (`compounding.md` §8, Q13). The
+claude.ai connectors are a separate answer and stay off (above).
+
 - **Whose.** The servers of the CLIs the delivery bots run on: the bots of the
   roles and of the ticked workflows' steps. The check records them with its
   other findings (`DeliveryProbe.mcp_servers`, `SetupCheck.mcp_servers`), so
