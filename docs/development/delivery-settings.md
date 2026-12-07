@@ -691,7 +691,9 @@ adapter's `launch_env`, and Herdr starts the bot's terminal with it
   the app a bot's notes would reach its later tasks without the PM keeping them;
   Sonata's lessons, which the PM keeps, are for that (`engine/lessons.rs`). It
   is Claude's match for Codex's `features.memories=false` and Grok's
-  `--no-memory`. As with the connectors, the variable goes into the bot's
+  `--no-memory`. It applies to every Claude bot Sonata starts, chat bots too;
+  the product owner confirmed that ("Sonata has its own memory"). As with the
+  connectors, the variable goes into the bot's
   environment and the setting into the `--settings` JSON. In Claude Code
   2.1.337 (read in its binary), the variable set to `1`, `true`, `yes` or `on`
   turns automatic memory off before any setting is read, and set to `0`,
