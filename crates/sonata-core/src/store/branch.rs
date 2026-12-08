@@ -367,6 +367,18 @@ impl Store {
         Ok(())
     }
 
+    /// A pass ending the holding turn of `work_item` found HEAD off the project's branch, before it puts the worktree
+    /// back: a pass that tries again once HEAD is back on the branch still holds the turn as `moved`. `turn_ended`
+    /// writes the reason the turn is held for.
+    pub fn turn_moved(&self, work_item: &str) -> Result<()> {
+        self.check_owner("work_items", work_item)?;
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_turns SET hold = ?2 WHERE work_item_id = ?1 AND state = 'holding'",
+            params![work_item, TurnHold::Moved.as_str()],
+        )?;
+        Ok(())
+    }
+
     /// Ending the turn of `work_item` failed this time; it stays on, and no pass tries again before `retry_at`.
     pub fn turn_end_error(&self, work_item: &str, error: &str, retry_at: &str) -> Result<()> {
         self.check_owner("work_items", work_item)?;

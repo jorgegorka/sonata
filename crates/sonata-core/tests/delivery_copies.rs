@@ -4227,6 +4227,97 @@ async fn a_turn_end_that_fails_keeps_the_line_waiting_and_says_why() {
     assert_holds(&d, &second, "tried again once its time came");
 }
 
+/// Makes the engine's Git one that refuses to clean a worktree, while the folder this returns lives.
+fn git_that_cannot_clean(d: &Delivery) -> tempfile::TempDir {
+    let bin = tempfile::tempdir().unwrap();
+    let real = d.repo.git(&["--exec-path"]);
+    let refuse = "for arg in \"$@\"; do [ \"$arg\" = clean ] && { echo 'fatal: cannot clean' >&2; exit 1; }; done";
+    script(&bin.path().join("git"), &format!("{refuse}\nexec '{real}/git' \"$@\""));
+    d.h.engine.set_command_path(bin.path().display().to_string());
+    bin
+}
+
+#[tokio::test]
+async fn a_turn_end_retried_after_head_was_put_back_still_holds_it_as_moved() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let start = code_start(&d, &first);
+    let branch = the_branch(&d).branch;
+    git_in(&code, &["checkout", "-q", "--detach"]);
+    let off = commit_on(&code, "export.csv", "id,total\n");
+    std::fs::write(code.join("draft.txt"), "Half a thought.\n").unwrap();
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+    let no_clean = git_that_cannot_clean(&d);
+
+    review(&d, &first, Verdict::Passed).await;
+
+    // The first pass put HEAD back on the branch, then failed to clean the worktree.
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert!(turn.error.as_deref().is_some_and(|error| error.contains("cannot clean")), "{turn:?}");
+    assert_eq!((turn.state, turn.attempts), (TurnState::Holding, 1));
+    assert_eq!(git_in(&code, &["symbolic-ref", "HEAD"]), format!("refs/heads/{branch}"), "back on the branch");
+    assert!(code.join("draft.txt").exists(), "the clean did not run");
+    assert_waits(&d, &second).await;
+
+    // Git cleans again: the pass that tries again holds the turn as the first would have, and keeps what it saved.
+    drop(no_clean);
+    with_git(&d.h);
+    at(&d.h, now + Duration::minutes(1));
+    reconcile(&d).await;
+
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.end_sha.as_deref(), turn.commits, turn.leftovers.as_deref(), turn.error),
+        (TurnState::Held, Some(TurnHold::Moved), Some(start.as_str()), Some(0), Some(saved.as_str()), None)
+    );
+    assert_eq!(tip(&d.repo, &format!("{saved}^")), Some(off), "the commit made off the branch is still kept");
+    assert_eq!(file_at(&d.repo, &saved, "draft.txt"), "Half a thought.");
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    let chat = task_chat(&d, &first).await;
+    assert_eq!(notices(&d.h, &chat, DELIVERY_HELD), [json!({})], "the PM is asked once");
+    assert_waits(&d, &second).await;
+}
+
+#[tokio::test]
+async fn a_turn_end_retried_after_the_worktree_was_reset_keeps_the_work_the_first_pass_saved() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    std::fs::write(code.join("README.md"), "# Shop\n\nChanged.\n").unwrap();
+    std::fs::write(code.join("draft.txt"), "Half a thought.\n").unwrap();
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+    let no_clean = git_that_cannot_clean(&d);
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    // The first pass saved the work and reset the worktree, then failed to clean it.
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let earlier = tip(&d.repo, &saved).expect("the first pass saved the work");
+    assert_eq!(file_at(&d.repo, &earlier, "README.md"), "# Shop\n\nChanged.");
+    assert_eq!(std::fs::read_to_string(code.join("README.md")).unwrap(), "# Shop\n", "the reset ran");
+    assert!(code.join("draft.txt").exists(), "the clean did not run");
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.attempts), (TurnState::Holding, 1));
+
+    drop(no_clean);
+    with_git(&d.h);
+    at(&d.h, now + Duration::minutes(1));
+    reconcile(&d).await;
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.leftovers.as_deref(), turn.error),
+        (TurnState::Done, None, Some(saved.as_str()), None)
+    );
+    let kept = d.repo.git(&["rev-list", &saved]);
+    assert!(kept.lines().any(|commit| commit == earlier), "the change the first pass saved is still under the ref");
+    assert_eq!(file_at(&d.repo, &saved, "draft.txt"), "Half a thought.");
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    assert_holds(&d, &second, "the second takes the turn");
+}
+
 #[tokio::test]
 async fn a_turn_end_is_retried_at_startup() {
     let d = delivery();

@@ -1640,8 +1640,8 @@ impl Engine {
         Ok(Some(reference))
     }
 
-    /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named `reference`. Whether it had
-    /// any. Its tree is the copy's files: a scratch index in `folders.task` leaves the copy's own as it is; seeded
+    /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named `reference`
+    /// (`point_leftovers`). Whether it had any. Its tree is the copy's files: a scratch index in `folders.task` leaves the copy's own as it is; seeded
     /// from HEAD, it keeps tracked files that match `.gitignore`. Ignored files are not saved. When the copy's index
     /// holds what neither HEAD nor the files do, such as a file staged and then changed again, the index is saved too,
     /// as `git stash` keeps it: a commit on top of HEAD that is the leftovers' second parent. An index that can't be
@@ -1683,8 +1683,48 @@ impl Engine {
         }
         commit_tree.extend(["-m", &message, tree.trim()]);
         let commit = git(&commit_tree, &signed, git::TIMEOUT)?;
-        git(&["update-ref", reference, commit.trim()], &[ceiling], git::TIMEOUT)?;
+        self.point_leftovers(folders, reference, commit.trim(), title)?;
         Ok(true)
+    }
+
+    /// Points `reference`, which names what a copy left, at `commit`, never losing what an earlier pass that failed
+    /// later saved under it: a ref that holds `commit` already stays, one that `commit` holds moves to it, and any
+    /// other moves to a commit with `commit`'s files whose parents are `commit` and the earlier one. Git moves the ref
+    /// only from the commit read here.
+    fn point_leftovers(
+        &self,
+        folders: &CopyFolders,
+        reference: &str,
+        commit: &str,
+        title: &str,
+    ) -> std::result::Result<(), String> {
+        let ceiling = ("GIT_CEILING_DIRECTORIES", text(&folders.ceiling)?);
+        let mut signed = vec![ceiling];
+        signed.extend(IDENTITY);
+        let git = |args: &[&str], env: &[(&str, &str)]| self.git_with(&folders.code, args, env, git::TIMEOUT);
+        let holds = |commit: &str, ancestor: &str| {
+            git::is_ancestor(self.command_path().as_deref(), &folders.code, &[ceiling], ancestor, commit)
+                .map_err(|e| e.to_string())
+        };
+        let earlier = match git(&["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")], &[ceiling]) {
+            Ok(earlier) => Some(earlier.trim().to_string()),
+            Err(GitError::Failed { code: Some(1), .. }) => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        let target = match &earlier {
+            None => commit.to_string(),
+            Some(earlier) if holds(commit, earlier)? => commit.to_string(),
+            Some(earlier) if holds(earlier, commit)? => return Ok(()),
+            Some(earlier) => {
+                let message = format!("Sonata: work of {title}, with what was saved of it before");
+                let tree = format!("{commit}^{{tree}}");
+                let both = ["commit-tree", "-p", commit, "-p", earlier, "-m", &message, &tree];
+                git(&both, &signed).map_err(|e| e.to_string())?.trim().to_string()
+            }
+        };
+        let old = earlier.unwrap_or_else(|| "0".repeat(commit.len()));
+        git(&["update-ref", reference, &target, &old], &[ceiling]).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// The tree the copy's own index holds, written from a copy of it in the task's folder, so the copy's own stays

@@ -580,7 +580,12 @@ each turn from `turns_to_end`:
      again if something removed it. `symbolic-ref -q HEAD` tells whether HEAD is still on
      `refs/heads/<branch>`. If not, `moved` is set, and the leftovers commit's parent is that
      HEAD, so the off-branch commits are kept too; with no uncommitted work, the ref names that
-     HEAD itself. A ref an earlier pass saved before it failed is found again and recorded.
+     HEAD itself. A ref an earlier pass saved before it failed is found again and recorded, and
+     never moved to a commit that doesn't hold it (`point_leftovers`): a pass that tries again
+     after `reset --hard` ran saves what is left as a commit whose parents are that commit and
+     the earlier one. A `moved` finding is written on the still-`holding` row (`turn_moved`,
+     `hold = moved`) before the put-back, so a pass that tries again after `checkout --force`
+     ran still holds the turn as `moved`, and saves nothing over the earlier ref.
      Then, after the reads of step 5, the worktree is put back:
      - `checkout --force <branch>` if HEAD moved;
      - `reset --hard`, with no commit named, so the branch doesn't move;
@@ -745,7 +750,7 @@ This updates the table in delivery-settings.md §3.3:
 |---|---|
 | `.git/worktrees/<name>` metadata | `worktree add` / `worktree remove` of Sonata's own worktrees: the project branch's, a legacy delivery's own copy, the setup check's throwaway copy; `worktree add --force` only to put back the project branch's own missing folder at its own path (§3.3) |
 | `refs/heads/sonata/*` | one per project branch, made when it is first needed; one per legacy delivery copy. Moved by bots' commits; moved by Sonata only by Discard's compare-and-swap back to the delivery's start; deleted only when empty, compare-and-delete, at retirement or a legacy copy's removal |
-| `refs/sonata/leftovers/<task>` and `refs/sonata/leftovers/branch-<id>`, with their objects | uncommitted work at a turn's end or a branch's retirement, with staged work as a second parent when it differs, and HEAD as the parent when a bot left HEAD off the branch; never deleted |
+| `refs/sonata/leftovers/<task>` and `refs/sonata/leftovers/branch-<id>`, with their objects | uncommitted work at a turn's end or a branch's retirement, with staged work as a second parent when it differs, and HEAD as the parent when a bot left HEAD off the branch; never moved to a commit that doesn't hold what it named (a pass that tries again adds the earlier commit as a parent); never deleted |
 | `refs/sonata/discarded/<task>` | the end of a discarded delivery, before the branch moves back; create-only; never deleted |
 | `reset --hard`, `checkout --force <branch>`, `clean -fd` | only in Sonata's own project-branch worktree, at a turn's end and at Discard; `clean` without `-x`, so ignored files stay |
 

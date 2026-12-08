@@ -1845,6 +1845,7 @@ pub struct DeliveryTurn {
     /// None with copies off, and for an adopted turn.
     pub branch_id: Option<String>,
     pub state: TurnState,
+    /// Why it is held. A holding turn has `moved` once a pass that ended it found HEAD off the branch and then failed.
     pub hold: Option<TurnHold>,
     /// The branch tip when the delivery took the turn.
     pub start_sha: Option<String>,

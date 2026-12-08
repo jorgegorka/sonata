@@ -149,8 +149,11 @@ impl Engine {
 
     /// Saves what the delivery `due` left in the worktree of the project's branch that the branch doesn't hold, under
     /// `refs/sonata/leftovers/<task>`: its uncommitted work, as a commit on top of HEAD (`write_leftovers`), and HEAD
-    /// itself when the bots left it off the branch, `reference`, so its commits are kept too. Whether HEAD was off the
-    /// branch, and the ref, if anything was saved by this pass or an earlier one that failed later.
+    /// itself when the bots left it off the branch, `reference`, so its commits are kept too. That HEAD was off is
+    /// recorded on the turn before the worktree is put back (`Store::turn_moved`), so a pass that tries again after an
+    /// earlier one put HEAD back on the branch and then failed still finds it, and saves nothing over that pass's ref.
+    /// Whether HEAD was off the branch, and the ref, if anything was saved by this pass or an earlier one that failed
+    /// later.
     fn save_turn_leftovers(
         &self,
         folders: &CopyFolders,
@@ -165,14 +168,22 @@ impl Engine {
         };
         let moved = on.as_deref() != Some(reference);
         let saved = format!("{LEFTOVERS}/{}", due.turn.work_item_id);
+        if !moved && due.turn.hold == Some(TurnHold::Moved) {
+            // An earlier pass saved HEAD and the work, then checked the branch out: what is left, its ref holds.
+            let earlier = read(&["rev-parse", "--verify", "--quiet", &saved]).is_ok();
+            return Ok((true, earlier.then_some(saved)));
+        }
         let mut wrote = self.write_leftovers(folders, &saved, &due.title)?;
         if moved && !wrote {
             let head = read(&["rev-parse", "--verify", "HEAD"]).map_err(|e| e.to_string())?;
             let tip = read(&["rev-parse", "--verify", "--quiet", reference]).unwrap_or_default();
             if head.trim() != tip.trim() {
-                read(&["update-ref", &saved, head.trim()]).map_err(|e| e.to_string())?;
+                self.point_leftovers(folders, &saved, head.trim(), &due.title)?;
                 wrote = true;
             }
+        }
+        if moved {
+            self.store.turn_moved(&due.turn.work_item_id).map_err(|e| e.to_string())?;
         }
         if wrote {
             tracing::info!(task = %due.turn.work_item_id, leftovers = %saved, moved, "saved what the delivery left in the worktree of the project's branch");
