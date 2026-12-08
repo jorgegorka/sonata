@@ -18,6 +18,10 @@
   changes that were staged but not committed. A copy is kept instead of removed
   when a submodule in it holds uncommitted work, or when it was left with
   unresolved merge conflicts.
+- Approving a file now checks that the delivery's copy of the code still holds
+  the version you saw. If a bot changed or deleted it while you looked, Sonata
+  asks you to approve the new version before the next step starts or the
+  delivery finishes.
 
 ## 2.0.2 — 2026-12-07
 

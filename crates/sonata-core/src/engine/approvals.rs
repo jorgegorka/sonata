@@ -96,10 +96,13 @@ impl Engine {
     }
 
     /// What the delivery's copy of the code holds now of the files the standing approvals took from it, for check 5
-    /// to read after the files `handed_in`: a new snapshot of each one whose version neither a standing approval nor
-    /// `handed_in` has, and a tombstone for each one that is gone, is no longer a regular file, is reached through a
-    /// link or is too large to snapshot. Each place is read once. Nothing is read unless the run's delivery has a
-    /// ready copy and separate copies are on, and never a place that is not a plain path inside the copy.
+    /// to read after the files `handed_in`: a new snapshot of each one whose version check 5 would not read last
+    /// without it, and a tombstone for each one that is gone, is no longer a regular file, is reached through a
+    /// link or is too large to snapshot. No snapshot is needed of the version of the last file handed in from the
+    /// same place, or, when none was, of a version a standing approval or `handed_in` has. So a file handed in that
+    /// the copy no longer holds never outdates the approval of the version it holds now. Each place is read once.
+    /// Nothing is read unless the run's delivery has a ready copy and separate copies are on, and never a place
+    /// that is not a plain path inside the copy.
     pub(super) fn on_disk(
         &self,
         run: &WorkflowRun,
@@ -116,8 +119,9 @@ impl Engine {
         }
         let code = if places.is_empty() { None } else { self.run_copy(&run.id)? };
         let Some(code) = code else { return Ok(Vec::new()) };
-        let known = |f: &Attachment| {
-            approved.iter().copied().chain(handed_in).any(|k| gates::same_file(k, f) && k.sha256 == f.sha256)
+        let known = |f: &Attachment| match handed_in.iter().rev().find(|k| k.repo_path == f.repo_path) {
+            Some(last) => last.sha256 == f.sha256,
+            None => approved.iter().copied().chain(handed_in).any(|k| gates::same_file(k, f) && k.sha256 == f.sha256),
         };
         let (mut changed, mut removed) = (Vec::new(), Vec::new());
         for place in places {
@@ -213,7 +217,9 @@ impl Engine {
     }
 
     /// Where the run goes once the user `decided` at the approval `visit`: an approved re-approval checks the
-    /// result's files again and goes on to where the run was going; otherwise the answer's arrow.
+    /// result's files again and goes on to where the run was going; otherwise the answer's arrow. Approved, check 5
+    /// first reads what the copy of the code holds now of the approved files: one a bot changed or deleted while the
+    /// user looked is asked again, and once that is approved the run goes where the approved arrow leads.
     fn after_answer(
         &self,
         run: &WorkflowRun,
@@ -228,10 +234,17 @@ impl Engine {
         let mut files = self.deliverables_of(source)?;
         let report =
             StepReport { outcome: Some(decided.status.as_str().into()), verdict: None, decision: None, lesson: None };
+        let approved = decided.status == ApprovalStatus::Approved;
+        let on_disk;
         let from = match decided.resume_to.as_deref() {
-            Some(to) if decided.status == ApprovalStatus::Approved => {
+            Some(to) if approved => {
                 files.extend(self.on_disk(run, &ledger.approvals, &files)?);
                 Gate::Fresh { to, files: &files }
+            }
+            // The approval just decided stands, so check 5 meets what the copy holds now of the files it approved.
+            None if approved => {
+                on_disk = self.on_disk(run, &ledger.approvals, &[])?;
+                Gate::Result { step, report: &report, files: &on_disk }
             }
             _ => Gate::Result { step, report: &report, files: &[] },
         };

@@ -830,8 +830,13 @@ made in the delivery copy that nobody handed in, and files deleted from it.
 3. **Reading the disk.** `Engine::on_disk(run, approvals, handed_in) ->
    Result<Vec<Attachment>>` (`engine/approvals.rs`) reads, once each, every place
    (`repo_path`) the standing approvals' artifacts name, at `<copy>/<repo_path>`:
-   - a version some standing approval has for that file, or one of `handed_in`
-     has: skipped, so a file a step just handed in is not snapshotted twice;
+   - the version of the last file `handed_in` has from that place, or, when
+     nothing was handed in from there, a version some standing approval or one of
+     `handed_in` has: skipped, so a file a step just handed in is not snapshotted
+     twice. The place comes first: when the copy no longer holds the version
+     handed in from there (say the user approved a newer one a bot wrote
+     meanwhile), the copy's version is snapshotted so it comes last; otherwise the
+     older handed-in version would outdate that approval;
    - another version: snapshotted, from the open file, into a new
      `result-evidence/<ulid>/<n>/<name>` and returned with its `repo_path`;
    - missing, no longer a regular file, reached through a link, unreadable, or over
@@ -855,8 +860,12 @@ made in the delivery copy that nobody handed in, and files deleted from it.
 4. **Plugging into check 5.** The on-disk list is appended to `files` after the
    handed-in deliverables, so the version on disk wins for the same file. That
    happens wherever the pipeline enters with files: the step result
-   (`Gate::Result`, `run_then` in `engine/workflows.rs`), the answer to an approval
-   (`Gate::Fresh`, `after_answer` in `engine/approvals.rs`), Continue anyway
+   (`Gate::Result`, `run_then` in `engine/workflows.rs`), the approved answer to an
+   approval (`after_answer` in `engine/approvals.rs`: `Gate::Fresh` for a
+   re-approval; for a first approval, `Gate::Result` with the disk's list alone,
+   read once the approval just made stands, so a file a bot changed or deleted
+   while the user looked is asked again, `resume_to` = the approved arrow's
+   target, before the run opens that target or finishes), Continue anyway
    (`Gate::Fresh`, `continue_anyway` in `engine/gates.rs`), and the answer to a
    step's question (`after_decision` in `engine/decisions.rs`, through
    `gates::answered`). Check again enters with `Gate::Target`, which carries no

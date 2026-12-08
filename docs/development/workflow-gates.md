@@ -531,7 +531,10 @@ State machine for one approval visit:
   (sha256 1a2b3c…). Note: …" or "The user requested changes: …". The transaction
   also writes `decided_by='user'`, `decided_at`, `comment` and continues the
   pipeline at check 6. The target is `resume_to` if set, else the arrow for the
-  decision.
+  decision. In a delivery's copy of the code (Phase 2), an approved answer meets
+  check 5 first, with what the copy holds now of the approved files: a file a bot
+  changed or deleted while the user looked is asked again, `resume_to` = that
+  target (`delivery-settings.md` §3.6).
 - **Freshness (check 5):** a "standing" approval is the latest `approved` row per
   approval step. The check fires when the closing result has an attachment with
   the **same file name** as a standing approved artifact and a SHA-256 that

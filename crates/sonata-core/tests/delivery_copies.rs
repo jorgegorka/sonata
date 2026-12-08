@@ -2072,6 +2072,133 @@ async fn continuing_past_the_review_rounds_meets_an_approved_file_changed_on_dis
     assert_eq!(asked.changed, ["spec.md"]);
 }
 
+/// Starts a task that runs `workflow`. Write hands in `docs/spec.md` and `docs/api.md` from where its bots work, and
+/// the run waits for the user to approve them. Returns the task, where its bots work, and what the user is asked.
+async fn specs_waiting(d: &Delivery, workflow: &Workflow) -> (WorkItem, PathBuf, ApprovalView) {
+    let started = task(d, workflow, "Add CSV export");
+    settle().await;
+    let code = copy_row(d, &started.id).map_or_else(|| d.repo.path().to_path_buf(), |row| PathBuf::from(row.path));
+    let (spec, api) = (write_at(&code, "docs/spec.md", "Spec v1"), write_at(&code, "docs/api.md", "API v1"));
+    let handed = hand_in_files(&d.h, &open_step(d, &started), "The spec.", &[&spec, &api]).await;
+    assert!(handed.ok, "{handed:?}");
+    let asked = waiting_approval(d, &started).await.expect("Approve asks the user");
+    assert_eq!(asked.artifacts, [approved_file("spec.md", "Spec v1"), approved_file("api.md", "API v1")]);
+    (started, code, asked)
+}
+
+#[tokio::test]
+async fn approving_a_file_a_bot_changed_in_the_copy_while_the_user_looked_asks_again_about_the_version_on_disk() {
+    let d = approving(true);
+    let (started, copy, asked) = specs_waiting(&d, &d.code).await;
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    approve(&d, &started, &asked);
+    settle().await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Paused, "Ship does not open on a spec nobody approved");
+    let again = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(again.artifacts, [approved_file("spec.md", "Spec v2"), approved_file("api.md", "API v1")]);
+    assert_eq!((again.changed.as_slice(), again.removed.as_slice()), (&["spec.md".to_string()][..], &[][..]));
+    let rows = approvals(&d, &started);
+    let [old, _] = &rows[..] else { panic!("{rows:?}") };
+    let by = old.outdated_by.as_ref().expect("outdated by the version on disk");
+    assert_eq!((&by["name"], &by["sha256"]), (&json!("spec.md"), &json!(hash(b"Spec v2"))));
+    assert_eq!(statuses(&d, &started), ["outdated", "waiting"]);
+
+    approve(&d, &started, &again);
+    settle().await;
+    assert_eq!(run_status(&d, &started), RunStatus::Running);
+    let shipping = open_step(&d, &started);
+    assert_eq!(shipping.bot_id, d.reviewer.id, "Ship opens once the user approved the version on disk");
+    let told = requests(&d.h, &shipping).concat();
+    assert!(told.contains(&hash(b"Spec v2")[..12]), "Ship is told the version the user approved: {told}");
+    assert_eq!(statuses(&d, &started), ["outdated", "approved"]);
+}
+
+#[tokio::test]
+async fn approving_a_file_a_bot_deleted_from_the_copy_while_the_user_looked_asks_again_and_names_it_removed() {
+    let d = approving(true);
+    let (started, copy, asked) = specs_waiting(&d, &d.code).await;
+    std::fs::remove_file(copy.join("docs/spec.md")).unwrap();
+    approve(&d, &started, &asked);
+    settle().await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Paused, "Ship does not open without the spec");
+    let again = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(again.artifacts, [approved_file("api.md", "API v1")], "the removed file is left out");
+    assert_eq!((again.changed.as_slice(), again.removed.as_slice()), (&[][..], &["spec.md".to_string()][..]));
+    let rows = approvals(&d, &started);
+    let [old, _] = &rows[..] else { panic!("{rows:?}") };
+    let by = old.outdated_by.as_ref().expect("outdated by the removed file");
+    assert_eq!((&by["name"], &by["sha256"]), (&json!("spec.md"), &json!(null)));
+
+    approve(&d, &started, &again);
+    settle().await;
+    assert_eq!(open_step(&d, &started).bot_id, d.reviewer.id, "the user approved the code without it");
+}
+
+/// Write → Approve by the user (approved → Done, changes requested → Write).
+fn approve_to_done(name: &str, writer: &Bot, _: &Bot) -> NewWorkflow {
+    NewWorkflow { name: name.into(), ..write_then_approve(writer) }
+}
+
+#[tokio::test]
+async fn a_run_its_approval_ends_does_not_finish_on_a_file_changed_in_the_copy_while_the_user_looked() {
+    let d = delivery_of(true, approve_to_done);
+    let (started, copy, asked) = specs_waiting(&d, &d.code).await;
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    approve(&d, &started, &asked);
+    settle().await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Paused, "the run does not finish on a stale approval");
+    let again = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(again.artifacts[0], approved_file("spec.md", "Spec v2"));
+    assert_eq!(again.changed, ["spec.md"]);
+
+    approve(&d, &started, &again);
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+    assert_eq!(statuses(&d, &started), ["outdated", "approved"]);
+}
+
+#[tokio::test]
+async fn approving_files_unchanged_in_the_copy_goes_on_without_a_new_snapshot() {
+    let d = approving(true);
+    let (started, _, asked) = specs_waiting(&d, &d.code).await;
+    let before = snapshots(&d);
+    approve(&d, &started, &asked);
+    settle().await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Running);
+    assert_eq!(open_step(&d, &started).bot_id, d.reviewer.id, "Ship opens");
+    assert_eq!(statuses(&d, &started), ["approved"]);
+    assert_eq!(snapshots(&d), before);
+}
+
+#[tokio::test]
+async fn asking_for_changes_to_a_file_changed_in_the_copy_meanwhile_sends_the_work_back_without_asking_again() {
+    let d = approving(true);
+    let (started, copy, asked) = specs_waiting(&d, &d.code).await;
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    let changes = ApprovalAnswer::ChangesRequested;
+    d.h.engine.answer_approval(run_id(&started), &asked.approval_id, changes, Some("Shorter, please.".into())).unwrap();
+    settle().await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Running);
+    assert_eq!(open_step(&d, &started).bot_id, d.writer.id, "Write gets the work back");
+    assert_eq!(statuses(&d, &started), ["changes_requested"]);
+}
+
+#[tokio::test]
+async fn with_separate_copies_off_approving_does_not_check_the_disk() {
+    let d = approving(false);
+    let (started, checkout, asked) = specs_waiting(&d, &d.code).await;
+    std::fs::write(checkout.join("docs/spec.md"), "Spec v2").unwrap();
+    approve(&d, &started, &asked);
+    settle().await;
+
+    assert_eq!(open_step(&d, &started).bot_id, d.reviewer.id, "Ship opens");
+    assert_eq!(statuses(&d, &started), ["approved"]);
+}
+
 /// Write → Review, where Write takes the bot that writes the code and Review the one that reviews it from the
 /// Delivery setup, and Review should use another AI company than Write. `any` only builds the steps.
 fn by_roles(name: &str, any: &Bot) -> NewWorkflow {
