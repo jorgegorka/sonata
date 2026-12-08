@@ -45,6 +45,9 @@ pub(super) const BRANCHES: &str = "sonata/";
 const LEFTOVERS: &str = "refs/sonata/leftovers";
 /// The scratch index that saving the leftovers uses, in the task's folder, so the copy's own index stays as it is.
 const SCRATCH_INDEX: &str = "leftovers.index";
+/// Where saving the leftovers copies the copy's own index, in the task's folder, to write its staged work as a tree:
+/// `write-tree` may rewrite the index it reads, and the copy's own stays as it is.
+const STAGED_INDEX: &str = "staged.index";
 /// A setup check's throwaway copy of the code: `<deliveries>/<project>/check-<ulid>`.
 const CHECK_COPY: &str = "check-";
 /// What the setup check looks at, in the order the UI shows it. The engine checks the first four itself.
@@ -747,10 +750,11 @@ impl Engine {
     }
 
     /// Removes the copies of deliveries that are over: the task is finished or gone, nothing below it still works,
-    /// and no session of theirs is kept (`keep_copies`). A copy's uncommitted work is saved first, under
-    /// `refs/sonata/leftovers/<task>`, and a branch with nothing on it goes too. A copy that can't be removed stays
-    /// ready, with the error, and no pass tries it again before a wait that doubles with each failure in a row
-    /// (`retry_delay`). Runs no Git when no copy is due, and one pass at a time.
+    /// and no session of theirs is kept (`keep_copies`). A copy's uncommitted work, staged work included, is saved
+    /// first, under `refs/sonata/leftovers/<task>`, and a branch with nothing on it goes too. A copy that can't be
+    /// removed, such as one whose submodule holds work Sonata can't save, stays ready, with the error, and no pass
+    /// tries it again before a wait that doubles with each failure in a row (`retry_delay`). Runs no Git when no copy
+    /// is due, and one pass at a time.
     pub fn tidy_copies(&self) -> Result<()> {
         let _pass = self.inner.tidying.lock().unwrap();
         let kept = self.inner.kept_copies.lock().unwrap().clone();
@@ -1017,7 +1021,8 @@ impl Engine {
 
     /// Stops the programs the bots left running in the copy, saves the copy's uncommitted work, removes the copy and
     /// its task's folder, and deletes its branch if nothing is on it. Nothing runs before the row is shown to name
-    /// Sonata's own copy, and a copy whose work can't be saved, because Git no longer knows it, stays.
+    /// Sonata's own copy. A copy whose work Sonata can't save stays, with nothing stopped or removed: Git no longer
+    /// knows it, or one of its submodules holds work (`submodules_with_work`). So does a copy whose work fails to save.
     fn remove_copy(&self, row: &DeliveryWorkspace, title: &str) -> std::result::Result<(), String> {
         let folders = self.copy_folders(row)?;
         let repository = Path::new(&row.repository);
@@ -1029,6 +1034,15 @@ impl Engine {
         let gone = missing(&folders.code);
         if !listed && !gone {
             return Err(format!("Git no longer lists {} as a worktree of {}", row.path, row.repository));
+        }
+        if listed && !gone {
+            let held = self.submodules_with_work(&folders)?;
+            if !held.is_empty() {
+                return Err(format!(
+                    "the copy is kept because a submodule holds uncommitted work that Sonata can't save: {}",
+                    held.join(", ")
+                ));
+            }
         }
         self.stop_programs(row, &folders.task);
         let mut leftovers = row.leftovers.clone();
@@ -1128,9 +1142,33 @@ impl Engine {
         Ok(CopyFolders { task, code })
     }
 
+    /// The submodules of the copy, by their place in it, whose work removing the copy would delete: Git keeps a
+    /// copy's submodules inside its record of the copy, and Sonata can't save their work under the repository's refs.
+    /// A submodule that is checked out holds such work when it has changed, staged or untracked files, or a commit
+    /// other than the one the copy's HEAD records, in it or in a submodule of its own. One that is not checked out
+    /// holds none. Reads the status only, so the copy and its index stay as they are, and reaches no remote.
+    fn submodules_with_work(&self, folders: &CopyFolders) -> std::result::Result<Vec<String>, String> {
+        // Git looks for the repository in the copy only, never in a folder around Sonata's.
+        let ceiling = [("GIT_CEILING_DIRECTORIES", text(&folders.task)?)];
+        // The copy's own untracked files don't matter here; a submodule's still count with `none`.
+        let args = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--ignore-submodules=none",
+            "--untracked-files=no",
+        ];
+        let status = self.git_with(&folders.code, &args, &ceiling, git::TIMEOUT).map_err(|e| e.to_string())?;
+        Ok(held_submodules(&status, &folders.code))
+    }
+
     /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named
-    /// `refs/sonata/leftovers/<task>`, and records it on the row. A scratch index leaves the copy's own as it is;
-    /// seeded from HEAD, it keeps tracked files that match `.gitignore`. Ignored files are not saved.
+    /// `refs/sonata/leftovers/<task>`, and records it on the row. Its tree is the copy's files: a scratch index
+    /// leaves the copy's own as it is; seeded from HEAD, it keeps tracked files that match `.gitignore`. Ignored
+    /// files are not saved. When the copy's index holds what neither HEAD nor the files do, such as a file staged and
+    /// then changed again, the index is saved too, as `git stash` keeps it: a commit on top of HEAD that is the
+    /// leftovers' second parent. An index that can't be written, with unmerged files, is an error, and the copy stays.
     fn save_leftovers(
         &self,
         row: &DeliveryWorkspace,
@@ -1153,13 +1191,43 @@ impl Engine {
         git(&["read-tree", "HEAD"], &scratch, git::TIMEOUT)?;
         git(&["add", "-A"], &scratch, git::CHECKOUT_TIMEOUT)?;
         let tree = git(&["write-tree"], &scratch, git::TIMEOUT)?;
+        let head = git(&["rev-parse", "HEAD^{tree}"], &[ceiling], git::TIMEOUT)?;
+        let staged = match self.index_tree(folders, ceiling)? {
+            Some(own) if own != head.trim() && own != tree.trim() => {
+                let message = format!("Sonata: staged work of {title}");
+                Some(git(&["commit-tree", "-p", "HEAD", "-m", &message, &own], &signed, git::TIMEOUT)?)
+            }
+            _ => None,
+        };
         let message = format!("Sonata: uncommitted work of {title}");
-        let commit = git(&["commit-tree", "-p", "HEAD", "-m", &message, tree.trim()], &signed, git::TIMEOUT)?;
+        let mut commit_tree = vec!["commit-tree", "-p", "HEAD"];
+        if let Some(staged) = &staged {
+            commit_tree.extend(["-p", staged.trim()]);
+        }
+        commit_tree.extend(["-m", &message, tree.trim()]);
+        let commit = git(&commit_tree, &signed, git::TIMEOUT)?;
         let reference = format!("{LEFTOVERS}/{}", row.work_item_id);
         git(&["update-ref", &reference, commit.trim()], &[ceiling], git::TIMEOUT)?;
         self.store.delivery_copy_leftovers(&row.work_item_id, &reference).map_err(|e| e.to_string())?;
         tracing::info!(task = %row.work_item_id, leftovers = %reference, "saved the uncommitted work of the task's copy");
         Ok(Some(reference))
+    }
+
+    /// The tree the copy's own index holds, written from a copy of it in the task's folder, so the copy's own stays
+    /// as it is. None when the copy has no index. An index with unmerged files can't be written: that is an error.
+    fn index_tree(&self, folders: &CopyFolders, ceiling: (&str, &str)) -> std::result::Result<Option<String>, String> {
+        let git = |args: &[&str], env: &[(&str, &str)]| {
+            self.git_with(&folders.code, args, env, git::TIMEOUT).map_err(|e| e.to_string())
+        };
+        let own = folders.code.join(git(&["rev-parse", "--git-path", "index"], &[ceiling])?.trim());
+        let copied = folders.task.join(STAGED_INDEX);
+        match std::fs::copy(&own, &copied) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("could not copy {} to {}: {e}", own.display(), copied.display())),
+        }
+        let tree = git(&["write-tree"], &[ceiling, ("GIT_INDEX_FILE", text(&copied)?)])?;
+        Ok(Some(tree.trim().to_string()))
     }
 
     /// Deletes the copy's `sonata/` branch if it still points at the base, so nothing was committed on it, and no
@@ -1424,7 +1492,7 @@ impl Engine {
 
 /// Where a copy is, once its row is shown to name Sonata's own.
 struct CopyFolders {
-    /// `<deliveries>/<project>/<task>`: the copy, its evidence folder and the scratch index.
+    /// `<deliveries>/<project>/<task>`: the copy, its evidence folder and the scratch indexes.
     task: PathBuf,
     /// `<task>/code`: the copy.
     code: PathBuf,
@@ -1486,6 +1554,39 @@ fn real(path: &Path) -> bool {
 /// `listed` and `code` are the same folder.
 fn same_folder(listed: &Path, code: &Path) -> bool {
     listed == code || listed.canonicalize().is_ok_and(|p| code.canonicalize().is_ok_and(|c| p == c))
+}
+
+/// The submodules in `status`, the `git status --porcelain=v2 -z --ignore-submodules=none` of the copy at `code`,
+/// that hold work: by their place in the copy, as Git names them. Git sums a submodule up, its own submodules
+/// included, as `S<c><m><u>`: `C` when it has another commit checked out than the one the copy's index records, `M`
+/// for changed or staged files, `U` for untracked ones. A commit the copy's index changed from HEAD's (`X`, the first
+/// letter of `XY`, not `.`) counts only when the submodule is checked out, with a `.git` of its own: one that is not
+/// holds no work.
+fn held_submodules(status: &str, code: &Path) -> Vec<String> {
+    let mut entries = status.split('\0');
+    let mut held = Vec::new();
+    while let Some(entry) = entries.next() {
+        // A changed entry has 9 fields, a renamed one 10 and its old place as the next entry, an unmerged one 11.
+        let fields = match entry.as_bytes().first() {
+            Some(b'1') => 9,
+            Some(b'2') => {
+                entries.next();
+                10
+            }
+            Some(b'u') => 11,
+            _ => continue,
+        };
+        let parts: Vec<&str> = entry.splitn(fields, ' ').collect();
+        let &[_, xy, state, .., path] = parts.as_slice() else { continue };
+        if parts.len() != fields || !state.starts_with('S') {
+            continue;
+        }
+        let checked_out = !missing(&code.join(path).join(".git"));
+        if state != "S..." || (!xy.starts_with('.') && checked_out) {
+            held.push(path.to_string());
+        }
+    }
+    held
 }
 
 /// Removes a task's folder that `copy_folders` checked, if it is still there.

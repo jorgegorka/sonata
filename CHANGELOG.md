@@ -12,6 +12,13 @@
   finishes when its workflow does. A delivery that an earlier version finished
   this way opens again when Sonata starts.
 
+### Deliveries
+
+- When Sonata removes a finished delivery's copy of the code, it now also saves
+  changes that were staged but not committed. A copy is kept instead of removed
+  when a submodule in it holds uncommitted work, or when it was left with
+  unresolved merge conflicts.
+
 ## 2.0.2 — 2026-12-07
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

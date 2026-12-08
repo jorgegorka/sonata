@@ -830,7 +830,94 @@ async fn uncommitted_work_is_saved_under_a_leftovers_ref_even_without_a_git_iden
         d.repo.git(&["show", "-s", "--format=%an <%ae> | %cn <%ce> | %s", &leftovers]),
         "Sonata <sonata@localhost> | Sonata <sonata@localhost> | Sonata: uncommitted work of Add CSV export"
     );
+    assert_eq!(d.repo.git(&["show", "-s", "--format=%P", &leftovers]), head, "nothing staged: one parent");
     assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(head), "the branch is kept");
+}
+
+#[tokio::test]
+async fn work_staged_and_changed_again_on_disk_is_saved_as_well_as_the_file_on_disk() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let copy = Path::new(&made.path);
+    std::fs::write(copy.join("README.md"), "# Shop\n\nStaged.\n").unwrap();
+    git_in(copy, &["add", "README.md"]);
+    std::fs::write(copy.join("README.md"), "# Shop\n\nOn disk.\n").unwrap();
+    assert_eq!(git_in(copy, &["status", "--porcelain"]), "MM README.md");
+    let head = git_in(copy, &["rev-parse", "HEAD"]);
+    let _git = git_without_identity(&d);
+
+    review(&d, &started, Verdict::Passed).await;
+
+    let row = assert_removed(&d, &started);
+    let leftovers = format!("refs/sonata/leftovers/{}", started.id);
+    assert_eq!(row.leftovers.as_deref(), Some(leftovers.as_str()));
+    assert_eq!(d.repo.git(&["rev-parse", &format!("{leftovers}^1")]), head, "on top of the copy's last commit");
+    assert_eq!(d.repo.git(&["show", &format!("{leftovers}:README.md")]), "# Shop\n\nOn disk.");
+    let staged = format!("{leftovers}^2");
+    assert_eq!(d.repo.git(&["show", &format!("{staged}:README.md")]), "# Shop\n\nStaged.");
+    assert_eq!(d.repo.git(&["show", "-s", "--format=%P", &staged]), head, "the staged work is on top of it too");
+    assert_eq!(
+        d.repo.git(&["show", "-s", "--format=%an <%ae> | %cn <%ce> | %s", &staged]),
+        "Sonata <sonata@localhost> | Sonata <sonata@localhost> | Sonata: staged work of Add CSV export"
+    );
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), Some(head), "the branch is kept");
+}
+
+#[tokio::test]
+async fn work_staged_as_it_is_on_disk_is_saved_in_one_commit() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let copy = Path::new(&made.path);
+    std::fs::write(copy.join("README.md"), "# Shop\n\nExports orders.\n").unwrap();
+    std::fs::write(copy.join("export.csv"), "id,total\n").unwrap();
+    git_in(copy, &["add", "-A"]);
+    let head = git_in(copy, &["rev-parse", "HEAD"]);
+
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+
+    let row = assert_removed(&d, &started);
+    let leftovers = format!("refs/sonata/leftovers/{}", started.id);
+    assert_eq!(row.leftovers.as_deref(), Some(leftovers.as_str()));
+    assert_eq!(d.repo.git(&["show", "-s", "--format=%P", &leftovers]), head, "one parent: the copy's last commit");
+    assert_eq!(d.repo.git(&["show", &format!("{leftovers}:README.md")]), "# Shop\n\nExports orders.");
+    assert_eq!(d.repo.git(&["show", &format!("{leftovers}:export.csv")]), "id,total");
+}
+
+#[tokio::test]
+async fn a_copy_whose_index_cannot_be_saved_is_kept_with_it() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).unwrap();
+    let copy = Path::new(&made.path);
+    // A merge the bot left stopped on a conflict: the index holds both sides of README.md.
+    std::fs::write(copy.join("README.md"), "# Shop\n\nTheirs.\n").unwrap();
+    git_in(copy, &["commit", "-q", "-a", "-m", "Theirs"]);
+    let theirs = git_in(copy, &["rev-parse", "HEAD"]);
+    git_in(copy, &["reset", "-q", "--hard", "HEAD^"]);
+    std::fs::write(copy.join("README.md"), "# Shop\n\nOurs.\n").unwrap();
+    git_in(copy, &["commit", "-q", "-a", "-m", "Ours"]);
+    let mut merge = std::process::Command::new("git");
+    merge.arg("-C").arg(copy).args(["merge", "-q", &theirs]);
+    assert!(!isolated_git(&mut merge).output().unwrap().status.success(), "the merge stops on the conflict");
+    let status = git_in(copy, &["status", "--porcelain"]);
+    assert_eq!(status, "UU README.md");
+
+    d.h.engine.cancel_work_item(&started.id).await.unwrap();
+
+    let row = copy_row(&d, &started.id).unwrap();
+    assert_eq!((row.status, &row.leftovers), (WorkspaceStatus::Ready, &None));
+    assert!(
+        row.error.as_deref().is_some_and(|e| e.contains("git write-tree failed") && e.contains("unmerged")),
+        "{row:?}"
+    );
+    assert!(worktrees(&d.repo).contains(&made.path), "Git still lists the copy");
+    assert_eq!(git_in(copy, &["status", "--porcelain"]), status, "the copy is as it was");
+    assert_eq!(tip(&d.repo, &format!("refs/sonata/leftovers/{}", started.id)), None);
 }
 
 #[tokio::test]
@@ -1395,6 +1482,111 @@ async fn a_copy_git_no_longer_knows_is_kept_with_its_work() {
     assert_eq!(row.error, Some(error));
     assert_eq!(std::fs::read_to_string(copy.join("draft.txt")).unwrap(), "not saved anywhere\n");
     assert_eq!(sonata_branches(&d.repo), vec![format!("refs/heads/{}", made.branch)]);
+}
+
+/// A delivery whose repository has a submodule, `module`, from a repository of its own, which this returns too.
+fn with_submodule() -> (Delivery, GitRepo) {
+    let d = delivery();
+    let module = git_repo();
+    d.repo.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &module.path().display().to_string(),
+        "module",
+    ]);
+    d.repo.git(&["commit", "-q", "-m", "Add the module"]);
+    (d, module)
+}
+
+/// Checks out the copy's submodule, as a bot that works on it does: its Git folder is inside Git's record of the copy.
+fn check_out_module(copy: &Path) {
+    git_in(copy, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+}
+
+/// A task's title, and the work its bot leaves in the copy's submodule.
+type ModuleWork = (&'static str, fn(&Path));
+
+#[tokio::test]
+async fn a_copy_whose_submodule_holds_work_sonata_cannot_save_is_kept_with_it() {
+    let (d, _module) = with_submodule();
+    let changes: [ModuleWork; 4] = [
+        ("Edit the module", |module| std::fs::write(module.join("README.md"), "# Module\n\nEdited.\n").unwrap()),
+        ("Draft in the module", |module| std::fs::write(module.join("draft.md"), "A draft.\n").unwrap()),
+        ("Commit in the module", |module| {
+            std::fs::write(module.join("README.md"), "# Module\n\nCommitted.\n").unwrap();
+            git_in(module, &["commit", "-q", "-a", "-m", "Commit in the module"]);
+        }),
+        ("Record the module", |module| {
+            std::fs::write(module.join("README.md"), "# Module\n\nRecorded.\n").unwrap();
+            git_in(module, &["commit", "-q", "-a", "-m", "Record in the module"]);
+            git_in(module.parent().unwrap(), &["add", "module"]);
+        }),
+    ];
+    let tasks: Vec<WorkItem> = changes.iter().map(|(title, _)| task(&d, &d.code, title)).collect();
+    settle().await;
+    let mut kept = Vec::new();
+    for (started, (title, change)) in tasks.iter().zip(&changes) {
+        let made = copy_row(&d, &started.id).unwrap();
+        let copy = PathBuf::from(&made.path);
+        check_out_module(&copy);
+        change(&copy.join("module"));
+        let status = git_in(&copy, &["status", "--porcelain=v2", "--ignore-submodules=none"]);
+        kept.push((started, made, git_in(&copy.join("module"), &["rev-parse", "HEAD"]), status, *title));
+    }
+    let table = processes::FakeProcesses::new();
+    d.h.engine.set_process_table(table.clone());
+
+    for started in &tasks {
+        d.h.engine.cancel_work_item(&started.id).await.unwrap();
+    }
+
+    let error = "the copy is kept because a submodule holds uncommitted work that Sonata can't save: module";
+    for (started, made, module_head, status, title) in kept {
+        let row = copy_row(&d, &started.id).unwrap();
+        assert_eq!(
+            (row.status, row.error.as_deref(), &row.leftovers),
+            (WorkspaceStatus::Ready, Some(error), &None),
+            "{title}"
+        );
+        let copy = Path::new(&made.path);
+        assert!(worktrees(&d.repo).contains(&made.path), "{title}: Git still lists the copy");
+        assert_eq!(git_in(&copy.join("module"), &["rev-parse", "HEAD"]), module_head, "{title}");
+        assert_eq!(
+            git_in(copy, &["status", "--porcelain=v2", "--ignore-submodules=none"]),
+            status,
+            "{title}: as it was"
+        );
+        assert_eq!(tip(&d.repo, &format!("refs/sonata/leftovers/{}", started.id)), None, "{title}: nothing saved");
+        assert!(sonata_branches(&d.repo).contains(&format!("refs/heads/{}", made.branch)), "{title}");
+    }
+    let module_of = |at: usize| PathBuf::from(copy_row(&d, &tasks[at].id).unwrap().path).join("module");
+    assert_eq!(std::fs::read_to_string(module_of(0).join("README.md")).unwrap(), "# Module\n\nEdited.\n");
+    assert_eq!(std::fs::read_to_string(module_of(1).join("draft.md")).unwrap(), "A draft.\n");
+    assert_eq!(table.scans(), 0, "no program was looked for or stopped: the copies stay as they are");
+}
+
+#[tokio::test]
+async fn a_clean_or_unused_submodule_does_not_keep_the_copy() {
+    let (d, _module) = with_submodule();
+    let checked_out = task(&d, &d.code, "Read the module");
+    let unused = task(&d, &d.code, "Leave the module alone");
+    settle().await;
+    let made = copy_row(&d, &checked_out.id).unwrap();
+    check_out_module(Path::new(&made.path));
+    assert!(Path::new(&made.path).join("module/README.md").exists());
+
+    for ended in [&checked_out, &unused] {
+        d.h.engine.cancel_work_item(&ended.id).await.unwrap();
+    }
+
+    for ended in [&checked_out, &unused] {
+        assert_eq!(assert_removed(&d, ended).leftovers, None, "{}", ended.title);
+    }
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "their branches had nothing on them");
 }
 
 /// A time as the store writes times.
