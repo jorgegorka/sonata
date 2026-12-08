@@ -1713,6 +1713,13 @@ fn branch_text(branch: &Value, w: &Words) -> Value {
     })
 }
 
+/// The branch panel (`branch_text`) as a line of `trial.log`: its count and its button, each quoted once, in the
+/// app's words.
+fn panel_line(branch: &str, panel: &Value) -> String {
+    let button = panel["button"].as_str().map_or("no button".to_string(), |label| format!("\"{label}\""));
+    format!("{branch}: \"{}\"; the panel offers {button}", text(&panel["deliveries"]))
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Runs
 
@@ -6889,7 +6896,7 @@ impl Ctx<'_> {
             return Err("nothing to publish".into());
         };
         let name = branch.branch.clone();
-        self.t.say(format!("[{scenario}] {name}: {}; the panel offers \"{}\"", panel["deliveries"], panel["button"]));
+        self.t.say(format!("[{scenario}] {}", panel_line(&name, &panel)));
 
         // The first click: the forge lists nothing, then lists what `gh pr create` opened.
         forge.answer("created.url", PULL_1)?;
@@ -11221,6 +11228,15 @@ list
         assert_eq!(panel["deliveries"], w.t("overview.branch.none", &[]).as_str());
         assert_eq!(panel["state"], w.t("overview.branch.retiring", &[]).as_str());
         assert_eq!(branch_text(&Value::Null, &w), Value::Null);
+        // `trial.log` quotes each text once.
+        assert_eq!(
+            panel_line(PROJECT_BRANCH, &branch_text(&branch(true, Value::Null), &w)),
+            "sonata/price-list-trial: \"2 finished deliveries on it\"; the panel offers \"Open a draft pull request\""
+        );
+        assert_eq!(
+            panel_line(PROJECT_BRANCH, &branch_text(&branch(true, record("updated", 0, false)), &w)),
+            "sonata/price-list-trial: \"2 finished deliveries on it\"; the panel offers no button"
+        );
         // A delivery's own record has no count, so it never says it is up to date.
         let own = json!({"state": "created", "forge": "github", "url": PULL_1});
         assert_eq!(publication_text(&own, &w).as_deref(), Some("Draft pull request opened"));

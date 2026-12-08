@@ -77,10 +77,11 @@ only on the setup check's record.
   failing test. The writer shows the defect with a test that fails first, at a commit of its own; the reviewer reruns
   it there; the writer fixes the bug; the review proves the same test passes after.
 - `review-depth`, **only when named**: the admin allows tasks to ask for no review in Delivery setup (which leaves the
-  setup check current), then two Quick fixes that ask for none run one after the other, each with up to half the
-  scenario's time: the rounding fix, whose writer's full test run can pass and stand in for the review, and the VAT
-  line, which leaves the failing test, so its run can't and the review runs. Delivery setup allows no such task again
-  at the end, however the scenario ended.
+  setup check current), then two Quick fixes that ask for none run one after the other, the first with up to half the
+  scenario's time, the second with the rest. First the VAT line, which leaves the failing test, so its writer's run
+  can't stand in for the review and the review runs. Then, on top of it, the rounding fix, whose writer's full test
+  run can pass and stand in for the review. In the other order the VAT line would start where the bug is fixed.
+  Delivery setup allows no such task again at the end, however the scenario ended.
 - `turn-queue`, **only when named**: two Quick fixes (a line with the item count, then a footer), created back to
   back. The second waits for its turn while the first has the branch, and the Overview names the first as the one it
   waits for. The first runs to its end with up to half the scenario's time. The second then takes its turn where the
