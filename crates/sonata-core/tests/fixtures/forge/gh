@@ -9,6 +9,8 @@
 #   list_waits    `pr list` waits until `release` is there
 #   created.json  becomes list.json when `pr create` creates
 #   created.url   what `pr create` prints
+#   taken.json    someone opened a pull request for the branch since the look: `pr create` makes this list.json,
+#                 then fails as gh does when the branch already has one
 #   fail_before   `pr create` fails without creating
 #   fail_after    `pr create` creates, then fails
 #   edited.md     where `pr edit` copies its --body-file file
@@ -39,8 +41,17 @@ case "$1 $2" in
     exit 0;;
   "pr create")
     for argument in "$@"; do
-      case "$argument" in --body-file=*) cp "${argument#--body-file=}" "$state/body.md";; esac
+      case "$argument" in
+        --body-file=*) cp "${argument#--body-file=}" "$state/body.md";;
+        --head=*) head="${argument#--head=}";;
+        --base=*) base="${argument#--base=}";;
+      esac
     done
+    if [ -f "$state/taken.json" ]; then
+      cp "$state/taken.json" "$state/list.json"
+      echo "a pull request for branch \"$head\" into branch \"$base\" already exists:" >&2
+      exit 1
+    fi
     if [ -f "$state/fail_before" ]; then echo "pull request create failed: HTTP 502" >&2; exit 1; fi
     if [ -f "$state/created.json" ]; then cp "$state/created.json" "$state/list.json"; fi
     if [ -f "$state/created.url" ]; then cat "$state/created.url"; fi

@@ -2396,6 +2396,67 @@ async fn a_found_pull_request_keeps_its_description_on_update() {
     assert!(!p.fixture.state("edited.md").exists());
 }
 
+/// Someone opened a pull request for the branch after Sonata's first look: Sonata's create fails, as the forge's tool
+/// refuses a second one for the branch, and the look after it lists theirs. It has the pin, which Sonata pushed, but
+/// it is recorded as found, and an update pushes to it without rewriting its description.
+async fn opened_by_someone_before_the_create(forge: Forge) {
+    let p = Project::new(forge);
+    let (first, pin) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.lists("taken.json", &[p.request("OPEN", &pin)]);
+
+    let found = p.publish(false).await.unwrap();
+
+    assert_eq!(p.asked(), p.said(&["list", "create", "list"]));
+    assert_eq!(
+        (found.state, found.url.as_deref(), found.number.as_deref(), found.opened, found.error.as_ref()),
+        (PublicationState::Found, Some(PULL), Some("7"), false, None)
+    );
+    assert_eq!(
+        (found.head_sha.as_deref(), found.head_turn.as_deref(), found.behind),
+        (Some(pin.as_str()), Some(first.id.as_str()), false),
+        "the pin was pushed, and the pull request follows the branch"
+    );
+    assert_eq!(p.row().unwrap(), found);
+
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (updated.state, updated.opened, updated.head_sha.as_deref(), updated.head_turn.as_deref()),
+        (PublicationState::Updated, false, Some(head.as_str()), Some(second.id.as_str()))
+    );
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(head), "the update is pushed");
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "list"]), "its description is never rewritten");
+    assert!(!p.fixture.state("edited.md").exists());
+}
+
+#[tokio::test]
+async fn a_pull_request_someone_opened_before_the_create_is_found_and_keeps_its_description() {
+    opened_by_someone_before_the_create(Forge::Github).await;
+}
+
+#[tokio::test]
+async fn a_merge_request_someone_opened_before_the_create_is_found_and_keeps_its_description() {
+    opened_by_someone_before_the_create(Forge::Gitlab).await;
+}
+
+#[tokio::test]
+async fn a_pull_request_listed_after_a_create_that_failed_is_found_even_when_the_create_opened_it() {
+    let p = Project::new(Forge::Github);
+    let (_, pin) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    // `pr create` opens it and then fails: Sonata can't tell it from one someone else opened.
+    p.opens_it(&pin);
+    p.fixture.switch("fail_after");
+
+    let found = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (found.state, found.url.as_deref(), found.number.as_deref(), found.opened, found.error.as_ref()),
+        (PublicationState::Found, Some(PULL), Some("7"), false, None)
+    );
+    assert_eq!(p.asked(), ["pr list", "pr create", "pr list"], "opened once");
+}
+
 /// Another forge repository, `someone/app` on the same forge, which the fake `ssh` serves from
 /// `remotes/someone/app.git`.
 const FORK: &str = "ssh://forge.test/someone/app.git";

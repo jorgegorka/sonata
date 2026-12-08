@@ -844,11 +844,16 @@ turns with `commits > 0` that ended after `head_turn` (§4.6) and no later than 
    then refuse `publicationBranchMerged { url }` or `publicationBranchClosed { url }` (§4.5).
 5. **Nothing.** If there is no row, or the last state is `uncertain` and the PM did not
    confirm, this is today's path: `AskFirst` for an uncertain row, else push, `pushed`,
-   `creating`, `create`, look again, then `created` or `uncertain`.
+   `creating`, `create`, look again, then `created`, `found` or `uncertain`.
    - `create` is unchanged:
      - gh: `pr create --repo=<repository> --base=<target> --head=<branch> --draft --title=<title> --body-file=<file>`;
      - glab: `mr create --repo=https://<repository> --target-branch=<target> --source-branch=<branch> --draft --title=<title> --description-file=<file> --yes`.
-   - `opened` is set when Sonata created it.
+   - `opened` is set, and the state is `created`, only when `create` succeeded. When it failed
+     and the look after it lists an open pull request, that one may be someone's, opened since
+     the first look (the forge refuses a second one for the branch), or one the failed `create`
+     opened anyway. Sonata can't tell them apart, so it records `found` with `opened` false, as
+     in step 6, and never rewrites its description. It follows the branch, where Sonata pushed
+     the pin, so `head_sha` and `head_turn` are the pin's. With nothing listed, `uncertain`.
    - A row that was `created` or `updated` but whose pull request the forge no longer lists
      goes the same way: the PM confirms before Sonata opens another (`confirmCreate`).
 6. **Open, and not the one Sonata recorded** (no row, no number on record, or another
@@ -1003,6 +1008,9 @@ old table's `CHECK` doesn't list them, and no code writes them there.
   `updated.json`.
 - **Merged and closed.** `list.json` entries may say `MERGED` / `CLOSED` (gh) or `merged` /
   `closed` (glab). This is data only: no script change.
+- **Opened by someone before the create.** `taken.json`, if present, becomes `list.json` when
+  `pr create` / `mr create` runs, which then fails as the real tool does when the branch
+  already has an open pull request.
 
 Each fake's header comment lists the new files, as it lists the others now.
 
@@ -1817,6 +1825,7 @@ before. New deliveries take turns on one branch for the project."
 | The body grows over the forge's limit | The edit fails | 60,000-character cap with shortening (§4.4) | `a_long_branch_body_is_shortened_from_the_oldest_delivery` |
 | A branch name was used on the remote before | The first look finds an old closed pull request | `publicationBranchClosed`, then Start a new branch gives a new name | `a_closed_pull_request_for_the_branch_points_to_start_a_new_branch` |
 | A user hand-edits the description | Sonata overwrites it | Sonata edits only pull requests it opened; the body says it rewrites it (§12 Q7) | `a_found_pull_request_keeps_its_description_on_update` |
+| Someone opens a pull request for the branch between Sonata's look and its create | Sonata's create fails, the look after it lists theirs, and Update rewrites their description | only a create that succeeded sets `opened`; after one that failed, the listed pull request is `found` (§4.3 step 5), even one the failed create opened | `a_pull_request_someone_opened_before_the_create_is_found_and_keeps_its_description`, `a_merge_request_someone_opened_before_the_create_is_found_and_keeps_its_description`, `a_pull_request_listed_after_a_create_that_failed_is_found_even_when_the_create_opened_it` |
 | The 95 tests in `tests/delivery_copies.rs` assume a copy per delivery | Big rewrite, easy to lose coverage | T3 and T4 restate each test for the branch, keeping its name's intent; a test removed only when its behaviour is gone, listed in the commit message | the suite itself |
 | Live-trial scenarios assume deliveries run side by side | The trial hangs or misreads | T9 rewrites `copy_of` (`examples/delivery_routes_trial.rs:3527`) to read turns, and expects queued starts | the trial's own checks |
 | Disk use | One worktree per project stays (with `node_modules`) until a new branch | less than today, which had one per running delivery; §12 Q6 for archived projects | none |
@@ -2137,6 +2146,9 @@ Implementation goes ahead on each recommendation until the product owner answers
   - An update needs the open pull request's number to be the recorded one. Any other open
     one, including one an `uncertain` attempt may have opened, is `found`: nothing is pushed
     and its description is never rewritten.
+  - Only a `create` that succeeded sets `opened`. An open pull request listed after a `create`
+    that failed is `found` (§4.3 step 5): someone may have opened it first, and Sonata can't
+    tell. One the failed `create` opened itself keeps its first description.
   - The recorded number, `opened` and the rest hold only in the forge and `repository` they
     were recorded in (§4.3). A Delivery setup that moved to another forge repository starts
     there as if Sonata knew no pull request.

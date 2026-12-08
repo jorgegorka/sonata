@@ -9,6 +9,8 @@
 #   list_waits    `mr list` waits until `release` is there
 #   created.json  becomes list.json when `mr create` creates
 #   created.url   what `mr create` prints
+#   taken.json    someone opened a merge request for the branch since the look: `mr create` makes this list.json,
+#                 then fails as glab does when the branch already has one
 #   fail_before   `mr create` fails without creating
 #   fail_after    `mr create` creates, then fails
 #   edited.md     where `mr update` copies its --description-file file
@@ -41,6 +43,11 @@ case "$1 $2" in
     for argument in "$@"; do
       case "$argument" in --description-file=*) cp "${argument#--description-file=}" "$state/body.md";; esac
     done
+    if [ -f "$state/taken.json" ]; then
+      cp "$state/taken.json" "$state/list.json"
+      echo "409 {message: [Another open merge request already exists for this source branch]}" >&2
+      exit 1
+    fi
     if [ -f "$state/fail_before" ]; then echo "pull request create failed: HTTP 502" >&2; exit 1; fi
     if [ -f "$state/created.json" ]; then cp "$state/created.json" "$state/list.json"; fi
     if [ -f "$state/created.url" ]; then cat "$state/created.url"; fi

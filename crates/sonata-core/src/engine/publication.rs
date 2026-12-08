@@ -604,9 +604,17 @@ impl Engine {
                 self.record_branch(row)?;
                 let created = forge.create(&title, &body);
                 match (forge.look(), created) {
-                    (Ok(Look::Open { url, head, number }), _) => {
-                        row.state = PublicationState::Created;
-                        (row.url, row.number, row.opened, row.error) = (Some(url), number, true, None);
+                    // Only a create that succeeded opened the pull request the look lists. After one that failed, it
+                    // may be one someone opened since the first look, which made the forge refuse Sonata's, or one
+                    // the failed create opened anyway: Sonata can't tell them apart, so it is found, as in (6), and
+                    // keeps its description. Either way it follows the branch, where Sonata pushed the pin.
+                    (Ok(Look::Open { url, head, number }), created) => {
+                        let opened = created.is_ok();
+                        if let Err(rule) = created {
+                            tracing::warn!(branch, reason = %rule, "the branch's pull request is open, but Sonata's create failed: it is recorded as found");
+                        }
+                        row.state = if opened { PublicationState::Created } else { PublicationState::Found };
+                        (row.url, row.number, row.opened, row.error) = (Some(url), number, opened, None);
                         row.behind = head.is_some_and(|head| self.lacks(repository, &pin.head, &head));
                         reviewed(row);
                     }
