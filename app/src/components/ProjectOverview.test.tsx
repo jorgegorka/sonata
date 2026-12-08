@@ -940,7 +940,7 @@ describe("refreshing the overview", () => {
     data.deliveries = [large("large", working)];
     vi.useFakeTimers();
     await render();
-    await act(async () => { updated("s-other", "q0"); await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { updated("s-other", null); await vi.advanceTimersByTimeAsync(1_000); });
     expect(read).toHaveBeenCalledTimes(1);
 
     data = { ...data, deliveries: [large("large", asked, { now: { kind: "part_needs_you", part: asked } })] };
@@ -961,7 +961,7 @@ describe("refreshing the overview", () => {
     data.deliveries = [delivery("one")];
     vi.useFakeTimers();
     await render();
-    await act(async () => { updated("s-one", null); updated("s-chat", "q0"); await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { updated("s-one", null); updated("s-chat", null); await vi.advanceTimersByTimeAsync(1_000); });
     expect(read).toHaveBeenCalledTimes(1);
 
     data = { ...data, deliveries: [delivery("one", { now: { kind: "question", step: "Write the spec", round: null, handle: "dev-writer", question: "Which?" } })] };
@@ -975,6 +975,78 @@ describe("refreshing the overview", () => {
     expect(cards()[0].textContent).not.toContain("Which?");
     await act(async () => { updated("s-one", null); await vi.advanceTimersByTimeAsync(1_000); });
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads again when any task's bot asks the PM, lists it under Needs you, and drops it once answered", async () => {
+    const updated = (id: string, question: string | null, project_id = "default") =>
+      listener({ type: "session_updated", project_id, session: session(id, question) });
+    const needsYou = () => host.querySelector(".overview-summary")?.textContent;
+    const plain = task("plain", { title: "Ordinary bot task", workflow_run_id: null, state: "needs_you" });
+    vi.useFakeTimers();
+    await render();
+    expect(needsYou()).toContain("0Needs you");
+
+    data = { ...data, needs_you: [plain] };
+    await act(async () => { updated("s-plain", "q1", "other"); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => { updated("s-plain", "q1"); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(needsYou()).toContain("1Needs you");
+    expect(host.querySelector(".overview-attention")?.textContent).toContain("Ordinary bot task");
+    // The question stays open while the chat changes otherwise, as when the PM opens it.
+    await act(async () => { updated("s-plain", "q1"); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(2);
+
+    data = empty();
+    await act(async () => { updated("s-plain", null, "other"); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => { updated("s-plain", null); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(needsYou()).toContain("0Needs you");
+    await act(async () => { updated("s-plain", null); await vi.advanceTimersByTimeAsync(1_000); });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a task from Needs you once its bot's question is answered, though the Overview never heard it asked", async () => {
+    const plain = task("plain", { title: "Ordinary bot task", workflow_run_id: null, state: "needs_you" });
+    data = { ...data, needs_you: [plain] };
+    vi.useFakeTimers();
+    await render();
+    expect(host.querySelector(".overview-summary")?.textContent).toContain("1Needs you");
+    data = empty();
+    await act(async () => { listener({ type: "session_updated", project_id: "default", session: session("s-plain", null) }); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(host.querySelector(".overview-summary")?.textContent).toContain("0Needs you");
+  });
+
+  it("does not read again for chat updates that open or close no question", async () => {
+    const updated = (id: string, question: string | null) => listener({ type: "session_updated", project_id: "default", session: session(id, question) });
+    data.deliveries = [delivery("one")];
+    vi.useFakeTimers();
+    await render();
+    // Bots that talk to each other update their chats with each message, while no question opens or closes.
+    await act(async () => {
+      for (const id of ["s-chat", "s-one", "s-chat", "s-one", "s-chat"]) updated(id, null);
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again when a bot's turn is cut off, and not for a message's other changes or another project's", async () => {
+    const message = (status: Message["status"]) => ({ id: "m1", thread_id: "t", sender: "user", recipient: "b",
+      sender_session: null, recipient_session: "s-plain", kind: "text", body: "Go", attachments: [], status }) as unknown as Message;
+    vi.useFakeTimers();
+    await render();
+    await act(async () => {
+      listener({ type: "message_updated", project_id: "default", message: message("delivered") });
+      listener({ type: "message_updated", project_id: "other", message: message("interrupted") });
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    data = { ...data, needs_you: [task("plain", { title: "Ordinary bot task", workflow_run_id: null, state: "needs_you" })] };
+    await act(async () => { listener({ type: "message_updated", project_id: "default", message: message("interrupted") }); await vi.advanceTimersByTimeAsync(300); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(host.querySelector(".overview-summary")?.textContent).toContain("1Needs you");
   });
 
   it("keeps what it showed when a refresh fails, and reads again on Retry", async () => {

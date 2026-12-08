@@ -11,6 +11,9 @@
   while later steps still run. The bot's answer reaches you, and the delivery
   finishes when its workflow does. A delivery that an earlier version finished
   this way opens again when Sonata starts.
+- The Overview's **Needs you** now shows a bot's question in any task as soon as
+  it's asked, and drops it once answered. A task whose bot's turn was cut off
+  shows there at once too.
 
 ### Deliveries
 

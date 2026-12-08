@@ -323,6 +323,15 @@ the engine sends
 `WorkItemsChanged` with the session's own project (`publish_session_statuses`, `engine.rs`), named from the session's
 row even by an engine of no project, and the Overview reads again.
 
+A bot's question opens and closes in its chat (`SessionUpdated`, `waiting_question_id`), and a turn is cut off in its
+message (`MessageUpdated`, status `interrupted`). Neither sends a task event, though either puts the chat's task in
+Needs you or takes it out (`list_work_items`), whatever the task: a delivery, its part, or a task a bot works on alone.
+So the Overview (`app/src/components/useProjectOverview.ts`) reads again on a chat update whose question differs from
+the one it last heard in that chat (none for a chat not heard from yet); on any update of a chat with no question open
+while it shows that chat's task in Needs you, or its delivery's question, which the PM may have just answered; and on
+a turn cut off. Sending the turn again, or writing to the chat, updates the chat, so its task leaves Needs you too. The
+rest of the chats' activity, such as bots that talk to each other, reads nothing.
+
 `UiEvent::LessonsChanged { project_id }` (`lessons_changed`, compounding.md T22) tells that a bot suggested a lesson or
 the user decided on one. The Overview reads again on it, since a delivery's card lists the lessons its reviews
 suggested (`DeliveryGlance.lessons`), and so does its Lessons list (`useLessons.ts`).
@@ -1651,8 +1660,9 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
     the bot's words under "@dev-reviewer asks" (as a suggestion card quotes its
     why), never as Sonata's. **Answer on the task board** opens the task on the
     board, whose card and chat answer it, and takes the place of **Open task**.
-    The Overview also reads again on an update of a delivery's chat while it has a
-    question open or its card shows one, and on no other chat activity;
+    The Overview also reads again when a question opens or closes in a chat, a
+    delivery's or any other task's, and while the card shows one that may be
+    answered now (§2.7), and on no other chat activity;
   - a dialog in a bot's terminal: "Waiting on a dialog in @dev-qa's terminal ·
     Check the requirements". The card names the bot and shows none of the
     dialog's words; **Answer on the task board** opens the task (the part's, for a
