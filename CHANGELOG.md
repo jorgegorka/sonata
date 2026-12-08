@@ -46,6 +46,9 @@
   server's default port. If you allowed draft pull requests through such a
   remote before, **Check setup** now flags it under **Where pull requests go**:
   save Delivery setup again.
+- A delivery's card on the Overview now says when Sonata kept its copy of the
+  code instead of removing it, where it used to say it was still removing it.
+  Under **Details**, whoever set up the project sees why and the copy's folder.
 
 ### Workflows
 

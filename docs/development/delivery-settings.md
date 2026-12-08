@@ -532,7 +532,9 @@ Ok and changes nothing. For each row:
    kept.
 5. The row becomes `removed`, with `removed_at`. On error the row stays `ready`,
    `error` is set, the problem is logged, and the next pass retries. One row's
-   error does not stop the others.
+   error does not stop the others. Meanwhile the delivery's Overview card says
+   Sonata kept the copy, with the error and the copy's folder under Details
+   (`CopyState::Kept`), not that it is removing it.
 
 `tidy_copies` runs at the end of `reconcile_work_items`
 (`engine/work_items.rs:104-149`, which runs after every result and task change),

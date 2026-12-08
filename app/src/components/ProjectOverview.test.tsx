@@ -40,6 +40,7 @@ const QA: BotView = { project_id: "default", id: "b-qa", handle: "dev-qa", displ
   model: null, instructions: "", config_version: 1, skill_ids: [], created_at: "t", updated_at: "t", status: "idle" };
 const empty = (): OverviewData => ({ deliveries: [], earlier: [], needs_you: [], waiting: [] });
 const COPY_FAILED = "Sonata couldn't prepare the code for this task. Ask whoever set up this project to check Delivery setup.";
+const COPY_KEPT = "Sonata couldn't remove this task's copy of the code, so it kept it and will try again later. Ask whoever set up this project to look at it.";
 const LARGE = ["Write the spec", "Review the spec", "Approve the spec", "Plan the parts", "Check the requirements"];
 const PLANNING: DeliveryNow = { kind: "working", step: "Plan the parts", round: null };
 /** The second of two parts, "Add the free shipping note", standing at `now`. */
@@ -501,6 +502,23 @@ describe("the overview's deliveries", () => {
     const [cancelled, working] = cards();
     expect(cancelled.querySelector(".delivery-copy")?.textContent).toBe("Removing the copy of the code");
     expect(working.querySelector(".delivery-copy")).toBeNull();
+  });
+
+  it("says plainly when Sonata kept an ended delivery's copy of the code, and folds why and where under Details", async () => {
+    const error = "the copy is kept because a submodule holds uncommitted work that Sonata can't save: module";
+    const path = "/Users/pm/Library/Application Support/Sonata/deliveries/p1/export/code";
+    data.deliveries = [delivery("cancelled", { now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "kept", error, path } })];
+    await render();
+    const [card] = cards();
+    expect(card.querySelector(".delivery-copy")?.textContent).toBe(COPY_KEPT);
+    expect(card.textContent).not.toContain("Removing the copy of the code");
+    const details = card.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Details");
+    expect(details.textContent).toContain(error);
+    expect(details.textContent).toContain(`Folder: ${path}`);
+    expect(details.querySelector("code")?.textContent).toBe(path);
+    expect(card.textContent?.replace(details.textContent ?? "", "")).not.toMatch(/\/Users|submodule|Git/);
   });
 
   it("loads a finished delivery's result only when the user asks for it", async () => {

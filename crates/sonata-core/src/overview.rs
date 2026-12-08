@@ -157,8 +157,15 @@ pub enum CopyState {
     Failed {
         error: String,
     },
-    /// The delivery ended and its copy is still there, until Sonata removes it.
+    /// The delivery ended and its copy is still there, until Sonata removes it. No removal of it has failed yet.
     Removing,
+    /// The delivery ended and Sonata tried to remove its copy and couldn't, or wouldn't, such as when a submodule in
+    /// it holds work Sonata can't save: the copy stays at `path`, as it was, and later passes try again (`tidy_copies`).
+    /// `error` is why the last try failed.
+    Kept {
+        error: String,
+        path: String,
+    },
     Removed,
     /// The delivery has no copy: it hasn't started, or the project's bots work in the repository itself.
     #[serde(rename = "none")]

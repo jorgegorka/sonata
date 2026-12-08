@@ -508,13 +508,17 @@ fn last_result(visits: &[Visit]) -> Option<ResultRef> {
 }
 
 /// The delivery's copy as its row says. Sonata removes the copy of a delivery that has `ended` (`tidy_copies`), but
-/// not while a bot of it is still starting or a removal waits to be tried again: until then the copy reads as being
-/// removed, not as ready for work.
+/// not while a bot of it is still starting: until then the copy reads as being removed, not as ready for work. A
+/// ready row's error is the last removal's, which failed or kept the copy on purpose, so once one is recorded the copy
+/// reads as kept, with that error and its folder, while later passes try again.
 fn copy_state(copy: Option<&DeliveryWorkspace>, ended: bool) -> CopyState {
     let Some(copy) = copy else { return CopyState::NoCopy };
     match copy.status {
         WorkspaceStatus::Creating => CopyState::Preparing,
-        WorkspaceStatus::Ready if ended => CopyState::Removing,
+        WorkspaceStatus::Ready if ended => match &copy.error {
+            Some(error) => CopyState::Kept { error: error.clone(), path: copy.path.clone() },
+            None => CopyState::Removing,
+        },
         WorkspaceStatus::Ready => CopyState::Ready,
         WorkspaceStatus::Removed => CopyState::Removed,
         WorkspaceStatus::Failed => CopyState::Failed { error: copy.error.clone().unwrap_or_default() },

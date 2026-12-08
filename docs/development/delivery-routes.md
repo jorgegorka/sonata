@@ -262,7 +262,7 @@ pub struct DeliveryGlance {
     pub steps: Vec<StepMark>,              // the route's steps in definition order
     pub now: DeliveryNow,
     pub parts: Option<Parts>,              // a step that runs parts: done, total, the running part, a part waiting for you
-    pub copy: CopyState,                   // preparing | ready | failed { error } | removing | removed | none
+    pub copy: CopyState,                   // preparing | ready | failed { error } | removing | kept { error, path } | removed | none
     pub result: Option<ResultRef>,         // the run's last result: the chat and message View result reads
 }
 
@@ -1002,7 +1002,11 @@ database:
     go on) opens the part's task;
   - `copy` from the `delivery_workspaces` row. A delivery that has ended and whose
     copy is still `ready` reads `removing`: Sonata removes it once no bot of the
-    task is starting and no failed removal waits to be tried again (§3.14).
+    task is starting. Once a removal has failed, or kept the copy on purpose (a
+    submodule holding work, unmerged files), the row is still `ready` with the
+    removal's `error`, and the copy reads `kept`, with that error and the copy's
+    folder (`path`), while later passes try again (§3.14). A ready row's `error` is
+    only ever a removal's; a successful removal clears it.
 - **Needs you.** The board's `needs_you` tasks, except a delivery that waits for the
   PM only through its running part (the board marks a part's root as needing the PM
   too, `engine/work_items.rs`): the part's row says why, so the delivery is not
@@ -1471,7 +1475,11 @@ Every key exists in all four files. `app/src/locales.test.ts` lists error codes
   for your answer · {{step}} · round {{round}} of {{max}}"; `overview.asks` =
   "@{{handle}} asks", the caption of the quoted question; `overview.answer` =
   "Answer on the task board"; `overview.copyRemoving` = "Removing the copy of the
-  code"; `overview.parts` = "Parts:
+  code"; `overview.copyKept` = "Sonata couldn't remove this task's copy of the
+  code, so it kept it and will try again later. Ask whoever set up this project to
+  look at it.", with the removal's error and `overview.copyKeptFolder` = "Folder:
+  {{folder}}" (the folder in a `<code>` element) folded under
+  `overview.copyKeptDetails` = "Details"; `overview.parts` = "Parts:
   {{done}} of {{total}} done"; `overview.part` = "Part {{number}} of {{total}},
   {{title}}: {{now}}", the running part's line, where `now` reads as a
   delivery's own state does; `overview.now.partQuestion` = "Waiting for your
@@ -1688,7 +1696,11 @@ open pull requests." (`errors.deliveryForgeSignedOut`, `deliveryForgeMissing`).
     ([live-trial.md](live-trial.md), findings, fifth run, 3) the card still dropped
     the command's quote marks to put it inside its own, and the command it showed
     split the test's name at its spaces;
-  - "Removing the copy of the code" while an ended delivery's copy is still there;
+  - "Removing the copy of the code" while an ended delivery's copy is still there
+    and no removal of it has failed; once one has, "Sonata couldn't remove this
+    task's copy of the code, so it kept it and will try again later. Ask whoever set
+    up this project to look at it.", with Sonata's error and the copy's folder under
+    **Details**, for whoever set up the project;
   - its draft pull request (compounding.md §2.5, T21; `PublicationPanel.tsx`), below.
   - the lessons its reviews, and its parts' reviews, suggested that wait for the PM
     (`DeliveryGlance.lessons`, compounding.md T23), under "Lessons": each quoted as

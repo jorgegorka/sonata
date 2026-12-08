@@ -266,6 +266,14 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onEr
       {copy.error && <details><summary>{t("overview.copyFailedDetails")}</summary><p className="muted">{copy.error}</p></details>}
     </>}
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
+    {copy.kind === "kept" && <>
+      <p className="delivery-copy warning-text">{t("overview.copyKept")}</p>
+      {/* Why Sonata kept it names Git and folders, and where it is helps whoever set up the project find it. */}
+      <details><summary>{t("overview.copyKeptDetails")}</summary>
+        {copy.error && <p className="muted">{copy.error}</p>}
+        <p className="muted">{withCode(t, "overview.copyKeptFolder", "folder", [copy.path])}</p>
+      </details>
+    </>}
     {/* A lesson a review suggested is a bot's words: quoted under its handle, and sent to bots only once the PM keeps it. */}
     <SuggestedLessons suggested={delivery.lessons} listed={lessons} onAnswer={onLessons} onError={onError} />
     {/* The PM opens a finished delivery's draft pull request, never Sonata on its own. */}

@@ -417,22 +417,62 @@ async fn a_question_reads_on_one_line_cut_short_and_a_requested_change_keeps_its
     assert_eq!(answered.now, DeliveryNow::ChangesRequested { step: "Make the change".into(), round: 2, max: 3 });
 }
 
+/// The project's repository gets a submodule, `module`, from a repository of its own, which this returns.
+fn with_submodule(p: &Project) -> GitRepo {
+    let module = git_repo();
+    let from = module.path().display().to_string();
+    p.repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &from, "module"]);
+    p.repo.git(&["commit", "-q", "-m", "Add the module"]);
+    module
+}
+
 #[tokio::test]
-async fn a_cancelled_delivery_marks_where_it_stopped_and_says_while_its_copy_is_being_removed() {
+async fn a_cancelled_delivery_marks_where_it_stopped_and_says_why_sonata_kept_its_copy() {
     let p = project().await;
+    let _module = with_submodule(&p);
     let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
     let run = run_of(&p, &task).await;
     let copy = copy_of(&p, &task);
     make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
     at(&p, &run, "review").await;
-    let _git = watched_git(&p);
+    git_in(&copy, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+    std::fs::write(copy.join("module/README.md"), "# Module\n\nEdited.\n").unwrap();
     p.h.engine.cancel_work_item(&task.id).await.unwrap();
     settle().await;
 
     let cancelled = card(&p, &task).await;
     assert_eq!(cancelled.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
     assert_eq!(marks(&cancelled), [Done, Stopped], "no step is current once the delivery has ended");
-    assert_eq!(cancelled.copy, CopyState::Removing, "Sonata could not remove the copy yet, so it is still there");
+    let error = "the copy is kept because a submodule holds uncommitted work that Sonata can't save: module";
+    let path = copy.display().to_string();
+    assert_eq!(cancelled.copy, CopyState::Kept { error: error.into(), path }, "not removing it: Sonata kept it");
+
+    git_in(&copy.join("module"), &["checkout", "-q", "--", "README.md"]);
+    p.h.engine.set_clock(std::sync::Arc::new(|| chrono::Utc::now() + chrono::Duration::hours(1)));
+    p.h.engine.tidy_copies().unwrap();
+    assert_eq!(card(&p, &task).await.copy, CopyState::Removed, "once nothing holds it, the next try removes it");
+}
+
+/// How long the fake CLI takes to start where the user cancels a delivery while its bot starts.
+const START: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_delivery_says_its_copy_is_being_removed_until_sonata_has_tried() {
+    let p = project().await;
+    p.h.rt.state().start_delay = Some(START);
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    while p.h.rt.state().starts.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    p.h.engine.cancel_work_item(&task.id).await.unwrap();
+
+    let cancelled = card(&p, &task).await;
+    assert_eq!(cancelled.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
+    assert_eq!(cancelled.copy, CopyState::Removing, "no pass removes the copy while the writer's CLI starts");
+
+    tokio::time::sleep(START * 2).await;
+    settle().await;
+    assert_eq!(card(&p, &task).await.copy, CopyState::Removed);
 }
 
 /// A Large feature whose spec the user approved and whose writer started its two parts in Plan the parts, then handed

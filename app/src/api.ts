@@ -277,9 +277,10 @@ export interface PartNow { number: number; total: number; task: WorkItem; now: D
 /** The parts a delivery's step started: how many succeeded, of how many, the part whose run is on, and a part whose run
  * waits for the user. */
 export interface Parts { done: number; total: number; running: PartNow | null; waiting: RunGlance | null }
-/** `removing`: the delivery ended and its copy is still there, until Sonata removes it. */
-export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removing" } | { kind: "removed" }
-  | { kind: "none" };
+/** `removing`: the delivery ended and its copy is still there, until Sonata removes it. `kept`: the delivery ended and
+ * Sonata couldn't, or wouldn't, remove its copy, which stays at `path`; `error` says why, and later passes try again. */
+export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removing" }
+  | { kind: "kept"; error: string; path: string } | { kind: "removed" } | { kind: "none" };
 /** A delivery: its root task, its route's steps and where it stands. `result` names the chat and message of the last
  * result of a finished delivery, loaded only when the user asks. */
 export interface DeliveryGlance {
