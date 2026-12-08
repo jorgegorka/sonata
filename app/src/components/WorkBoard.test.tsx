@@ -21,15 +21,16 @@ const data = { activity:{},glances:{},attentionSince:{} };
 let root: Root | undefined, host: HTMLDivElement;
 beforeAll(() => i18n.changeLanguage("en"));
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root=undefined; host?.remove(); calls.length=0; for (const name in answers) delete answers[name]; });
-function BoardWithCreation({ items }: { items: WorkItem[] }) {
+function BoardWithCreation({ items, board = data }: { items: WorkItem[]; board?: typeof data }) {
   const [creation, setCreation] = useState<TaskCreation | null>(null);
   return <WorkBoard items={items} bots={[bot]} sessions={items.flatMap((w) => w.session_ids.map(session))} paused={false} limits={[]}
     onTogglePause={() => {}} onOpen={() => {}} creation={creation} onCreate={(parent) => setCreation({ id: 1, parent })}
-    onCloseCreation={() => setCreation(null)} onSaved={() => {}} onError={(e) => { throw e; }} data={data} now={new Date("2026-11-27T11:00:00Z")} />;
+    onCloseCreation={() => setCreation(null)} onSaved={() => {}} onError={(e) => { throw e; }} data={board} now={new Date("2026-11-27T11:00:00Z")} />;
 }
-async function mount(items: WorkItem[]) {
+async function mount(items: WorkItem[], activity: Record<string, SessionActivity> = {}) {
   host=document.createElement("div"); document.body.append(host); root=createRoot(host);
-  await act(async () => root!.render(<BoardWithCreation items={items} />));
+  const board = { ...data, activity };
+  await act(async () => root!.render(<BoardWithCreation items={items} board={board} />));
 }
 const button = (text: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === text)!;
 async function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -98,6 +99,25 @@ describe("unified tasks", () => {
     const finished = item("parent", { state: "finished", outcome: "succeeded", session_ids: ["parent", "helper"], finished_at: "2026-11-27T10:20:00Z" });
     const execution = taskExecution(finished, { sessions, ...data, activity, paused: false, limits: [], providers: { b: "claude" } });
     expect(execution?.column).toBe(column);
+  });
+  const cutOff = (id: string): SessionActivity => ({ ...activityOf(id, null), cut_off: { message_id: `m-${id}`, sender: "user", at: "2026-11-27T10:10:00Z" } });
+  it.each([
+    { outcome: "cancelled", column: "finished" },
+    { outcome: "failed", column: "needs_you" },
+    { outcome: "succeeded", column: "needs_you" },
+  ] as const)("puts a $outcome task whose bot was cut off in $column", ({ outcome, column }) => {
+    // Retry sends a cut-off turn again unless its task was cancelled; cancelling is what cut it off.
+    const finished = item("parent", { state: "finished", outcome, finished_at: "2026-11-27T10:20:00Z" });
+    const execution = taskExecution(finished, { sessions: [session("parent")], ...data, activity: { parent: cutOff("parent") }, paused: false, limits: [], providers: { b: "claude" } });
+    expect(execution?.column).toBe(column);
+  });
+  it("shows a cancelled task whose bot was cut off in Finished with Mark done and no Retry", async () => {
+    await mount([item("parent", { state: "finished", outcome: "cancelled", finished_at: "2026-11-27T10:20:00Z" })], { parent: cutOff("parent") });
+    expect(host.querySelector('[data-column="needs_you"] article')).toBeNull();
+    expect(host.querySelector('[data-column="finished"] article')?.textContent).toContain("Cancelled");
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Retry")).toBe(false);
+    await act(async () => button("Mark done").click());
+    expect(calls).toContainEqual(["archive_work_item", { taskId: "parent", archived: true }]);
   });
   it("counts only direct children, including Done, and distinguishes unsuccessful outcomes", () => {
     const items=[item("parent"),item("a",{parent_id:"parent",state:"finished"}),item("b",{parent_id:"parent",state:"done",outcome:"failed"}),item("grandchild",{parent_id:"a",state:"finished"})];

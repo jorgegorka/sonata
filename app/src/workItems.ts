@@ -1,4 +1,4 @@
-import type { WorkItem } from "./api";
+import type { SessionActivity, WorkItem } from "./api";
 import { buildDoneTasks, buildTasks, type BoardInput, type BoardTask } from "./board";
 
 export function taskTitleTooltip(title: string, instructions = ""): string {
@@ -21,7 +21,11 @@ export function taskExecution(item: WorkItem, input: BoardInput): BoardTask | nu
   if (!root) return null;
   const sessions = members.map((s) => ({ ...s, title: s.id === root.id ? item.title : s.title,
     archived_at: item.archived_at, opened_by: s.id === root.id ? null : root.id }));
-  const task = (item.archived_at ? buildDoneTasks({ sessions, activity: input.activity }) : buildTasks({ ...input, sessions }))[0];
+  // Cancelling cuts off its bots' turns, and the engine sends no turn of a cancelled task again: none waits for the user.
+  const activity = item.outcome !== "cancelled" ? input.activity
+    : Object.fromEntries(members.flatMap((s): [string, SessionActivity][] =>
+      s.id in input.activity ? [[s.id, { ...input.activity[s.id], cut_off: null }]] : []));
+  const task = (item.archived_at ? buildDoneTasks({ sessions, activity }) : buildTasks({ ...input, sessions, activity }))[0];
   if (!task) return null;
   // A task's result may come in while one of its bots still works or waits for the user; its card shows that first.
   const column = item.archived_at ? "done"
