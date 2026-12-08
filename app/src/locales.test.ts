@@ -312,7 +312,7 @@ describe("en.json", () => {
       expect(en).toHaveProperty(["overview", "now", key]);
     }
     for (const key of [
-      "held", "heldRewritten", "heldMoved", "heldLeftovers", "heldLeftoversRef", "keep", "discard", "discardConfirm",
+      "held", "heldRewritten", "heldMoved", "heldLeftovers", "heldLeftoversRef", "heldDiscarding", "keep", "discard", "discardConfirm",
       "keepConfirmRewritten", "kept", "discarded",
       "copyHandingOn", "copyHandOnFailed",
     ]) {

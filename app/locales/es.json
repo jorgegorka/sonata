@@ -1355,6 +1355,7 @@
     "heldMoved": "Un bot también dejó el código en otra rama. Sonata guardó ese trabajo y devolvió el código a la rama del proyecto. Pregunta a quien configuró este proyecto antes de elegir.",
     "heldLeftovers": "Esta entrega también dejó trabajo sin terminar que no está en la rama del proyecto. Sonata lo guardó aparte: si conservas los cambios, en la rama solo queda lo que la entrega confirmó. Quien configuró este proyecto puede recuperar el trabajo guardado.",
     "heldLeftoversRef": "Trabajo guardado: {{ref}}",
+    "heldDiscarding": "Sonata empezó a descartar los cambios de esta entrega y no terminó, así que las entregas siguientes esperan. Descártalos de nuevo para terminar. Si vuelve a fallar, pide a quien configuró este proyecto que lo revise.",
     "keep": "Conservar los cambios",
     "discard": "Descartar los cambios",
     "discardConfirm": "¿Descartar los cambios de «{{title}}»? Sonata los quita de la rama del proyecto y la siguiente entrega empieza sin ellos. Quien configuró el proyecto todavía puede recuperarlos.",

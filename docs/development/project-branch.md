@@ -666,16 +666,22 @@ No Git runs. A kept delivery's commits stay where they are.
    `clean -fd`. HEAD is the branch, so the files follow it to `start_sha`.
 6. `decide_turn(task, Discarded { ref })`, `delivery_discarded` to the chat, reconcile.
 
-A failure at steps 3 to 5 refuses `deliveryDiscardFailed { error }`. If step 4 already
-happened, the turn is still marked `discarded`, with the error logged, because the branch is
-back at the start. If not, it stays `held`.
+A failure at steps 3 to 5 refuses `deliveryDiscardFailed { error }`, and the turn stays
+`held`: no decision, no `delivery_discarded`, and later deliveries wait. A failure at step 5
+leaves the branch back at the start and the delivery's files in the worktree. Marking the turn
+`discarded` there would start the next delivery on the files the PM discarded, and it could
+commit them: `use_branch` checks only that the worktree is on the branch. It doesn't also
+refuse a worktree with changes, because Git can report changes right after a checkout (line
+endings, file modes, a submodule left at another commit), and that would make every turn wait
+for someone to clean the folder. The held turn is the guard.
 
-A crash, or a failed write at step 6, leaves the turn `held` with `discarded_ref` and the
-branch back at the start. The turn records the ref before the branch moves, so this is how
-Sonata knows the move was its own: pressing Discard again skips step 4, puts the files back and
-records the decision. Keep is refused from step 4 on, as the delivery's commits may already be
-off the branch. If step 4's compare-and-swap failed, the branch is still at `end_sha` and
-Discard runs as the first time.
+A failure at step 5, a crash, or a failed write at step 6, leaves the turn `held` with
+`discarded_ref` and the branch back at the start. The turn records the ref before the branch
+moves, so this is how Sonata knows the move was its own: pressing Discard again skips step 4,
+puts the files back and records the decision. Keep is refused from step 4 on, as the
+delivery's commits may already be off the branch. If step 4's compare-and-swap failed, the
+branch is still at `end_sha` and Discard runs as the first time. The card says a Discard began
+(§6.1).
 
 The plan said `git reset --hard <start_sha>` in the worktree. `update-ref` with the old value
 is a compare-and-swap, so a branch that moved after the check stays where it is. `reset --hard`
@@ -1094,9 +1100,12 @@ opens its task, as a part's state does today.
 | failed | `Failed { error }` (the existing `overview.copyFailed`) |
 | adopted, done, held, kept, discarded | `Removed` (nothing shown) |
 
-`DeliveryGlance` (`overview.rs:23`) gains `turn: Option<TurnGlance { state, hold, leftovers }>`.
+`DeliveryGlance` (`overview.rs:23`) gains
+`turn: Option<TurnGlance { state, hold, leftovers, discarding }>`.
 `leftovers` is the turn's `refs/sonata/leftovers/<task>`, when its end saved aside work the
-delivery left that isn't on the branch (§3.8). On the card (`ProjectOverview.tsx:219-290`):
+delivery left that isn't on the branch (§3.8). `discarding` is true for a `held` turn with
+`discarded_ref`: a Discard began and did not finish (§3.9). On the card
+(`ProjectOverview.tsx:219-290`):
 
 - `held`:
   - text: `overview.held`, plus `overview.heldRewritten` or `overview.heldMoved`;
@@ -1108,6 +1117,10 @@ delivery left that isn't on the branch (§3.8). On the card (`ProjectOverview.ts
     as code in `overview.heldLeftoversRef`, for a `moved` hold too. The sixth live trial kept
     failing tests whose fixes were only in the leftovers ref, with no word of it on the card;
   - buttons: **Keep changes** (`overview.keep`) and **Discard changes** (`overview.discard`);
+  - with `discarding`, only `overview.heldDiscarding` and **Discard changes**, and the leftovers
+    ref under Details: the other lines speak of Keep or say the changes are still on the
+    branch, and Keep is refused `deliveryDiscardUnfinished`. Without it, after a failed Discard
+    or a reload, the card told the PM to keep changes that were already off the branch;
   - Discard asks `overview.discardConfirm` first. Keep asks `overview.keepConfirmRewritten`
     only for `rewritten`.
 - `kept` or `discarded`: a muted line, `overview.kept` or `overview.discarded`.
@@ -1262,7 +1275,8 @@ There is no new event type. Each of these already ends in `emit_work_items`, whi
 - a publication recorded (`record`, `engine/publication.rs:391`).
 
 Keep, Discard and Start a new branch emit after their change and again from the reconcile
-they start.
+they start. A Discard whose files could not follow the branch emits as it refuses, so that the
+card reads that a Discard began.
 
 ## 7. Locale keys (en, es, de, fr)
 
@@ -1367,6 +1381,11 @@ French apostrophes follow the neighbouring keys: typographic (’) in `overview.
   - es: "Trabajo guardado: {{ref}}"
   - de: "Beiseitegelegte Arbeit: {{ref}}"
   - fr: "Travail mis de côté : {{ref}}"
+- `overview.heldDiscarding`
+  - en: "Sonata began to discard this delivery's changes and didn't finish, so later deliveries wait. Discard them again to finish. If that fails too, ask whoever set up this project to look at it."
+  - es: "Sonata empezó a descartar los cambios de esta entrega y no terminó, así que las entregas siguientes esperan. Descártalos de nuevo para terminar. Si vuelve a fallar, pide a quien configuró este proyecto que lo revise."
+  - de: "Sonata hat begonnen, die Änderungen dieser Lieferung zu verwerfen, und ist nicht fertig geworden, daher warten spätere Lieferungen. Verwerfen Sie sie erneut, um das abzuschließen. Falls das wieder fehlschlägt, fragen Sie die Person, die dieses Projekt eingerichtet hat."
+  - fr: "Sonata a commencé à écarter les modifications de cette livraison sans terminer : les livraisons suivantes attendent. Écartez-les à nouveau pour terminer. Si cela échoue encore, demandez à la personne qui a configuré ce projet de l’examiner."
 - `overview.keep`
   - en: "Keep changes"
   - es: "Conservar los cambios"
@@ -1640,9 +1659,10 @@ French apostrophes follow the neighbouring keys: typographic (’) in `overview.
 - the 15 new error codes in `ERROR_CODES` and the 3 notices in `SYSTEM_CODES`;
 - a check that every `deliveryProof*` text quotes `deliverySetup.separateCopies` in its own
   language, as the `botForm` texts are checked against `deliverySetup.title` (delivery-settings.md §5.4);
-- `heldLeftovers`, `heldLeftoversRef` and `branch.working` in the Overview's key lists, the
-  `publication.missing` and `publication.unchanged` texts in its `publication` comparison, and a
-  check that each file quotes a delivery's title as it quotes a chat's name.
+- `heldLeftovers`, `heldLeftoversRef`, `heldDiscarding` and `branch.working` in the
+  Overview's key lists, the `publication.missing` and `publication.unchanged` texts in its
+  `publication` comparison, and a check that each file quotes a delivery's title as it quotes a
+  chat's name.
 
 ## 8. Bot-facing text
 
@@ -1778,6 +1798,7 @@ before. New deliveries take turns on one branch for the project."
 | A bot rewrites history | Earlier deliveries' commits vanish from the branch | the writer's Code section line; `held` with `rewritten`; Discard brings them back; publishing refuses a pin off the branch | `a_delivery_that_rewrote_earlier_commits_is_held_as_rewritten`, `discard_puts_back_the_commits_a_rewrite_dropped` |
 | A bot switches branches | Work lands off the project branch | `held` with `moved`; leftovers keep the off-branch HEAD | `a_delivery_that_left_head_off_the_branch_is_held_and_its_work_saved` |
 | A turn end fails (a submodule with work, a locked file) | The whole line stops | backoff and retry; the card's `HandOnFailed` and the waiting cards' `Tidying` say so; startup retries at once | `a_turn_end_that_fails_keeps_the_line_waiting_and_says_why`, `a_turn_end_is_retried_at_startup` |
+| Discard can't put the files back after it moved the branch back (Git fails, a locked file) | The turn is marked discarded, and the next delivery starts on, and may commit, the files the PM discarded | the turn stays held with `discarded_ref`, nothing is told to the chat, and the line waits; the card says a Discard began (`overview.heldDiscarding`) and offers Discard alone; Discard again finishes | `a_discard_whose_files_could_not_follow_keeps_the_line_waiting_until_discard_finishes_it`, `a_held_delivery_whose_discard_did_not_finish_says_so_until_discard_finishes_it` |
 | Discard stops after it moved the branch back (a crash, a failed write) | The turn stays held, a second Discard sees a moved branch, and Keep records kept commits that are off the branch | the turn records `discarded_ref` before the branch moves; Discard again finishes; Keep is refused `deliveryDiscardUnfinished` | `discard_again_finishes_a_discard_that_stopped_after_the_branch_moved_back`, `keep_is_refused_once_a_discard_began_and_discard_finishes_it`, `discard_again_puts_back_the_files_a_discard_that_stopped_left` |
 | The worktree folder is deleted outside Sonata | Every take fails | repair with `worktree add [--force]` at its own path; otherwise `Branch` wait and Start a new branch | `a_missing_branch_folder_is_put_back_at_the_next_take`, `a_branch_that_cannot_be_put_back_makes_the_line_wait` |
 | Two starts race for the turn | Two deliveries in one worktree | the atomic `take_turn` plus the unique index | `two_starts_at_once_give_the_turn_to_one` (two threads) |

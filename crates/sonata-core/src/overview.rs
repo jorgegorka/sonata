@@ -119,6 +119,9 @@ pub struct TurnGlance {
     /// branch: what it hadn't committed, and the commits of a HEAD a bot left off the branch. Keep doesn't keep it; the
     /// card says so while the turn is held, and names the ref for whoever set up the project, under Details.
     pub leftovers: Option<String>,
+    /// A Discard of the held changes began and did not finish (`Store::turn_discarding`): they may already be off the
+    /// branch, Keep no longer applies, and later deliveries wait until Discard finishes. False in every other state.
+    pub discarding: bool,
 }
 
 /// A defect proved test first, as the Overview shows it: the command that runs the test, on one line and cut short,

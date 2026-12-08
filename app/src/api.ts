@@ -301,8 +301,9 @@ export type TurnState = "waiting" | "holding" | "adopted" | "held" | "done" | "k
  * changes (`rewritten`), or left the code on another branch (`moved`). */
 export type TurnHold = "unfinished" | "rewritten" | "moved";
 /** A delivery's turn on the project's branch. `leftovers`: the ref (`refs/sonata/leftovers/<task>`) under which the turn's
- * end saved aside work the delivery left that isn't on the branch; Keep doesn't keep it. */
-export interface TurnGlance { state: TurnState; hold: TurnHold | null; leftovers: string | null }
+ * end saved aside work the delivery left that isn't on the branch; Keep doesn't keep it. `discarding`: a Discard of the
+ * held changes began and did not finish, so only Discard goes on, and later deliveries wait until it does. */
+export interface TurnGlance { state: TurnState; hold: TurnHold | null; leftovers: string | null; discarding: boolean }
 /** A delivery: its root task, its route's steps and where it stands. `result` names the chat and message of the last
  * result of a finished delivery, loaded only when the user asks. */
 export interface DeliveryGlance {

@@ -1355,6 +1355,7 @@
     "heldMoved": "A bot also left the code on another branch. Sonata saved that work and put the code back on the project's branch. Ask whoever set up this project before you choose.",
     "heldLeftovers": "This delivery also left unfinished work that isn't on the project's branch. Sonata saved it aside: if you keep the changes, only what the delivery committed stays on the branch. Whoever set up this project can get the saved work back.",
     "heldLeftoversRef": "Saved work: {{ref}}",
+    "heldDiscarding": "Sonata began to discard this delivery's changes and didn't finish, so later deliveries wait. Discard them again to finish. If that fails too, ask whoever set up this project to look at it.",
     "keep": "Keep changes",
     "discard": "Discard changes",
     "discardConfirm": "Discard the changes of “{{title}}”? Sonata takes them off the project's branch, and the next delivery starts without them. Whoever set up the project can still get them back.",

@@ -4127,6 +4127,47 @@ async fn discard_again_puts_back_the_files_a_discard_that_stopped_left() {
 }
 
 #[tokio::test]
+async fn a_discard_whose_files_could_not_follow_keeps_the_line_waiting_until_discard_finishes_it() {
+    let d = delivery();
+    let (first, second, code, start, end) = held(&d).await;
+    let no_reset = git_that_cannot(&d, "reset");
+
+    let refused = refusal_of(d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err());
+
+    assert!(
+        matches!(&refused, Refusal::DeliveryDiscardFailed { error } if error.contains("cannot reset")),
+        "{refused:?}"
+    );
+    // The branch moved back, and its files did not follow: the changes still wait for the PM.
+    let saved = format!("refs/sonata/discarded/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.discarded_ref.as_deref(), turn.decided_at),
+        (TurnState::Held, Some(saved.as_str()), None)
+    );
+    assert_eq!(branch_tip(&d), Some(start.clone()));
+    assert_eq!(tip(&d.repo, &saved), Some(end));
+    assert!(code.join("export.csv").exists());
+    let chat = task_chat(&d, &first).await;
+    assert_eq!(notices(&d.h, &chat, DELIVERY_DISCARDED), Vec::<serde_json::Value>::new());
+    assert_waits(&d, &second).await;
+    let refused = refusal_of(d.h.engine.keep_delivery_changes(&first.id).unwrap_err());
+    assert_eq!(refused, Refusal::DeliveryDiscardUnfinished);
+
+    drop(no_reset);
+    with_git(&d.h);
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.discarded_ref.as_deref()), (TurnState::Discarded, Some(saved.as_str())));
+    assert!(!code.join("export.csv").exists(), "the files follow the branch");
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    assert_eq!(notices(&d.h, &chat, DELIVERY_DISCARDED), [json!({})], "the chat is told once");
+    assert_holds(&d, &second, "the second starts at once");
+    assert_eq!(code_start(&d, &second), start);
+}
+
+#[tokio::test]
 async fn a_discard_that_stopped_is_not_finished_once_the_branch_moved_again() {
     let d = delivery();
     let (first, second, code, _, end) = discard_stopped(&d).await;

@@ -242,7 +242,12 @@ impl Engine {
             lessons: Vec::new(),
             review_skipped,
             proof,
-            turn: turn.map(|turn| TurnGlance { state: turn.state, hold: turn.hold, leftovers: turn.leftovers.clone() }),
+            turn: turn.map(|turn| TurnGlance {
+                state: turn.state,
+                hold: turn.hold,
+                leftovers: turn.leftovers.clone(),
+                discarding: turn.state == TurnState::Held && turn.discarded_ref.is_some(),
+            }),
         })
     }
 

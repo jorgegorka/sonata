@@ -252,7 +252,10 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     assert_eq!(marks(&writing), [Current, Ahead, Ahead, Ahead, Ahead, Ahead]);
     // The project's branch the delivery works on is ready, which the card shows as nothing (project-branch.md §6.1).
     assert_eq!(writing.copy, CopyState::Ready);
-    assert_eq!(writing.turn, Some(TurnGlance { state: TurnState::Holding, hold: None, leftovers: None }));
+    assert_eq!(
+        writing.turn,
+        Some(TurnGlance { state: TurnState::Holding, hold: None, leftovers: None, discarding: false })
+    );
 
     let spec_writer = at(&p, &run, "spec").await;
     let spec = commit(&copy, SPEC_PLACE, "# Export notes as CSV\n\nA first try.\n");
@@ -320,7 +323,7 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     assert_eq!(done.now, DeliveryNow::Done { verified: Some(Verified { passed: 5, total: 5 }) });
     assert_eq!(marks(&done), [Done; 6]);
     assert_eq!(done.copy, CopyState::Removed, "its turn ended and handed the branch on");
-    assert_eq!(done.turn, Some(TurnGlance { state: TurnState::Done, hold: None, leftovers: None }));
+    assert_eq!(done.turn, Some(TurnGlance { state: TurnState::Done, hold: None, leftovers: None, discarding: false }));
     let branch = overview(&p).await.branch.expect("the project's branch");
     assert_eq!((branch.deliveries, branch.working), (1, None), "finished, and no delivery works on it now");
     let shown = done.result.expect("a finished delivery has a result to view");
@@ -1138,7 +1141,10 @@ async fn overview_waits_turn_names_the_holder_and_why() {
     let ([first, second, third], run, copy) = three_in_line(&p).await;
     let waiting = card(&p, &second).await;
     assert_eq!(waits_for(&waiting), (Some(FIRST), TurnWaitsFor::Working, 0));
-    assert_eq!(waiting.turn, Some(TurnGlance { state: TurnState::Waiting, hold: None, leftovers: None }));
+    assert_eq!(
+        waiting.turn,
+        Some(TurnGlance { state: TurnState::Waiting, hold: None, leftovers: None, discarding: false })
+    );
     assert_eq!((&waiting.copy, marks(&waiting)), (&CopyState::NoCopy, vec![Ahead, Ahead]));
     assert_eq!(waits_for(&card(&p, &third).await), (Some(FIRST), TurnWaitsFor::Working, 1), "the second asked first");
     let view = overview(&p).await;
@@ -1200,7 +1206,12 @@ async fn a_held_delivery_is_in_needs_you() {
     assert_eq!(held.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
     assert_eq!(
         held.turn,
-        Some(TurnGlance { state: TurnState::Held, hold: Some(TurnHold::Unfinished), leftovers: None }),
+        Some(TurnGlance {
+            state: TurnState::Held,
+            hold: Some(TurnHold::Unfinished),
+            leftovers: None,
+            discarding: false
+        }),
         "it left nothing uncommitted"
     );
     assert_eq!(held.copy, CopyState::Removed, "nothing to say of the branch beyond Keep or Discard");
@@ -1217,13 +1228,65 @@ async fn a_held_delivery_is_in_needs_you() {
     assert!(!item(&p, &first.id).await.turn_held);
     assert_eq!(
         card(&p, &first).await.turn,
-        Some(TurnGlance { state: TurnState::Kept, hold: Some(TurnHold::Unfinished), leftovers: None })
+        Some(TurnGlance {
+            state: TurnState::Kept,
+            hold: Some(TurnHold::Unfinished),
+            leftovers: None,
+            discarding: false
+        })
     );
     assert!(matches!(card(&p, &second).await.now, DeliveryNow::Working { .. }), "the second starts at once");
     assert_eq!(waits_for(&card(&p, &third).await), (Some(SECOND), TurnWaitsFor::Working, 0));
     let branch = view.branch.expect("the project's branch");
     assert_eq!((branch.deliveries, branch.busy), (1, true), "the kept changes are on the branch");
     assert_eq!(branch.working.as_deref(), Some(SECOND), "the second works on it");
+}
+
+#[tokio::test]
+async fn a_held_delivery_whose_discard_did_not_finish_says_so_until_discard_finishes_it() {
+    let p = project().await;
+    let ([first, second, _], run, copy) = three_in_line(&p).await;
+    at(&p, &run, "change").await;
+    commit(&copy, "src/export.js", "label = 'Export';\n");
+    p.h.engine.cancel_work_item(&first.id).await.unwrap();
+    settle().await;
+    // Git won't put the branch's files back: the Discard moves the branch back and stops.
+    let bin = tempfile::tempdir().unwrap();
+    let real = p.repo.git(&["--exec-path"]);
+    let refuse = "for arg in \"$@\"; do [ \"$arg\" = reset ] && exit 1; done";
+    script(&bin.path().join("git"), &format!("{refuse}\nexec '{real}/git' \"$@\""));
+    p.h.engine.set_command_path(bin.path().display().to_string());
+    p.h.engine.discard_delivery_changes(&first.id).await.unwrap_err();
+    p.h.engine.set_command_path(std::env::var("PATH").unwrap());
+    settle().await;
+
+    let view = overview(&p).await;
+    let needs: Vec<&str> = view.needs_you.iter().map(|w| w.title.as_str()).collect();
+    assert_eq!(needs, [FIRST], "its changes still wait for the PM");
+    assert_eq!(
+        card(&p, &first).await.turn,
+        Some(TurnGlance {
+            state: TurnState::Held,
+            hold: Some(TurnHold::Unfinished),
+            leftovers: None,
+            discarding: true
+        }),
+        "the card asks for Discard alone"
+    );
+    assert_eq!(waits_for(&card(&p, &second).await), (Some(FIRST), TurnWaitsFor::KeepOrDiscard, 0));
+
+    p.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+    settle().await;
+    assert_eq!(
+        card(&p, &first).await.turn,
+        Some(TurnGlance {
+            state: TurnState::Discarded,
+            hold: Some(TurnHold::Unfinished),
+            leftovers: None,
+            discarding: false
+        })
+    );
+    assert!(matches!(card(&p, &second).await.now, DeliveryNow::Working { .. }), "the second starts");
 }
 
 #[tokio::test]
@@ -1371,7 +1434,12 @@ async fn a_held_delivery_names_the_work_sonata_saved_aside() {
     let held = card(&p, &first).await;
     assert_eq!(
         held.turn,
-        Some(TurnGlance { state: TurnState::Held, hold: Some(TurnHold::Unfinished), leftovers: Some(saved.clone()) }),
+        Some(TurnGlance {
+            state: TurnState::Held,
+            hold: Some(TurnHold::Unfinished),
+            leftovers: Some(saved.clone()),
+            discarding: false
+        }),
         "the card tells the PM that Keep keeps only what was committed"
     );
     assert_eq!(turn_of(&p.h, &first.id).and_then(|turn| turn.leftovers), Some(saved.clone()));

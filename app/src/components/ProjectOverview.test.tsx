@@ -715,11 +715,12 @@ describe("a delivery's turn on the project's branch", () => {
   const waiting = (extra: Partial<Extract<DeliveryNow, { kind: "waits_turn" }>> = {}) => delivery("second", {
     now: { kind: "waits_turn", holder: first, waits_for: "working", ahead: 0, ...extra }, copy: { kind: "none" },
     task: task("second", { title: "Fix the import button label", state: "pending", waiting_turn: true }),
-    turn: { state: "waiting", hold: null, leftovers: null } });
+    turn: { state: "waiting", hold: null, leftovers: null, discarding: false } });
   const line = () => cards()[0].querySelector(".delivery-now")?.textContent;
-  const held = (hold: "unfinished" | "rewritten" | "moved" = "unfinished", leftovers: string | null = null) => delivery("held", {
-    task: task("held", { title: "Fix the print button label", state: "finished", outcome: "cancelled", turn_held: true }),
-    now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removed" }, turn: { state: "held", hold, leftovers } });
+  const held = (hold: "unfinished" | "rewritten" | "moved" = "unfinished", leftovers: string | null = null, discarding = false) =>
+    delivery("held", {
+      task: task("held", { title: "Fix the print button label", state: "finished", outcome: "cancelled", turn_held: true }),
+      now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removed" }, turn: { state: "held", hold, leftovers, discarding } });
   const HELD = "This delivery stopped after changing the code. Its changes are still on the project's branch, and later deliveries "
     + "wait until you choose: keep them to build on them, or discard them to take them off.";
 
@@ -837,12 +838,32 @@ describe("a delivery's turn on the project's branch", () => {
     expect(branchCalls.discardDeliveryChanges).toHaveBeenCalledWith("held");
   });
 
+  it("says a Discard that did not finish keeps later deliveries waiting, and offers Discard alone", async () => {
+    const DISCARDING = "Sonata began to discard this delivery's changes and didn't finish, so later deliveries wait. Discard them "
+      + "again to finish. If that fails too, ask whoever set up this project to look at it.";
+    const REF = "refs/sonata/leftovers/held";
+    data.deliveries = [held("rewritten", REF)];
+    branchCalls.discardDeliveryChanges.mockRejectedValueOnce({ code: "deliveryDiscardFailed", params: { error: "fatal: cannot reset" } });
+    await render();
+    const box = () => cards()[0].querySelector<HTMLElement>(".delivery-held")!;
+    await click(buttons("Discard changes", box())[0]);
+    // The engine kept the changes held, and the card reads them again.
+    data.deliveries = [held("rewritten", REF, true)];
+    vi.useFakeTimers();
+    await act(async () => { listener({ type: "work_items_changed", project_id: "default" }); await vi.advanceTimersByTimeAsync(300); });
+    expect([...box().querySelectorAll(":scope > p.warning-text")].map(p => p.textContent)).toEqual([DISCARDING]);
+    expect(box().querySelector('[role="alert"]')?.textContent).toBe("Sonata could not discard this delivery's changes: fatal: cannot reset");
+    expect(buttons("Keep changes", box())).toHaveLength(0);
+    expect(buttons("Discard changes", box())).toHaveLength(1);
+    expect(box().querySelector("details code")?.textContent).toBe(REF);
+  });
+
   it("says what the PM chose, and when Sonata hands the branch on or can't", async () => {
     data.deliveries = [
-      delivery("kept", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "kept", hold: "unfinished", leftovers: null } }),
-      delivery("discarded", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "discarded", hold: "unfinished", leftovers: null } }),
-      delivery("handing", { now: { kind: "done", verified: null }, copy: { kind: "handing_on" }, turn: { state: "holding", hold: null, leftovers: null } }),
-      delivery("stuck", { now: { kind: "done", verified: null }, turn: { state: "holding", hold: null, leftovers: null },
+      delivery("kept", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "kept", hold: "unfinished", leftovers: null, discarding: false } }),
+      delivery("discarded", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "discarded", hold: "unfinished", leftovers: null, discarding: false } }),
+      delivery("handing", { now: { kind: "done", verified: null }, copy: { kind: "handing_on" }, turn: { state: "holding", hold: null, leftovers: null, discarding: false } }),
+      delivery("stuck", { now: { kind: "done", verified: null }, turn: { state: "holding", hold: null, leftovers: null, discarding: false },
         copy: { kind: "hand_on_failed", error: "the branch's folder holds work that Sonata can't save: module", path: "/data/branch-1" } }),
     ];
     await render();

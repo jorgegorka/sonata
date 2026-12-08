@@ -1355,6 +1355,7 @@
     "heldMoved": "Un bot a aussi laissé le code sur une autre branche. Sonata a sauvegardé ce travail et remis le code sur la branche du projet. Demandez à la personne qui a configuré ce projet avant de choisir.",
     "heldLeftovers": "Cette livraison a aussi laissé du travail inachevé qui n’est pas sur la branche du projet. Sonata l’a mis de côté : si vous gardez les modifications, seul ce que la livraison a commité reste sur la branche. La personne qui a configuré ce projet peut récupérer le travail mis de côté.",
     "heldLeftoversRef": "Travail mis de côté : {{ref}}",
+    "heldDiscarding": "Sonata a commencé à écarter les modifications de cette livraison sans terminer : les livraisons suivantes attendent. Écartez-les à nouveau pour terminer. Si cela échoue encore, demandez à la personne qui a configuré ce projet de l’examiner.",
     "keep": "Garder les modifications",
     "discard": "Écarter les modifications",
     "discardConfirm": "Écarter les modifications de « {{title}} » ? Sonata les retire de la branche du projet, et la livraison suivante commence sans elles. La personne qui a configuré le projet peut encore les récupérer.",

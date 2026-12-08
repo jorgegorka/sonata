@@ -330,19 +330,15 @@ impl Engine {
     }
 
     /// Takes the changes of the held delivery `task` off the project's branch (`discard`), off the async workers, as
-    /// it runs Git, and starts the next delivery. A failure after the branch moved back still marks them discarded,
-    /// and refuses with why.
+    /// it runs Git, and starts the next delivery. A Discard that fails leaves them held, and the line waiting, and
+    /// refuses with why.
     pub async fn discard_delivery_changes(&self, task: &str) -> Result<()> {
         let engine = self.clone();
         let owned = task.to_string();
-        let left = tokio::task::spawn_blocking(move || engine.discard(&owned))
+        tokio::task::spawn_blocking(move || engine.discard(&owned))
             .await
             .map_err(|error| CoreError::Internal(format!("discarding stopped: {error}")))??;
-        self.reconcile_work_items()?;
-        match left {
-            Some(error) => Err(Refusal::DeliveryDiscardFailed { error }.into()),
-            None => Ok(()),
-        }
+        self.reconcile_work_items()
     }
 
     /// Moves the project's branch back to the commit the held delivery `task` started from, once its folders are
@@ -351,9 +347,10 @@ impl Engine {
     /// overwritten, the turn records that ref (`Store::turn_discarding`), and the branch moves back only from that
     /// commit (compare-and-swap). A Discard that stopped after the branch moved back is finished: a tip at the start
     /// is left there when the turn records the ref, and only then. The worktree's files then follow the branch, its
-    /// ignored files kept. Once the branch moved back, the changes count as discarded, and the delivery's chat is
-    /// told: Some error if the files could not follow.
-    fn discard(&self, task: &str) -> Result<Option<String>> {
+    /// ignored files kept. The changes count as discarded, and the delivery's chat is told, only once the files
+    /// followed: if they could not, the changes stay held, so that no later delivery starts on them, and only Discard
+    /// goes on from there.
+    fn discard(&self, task: &str) -> Result<()> {
         let _pass = self.inner.tidying.lock().unwrap();
         let turn = self.store.delivery_turn(task)?.filter(|turn| turn.state == TurnState::Held);
         let turn = turn.ok_or(Refusal::DeliveryTurnNotHeld)?;
@@ -396,14 +393,16 @@ impl Engine {
             run(&["update-ref", &reference, start, end], git::TIMEOUT).map_err(failed)?;
             tracing::info!(task, branch = %branch.branch, %start, discarded = %saved, "moved the project's branch back to where the delivery started");
         }
-        let left = self.put_back(&folders, &branch.branch, false, ceiling).err();
-        if let Some(error) = &left {
-            tracing::warn!(task, %error, "could not bring the files of the project's branch back to where the delivery started");
+        if let Err(error) = self.put_back(&folders, &branch.branch, false, ceiling) {
+            tracing::warn!(task, %error, "could not bring the files of the project's branch back to where the delivery started; its changes stay held until Discard finishes");
+            // The card now reads a Discard that began.
+            self.emit_work_items();
+            return Err(failed(error));
         }
         self.store.decide_turn(task, &TurnDecision::Discarded { reference: saved }, &stamp(self.now_utc()))?;
         self.tell_delivery(task, DELIVERY_DISCARDED);
         self.emit_work_items();
-        Ok(left)
+        Ok(())
     }
 
     /// The PM leaves the project's branch `branch_id` for a new one: it is retired, and the next delivery starts a

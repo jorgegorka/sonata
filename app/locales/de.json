@@ -1355,6 +1355,7 @@
     "heldMoved": "Ein Bot hat den Code außerdem auf einem anderen Branch hinterlassen. Sonata hat diese Arbeit gesichert und den Code wieder auf den Branch des Projekts gesetzt. Fragen Sie die Person, die dieses Projekt eingerichtet hat, bevor Sie entscheiden.",
     "heldLeftovers": "Diese Lieferung hat außerdem unfertige Arbeit hinterlassen, die nicht auf dem Branch des Projekts ist. Sonata hat sie beiseitegelegt: Wenn Sie die Änderungen behalten, bleibt auf dem Branch nur, was die Lieferung committet hat. Die Person, die dieses Projekt eingerichtet hat, kann die beiseitegelegte Arbeit zurückholen.",
     "heldLeftoversRef": "Beiseitegelegte Arbeit: {{ref}}",
+    "heldDiscarding": "Sonata hat begonnen, die Änderungen dieser Lieferung zu verwerfen, und ist nicht fertig geworden, daher warten spätere Lieferungen. Verwerfen Sie sie erneut, um das abzuschließen. Falls das wieder fehlschlägt, fragen Sie die Person, die dieses Projekt eingerichtet hat.",
     "keep": "Änderungen behalten",
     "discard": "Änderungen verwerfen",
     "discardConfirm": "Die Änderungen von „{{title}}“ verwerfen? Sonata entfernt sie vom Branch des Projekts, und die nächste Lieferung beginnt ohne sie. Die Person, die das Projekt eingerichtet hat, kann sie noch zurückholen.",

@@ -300,7 +300,8 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onCh
       </details>
     </>}
     {/* Changes a delivery left on the project's branch when it stopped: only the PM keeps or discards them. */}
-    {turn?.state === "held" && <HeldChanges task={task} hold={turn.hold} leftovers={turn.leftovers ?? null} onChanged={onChanged} />}
+    {turn?.state === "held" && <HeldChanges task={task} hold={turn.hold} leftovers={turn.leftovers ?? null}
+      discarding={turn.discarding} onChanged={onChanged} />}
     {turn?.state === "kept" && <p className="delivery-copy muted">{t("overview.kept")}</p>}
     {turn?.state === "discarded" && <p className="delivery-copy muted">{t("overview.discarded")}</p>}
     {/* A lesson a review suggested is a bot's words: quoted under its handle, and sent to bots only once the PM keeps it. */}
@@ -334,9 +335,11 @@ function WaitsLine({ now, onOpenTask }: { now: WaitsTurn; onOpenTask: (item: Wor
  * until the PM keeps or discards them here. Discarding asks first; keeping asks too when a bot rewrote earlier
  * deliveries' changes. Work it left that isn't on the branch, which Sonata saved aside (`leftovers`), is said plainly, so
  * that the PM chooses knowing Keep doesn't keep it; the ref is for whoever set up the project, under Details. A bot that
- * left the code on another branch already says Sonata saved that work. A refusal shows under the buttons. */
-function HeldChanges({ task, hold, leftovers, onChanged }: {
-  task: WorkItem; hold: TurnHold | null; leftovers: string | null; onChanged: () => void;
+ * left the code on another branch already says Sonata saved that work. Once a Discard began and did not finish
+ * (`discarding`), the changes may already be off the branch and Keep no longer applies: the card says so and offers
+ * Discard alone. A refusal shows under the buttons. */
+function HeldChanges({ task, hold, leftovers, discarding, onChanged }: {
+  task: WorkItem; hold: TurnHold | null; leftovers: string | null; discarding: boolean; onChanged: () => void;
 }) {
   const { t } = useTranslation();
   const api = useProjectApi();
@@ -361,15 +364,17 @@ function HeldChanges({ task, hold, leftovers, onChanged }: {
   const discard = () => run(t("overview.discardConfirm", { title: task.title }), t("overview.discard"),
     () => api.discardDeliveryChanges(task.id));
   return <div className="delivery-held">
-    <p className="warning-text">{t("overview.held")}</p>
-    {hold === "rewritten" && <p className="warning-text">{t("overview.heldRewritten")}</p>}
-    {hold === "moved" && <p className="warning-text">{t("overview.heldMoved")}</p>}
-    {leftovers && hold !== "moved" && <p className="warning-text">{t("overview.heldLeftovers")}</p>}
+    {discarding ? <p className="warning-text">{t("overview.heldDiscarding")}</p> : <>
+      <p className="warning-text">{t("overview.held")}</p>
+      {hold === "rewritten" && <p className="warning-text">{t("overview.heldRewritten")}</p>}
+      {hold === "moved" && <p className="warning-text">{t("overview.heldMoved")}</p>}
+      {leftovers && hold !== "moved" && <p className="warning-text">{t("overview.heldLeftovers")}</p>}
+    </>}
     {leftovers && <details><summary>{t("overview.copyKeptDetails")}</summary>
       <p className="muted">{withCode(t, "overview.heldLeftoversRef", "ref", [leftovers])}</p>
     </details>}
     <div className="actions start">
-      <Button disabled={busy} onClick={() => void keep()}>{t("overview.keep")}</Button>
+      {!discarding && <Button disabled={busy} onClick={() => void keep()}>{t("overview.keep")}</Button>}
       <Button disabled={busy} onClick={() => void discard()}>{t("overview.discard")}</Button>
     </div>
     {refused != null && <p className="error-text" role="alert">{errorMessage(t, refused)}</p>}
