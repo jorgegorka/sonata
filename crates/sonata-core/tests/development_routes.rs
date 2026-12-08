@@ -92,8 +92,10 @@ async fn start(p: &Project, route: &str, title: &str) -> WorkItem {
     start_with(p, route, title, ReviewDepth::One).await
 }
 
-/// A board task that runs `route` with review `depth` and starts at once.
+/// A board task that runs `route` with review `depth` and starts at once. The turn of the delivery before it on the
+/// project's branch ends first, as it does once that delivery is over.
 async fn start_with(p: &Project, route: &str, title: &str, depth: ReviewDepth) -> WorkItem {
+    end_turns(&p.h);
     let task = p.h.engine.create_work_item(task(route, title, depth)).unwrap();
     settle().await;
     task
@@ -107,12 +109,9 @@ async fn item(p: &Project, id: &str) -> WorkItem {
     p.h.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == id).expect("the task")
 }
 
-/// The delivery's copy of the code, where its bots work.
+/// The delivery's copy of the code, where its bots work: the project's branch while it holds the turn.
 fn copy_of(p: &Project, task: &WorkItem) -> PathBuf {
-    let store = Store::open(&p.h.paths.db_path()).unwrap();
-    let row = store.delivery_copy(&task.id).unwrap().expect("the delivery has a copy");
-    assert_eq!(row.status, WorkspaceStatus::Ready);
-    PathBuf::from(row.path)
+    PathBuf::from(delivery_code(&p.h, &task.id).expect("the delivery has a copy").path)
 }
 
 /// The step the run has open, which must be `step_id` with `bot`: its conversation, ready for the result.
@@ -169,11 +168,12 @@ fn commit(copy: &Path, place: &str, text: &str) -> PathBuf {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, text).unwrap();
     git_in(copy, &["add", place]);
-    git_in(copy, &["commit", "-q", "-m", &format!("Change {place}")]);
+    // A later delivery on the project's branch may write a file as an earlier one left it: it still commits.
+    git_in(copy, &["commit", "-q", "--allow-empty", "-m", &format!("Change {place}")]);
     file
 }
 
-/// A file of evidence in the delivery's evidence folder, beside the copy.
+/// A file of evidence outside the copy, beside it.
 fn evidence(copy: &Path, name: &str, text: &str) -> PathBuf {
     let folder = copy.parent().unwrap().join("evidence");
     std::fs::create_dir_all(&folder).unwrap();
@@ -512,8 +512,8 @@ fn started_from(message: &str) -> Option<&str> {
 
 /// In the first live Large feature the second part's reviewer read the first part's commits as well, from the base
 /// branch, and found the part "can't be shipped alone". Each part's steps now work from the commit the part started
-/// from, and are told that the earlier parts are on the branch; the delivery's own steps still start from the base
-/// branch.
+/// from, and are told that the earlier parts are on the branch; the delivery's own steps still start from where the
+/// delivery started.
 #[tokio::test]
 async fn each_part_of_a_large_feature_works_and_is_reviewed_from_the_commit_it_started_from() {
     let p = project().await;
@@ -552,7 +552,12 @@ async fn each_part_of_a_large_feature_works_and_is_reviewed_from_the_commit_it_s
 
     let check = at(&p, run_of(&task), "check", &p.qa).await;
     let message = asked(&p, &check);
-    assert_eq!(started_from(&message), Some("main"), "the delivery's own check is not a part: {message}");
+    let delivery_start = p.repo.git(&["rev-parse", "main"]);
+    assert_eq!(
+        started_from(&message),
+        Some(delivery_start.as_str()),
+        "the delivery's own check is not a part: {message}"
+    );
     assert!(!message.contains("one part of a larger change"), "{message}");
 }
 
@@ -1106,7 +1111,8 @@ async fn a_task_that_asked_for_no_review_is_reviewed_when_the_writer_hands_in_no
 async fn a_writers_test_run_stands_in_only_when_clean_on_the_setup_command_passed_and_shown_by_a_file() {
     let p = project().await;
     p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
-    let cases = ["dirty", "another command", "failed", "only a link"];
+    // The dirty case comes last: the next task would start on the project's branch with its uncommitted file.
+    let cases = ["another command", "failed", "only a link", "dirty"];
     for case in cases {
         let task = start_with(&p, "Dev: Quick fix", &format!("Fix the label, {case}"), ReviewDepth::None).await;
         let (run, copy) = (run_of(&task), copy_of(&p, &task));
@@ -1620,7 +1626,7 @@ fn runs(p: &Project) -> i64 {
 }
 
 fn has_copy(p: &Project, task: &WorkItem) -> bool {
-    Store::open(&p.h.paths.db_path()).unwrap().delivery_copy(&task.id).unwrap().is_some()
+    delivery_code(&p.h, &task.id).is_some()
 }
 
 #[tokio::test]
@@ -1714,18 +1720,18 @@ async fn a_part_that_proves_a_defect_is_added_only_to_a_delivery_that_has_its_ow
     let p = project().await;
     let with_copy = start(&p, "Dev: Quick fix", "Fix the export button label").await;
     separate_copies(&p, false);
+    let kept = p.h.engine.create_work_item(defect_under(&with_copy));
+    assert!(kept.is_ok(), "the delivery that has a copy keeps it: {kept:?}");
+    let made = runs(&p);
+
     let without = start(&p, "Dev: Quick fix", "Fix the import button label").await;
     let writer = at(&p, run_of(&without), "change", &p.writer).await;
-
     let request = p.h.engine.get_workflow_run(run_of(&without)).unwrap().visits[0].request_message.clone();
     let planned = p.h.engine.start_orchestration(&writer.id, &request, "defect-part", defect_part());
     assert_eq!(refusal_of(planned), started_without_copy(), "a bot's part");
-
-    let made = p.h.engine.create_work_item(defect_under(&without));
-    assert_eq!(refusal_of(made), started_without_copy(), "a subtask on the board");
-    assert_eq!(runs(&p), 2, "no run is made");
-    let kept = p.h.engine.create_work_item(defect_under(&with_copy));
-    assert!(kept.is_ok(), "the delivery that has a copy keeps it: {kept:?}");
+    let refused = p.h.engine.create_work_item(defect_under(&without));
+    assert_eq!(refusal_of(refused), started_without_copy(), "a subtask on the board");
+    assert_eq!(runs(&p), made + 1, "no run is made but the delivery's own");
 }
 
 #[tokio::test]

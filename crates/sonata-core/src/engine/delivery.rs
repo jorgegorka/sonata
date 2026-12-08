@@ -1,5 +1,6 @@
 //! Delivery settings: how a project delivers code, set up once per project by whoever looks after its code. And
-//! each delivery's own copy of the code, which its bots work in.
+//! the copies of the code deliveries work in: the project's branch, which they take turns on, and the setup check's
+//! own copy, as each delivery had before the project's branch.
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::Component;
@@ -18,7 +19,7 @@ use crate::envelope::flat;
 use crate::ids::now;
 use crate::orchestration::Executor;
 use crate::receipts::RecordedReceipt;
-use crate::store::RootTask;
+use crate::store::{BranchClaim, RootTask, Taken};
 use crate::user_mcp::{user_mcp_servers, McpConfigs};
 use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{role_company_advice, vendor, vendor_name, SetupRecord};
@@ -31,11 +32,13 @@ const OLDEST_GIT: (u32, u32) = (2, 17);
 const OWN_COPY_SKILL: &str = "dev-delivery";
 /// The 1.0.17 coordinator, in the skill's library folder. The pack's update replaces the skill without it.
 const OWN_COPY_SCRIPT: &str = "scripts/coordinator.py";
-/// `<data_dir>/deliveries/<project>/<task>/` holds the task's copy, `code`, and its bots' `evidence`.
+/// `<data_dir>/deliveries/<project>/<task>/` holds the delivery's bots' `evidence`, and the task's own copy, `code`,
+/// when it has one. `<data_dir>/deliveries/<project>/branch-<id>/code` is the project's branch.
 const DELIVERIES: &str = "deliveries";
 const CODE: &str = "code";
 const EVIDENCE: &str = "evidence";
-/// The longest part of a branch name taken from the task's title.
+const BRANCH_FOLDER: &str = "branch-";
+/// The longest part of a branch name taken from the task's title or the project's name.
 const SLUG_MAX: usize = 40;
 /// How many numbered names a new branch tries when its name is taken.
 const BRANCH_TRIES: u32 = 100;
@@ -134,8 +137,31 @@ pub(super) enum Workspace {
     None,
     /// Another start is making the copy; the task starts on a later pass.
     Creating,
+    /// The delivery waits for its turn on the project's branch; it starts on a later pass.
+    Waiting,
     /// Where its bots work.
     Ready(CodeBrief),
+}
+
+/// Where the bots of a delivery work on the code (`code_of`).
+enum Code {
+    /// The delivery's own copy: the setup check's, or a delivery's that started before the project's branch.
+    Own(DeliveryWorkspace),
+    /// The project's branch, while the delivery `task` holds the turn on it, from the commit it started at.
+    Branch { branch: ProjectBranch, task: String, start: Option<String> },
+    /// The user's repository: the delivery works with separate copies off.
+    Repository,
+}
+
+/// A copy of the code the engine reads for a delivery, once its folders are shown to be Sonata's own.
+struct ReadCopy {
+    /// The delivery's root task.
+    task: String,
+    repository: String,
+    branch: String,
+    /// What the delivery's change is measured from: its own copy's base, or its start on the project's branch.
+    base_sha: String,
+    folders: CopyFolders,
 }
 
 impl Engine {
@@ -587,12 +613,12 @@ impl Engine {
         Ok(CheckTask::Over(qa_probe.map(Box::new)))
     }
 
-    /// The copy of the code a root task in a workflow that changes code works in: made on its first start, found
-    /// again on a later one while the task still waits. With separate copies off, no copy is made: its bots are told
-    /// the repository, or the task's ready copy when one was made before separate copies were turned off. Only a
-    /// waiting task starts (`start_work_item`), so a delivery that started without a copy never gets one here once
-    /// copies are turned on: it works in the repository until it is over (`root_brief`). A copy that cannot be made
-    /// is recorded as failed, with nothing of it left in Sonata's folder.
+    /// The code a root task in a workflow that changes code works on. A delivery that has its own ready copy works
+    /// in it: the setup check after its first start, and a delivery that started before the project's branch. The
+    /// setup check makes its own copy on its first start, found again on a later one while the task still waits, or
+    /// works in the repository with separate copies off; it never waits for the turn. Every other delivery takes its
+    /// turn on the project's branch (`take_branch`). A copy or branch that cannot be made is recorded as failed, with
+    /// nothing of it left in Sonata's folder.
     pub(super) fn ensure_copy(&self, item: &WorkItem) -> Result<Workspace> {
         let Some(root) = self.store.root_task(&item.id)?.filter(|root| root.id == item.id) else {
             return Ok(Workspace::None);
@@ -603,12 +629,15 @@ impl Engine {
         if !self.delivers(&root, &settings)? {
             return Ok(Workspace::None);
         }
-        let commits = !self.is_setup_check(&root)?;
-        let browser = self.browser_check(&root.project_id, &settings)?;
-        let failing = self.already_failing(&root.project_id)?;
+        let check = self.is_setup_check(&root)?;
+        if let Some(row) = self.store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready) {
+            return self.ready(&root, &settings, Code::Own(row));
+        }
+        if !check {
+            return self.take_branch(&root, &settings);
+        }
         if !settings.separate_copies {
-            let copy = self.store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready);
-            return Ok(Workspace::Ready(brief(copy.as_ref(), &settings, commits, browser, failing)));
+            return self.ready(&root, &settings, Code::Repository);
         }
         let claim = self.copy_claim(item, &settings).map_err(|error| Refusal::DeliveryCopyFailed { error })?;
         let made = match self.store.claim_delivery_copy(&claim)? {
@@ -629,41 +658,140 @@ impl Engine {
             },
         };
         match made {
-            Ok(row) => Ok(Workspace::Ready(brief(Some(&row), &settings, commits, browser, failing))),
+            Ok(row) => self.ready(&root, &settings, Code::Own(row)),
             Err(error) => Err(Refusal::DeliveryCopyFailed { error }.into()),
         }
     }
 
-    /// Where the bots of the run `run_id` work on the code: in the copy of the delivery it belongs to.
+    /// `Workspace::Ready` with what the bots of the delivery `root` are told of `code`.
+    fn ready(&self, root: &RootTask, settings: &DeliverySettings, code: Code) -> Result<Workspace> {
+        let browser = self.browser_check(&root.project_id, settings)?;
+        let failing = self.already_failing(&root.project_id)?;
+        Ok(Workspace::Ready(brief(&code, settings, !self.is_setup_check(root)?, browser, failing)))
+    }
+
+    /// Asks for the turn of the delivery `root` on its project's branch, and takes it when it is the delivery's turn
+    /// (`Store::take_turn`): the deliveries of a project add their commits to one branch, one at a time, in the order
+    /// they asked. The first makes the branch (`make_branch`); a branch that can't be made fails the delivery. A
+    /// ready branch is checked, and put back if its folder is gone (`use_branch`); one that can't be used now makes
+    /// the line wait (`branch_unusable`), and the delivery keeps its place. The delivery starts from the branch's tip
+    /// as it takes the turn, kept across restarts, and gets a folder of its own for its bots' evidence. With separate
+    /// copies off, the turn comes with no branch and its bots are told the repository.
+    fn take_branch(&self, root: &RootTask, settings: &DeliverySettings) -> Result<Workspace> {
+        let now = stamp(self.now_utc());
+        self.store.ask_turn(&root.id, &now)?;
+        let claim = match settings.separate_copies {
+            true => Some(
+                self.branch_claim(&root.project_id, settings).map_err(|error| Refusal::DeliveryCopyFailed { error })?,
+            ),
+            false => None,
+        };
+        let branch = match self.store.take_turn(&root.id, claim.as_ref(), &now)? {
+            Taken::Waits(wait) => {
+                tracing::debug!(task = %root.id, ?wait, "the delivery waits for its turn on the project's branch");
+                return Ok(Workspace::Waiting);
+            }
+            Taken::Holding { branch: None, .. } => return self.ready(root, settings, Code::Repository),
+            Taken::Holding { branch: Some(claimed), claimed: true } => match self.make_branch(&claimed, &root.id) {
+                Ok(made) => made,
+                Err(error) => {
+                    tracing::warn!(task = %root.id, branch = %claimed.id, %error, "could not make the project's branch");
+                    self.store.branch_failed(&claimed.id, &error)?;
+                    self.store.turn_failed(&root.id, &error)?;
+                    return Err(Refusal::DeliveryCopyFailed { error }.into());
+                }
+            },
+            Taken::Holding { branch: Some(row), .. } if row.status == BranchStatus::Creating => {
+                return Ok(Workspace::Creating)
+            }
+            Taken::Holding { branch: Some(row), .. } if row.status != BranchStatus::Ready => {
+                let error = row.error.unwrap_or_else(|| "the project's branch is no longer in use".into());
+                self.store.turn_failed(&root.id, &error)?;
+                return Err(Refusal::DeliveryCopyFailed { error }.into());
+            }
+            Taken::Holding { branch: Some(row), .. } => row,
+        };
+        let start = self.store.delivery_turn(&root.id)?.and_then(|turn| turn.start_sha);
+        let usable = self.use_branch(&branch, &root.id).and_then(|folders| match start {
+            Some(start) => Ok((folders, start, false)),
+            None => self.branch_tip(&branch.branch, &folders).map(|tip| (folders, tip, true)),
+        });
+        let (folders, start, first) = match usable {
+            Ok(usable) => usable,
+            Err(error) => {
+                let attempts = branch.attempts + 1;
+                let retry_at = stamp(self.now_utc() + retry_delay(attempts));
+                tracing::warn!(task = %root.id, branch = %branch.branch, %error, attempts, %retry_at, "can't use the project's branch now; its deliveries wait until retry_at");
+                self.store.branch_unusable(&branch.id, &error, &retry_at)?;
+                self.store.give_back_turn(&root.id)?;
+                return Ok(Workspace::Waiting);
+            }
+        };
+        if branch.attempts != 0 || branch.error.is_some() {
+            self.store.branch_usable(&branch.id)?;
+        }
+        if first {
+            self.store.turn_started(&root.id, &start, &now)?;
+        }
+        if let Err(error) = delivery_folder(&folders) {
+            tracing::warn!(task = %root.id, %error, "could not make the delivery's folder");
+            self.store.turn_failed(&root.id, &error)?;
+            return Err(Refusal::DeliveryCopyFailed { error }.into());
+        }
+        let start = self.store.delivery_turn(&root.id)?.and_then(|turn| turn.start_sha).or(Some(start));
+        self.ready(root, settings, Code::Branch { branch, task: root.id.clone(), start })
+    }
+
+    /// The project's branch a delivery claims when the project has none it can use: a new id, the canonical
+    /// `<deliveries>/<project>/branch-<id>/code`, and Delivery setup's repository and base branch.
+    fn branch_claim(&self, project: &str, settings: &DeliverySettings) -> std::result::Result<BranchClaim, String> {
+        let folder = self.deliveries_root().join(project);
+        let folder = std::fs::create_dir_all(&folder)
+            .and_then(|()| folder.canonicalize())
+            .map_err(|e| format!("could not make {}: {e}", folder.display()))?;
+        let id = crate::ids::new_id();
+        let code = folder.join(format!("{BRANCH_FOLDER}{id}")).join(CODE);
+        let path = code.to_str().ok_or_else(|| format!("Git can't use the folder {}", code.display()))?;
+        Ok(BranchClaim {
+            id,
+            repository: settings.repository.clone(),
+            path: path.to_string(),
+            base_branch: settings.base_branch.clone(),
+        })
+    }
+
+    /// Where the bots of the run `run_id` work on the code: in the copy of the delivery it belongs to, from the commit
+    /// its part started at, if it is a part, and the commit its delivery started at on the project's branch.
     pub(super) fn run_brief(&self, run_id: &str) -> Result<Option<CodeBrief>> {
         let Some(brief) = self.root_brief(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
         Ok(Some(CodeBrief { part_start: self.store.part_started_from(run_id)?, ..brief }))
     }
 
-    /// The commit the branch of the delivery the chat `session` belongs to is at, read in its ready copy when a part
-    /// of the delivery starts (`CodeBrief::part_start`). None without a ready copy, as for a delivery that started
-    /// with separate copies off, whatever they are set to now: Sonata runs no Git in the user's own checkout for this.
-    /// None too when Git fails, which is logged; the part's steps then name the delivery's base branch, as before.
+    /// The commit the branch of the delivery the chat `session` belongs to is at, read in the copy the delivery works
+    /// in, when a part of the delivery starts (`CodeBrief::part_start`). None without such a copy, as for a delivery
+    /// with separate copies off: Sonata runs no Git in the user's own checkout for this. None too when Git fails, which
+    /// is logged; the part's steps then name where the delivery started, as before.
     pub(super) fn part_start(&self, session: &str) -> Result<Option<String>> {
-        let Some((row, folders)) = self.ready_folders(self.store.root_task_of_session(session)?)? else {
-            return Ok(None);
-        };
-        let ceiling = text(&folders.task).map(|task| [("GIT_CEILING_DIRECTORIES", task)]);
-        let reference = format!("refs/heads/{}^{{commit}}", row.branch);
-        let head = ceiling.and_then(|ceiling| {
-            self.git_with(&folders.code, &["rev-parse", "--verify", "--quiet", &reference], &ceiling, git::TIMEOUT)
-                .map_err(|e| e.to_string())
-        });
-        match head.map(|head| head.trim().to_string()) {
-            Ok(head) if !head.is_empty() => Ok(Some(head)),
-            Ok(_) => {
-                tracing::warn!(task = %row.work_item_id, branch = %row.branch, "the delivery's branch has no commit; the part starts without one");
-                Ok(None)
-            }
+        let Some(copy) = self.ready_folders(self.store.root_task_of_session(session)?)? else { return Ok(None) };
+        match self.branch_tip(&copy.branch, &copy.folders) {
+            Ok(head) => Ok(Some(head)),
             Err(error) => {
-                tracing::warn!(task = %row.work_item_id, branch = %row.branch, %error, "could not read where the delivery's branch is; the part starts without it");
+                tracing::warn!(task = %copy.task, branch = %copy.branch, %error, "could not read where the delivery's branch is; the part starts without it");
                 Ok(None)
             }
+        }
+    }
+
+    /// The commit `branch` is at, read in the copy `folders` names, where Git looks for no repository around it.
+    fn branch_tip(&self, branch: &str, folders: &CopyFolders) -> std::result::Result<String, String> {
+        let ceiling = [("GIT_CEILING_DIRECTORIES", text(&folders.ceiling)?)];
+        let reference = format!("refs/heads/{branch}^{{commit}}");
+        let tip = self
+            .git_with(&folders.code, &["rev-parse", "--verify", "--quiet", &reference], &ceiling, git::TIMEOUT)
+            .map_err(|e| e.to_string())?;
+        match tip.trim() {
+            "" => Err(format!("the branch {branch} has no commit")),
+            tip => Ok(tip.to_string()),
         }
     }
 
@@ -685,93 +813,130 @@ impl Engine {
         run.opener_session.as_deref().map(|session| self.session_brief(session)).transpose().map(Option::flatten)
     }
 
-    /// The copy of the code the bots of the run `run_id` work in, while the engine may read it (`ready_copy`).
+    /// The copy of the code the bots of the run `run_id` work in, while the engine may read it (`ready_folders`).
     pub(super) fn run_copy(&self, run_id: &str) -> Result<Option<PathBuf>> {
-        self.ready_copy(self.store.root_task_of_run(run_id)?)
+        Ok(self.ready_folders(self.store.root_task_of_run(run_id)?)?.map(|copy| copy.folders.code))
     }
 
-    /// The copy of the code of the run `run_id` while the engine may read it (`ready_copy`), with the folder Git stops
-    /// looking for a repository at (`GIT_CEILING_DIRECTORIES`), as `read_candidate` runs Git there: in the copy only,
-    /// never in a folder around Sonata's.
+    /// The copy of the code of the run `run_id` while the engine may read it (`ready_folders`), with the folder Git
+    /// stops looking for a repository at (`GIT_CEILING_DIRECTORIES`), as `read_candidate` runs Git there: in the copy
+    /// only, never in a folder around Sonata's.
     pub(super) fn run_copy_git(&self, run_id: &str) -> Result<Option<(PathBuf, String)>> {
-        let Some((_, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
-        Ok(text(&folders.task).ok().map(|task| (folders.code.clone(), task.to_string())))
+        let Some(copy) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        Ok(text(&copy.folders.ceiling).ok().map(|ceiling| (copy.folders.code.clone(), ceiling.to_string())))
     }
 
     /// The copy of the code the bots of the work the chat `session` belongs to work in, while the engine may read it.
     pub(super) fn session_copy(&self, session: &str) -> Result<Option<PathBuf>> {
-        self.ready_copy(self.store.root_task_of_session(session)?)
+        Ok(self.ready_folders(self.store.root_task_of_session(session)?)?.map(|copy| copy.folders.code))
     }
 
-    /// The canonical folder of the root's copy of the code, while the engine may read files in it: the row is ready
-    /// and names Sonata's own copy (`copy_folders`), and its folder is there. None otherwise, so a removed copy never
-    /// makes an approved file count as removed. Separate copies don't matter here: turning them off only keeps new
-    /// deliveries from getting a copy, and a delivery that has one is still read there until it is over.
-    fn ready_copy(&self, root: Option<RootTask>) -> Result<Option<PathBuf>> {
-        Ok(self.ready_folders(root)?.map(|(_, folders)| folders.code))
-    }
-
-    /// `ready_copy`, with the copy's row and the folder of its task.
-    fn ready_folders(&self, root: Option<RootTask>) -> Result<Option<(DeliveryWorkspace, CopyFolders)>> {
+    /// The copy of the code of the delivery `root`, while the engine may read files in it: its own ready copy, or the
+    /// project's branch while the delivery holds the turn on it (`code_of`), once its folders are shown to be Sonata's
+    /// own (`copy_folders`, `branch_folders`) and the copy's folder is there. None otherwise, so a removed copy, or a
+    /// branch whose turn passed to another delivery, never makes an approved file count as removed. Separate copies
+    /// don't matter here: turning them off only keeps new deliveries off the branch, and a delivery that has a copy is
+    /// still read there until it is over.
+    fn ready_folders(&self, root: Option<RootTask>) -> Result<Option<ReadCopy>> {
         let Some(root) = root else { return Ok(None) };
-        let store = self.store.scoped(&root.project_id);
-        let Some(row) = store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready) else {
-            return Ok(None);
+        let copy = match self.code_of(&root)? {
+            Some(Code::Own(row)) => self.copy_folders(&row).ok().map(|folders| ReadCopy {
+                task: row.work_item_id,
+                repository: row.repository,
+                branch: row.branch,
+                base_sha: row.base_sha,
+                folders,
+            }),
+            Some(Code::Branch { branch, task, start }) => {
+                self.branch_folders(&branch, &task).ok().map(|folders| ReadCopy {
+                    task,
+                    repository: branch.repository,
+                    base_sha: start.unwrap_or(branch.base_sha),
+                    branch: branch.branch,
+                    folders,
+                })
+            }
+            Some(Code::Repository) | None => None,
         };
-        let folders = self.copy_folders(&row).ok().filter(|folders| real(&folders.code) && folders.code.is_dir());
-        Ok(folders.map(|folders| (row, folders)))
+        Ok(copy.filter(|copy| real(&copy.folders.code) && copy.folders.code.is_dir()))
+    }
+
+    /// Where the bots of the delivery `root` work on the code, in this order: its own ready copy; the project's branch,
+    /// while the delivery holds the turn on it and the branch is ready; the repository, while it holds the turn with
+    /// separate copies off or was running when the project's branch came, and for a delivery with no turn and no copy,
+    /// which started with separate copies off before the project's branch came. None otherwise: its own copy is being
+    /// made or was removed, it waits for its turn, its branch is being made, or its turn is over.
+    fn code_of(&self, root: &RootTask) -> Result<Option<Code>> {
+        let store = self.store.scoped(&root.project_id);
+        match store.delivery_copy(&root.id)? {
+            Some(row) if row.status == WorkspaceStatus::Ready => return Ok(Some(Code::Own(row))),
+            Some(_) => return Ok(None),
+            None => {}
+        }
+        Ok(match store.delivery_turn(&root.id)? {
+            Some(turn) if turn.state == TurnState::Holding => match &turn.branch_id {
+                Some(id) => store
+                    .project_branch(id)?
+                    .filter(|branch| branch.status == BranchStatus::Ready)
+                    .map(|branch| Code::Branch { branch, task: root.id.clone(), start: turn.start_sha.clone() }),
+                None => Some(Code::Repository),
+            },
+            Some(turn) if turn.state == TurnState::Adopted => Some(Code::Repository),
+            Some(_) => None,
+            None => match store.delivery_settings()? {
+                Some(settings) if self.delivers(root, &settings)? => Some(Code::Repository),
+                _ => None,
+            },
+        })
     }
 
     /// The code a receipt handed in at a step of the run `run_id` is about, as Sonata reads it in the copy the run's
-    /// delivery works in (`ready_copy`): the repository, copy, branch and base of the copy's row, and the copy's HEAD
-    /// and whether it has changes no commit holds. None without a ready copy, as for a delivery that started with
-    /// separate copies off: Sonata runs no Git in the user's own checkout for this. None too when Git fails, which is
-    /// logged; the bot's result stands without it.
+    /// delivery works in (`ready_folders`): the repository and branch of the copy, the commit the delivery's change is
+    /// measured from, and the copy's HEAD and whether it has changes no commit holds. None without such a copy, as for
+    /// a delivery with separate copies off: Sonata runs no Git in the user's own checkout for this. None too when Git
+    /// fails, which is logged; the bot's result stands without it.
     pub(super) fn run_candidate(&self, run_id: &str) -> Result<Option<Candidate>> {
-        let Some((row, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
-        match self.read_candidate(&row, &folders) {
+        let Some(copy) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        match self.read_candidate(&copy) {
             Ok(candidate) => Ok(Some(candidate)),
             Err(error) => {
-                tracing::warn!(task = %row.work_item_id, %error, "could not read the copy of the code for a receipt; recorded it without the candidate");
+                tracing::warn!(task = %copy.task, %error, "could not read the copy of the code for a receipt; recorded it without the candidate");
                 Ok(None)
             }
         }
     }
 
     /// Reads the copy's HEAD and status, without taking Git's optional locks. Git looks for the repository in the
-    /// copy only, never in a folder around Sonata's.
-    fn read_candidate(&self, row: &DeliveryWorkspace, folders: &CopyFolders) -> std::result::Result<Candidate, String> {
-        let ceiling = [("GIT_CEILING_DIRECTORIES", text(&folders.task)?)];
+    /// copy only, never in a folder around Sonata's. Its base is the copy's base for a delivery's own copy, and the
+    /// commit the delivery started from on the project's branch.
+    fn read_candidate(&self, copy: &ReadCopy) -> std::result::Result<Candidate, String> {
+        let folders = &copy.folders;
+        let ceiling = [("GIT_CEILING_DIRECTORIES", text(&folders.ceiling)?)];
         let git = |args: &[&str]| self.git_with(&folders.code, args, &ceiling, git::TIMEOUT).map_err(|e| e.to_string());
         let head = git(&["rev-parse", "--verify", "HEAD"])?.trim().to_string();
         let dirty = !git(&["--no-optional-locks", "status", "--porcelain"])?.trim().is_empty();
         Ok(Candidate {
-            repository: row.repository.clone(),
+            repository: copy.repository.clone(),
             worktree: text(&folders.code)?.to_string(),
-            branch: row.branch.clone(),
-            base_sha: row.base_sha.clone(),
+            branch: copy.branch.clone(),
+            base_sha: copy.base_sha.clone(),
             head_sha: head,
             dirty,
         })
     }
 
-    /// The root's copy while it is ready, or the repository when the root is a delivery that has no copy: it started
-    /// with separate copies off. Separate copies decide only when a delivery starts (`ensure_copy`, at the root task's
-    /// one start), so such a delivery is told the repository until it is over, even once copies are turned on. None
-    /// while the root's copy is being made, once making it failed or it was removed with its delivery over, and for a
-    /// root that is no delivery.
+    /// What the bots of the delivery `root` are told of where they work (`code_of`): its own ready copy, the project's
+    /// branch while it holds the turn, or the repository with separate copies off. Separate copies decide only when a
+    /// delivery takes its turn, so a delivery that started without a copy is told the repository until it is over,
+    /// even once copies are turned on. None while the copy or branch is being made, while the delivery waits for its
+    /// turn, once its copy was removed or its turn is over, and for a root that is no delivery.
     fn root_brief(&self, root: Option<RootTask>) -> Result<Option<CodeBrief>> {
         let Some(root) = root else { return Ok(None) };
-        let store = self.store.scoped(&root.project_id);
-        let Some(settings) = store.delivery_settings()? else { return Ok(None) };
-        let copy = match store.delivery_copy(&root.id)? {
-            Some(row) if row.status == WorkspaceStatus::Ready => Some(row),
-            None if self.delivers(&root, &settings)? => None,
-            _ => return Ok(None),
-        };
+        let Some(settings) = self.store.scoped(&root.project_id).delivery_settings()? else { return Ok(None) };
+        let Some(code) = self.code_of(&root)? else { return Ok(None) };
         let browser = self.browser_check(&root.project_id, &settings)?;
         let failing = self.already_failing(&root.project_id)?;
-        Ok(Some(brief(copy.as_ref(), &settings, !self.is_setup_check(&root)?, browser, failing)))
+        Ok(Some(brief(&code, &settings, !self.is_setup_check(&root)?, browser, failing)))
     }
 
     /// Removes the copies of deliveries that are over: the task is finished or gone, nothing below it still works,
@@ -893,13 +1058,13 @@ impl Engine {
     }
 
     /// A workflow with a step that proves a defect (`VerdictRule.proves`) proves it with the commits Sonata reads in its
-    /// delivery's own copy of the code (`gates::fails_first`, `gates::passes_after`): Sonata runs no Git in the user's
-    /// own checkout. So a run of it starts only where it has such a copy: the delivery `root` has a ready one, or, for
-    /// a delivery that has not started yet (`fresh`), Delivery setup gives each task its own copy. Separate copies
-    /// decide only when a delivery starts: one that has its copy keeps it after they are turned off, and one that
-    /// started without a copy gets none after they are turned on, so it is refused whatever they are set to now, with
-    /// its own refusal: only a new task can run the workflow. Refused before anything is made, so no bot works on a
-    /// defect it can't prove.
+    /// delivery's copy of the code (`gates::fails_first`, `gates::passes_after`): Sonata runs no Git in the user's
+    /// own checkout. So a run of it starts only where it has such a copy: the delivery `root` has a ready one of its
+    /// own or holds the turn on the project's branch, or, for a delivery that has not started yet (`fresh`), Delivery
+    /// setup has separate copies on. Separate copies decide only when a delivery takes its turn: one on the branch
+    /// keeps it after they are turned off, and one that took its turn without a branch gets none after they are
+    /// turned on, so it is refused whatever they are set to now, with its own refusal: only a new task can run the
+    /// workflow. Refused before anything is made, so no bot works on a defect it can't prove.
     pub(super) fn check_proof_copy(
         &self,
         workflow: &str,
@@ -911,10 +1076,23 @@ impl Engine {
             return Ok(());
         }
         let workflow = workflow.to_string();
-        match root.map(|root| self.store.delivery_copy(root)).transpose()? {
-            Some(Some(row)) if row.status == WorkspaceStatus::Ready => return Ok(()),
-            Some(None) if !fresh => return Err(Refusal::DeliveryProofStartedWithoutCopy { workflow }.into()),
-            _ => {}
+        if let Some(root) = root {
+            let own = self.store.delivery_copy(root)?;
+            if own.as_ref().is_some_and(|row| row.status == WorkspaceStatus::Ready) {
+                return Ok(());
+            }
+            match self.store.delivery_turn(root)? {
+                Some(turn) if matches!(turn.state, TurnState::Holding | TurnState::Adopted) => {
+                    return match turn.branch_id {
+                        Some(_) => Ok(()),
+                        None => Err(Refusal::DeliveryProofStartedWithoutCopy { workflow }.into()),
+                    };
+                }
+                None if !fresh && own.is_none() => {
+                    return Err(Refusal::DeliveryProofStartedWithoutCopy { workflow }.into())
+                }
+                _ => {}
+            }
         }
         if fresh && self.store.delivery_settings()?.is_some_and(|settings| settings.separate_copies) {
             return Ok(());
@@ -996,7 +1174,7 @@ impl Engine {
             return Err(format!("the repository is no longer at {}", claim.repository));
         }
         let base_sha = self.base_commit(repository, &claim.base_branch)?;
-        let branch = self.free_branch(repository, &branch_name(title, &claim.work_item_id))?;
+        let branch = self.free_branch(repository, &branch_name(title, &claim.work_item_id), &|_| Ok(false))?;
         let id = &claim.work_item_id;
         self.store.name_delivery_copy(id, &branch, &base_sha).map_err(|e| e.to_string())?;
         let add = ["worktree", "add", "-b", &branch, &claim.path, &base_sha];
@@ -1024,17 +1202,122 @@ impl Engine {
         }
     }
 
-    /// `name`, or `name-2`, `name-3`…: the first valid branch name the repository does not have yet.
-    fn free_branch(&self, repository: &Path, name: &str) -> std::result::Result<String, String> {
+    /// `name`, or `name-2`, `name-3`…: the first valid branch name the repository does not have yet, nor `used`.
+    fn free_branch(
+        &self,
+        repository: &Path,
+        name: &str,
+        used: &dyn Fn(&str) -> std::result::Result<bool, String>,
+    ) -> std::result::Result<String, String> {
         for n in 1..=BRANCH_TRIES {
             let candidate = if n == 1 { name.to_string() } else { format!("{name}-{n}") };
             self.git(repository, &["check-ref-format", "--branch", &candidate]).map_err(|e| e.to_string())?;
+            if used(&candidate)? {
+                continue;
+            }
             let taken = self.git(repository, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{candidate}")]);
             if taken.is_err() {
                 return Ok(candidate);
             }
         }
         Err(format!("the branches {name} to {name}-{BRANCH_TRIES} are all taken"))
+    }
+
+    /// Makes the project's branch the delivery `task` claimed as it took the first turn on it, in a folder of its own
+    /// that must not exist yet. If that fails, it removes what it made.
+    fn make_branch(&self, claim: &ProjectBranch, task: &str) -> std::result::Result<ProjectBranch, String> {
+        let folders = self.branch_folders(claim, task)?;
+        new_folder(&folders.ceiling)?;
+        let made = self.check_out_branch(claim);
+        match &made {
+            Ok(row) => tracing::info!(project = %row.project_id, branch = %row.branch, "made the project's branch"),
+            Err(_) => self.undo_branch(claim, &folders),
+        }
+        made
+    }
+
+    /// A worktree on a new branch from the base commit, named after the project: `sonata/<project>`, or the first of
+    /// `-2`, `-3`… that neither the repository has nor an earlier project's branch had, so a forge never shows an
+    /// earlier branch's pull request for it. The base commit, not the base branch, pins where the branch starts.
+    fn check_out_branch(&self, claim: &ProjectBranch) -> std::result::Result<ProjectBranch, String> {
+        let repository = Path::new(&claim.repository);
+        if !repository.is_dir() {
+            return Err(format!("the repository is no longer at {}", claim.repository));
+        }
+        let base_sha = self.base_commit(repository, &claim.base_branch)?;
+        let project = self.store.get_project(&claim.project_id).map_err(|e| e.to_string())?;
+        let used = |name: &str| self.store.branch_name_used(name).map_err(|e| e.to_string());
+        let branch = self.free_branch(repository, &project_branch_name(&project.name), &used)?;
+        self.store.name_branch(&claim.id, &branch, &base_sha).map_err(|e| e.to_string())?;
+        let add = ["worktree", "add", "-b", &branch, &claim.path, &base_sha];
+        self.git_with(repository, &add, &[], git::CHECKOUT_TIMEOUT).map_err(|e| e.to_string())?;
+        self.store.branch_ready(&claim.id, &branch, &base_sha).map_err(|e| e.to_string())?;
+        Ok(ProjectBranch { branch, base_sha, status: BranchStatus::Ready, ..claim.clone() })
+    }
+
+    /// Removes a project's branch that could not be made: Git's record of it, only if Git registered it, its folder,
+    /// and the branch, which `git worktree add -b` makes before it checks out, if nothing is on it. Never prunes.
+    fn undo_branch(&self, claim: &ProjectBranch, folders: &CopyFolders) {
+        let repository = Path::new(&claim.repository);
+        if self.registered(repository, &folders.code) {
+            if let Err(error) = self.unregister(repository, &claim.path) {
+                tracing::warn!(branch = %claim.path, %error, "could not unregister a failed project's branch");
+            }
+        }
+        if let Err(error) = remove_folder(&folders.ceiling) {
+            tracing::warn!(branch = %claim.path, %error, "could not remove a failed project's branch");
+        }
+        let dropped = match self.store.project_branch(&claim.id) {
+            Ok(Some(named)) => self.drop_at_base(repository, &named.branch, &named.base_sha, &folders.code),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = dropped {
+            tracing::warn!(branch = %claim.path, %error, "could not delete a failed project's branch");
+        }
+    }
+
+    /// Checks that the ready project's branch can be used for the turn of the delivery `task`: its folders are
+    /// Sonata's own (`branch_folders`) and Git lists its worktree on the branch. A worktree whose folder is gone is put
+    /// back, on the branch as it is, unless the branch is gone or another worktree has it checked out. Never prunes:
+    /// that would drop the user's own worktrees too.
+    fn use_branch(&self, branch: &ProjectBranch, task: &str) -> std::result::Result<CopyFolders, String> {
+        let folders = self.branch_folders(branch, task)?;
+        let repository = Path::new(&branch.repository);
+        if !repository.is_dir() {
+            return Err(format!("the repository is no longer at {}", branch.repository));
+        }
+        let reference = format!("refs/heads/{}", branch.branch);
+        let worktrees = self.worktrees(repository).map_err(|e| e.to_string())?;
+        let listed = worktrees.iter().find(|(listed, _)| same_folder(listed, &folders.code));
+        if !missing(&folders.code) {
+            return match listed {
+                Some((_, Some(on))) if *on == reference => Ok(folders),
+                Some(_) => Err(format!("{} is no longer on the branch {}", branch.path, branch.branch)),
+                None => Err(format!("Git no longer lists {} as a worktree of {}", branch.path, branch.repository)),
+            };
+        }
+        let mut elsewhere = worktrees.iter().filter(|(listed, _)| !same_folder(listed, &folders.code));
+        if elsewhere.any(|(_, on)| on.as_deref() == Some(reference.as_str())) {
+            return Err(format!(
+                "{} is gone, and another worktree has the branch {} checked out",
+                branch.path, branch.branch
+            ));
+        }
+        let commit = format!("{reference}^{{commit}}");
+        if self.git(repository, &["rev-parse", "--verify", "--quiet", &commit]).is_err() {
+            return Err(format!("the branch {} is no longer in {}", branch.branch, branch.repository));
+        }
+        if missing(&folders.ceiling) {
+            new_folder(&folders.ceiling)?;
+        }
+        // `--force` reuses Git's record of the worktree whose folder is gone, which still names the branch.
+        let mut add = vec!["worktree", "add"];
+        add.extend(listed.map(|_| "--force"));
+        add.extend([branch.path.as_str(), branch.branch.as_str()]);
+        self.git_with(repository, &add, &[], git::CHECKOUT_TIMEOUT).map_err(|e| e.to_string())?;
+        tracing::info!(branch = %branch.branch, path = %branch.path, "put back the folder of the project's branch");
+        Ok(folders)
     }
 
     /// Removes a copy that could not be made: Git's record of it, only if Git registered it, the task's folder,
@@ -1153,9 +1436,10 @@ impl Engine {
     }
 
     /// The programs the bot of the chat `session`, whose handle is `handle`, left running in the copy of the run
-    /// `run_id`'s delivery as its step ends, by the panes its CLI ran in (`processes::bot_programs`). None is
-    /// signalled. None without a ready copy, as for a delivery that started with separate copies off: its bots work in
-    /// the user's own checkout, where Sonata does not look.
+    /// `run_id`'s delivery as its step ends, by the panes its CLI ran in (`processes::bot_programs`): in its own copy's
+    /// task folder, or in the project's branch folder and the delivery's own folder. None is signalled. None without a
+    /// copy, as for a delivery with separate copies off: its bots work in the user's own checkout, where Sonata does
+    /// not look.
     pub(super) fn programs_left(&self, run_id: &str, session: &str, handle: &str) -> Result<Option<LeftRunning>> {
         let panes: Vec<String> = {
             let panes = self.inner.panes.lock().unwrap();
@@ -1164,8 +1448,13 @@ impl Engine {
         if panes.is_empty() {
             return Ok(None);
         }
-        let Some((_, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
-        let names = self.with_processes(|table, sonata| processes::bot_programs(table, &folders.task, sonata, &panes));
+        let Some(copy) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
+        let folders = copy.folders;
+        let mut names = Vec::new();
+        for folder in folders.watched() {
+            let found = self.with_processes(|table, sonata| processes::bot_programs(table, folder, sonata, &panes));
+            names.extend(found.into_iter().filter(|name| !names.contains(name)).collect::<Vec<_>>());
+        }
         Ok((!names.is_empty()).then(|| LeftRunning { handle: handle.to_string(), names }))
     }
 
@@ -1196,7 +1485,31 @@ impl Engine {
         if !(exact && inside && (missing(&code) || real(&code))) {
             return Err(not_ours());
         }
-        Ok(CopyFolders { task, code })
+        Ok(CopyFolders { ceiling: task.clone(), task, code })
+    }
+
+    /// The folders of the project's branch `branch` and of the delivery `task` on it, if they are Sonata's own: plain
+    /// project, branch and task ids, the exact canonical path `<deliveries>/<project>/branch-<id>/code`, and the
+    /// delivery's folder `<deliveries>/<project>/<task>`, with no link on the way to any of them. Nothing writes,
+    /// cleans, stops programs or removes folders in them before this passes: a row could name one of the user's
+    /// worktrees.
+    fn branch_folders(&self, branch: &ProjectBranch, task: &str) -> std::result::Result<CopyFolders, String> {
+        let deliveries = self.deliveries_root();
+        let root = deliveries.canonicalize().map_err(|e| format!("could not find {}: {e}", deliveries.display()))?;
+        let not_ours = || format!("{} is not Sonata's copy of the project's branch", branch.path);
+        if !plain(&branch.project_id) || !plain(&branch.id) || !plain(task) {
+            return Err(not_ours());
+        }
+        let project = root.join(&branch.project_id);
+        let ceiling = project.join(format!("{BRANCH_FOLDER}{}", branch.id));
+        let code = ceiling.join(CODE);
+        let task = project.join(task);
+        let ours = |folder: &Path| missing(folder) || (folder_inside(folder, &root) && real(folder));
+        let exact = code.to_str() == Some(branch.path.as_str());
+        if !(exact && ours(&project) && ours(&ceiling) && ours(&code) && ours(&task)) {
+            return Err(not_ours());
+        }
+        Ok(CopyFolders { task, code, ceiling })
     }
 
     /// The submodules and other repositories in the copy, by their place in it, whose work removing the copy would
@@ -1281,7 +1594,7 @@ impl Engine {
     /// in the copy, never in the copy around it.
     fn git_in_copy(&self, folders: &CopyFolders, place: &str, args: &[&str]) -> std::result::Result<String, String> {
         let (folder, ceiling) = match place {
-            "" => (folders.code.clone(), &folders.task),
+            "" => (folders.code.clone(), &folders.ceiling),
             _ => (folders.code.join(place), &folders.code),
         };
         let mut read = vec!["--no-optional-locks"];
@@ -1304,7 +1617,7 @@ impl Engine {
     ) -> std::result::Result<Option<String>, String> {
         let index = folders.task.join(SCRATCH_INDEX);
         // Git looks for the repository in the copy only, never in a folder around Sonata's.
-        let ceiling = ("GIT_CEILING_DIRECTORIES", text(&folders.task)?);
+        let ceiling = ("GIT_CEILING_DIRECTORIES", text(&folders.ceiling)?);
         let scratch = [ceiling, ("GIT_INDEX_FILE", text(&index)?)];
         let mut signed = vec![ceiling];
         signed.extend(IDENTITY);
@@ -1366,25 +1679,37 @@ impl Engine {
         row: &DeliveryWorkspace,
         code: &Path,
     ) -> std::result::Result<(), String> {
-        if !row.branch.starts_with(BRANCHES) || !commit_id(&row.base_sha) {
+        self.drop_at_base(repository, &row.branch, &row.base_sha, code)
+    }
+
+    /// Deletes the `sonata/` branch `branch` if it still points at `base`, so nothing was committed on it, and no
+    /// worktree but the one at `code` has it checked out. Compare-and-delete, so a branch that moves meanwhile stays.
+    fn drop_at_base(
+        &self,
+        repository: &Path,
+        branch: &str,
+        base: &str,
+        code: &Path,
+    ) -> std::result::Result<(), String> {
+        if !branch.starts_with(BRANCHES) || !commit_id(base) {
             return Ok(());
         }
-        let reference = format!("refs/heads/{}", row.branch);
+        let reference = format!("refs/heads/{branch}");
         let tip = match self.git(repository, &["rev-parse", "--verify", "--quiet", &reference]) {
             Ok(tip) => tip,
             Err(GitError::Failed { .. }) => return Ok(()),
             Err(error) => return Err(error.to_string()),
         };
-        if tip.trim() != row.base_sha {
+        if tip.trim() != base {
             return Ok(());
         }
         let worktrees = self.worktrees(repository).map_err(|e| e.to_string())?;
         let mut elsewhere = worktrees.iter().filter(|(listed, _)| !same_folder(listed, code));
-        if elsewhere.any(|(_, branch)| branch.as_deref() == Some(reference.as_str())) {
-            tracing::info!(branch = %row.branch, "kept the copy's branch: another worktree has it checked out");
+        if elsewhere.any(|(_, on)| on.as_deref() == Some(reference.as_str())) {
+            tracing::info!(%branch, "kept the copy's branch: another worktree has it checked out");
             return Ok(());
         }
-        self.git(repository, &["update-ref", "-d", &reference, &row.base_sha]).map(drop).map_err(|e| e.to_string())
+        self.git(repository, &["update-ref", "-d", &reference, base]).map(drop).map_err(|e| e.to_string())
     }
 
     /// Removes the worktree at `code` and Git's record of it. Deleting a big tree may take a while.
@@ -1618,10 +1943,24 @@ impl Engine {
 
 /// Where a copy is, once its row is shown to name Sonata's own.
 struct CopyFolders {
-    /// `<deliveries>/<project>/<task>`: the copy, its evidence folder and the scratch indexes.
+    /// `<deliveries>/<project>/<task>`: the delivery's evidence folder and the scratch indexes, and its own copy.
     task: PathBuf,
-    /// `<task>/code`: the copy.
+    /// The copy: `<task>/code`, or the project's branch at `<deliveries>/<project>/branch-<id>/code`.
     code: PathBuf,
+    /// Where Git stops looking for a repository around the copy (`GIT_CEILING_DIRECTORIES`): the task's folder for
+    /// its own copy, `branch-<id>` for the project's branch.
+    ceiling: PathBuf,
+}
+
+impl CopyFolders {
+    /// The folders the bots of the delivery may leave programs running in: the copy's folder, and the delivery's own.
+    fn watched(&self) -> Vec<&Path> {
+        let mut folders = vec![self.ceiling.as_path()];
+        if self.task != self.ceiling {
+            folders.push(&self.task);
+        }
+        folders
+    }
 }
 
 /// `name` is one plain folder name: not empty, no `/`, not `.` or `..`.
@@ -1892,27 +2231,36 @@ fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
     CheckItem { detail, evidence, ..item(name, result) }
 }
 
-/// What a delivery's bots are told: the task's `copy` when it has one, else the settings' repository, to commit
-/// their work when it `commits`, what the setup check found about browser testing, and the tests it saw `failing`.
+/// What a delivery's bots are told: where `code` is, the commit the delivery started from on the project's branch,
+/// to commit their work when it `commits`, what the setup check found about browser testing, and the tests it saw
+/// `failing`. The evidence folder is beside a delivery's own copy, and in the delivery's own folder on the project's
+/// branch, so one delivery's evidence never reaches the next.
 fn brief(
-    copy: Option<&DeliveryWorkspace>,
+    code: &Code,
     settings: &DeliverySettings,
     commits: bool,
     browser: Option<BrowserCheck>,
     failing: Option<AlreadyFailing>,
 ) -> CodeBrief {
-    let (repository, base_branch) = match copy {
-        Some(row) => (row.repository.clone(), row.base_branch.clone()),
-        None => (settings.repository.clone(), settings.base_branch.clone()),
+    let (repository, base_branch, copy, delivery_start) = match code {
+        Code::Own(row) => {
+            let evidence = Path::new(&row.path).with_file_name(EVIDENCE);
+            let copy = CodeCopy { path: row.path.clone(), branch: row.branch.clone(), evidence: shown(&evidence) };
+            (row.repository.clone(), row.base_branch.clone(), Some(copy), None)
+        }
+        Code::Branch { branch, task, start } => {
+            let project = Path::new(&branch.path).parent().and_then(Path::parent).unwrap_or(Path::new(""));
+            let evidence = project.join(task).join(EVIDENCE);
+            let copy =
+                CodeCopy { path: branch.path.clone(), branch: branch.branch.clone(), evidence: shown(&evidence) };
+            (branch.repository.clone(), branch.base_branch.clone(), Some(copy), start.clone())
+        }
+        Code::Repository => (settings.repository.clone(), settings.base_branch.clone(), None, None),
     };
     CodeBrief {
         repository,
         base_branch,
-        copy: copy.map(|row| CodeCopy {
-            path: row.path.clone(),
-            branch: row.branch.clone(),
-            evidence: Path::new(&row.path).with_file_name(EVIDENCE).display().to_string(),
-        }),
+        copy,
         commits,
         read_only: false,
         test_command: settings.test_command.clone(),
@@ -1920,9 +2268,13 @@ fn brief(
         browser,
         already_failing: failing,
         part_start: None,
-        delivery_start: None,
+        delivery_start,
         left_running: None,
     }
+}
+
+fn shown(path: &Path) -> String {
+    path.display().to_string()
 }
 
 /// The local day of `at`, a time as the store writes it: `YYYY-MM-DD`.
@@ -1931,16 +2283,42 @@ fn local_day(at: &str) -> Option<String> {
     Some(crate::schedule::local_date(at, &chrono::Local).format("%Y-%m-%d").to_string())
 }
 
-/// `sonata/<slug>-<suffix>`: the title's words in lowercase ASCII joined by `-`, at most 40 characters, else
-/// `task`; and the last 6 characters of the task's id. Lowercase names can't clash on a case-insensitive disk.
+/// `sonata/<slug>-<suffix>`: the title's words (`slug`), else `task`, and the last 6 characters of the task's id.
 fn branch_name(title: &str, id: &str) -> String {
-    let folded = deunicode::deunicode(title).to_lowercase();
+    let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(id).to_lowercase();
+    format!("{BRANCHES}{}-{suffix}", slug(title, "task"))
+}
+
+/// `sonata/<slug>`: the project's name folded as a task's title is (`slug`), else `project`.
+fn project_branch_name(project: &str) -> String {
+    format!("{BRANCHES}{}", slug(project, "project"))
+}
+
+/// The words of `text` in lowercase ASCII joined by `-`, at most 40 characters, else `fallback`. Lowercase names
+/// can't clash on a case-insensitive disk.
+fn slug<'a>(text: &str, fallback: &'a str) -> std::borrow::Cow<'a, str> {
+    let folded = deunicode::deunicode(text).to_lowercase();
     let words: Vec<&str> = folded.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let joined = words.join("-");
-    let slug = joined[..joined.len().min(SLUG_MAX)].trim_end_matches('-');
-    let slug = if slug.is_empty() { "task" } else { slug };
-    let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(id).to_lowercase();
-    format!("sonata/{slug}-{suffix}")
+    match joined[..joined.len().min(SLUG_MAX)].trim_end_matches('-') {
+        "" => fallback.into(),
+        slug => slug.to_string().into(),
+    }
+}
+
+/// Makes the delivery's own folder and its evidence folder, or finds them there as real folders.
+fn delivery_folder(folders: &CopyFolders) -> std::result::Result<(), String> {
+    for folder in [folders.task.clone(), folders.task.join(EVIDENCE)] {
+        match std::fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && real(&folder) && folder.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(format!("{} is not a folder Sonata made", folder.display()))
+            }
+            Err(e) => return Err(format!("could not make {}: {e}", folder.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Makes the folder `path`, which must not exist yet: a copy never takes over a folder it did not make.

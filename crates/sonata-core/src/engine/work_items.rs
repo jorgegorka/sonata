@@ -234,10 +234,14 @@ impl Engine {
         }
     }
 
-    /// Whether the pending part `item` is ready but waits while another part of its delivery runs.
+    /// Whether the pending part `item` is ready but waits while another part of its delivery runs, or the pending
+    /// delivery `item` waits for its turn on the project's branch.
     fn waiting_turn(&self, item: &WorkItem) -> Result<bool> {
         match (&item.orchestration_id, &item.execution) {
             (Some(run), Some(task)) if item.state == "pending" => self.task_waits_turn(run, task),
+            (None, _) if item.state == "pending" && item.parent_id.is_none() => {
+                Ok(self.store.delivery_turn(&item.id)?.is_some_and(|turn| turn.state == TurnState::Waiting))
+            }
             _ => Ok(false),
         }
     }
@@ -453,7 +457,7 @@ impl Engine {
             let workspace = match proof.and_then(|()| self.ensure_copy(&item)) {
                 Ok(Workspace::None) => None,
                 Ok(Workspace::Ready(brief)) => Some(brief),
-                Ok(Workspace::Creating) => {
+                Ok(Workspace::Creating | Workspace::Waiting) => {
                     self.emit_work_items();
                     return Ok(());
                 }
@@ -479,8 +483,15 @@ impl Engine {
                             .map_err(Refusal::Attachment)?
                     };
                     let code = workspace.as_ref().map(|brief| code_section(brief, bot_id));
-                    let result =
-                        self.store.start_pending_work_item(id, Some(bot_id), None, &copies, code.as_deref(), None);
+                    let started_from = workspace.as_ref().and_then(|brief| brief.delivery_start.as_deref());
+                    let result = self.store.start_pending_work_item(
+                        id,
+                        Some(bot_id),
+                        None,
+                        &copies,
+                        code.as_deref(),
+                        started_from,
+                    );
                     if !matches!(result, Ok(Some(_))) {
                         for copy in copies {
                             let _ = std::fs::remove_file(copy.path);
@@ -507,6 +518,7 @@ impl Engine {
                         ended_at: None,
                     };
                     // The run is not stored yet, so its first visit is told the copy and the task's review here.
+                    let started_from = workspace.as_ref().and_then(|brief| brief.delivery_start.clone());
                     let ledger =
                         super::approvals::Ledger { workspace, review_depth: item.review_depth, ..Default::default() };
                     let first = self.visit_open(
@@ -527,7 +539,14 @@ impl Engine {
                         opener_session: None,
                         request_by: None,
                     };
-                    let result = self.store.start_pending_work_item(id, None, Some((&new, &first)), &[], None, None);
+                    let result = self.store.start_pending_work_item(
+                        id,
+                        None,
+                        Some((&new, &first)),
+                        &[],
+                        None,
+                        started_from.as_deref(),
+                    );
                     if !matches!(result, Ok(Some(_))) {
                         for copy in &first.message.attachments {
                             let _ = std::fs::remove_file(&copy.path);

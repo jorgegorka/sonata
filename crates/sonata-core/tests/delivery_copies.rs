@@ -123,9 +123,49 @@ fn copy_row(d: &Delivery, id: &str) -> Option<DeliveryWorkspace> {
     Store::open(&d.h.paths.db_path()).unwrap().delivery_copy(id).unwrap()
 }
 
-/// The folder of the task's copy and its evidence: `<data>/deliveries/<project>/<task>`.
+/// Where the delivery `id` works on the code now: the project's branch while it holds the turn, or its own copy.
+fn code(d: &Delivery, id: &str) -> Option<DeliveryCode> {
+    delivery_code(&d.h, id)
+}
+
+/// The project's one branch.
+fn the_branch(d: &Delivery) -> ProjectBranch {
+    let branches = project_branches(&d.h);
+    let [branch] = &branches[..] else { panic!("one branch: {branches:?}") };
+    branch.clone()
+}
+
+/// A root task that runs `d.code` in a copy of its own (`own_copy`), as every delivery did before the project's
+/// branch, on `sonata/<title's words>-<suffix>`: what `tidy_copies` removes once the delivery is over.
+async fn own_copy_task(d: &Delivery, title: &str) -> WorkItem {
+    own_copy_task_in(d, &d.repo, title).await
+}
+
+/// `own_copy_task`, its copy made from `repo`.
+async fn own_copy_task_in(d: &Delivery, repo: &GitRepo, title: &str) -> WorkItem {
+    let waiting = waiting_task(d, &d.code, title);
+    let branch = format!("sonata/{}-{}", title.to_lowercase().replace(' ', "-"), suffix(&waiting.id));
+    own_copy(&d.h, repo.path(), &waiting.id, &branch);
+    d.h.engine.start_work_item(&waiting.id).unwrap();
+    item(d, &waiting.id).await
+}
+
+/// The task's folder: `<data>/deliveries/<project>/<task>`, with its evidence, and its own copy if it has one.
 fn task_folder(d: &Delivery, item: &WorkItem) -> PathBuf {
     d.h.paths.data_dir.join("deliveries").join(&item.project_id).join(&item.id)
+}
+
+/// The folder the project's branch `branch` is in: `<data>/deliveries/<project>/branch-<id>`.
+fn branch_folder(branch: &ProjectBranch) -> PathBuf {
+    Path::new(&branch.path).parent().unwrap().to_path_buf()
+}
+
+/// The folders of the project's branches in Sonata's folder.
+fn branch_folders(d: &Delivery) -> Vec<String> {
+    let project = d.h.paths.data_dir.join("deliveries").join("default");
+    let Ok(entries) = std::fs::read_dir(project) else { return vec![] };
+    let names = entries.map(|e| e.unwrap().file_name().to_string_lossy().into_owned());
+    names.filter(|name| name.starts_with("branch-")).collect()
 }
 
 fn suffix(id: &str) -> String {
@@ -191,19 +231,27 @@ const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for
 const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a name \
                             or pattern (for example `pkill -f` or `killall`): that can stop the user's own programs.";
 
-/// The Code section that names the task's copy, as `d`'s settings make it.
-fn copy_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
-    let evidence = Path::new(&row.path).parent().unwrap().join("evidence");
-    format!(
-        "Code:\nWork in the copy of the code at `{}`, on branch `{}` (from `main`).\n\
-         Commit your changes there and do not push. Leave `{}` as it is: the user works in it.\n\
-         Put logs, screenshots and other evidence in `{}`, never inside the copy.\n\
-         Tests: `npm test`\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
-        row.path,
-        row.branch,
-        canonical(d.repo.path()),
-        evidence.display()
-    )
+/// What the commit line adds on the project's branch.
+const ON_TOP: &str =
+    "Stay on this branch and add commits on top of it: never amend, rebase or reset a commit that was on it when \
+     this work started.";
+
+/// The Code section that names where the delivery works, as `d`'s settings make it: the project's branch, from the
+/// commit the delivery started at, or its own copy, from `main`.
+fn copy_section(d: &Delivery, code: &DeliveryCode) -> String {
+    match code.on_branch {
+        true => section(
+            d,
+            code,
+            &code.start,
+            &format!(
+                "Earlier deliveries of this project are already on this branch. This delivery started from commit \
+                 `{}` and is reviewed for what it changes since then.\n",
+                code.start
+            ),
+        ),
+        false => section(d, code, "main", ""),
+    }
 }
 
 /// The Code section that names the user's repository, as `d`'s settings make it for a delivery without a copy.
@@ -215,17 +263,36 @@ fn repository_section(d: &Delivery) -> String {
     )
 }
 
-/// `copy_section` as a part of the delivery is told it: from the commit the delivery's branch was at as it started.
-fn part_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
-    let start = git_in(Path::new(&row.path), &["rev-parse", &row.branch]);
-    copy_section(d, row).replacen(
-        "(from `main`).\n",
-        &format!(
-            "(from `{start}`).\nThis is one part of a larger change: any earlier parts of the same delivery are already \
-             on this branch, and this part started from commit `{start}`. It is reviewed for what it builds, not for \
-             whether it could ship without the earlier parts.\n"
-        ),
-        1,
+/// `copy_section` as a part of the delivery is told it: from the commit the branch was at as the part started.
+fn part_section(d: &Delivery, code: &DeliveryCode) -> String {
+    let start = git_in(Path::new(&code.path), &["rev-parse", &code.branch]);
+    let earlier = match code.on_branch {
+        true => "earlier deliveries of this project and any earlier parts",
+        false => "any earlier parts",
+    };
+    let told = format!(
+        "This is one part of a larger change: {earlier} of the same delivery are already on this branch, and this \
+         part started from commit `{start}`. It is reviewed for what it builds, not for whether it could ship without \
+         the earlier parts.\n"
+    );
+    section(d, code, &start, &told)
+}
+
+/// The Code section of `code`, from `from`, with `told` after its first line.
+fn section(d: &Delivery, code: &DeliveryCode, from: &str, told: &str) -> String {
+    let on_top = match code.on_branch {
+        true => format!(" {ON_TOP}"),
+        false => String::new(),
+    };
+    format!(
+        "Code:\nWork in the copy of the code at `{}`, on branch `{}` (from `{from}`).\n{told}\
+         Commit your changes there and do not push.{on_top} Leave `{}` as it is: the user works in it.\n\
+         Put logs, screenshots and other evidence in `{}`, never inside the copy.\n\
+         Tests: `npm test`\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
+        code.path,
+        code.branch,
+        canonical(d.repo.path()),
+        code.evidence.display()
     )
 }
 
@@ -258,8 +325,8 @@ fn copy_failed(error: CoreError) -> String {
     }
 }
 
-/// The task failed before it started, with the text of `deliveryCopyFailed`.
-async fn assert_failed_without_a_copy(d: &Delivery, id: &str, error: &str) {
+/// The task failed before it started, with the text of `deliveryCopyFailed`, and no bot was asked.
+async fn assert_failed_unasked(d: &Delivery, id: &str, error: &str) {
     let failed = item(d, id).await;
     assert_eq!((failed.state.as_str(), failed.outcome.as_deref()), ("finished", Some("failed")));
     let review = failed.execution.and_then(|task| task.review);
@@ -268,10 +335,30 @@ async fn assert_failed_without_a_copy(d: &Delivery, id: &str, error: &str) {
         Some(format!("Sonata could not prepare a copy of the code for this task: {error}").as_str())
     );
     assert!(failed.session_ids.is_empty(), "no bot was asked");
+}
+
+/// The task failed before it started, and its own copy is on record as failed, with nothing of it left.
+async fn assert_failed_without_a_copy(d: &Delivery, id: &str, error: &str) {
+    assert_failed_unasked(d, id, error).await;
     assert_eq!(worktrees(&d.repo).len(), 1, "no copy is registered: {:?}", worktrees(&d.repo));
     assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "no branch is left");
     let row = copy_row(d, id).expect("the failed copy is on record");
     assert_eq!((row.status, row.error.as_deref()), (WorkspaceStatus::Failed, Some(error)));
+}
+
+/// The delivery failed before it started because the project's branch could not be made: the branch and the
+/// delivery's turn are on record as failed, with nothing of the branch left in the repository or Sonata's folder.
+async fn assert_failed_without_a_branch(d: &Delivery, id: &str, error: &str) {
+    assert_failed_unasked(d, id, error).await;
+    assert_eq!(worktrees(&d.repo).len(), 1, "no worktree is registered: {:?}", worktrees(&d.repo));
+    assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "no branch is left");
+    assert_eq!(branch_folders(d), Vec::<String>::new(), "no branch folder is left");
+    let failed = project_branches(&d.h).into_iter().find(|b| b.status == BranchStatus::Failed);
+    let failed = failed.expect("the failed branch is on record");
+    assert_eq!(failed.error.as_deref(), Some(error));
+    let turn = turn_of(&d.h, id).expect("the delivery's turn");
+    assert_eq!((turn.state, turn.error.as_deref()), (TurnState::Failed, Some(error)));
+    assert_eq!(copy_row(d, id), None, "no copy of its own either");
 }
 
 fn sonata_branches(repo: &GitRepo) -> Vec<String> {
@@ -347,7 +434,7 @@ fn git_without_identity(d: &Delivery) -> tempfile::TempDir {
 }
 
 #[tokio::test]
-async fn a_task_in_a_code_workflow_works_in_its_own_copy_on_a_new_branch_from_the_base() {
+async fn a_task_in_a_code_workflow_works_on_the_projects_branch_made_from_the_base() {
     let d = delivery();
     let base = d.repo.git(&["rev-parse", "main"]);
     d.repo.git(&["checkout", "-q", "-b", "wip"]);
@@ -358,32 +445,43 @@ async fn a_task_in_a_code_workflow_works_in_its_own_copy_on_a_new_branch_from_th
     let started = task(&d, &d.code, "Add CSV export");
     settle().await;
 
-    let row = copy_row(&d, &started.id).expect("the task has a copy");
-    let folder = task_folder(&d, &started);
-    let branch = format!("sonata/add-csv-export-{}", suffix(&started.id));
-    assert_eq!(row.status, WorkspaceStatus::Ready);
-    assert_eq!(row.path, canonical(&folder.join("code")));
+    let branch = the_branch(&d);
+    let project = canonical(&d.h.paths.data_dir.join("deliveries").join(&started.project_id));
+    assert_eq!(branch.status, BranchStatus::Ready);
+    assert_eq!(branch.path, format!("{project}/branch-{}/code", branch.id));
     assert_eq!(
-        (row.branch.as_str(), row.base_branch.as_str(), row.base_sha.as_str()),
-        (branch.as_str(), "main", base.as_str())
+        (branch.branch.as_str(), branch.base_branch.as_str(), branch.base_sha.as_str()),
+        ("sonata/default", "main", base.as_str()),
+        "named after the project"
     );
-    assert_eq!(row.repository, canonical(d.repo.path()));
-    assert_eq!((row.project_id.as_str(), row.error.as_deref()), (started.project_id.as_str(), None));
-    let copy = Path::new(&row.path);
-    assert_eq!(git_in(copy, &["rev-parse", "HEAD"]), base, "the copy starts from the base commit");
-    assert_eq!(git_in(copy, &["symbolic-ref", "HEAD"]), format!("refs/heads/{branch}"));
+    assert_eq!(branch.repository, canonical(d.repo.path()));
+    assert_eq!((branch.project_id.as_str(), branch.error.as_deref()), (started.project_id.as_str(), None));
+    let turn = turn_of(&d.h, &started.id).expect("the delivery's turn");
+    assert_eq!(
+        (turn.state, turn.branch_id.as_deref(), turn.start_sha.as_deref()),
+        (TurnState::Holding, Some(branch.id.as_str()), Some(base.as_str()))
+    );
+    let started_from = item(&d, &started.id).await.execution.and_then(|task| task.started_from);
+    assert_eq!(started_from.as_deref(), Some(base.as_str()), "the task records where it started");
+    let copy = Path::new(&branch.path);
+    assert_eq!(git_in(copy, &["rev-parse", "HEAD"]), base, "the branch starts from the base commit");
+    assert_eq!(git_in(copy, &["symbolic-ref", "HEAD"]), "refs/heads/sonata/default");
     assert_eq!(std::fs::read_to_string(copy.join("README.md")).unwrap(), "# Shop\n");
     assert!(!copy.join("wip.txt").exists(), "the user's branch is not in the copy");
-    assert!(folder.join("evidence").is_dir());
-    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path()), row.path.clone()]);
+    let folder = task_folder(&d, &started);
+    assert!(folder.join("evidence").is_dir(), "the delivery's evidence has a folder of its own");
+    assert!(!branch_folder(&branch).join("evidence").exists(), "never beside the branch, where the next one works");
+    assert!(!folder.join("code").exists(), "the delivery has no copy of its own");
+    assert_eq!(copy_row(&d, &started.id), None);
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path()), branch.path.clone()]);
 
     let writer = only_session(&d.h, &d.writer);
     let [request] = &requests(&d.h, &writer)[..] else { panic!("one request") };
-    let expected =
-        format!("Request:\nAdd CSV export, please.\n\n{}\n\nYour step:\nWrite the change.", copy_section(&d, &row));
+    let section = copy_section(&d, &code(&d, &started.id).expect("the delivery's code"));
+    let expected = format!("Request:\nAdd CSV export, please.\n\n{section}\n\nYour step:\nWrite the change.");
     assert!(request.starts_with(&expected), "{request}");
     assert_eq!(request.matches("Code:").count(), 1, "{request}");
-    assert_eq!(d.h.engine.delivery_settings().unwrap().copies, 1);
+    assert_eq!(d.h.engine.delivery_settings().unwrap().copies, 0, "it counts the deliveries' own copies only");
 }
 
 #[tokio::test]
@@ -421,9 +519,9 @@ async fn a_subtask_and_a_child_workflow_run_name_the_roots_copy_once_each() {
     let wording = d.h.engine.create_work_item(by_workflow).unwrap();
     settle().await;
 
-    let row = copy_row(&d, &root.id).expect("the root's copy");
+    let code = code(&d, &root.id).expect("the root's branch");
     // Nothing was committed on the branch yet: both parts start from where it began.
-    let section = part_section(&d, &row);
+    let section = part_section(&d, &code);
     assert!(section.contains(&format!("(from `{}`)", d.repo.git(&["rev-parse", "main"]))), "{section}");
     let brief = request_of(&d, &tests.id).await;
     assert!(brief.contains("Task: Write the tests"), "{brief}");
@@ -439,6 +537,7 @@ async fn a_subtask_and_a_child_workflow_run_name_the_roots_copy_once_each() {
     assert_eq!(request.matches("Code:").count(), 1, "{request}");
     for child in [&tests, &wording] {
         assert_eq!(copy_row(&d, &child.id), None, "a subtask has no copy of its own");
+        assert_eq!(turn_of(&d.h, &child.id), None, "nor a turn of its own on the project's branch");
     }
     assert_eq!(worktrees(&d.repo).len(), 2, "one copy for the whole delivery");
 }
@@ -458,7 +557,7 @@ async fn each_part_of_a_delivery_is_told_the_kept_lessons_once_after_its_code_se
     let wording = d.h.engine.create_work_item(by_workflow).unwrap();
     settle().await;
 
-    let row = copy_row(&d, &root.id).expect("the root's copy");
+    let row = code(&d, &root.id).expect("the root's copy");
     let lessons = format!("{LESSONS}\n- From the user: “Check the /legacy pages too.”");
     let first = request_of(&d, &root.id).await;
     assert!(first.contains(&format!("\n\n{}\n\n{lessons}\n\nYour step:", copy_section(&d, &row))), "{first}");
@@ -493,7 +592,7 @@ async fn a_workflow_the_master_starts_for_a_subtask_is_told_the_roots_copy_from_
         BridgeCommand::WorkflowRun { name: d.other.name.clone(), body: "Check the wording.".into(), files: vec![] };
     let response = d.h.engine.handle_bridge(request(&pane(&d.h, &session), run)).await;
     assert!(response.ok, "{response:?}");
-    let section = copy_section(&d, &copy_row(&d, &root.id).unwrap());
+    let section = copy_section(&d, &code(&d, &root.id).unwrap());
     let sessions = d.h.engine.sessions_of(&d.writer.id).unwrap();
     let first: Vec<String> = sessions
         .iter()
@@ -510,8 +609,8 @@ async fn a_later_step_and_try_again_reuse_the_copy() {
     let d = delivery();
     let started = task(&d, &d.code, "Add CSV export");
     settle().await;
-    let row = copy_row(&d, &started.id).unwrap();
-    let section = copy_section(&d, &row);
+    let code = code(&d, &started.id).unwrap();
+    let section = copy_section(&d, &code);
 
     assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
     let review = only_session(&d.h, &d.reviewer);
@@ -528,7 +627,8 @@ async fn a_later_step_and_try_again_reuse_the_copy() {
     assert!(again.contains(&section), "{again}");
     assert_eq!(again.matches("Code:").count(), 1);
 
-    assert_eq!(copy_row(&d, &started.id), Some(row), "the same copy");
+    assert_eq!(delivery_code(&d.h, &started.id), Some(code), "the same branch, from the same start");
+    assert_eq!(project_branches(&d.h).len(), 1);
     assert_eq!(worktrees(&d.repo).len(), 2, "no second copy");
 }
 
@@ -541,6 +641,9 @@ async fn with_separate_copies_off_bots_are_told_the_repository_and_no_copy_is_ma
     assert_eq!(copy_row(&d, &started.id), None);
     assert!(!task_folder(&d, &started).exists());
     assert_eq!(worktrees(&d.repo).len(), 1);
+    assert_eq!(project_branches(&d.h), vec![], "no branch either");
+    let turn = turn_of(&d.h, &started.id).expect("the delivery's turn");
+    assert_eq!((turn.state, turn.branch_id, turn.start_sha), (TurnState::Holding, None, None));
     let section = repository_section(&d);
     let [request] = &requests(&d.h, &only_session(&d.h, &d.writer))[..] else { panic!("one request") };
     assert!(request.contains(&format!("\n\n{section}\n\n")), "{request}");
@@ -550,8 +653,28 @@ async fn with_separate_copies_off_bots_are_told_the_repository_and_no_copy_is_ma
     assert_eq!(d.h.engine.delivery_settings().unwrap().copies, 0);
 }
 
+/// Renames the project `d`'s deliveries are in.
+fn rename_project(d: &Delivery, name: &str) {
+    let store = Store::open(&d.h.paths.db_path()).unwrap();
+    let project = store.get_project("default").unwrap();
+    let input = ProjectInput {
+        name: name.into(),
+        default_directory: project.default_directory,
+        default_provider: project.default_provider,
+    };
+    store.update_project("default", &input).unwrap();
+}
+
+/// Ends the turn of `delivery` and retires its branch, as Start a new branch will, so that the next delivery makes
+/// a new one.
+fn retire_branch(d: &Delivery, delivery: &WorkItem) {
+    end_turn(&d.h, &delivery.id);
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute("UPDATE project_branches SET status = 'retired' WHERE status = 'ready'", []).unwrap();
+}
+
 #[tokio::test]
-async fn branch_names_are_lowercase_words_of_the_title_and_never_clash() {
+async fn the_projects_branch_is_named_after_the_project_and_never_takes_a_name_used_before() {
     let d = delivery();
     let cases = [
         ("Añadir exportación CSV", Some("anadir-exportacion-csv")),
@@ -560,39 +683,48 @@ async fn branch_names_are_lowercase_words_of_the_title_and_never_clash() {
             Some("make-the-orders-page-export-every-single"),
         ),
         ("Make the orders page export every colum to CSV", Some("make-the-orders-page-export-every-colum")),
-        ("¿¡…!?", Some("task")),
-        ("日本語のタスク", None),
+        ("¿¡…!?", Some("project")),
+        ("日本語のプロジェクト", None),
         ("🚀 Ship it", None),
     ];
     let mut names = Vec::new();
-    for (title, slug) in cases {
-        let started = task(&d, &d.code, title);
-        let branch = copy_row(&d, &started.id).expect("a copy").branch;
-        let rest = branch.strip_prefix("sonata/").unwrap_or_else(|| panic!("{branch}"));
-        let stem = rest.strip_suffix(&format!("-{}", suffix(&started.id))).unwrap_or_else(|| panic!("{branch}"));
+    for (name, slug) in cases {
+        rename_project(&d, name);
+        let started = task(&d, &d.code, "Add CSV export");
+        let branch = code(&d, &started.id).expect("the project's branch").branch;
+        let stem = branch.strip_prefix("sonata/").unwrap_or_else(|| panic!("{branch}"));
         if let Some(slug) = slug {
-            assert_eq!(stem, slug, "{title}");
+            assert_eq!(stem, slug, "{name}");
         }
         assert!(!stem.is_empty() && stem.len() <= 40, "{branch}");
         assert!(stem.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{branch}");
         assert!(!stem.starts_with('-') && !stem.ends_with('-') && !stem.contains("--"), "{branch}");
         assert_eq!(d.repo.git(&["check-ref-format", "--branch", &branch]), branch);
         names.push(branch);
+        retire_branch(&d, &started);
     }
 
-    let waiting = waiting_task(&d, &d.code, "Add CSV export");
-    let taken = format!("sonata/add-csv-export-{}", suffix(&waiting.id));
-    d.repo.git(&["branch", &taken, "main"]);
-    d.repo.git(&["branch", &format!("{taken}-2"), "main"]);
-    d.h.engine.start_work_item(&waiting.id).unwrap();
-    let branch = copy_row(&d, &waiting.id).unwrap().branch;
-    assert_eq!(branch, format!("{taken}-3"));
+    // A name an earlier branch had is never taken again, even once the repository has no such branch, and neither
+    // is a branch of the repository's own.
+    rename_project(&d, "Shop");
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+         created_at) VALUES ('OLD', 'default', '/code/shop', '/old/code', 'sonata/shop', 'main', '', 'retired', \
+         '2026-12-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    d.repo.git(&["branch", "sonata/shop-2", "main"]);
+    let started = task(&d, &d.code, "Add CSV export");
+    let branch = code(&d, &started.id).expect("the project's branch").branch;
+    assert_eq!(branch, "sonata/shop-3");
     names.push(branch);
 
     let count = names.len();
     names.sort();
     names.dedup();
-    assert_eq!(names.len(), count, "every task has its own branch");
+    assert_eq!(names.len(), count, "every branch has its own name");
 }
 
 #[tokio::test]
@@ -605,7 +737,7 @@ async fn a_missing_base_branch_fails_the_task_and_leaves_no_folder_or_copy() {
         copy_failed(d.h.engine.create_work_item(new_task("Add CSV export", run_by(&d.code), None, false)).unwrap_err());
     assert_eq!(error, "the repository has no branch main");
     let [failed] = &d.h.engine.list_work_items().await.unwrap()[..] else { panic!("one task") };
-    assert_failed_without_a_copy(&d, &failed.id, &error).await;
+    assert_failed_without_a_branch(&d, &failed.id, &error).await;
     assert!(!task_folder(&d, failed).exists());
     assert_eq!(branches(&d.repo), before);
     assert!(d.h.engine.sessions_of(&d.writer.id).unwrap().is_empty());
@@ -615,16 +747,22 @@ async fn a_missing_base_branch_fails_the_task_and_leaves_no_folder_or_copy() {
 async fn an_occupied_folder_fails_the_task_and_is_left_as_it_was() {
     let d = delivery();
     let waiting = waiting_task(&d, &d.code, "Add CSV export");
-    let occupied = task_folder(&d, &waiting).join("code");
-    std::fs::create_dir_all(&occupied).unwrap();
-    std::fs::write(occupied.join("keep.txt"), "not Sonata's\n").unwrap();
-    let before = branches(&d.repo);
+    let occupied = task_folder(&d, &waiting).join("evidence");
+    std::fs::create_dir_all(task_folder(&d, &waiting)).unwrap();
+    std::fs::write(&occupied, "not Sonata's\n").unwrap();
 
     let error = copy_failed(d.h.engine.start_work_item(&waiting.id).unwrap_err());
-    assert!(error.contains("already exists"), "{error}");
-    assert_failed_without_a_copy(&d, &waiting.id, &error).await;
-    assert_eq!(std::fs::read_to_string(occupied.join("keep.txt")).unwrap(), "not Sonata's\n");
-    assert_eq!(branches(&d.repo), before);
+    assert_eq!(error, format!("{} is not a folder Sonata made", canonical(&occupied)));
+    assert_failed_unasked(&d, &waiting.id, &error).await;
+    assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "not Sonata's\n");
+    let turn = turn_of(&d.h, &waiting.id).expect("its turn");
+    assert_eq!((turn.state, turn.error.as_deref()), (TurnState::Failed, Some(error.as_str())));
+    // The branch itself was made: the next delivery takes the turn on it.
+    let branch = the_branch(&d);
+    assert_eq!((branch.status, branch.error), (BranchStatus::Ready, None));
+    let next = task(&d, &d.code, "Add PDF export");
+    assert_eq!(item(&d, &next.id).await.state, "working");
+    assert_eq!(code(&d, &next.id).map(|code| code.path), Some(branch.path));
 }
 
 #[tokio::test]
@@ -641,26 +779,31 @@ async fn a_checkout_that_git_cannot_finish_fails_the_task_and_leaves_no_folder()
         copy_failed(d.h.engine.create_work_item(new_task("Add CSV export", run_by(&d.code), None, false)).unwrap_err());
     assert!(error.contains("smudge filter broken failed"), "Git's own words: {error}");
     let [failed] = &d.h.engine.list_work_items().await.unwrap()[..] else { panic!("one task") };
-    assert_failed_without_a_copy(&d, &failed.id, &error).await;
+    assert_failed_without_a_branch(&d, &failed.id, &error).await;
     assert!(!task_folder(&d, failed).exists());
+    let metadata = d.repo.path().join(".git/worktrees");
+    assert!(!metadata.exists() || std::fs::read_dir(&metadata).unwrap().next().is_none(), "Git's record is gone");
 }
 
 #[tokio::test]
 async fn a_copy_that_fails_after_git_registered_it_is_unregistered_and_removed() {
     let d = delivery();
+    choose(&d, roles(&d.writer, &d.reviewer));
     std::fs::write(d.repo.path().join(".gitattributes"), "*.txt filter=mark\n").unwrap();
     std::fs::write(d.repo.path().join("orders.txt"), "orders\n").unwrap();
     d.repo.git(&["add", ".gitattributes", "orders.txt"]);
     d.repo.git(&["commit", "-q", "-m", "Orders"]);
     // The filter runs in the new copy and takes the evidence folder's name, so the copy fails after Git made it.
+    // Only the setup check's task makes a copy of its own now: the project's branch keeps its evidence elsewhere.
     d.repo.git(&["config", "filter.mark.smudge", "sh -c 'touch ../evidence; cat'"]);
 
-    let error =
-        copy_failed(d.h.engine.create_work_item(new_task("Add CSV export", run_by(&d.code), None, false)).unwrap_err());
-    let [failed] = &d.h.engine.list_work_items().await.unwrap()[..] else { panic!("one task") };
+    let check = d.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
+
+    let error = copy_row(&d, &check).and_then(|row| row.error).expect("the failed copy is on record");
     assert!(error.contains("evidence"), "{error}");
-    assert_failed_without_a_copy(&d, &failed.id, &error).await;
-    assert!(!task_folder(&d, failed).exists());
+    assert_failed_without_a_copy(&d, &check, &error).await;
+    let failed = item(&d, &check).await;
+    assert!(!task_folder(&d, &failed).exists());
     let metadata = d.repo.path().join(".git/worktrees");
     assert!(!metadata.exists() || std::fs::read_dir(&metadata).unwrap().next().is_none(), "Git's record is gone");
 }
@@ -673,7 +816,7 @@ async fn a_failing_post_checkout_hook_does_not_block_the_copy() {
 
     let started = task(&d, &d.code, "Add CSV export");
     assert_eq!(item(&d, &started.id).await.state, "working");
-    assert_eq!(copy_row(&d, &started.id).map(|row| row.status), Some(WorkspaceStatus::Ready));
+    assert_eq!(the_branch(&d).status, BranchStatus::Ready);
     assert!(!ran.exists(), "the engine ran the repository's hook");
 }
 
@@ -689,15 +832,19 @@ async fn the_users_checkout_is_byte_identical_after_a_copy_is_made() {
     let refs = |repo: &GitRepo| repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
     let (before, refs_before) = (checkout(&d.repo), refs(&d.repo));
 
-    let started = task(&d, &d.code, "Add CSV export");
+    task(&d, &d.code, "Add CSV export");
     settle().await;
-    let row = copy_row(&d, &started.id).unwrap();
-    assert_eq!(row.status, WorkspaceStatus::Ready);
+    let branch = the_branch(&d);
+    assert_eq!(branch.status, BranchStatus::Ready);
 
     assert_eq!(checkout(&d.repo), before);
     let new_refs: Vec<String> =
         refs(&d.repo).lines().filter(|r| !refs_before.contains(*r)).map(str::to_string).collect();
-    assert_eq!(new_refs, vec![format!("refs/heads/{} {}", row.branch, row.base_sha)], "the only new ref is the branch");
+    assert_eq!(
+        new_refs,
+        vec![format!("refs/heads/{} {}", branch.branch, branch.base_sha)],
+        "the only new ref is the branch"
+    );
 }
 
 #[tokio::test]
@@ -706,8 +853,14 @@ async fn a_copy_another_start_is_making_leaves_the_task_pending() {
     let waiting = waiting_task(&d, &d.code, "Add CSV export");
     let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
     db.execute(
-        "INSERT INTO delivery_workspaces (work_item_id, project_id, repository, path, branch, base_branch, base_sha, \
-         status, created_at) VALUES (?1, ?2, '/repo', '/elsewhere/code', '', 'main', '', 'creating', '2026-12-05')",
+        "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+         created_at) VALUES ('MAKING', ?1, '/repo', '/elsewhere/code', '', 'main', '', 'creating', '2026-12-05')",
+        [&waiting.project_id],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO delivery_turns (work_item_id, project_id, branch_id, state, asked_at) \
+         VALUES (?1, ?2, 'MAKING', 'holding', '2026-12-05')",
         [&waiting.id, &waiting.project_id],
     )
     .unwrap();
@@ -740,11 +893,11 @@ async fn concurrent_starts_of_one_task_make_one_copy() {
     settle().await;
 
     assert_eq!(worktrees(&d.repo).len(), 2, "{:?}", worktrees(&d.repo));
-    let sonata: Vec<String> = branches(&d.repo).into_iter().filter(|b| b.starts_with("refs/heads/sonata/")).collect();
-    assert_eq!(sonata.len(), 1, "{sonata:?}");
+    assert_eq!(sonata_branches(&d.repo), ["refs/heads/sonata/default"]);
+    assert_eq!(project_branches(&d.h).len(), 1);
     let started = item(&d, &waiting.id).await;
     assert_eq!((started.state.as_str(), started.session_ids.len()), ("working", 1));
-    assert_eq!(copy_row(&d, &waiting.id).map(|row| row.status), Some(WorkspaceStatus::Ready));
+    assert_eq!(the_branch(&d).status, BranchStatus::Ready);
 }
 
 #[tokio::test]
@@ -767,7 +920,7 @@ async fn a_bot_task_that_is_a_delivery_gets_the_code_section_after_its_instructi
 #[tokio::test]
 async fn a_done_task_with_nothing_to_keep_loses_its_copy_and_its_branch() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
 
@@ -786,7 +939,7 @@ async fn a_done_task_with_nothing_to_keep_loses_its_copy_and_its_branch() {
 #[tokio::test]
 async fn a_done_task_with_commits_keeps_its_branch_and_loses_its_copy() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let copy = Path::new(&made.path);
@@ -809,7 +962,7 @@ async fn uncommitted_work_is_saved_under_a_leftovers_ref_even_without_a_git_iden
     d.repo.git(&["add", ".gitignore"]);
     d.repo.git(&["add", "-f", "build.log"]);
     d.repo.git(&["commit", "-q", "-m", "Ignore dependencies and logs"]);
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let copy = Path::new(&made.path);
@@ -842,7 +995,7 @@ async fn uncommitted_work_is_saved_under_a_leftovers_ref_even_without_a_git_iden
 #[tokio::test]
 async fn work_staged_and_changed_again_on_disk_is_saved_as_well_as_the_file_on_disk() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let copy = Path::new(&made.path);
@@ -873,7 +1026,7 @@ async fn work_staged_and_changed_again_on_disk_is_saved_as_well_as_the_file_on_d
 #[tokio::test]
 async fn work_staged_as_it_is_on_disk_is_saved_in_one_commit() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let copy = Path::new(&made.path);
@@ -895,7 +1048,7 @@ async fn work_staged_as_it_is_on_disk_is_saved_in_one_commit() {
 #[tokio::test]
 async fn a_copy_whose_index_cannot_be_saved_is_kept_with_it() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let copy = Path::new(&made.path);
@@ -928,9 +1081,9 @@ async fn a_copy_whose_index_cannot_be_saved_is_kept_with_it() {
 #[tokio::test]
 async fn cancelled_failed_and_removed_tasks_lose_their_copies() {
     let d = delivery();
-    let cancelled = task(&d, &d.code, "Add CSV export");
-    let failed = task(&d, &d.code, "Add PDF export");
-    let removed = task(&d, &d.code, "Add XML export");
+    let cancelled = own_copy_task(&d, "Add CSV export").await;
+    let failed = own_copy_task(&d, "Add PDF export").await;
+    let removed = own_copy_task(&d, "Add XML export").await;
     settle().await;
 
     d.h.engine.cancel_work_item(&cancelled.id).await.unwrap();
@@ -956,8 +1109,8 @@ async fn ending(d: &Delivery, id: &str) -> (String, Option<String>, TaskState, O
 #[tokio::test]
 async fn stopping_a_tasks_run_ends_the_task_as_cancelling_it_does_and_removes_its_copy() {
     let d = delivery();
-    let stopped = task(&d, &d.code, "Add CSV export");
-    let cancelled = task(&d, &d.code, "Add PDF export");
+    let stopped = own_copy_task(&d, "Add CSV export").await;
+    let cancelled = own_copy_task(&d, "Add PDF export").await;
     settle().await;
     let made = copy_row(&d, &stopped.id).expect("the task has a copy");
     let mut ui = d.h.engine.subscribe_ui();
@@ -997,7 +1150,7 @@ async fn stopping_a_tasks_run_ends_the_task_as_cancelling_it_does_and_removes_it
 #[tokio::test]
 async fn stopping_a_tasks_run_saves_the_copys_uncommitted_work_under_a_leftovers_ref() {
     let d = delivery();
-    let stopped = task(&d, &d.code, "Add CSV export");
+    let stopped = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &stopped.id).unwrap();
     let copy = Path::new(&made.path);
@@ -1021,7 +1174,7 @@ const START: std::time::Duration = std::time::Duration::from_secs(5);
 /// handed nothing yet. The test's clock is paused, so the start lasts until `started` lets it end.
 async fn starting_task(d: &Delivery, title: &str) -> (WorkItem, Session) {
     d.h.rt.state().start_delay = Some(START);
-    let starting = task(d, &d.code, title);
+    let starting = own_copy_task(d, title).await;
     while d.h.rt.state().starts.is_empty() {
         tokio::task::yield_now().await;
     }
@@ -1166,7 +1319,7 @@ async fn cancelling_again_while_the_bot_starts_is_no_error_and_the_copy_still_go
 async fn stopping_a_run_a_chat_started_stops_that_run_alone() {
     let d = delivery();
     let master = master_of(&d).await;
-    let root = task(&d, &d.code, "Add CSV export");
+    let root = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let planning = new_task("Plan the export", Executor::Bot { handle: master.handle.clone() }, Some(&root), false);
     let planning = d.h.engine.create_work_item(planning).unwrap();
@@ -1198,7 +1351,7 @@ async fn stopping_a_run_a_chat_started_stops_that_run_alone() {
 #[tokio::test]
 async fn a_finished_task_keeps_its_copy_while_anything_below_it_still_runs() {
     let d = delivery();
-    let root = task(&d, &d.code, "Add CSV export");
+    let root = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let chat = item(&d, &root.id).await.session_ids[0].clone();
     let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
@@ -1249,8 +1402,8 @@ async fn the_users_checkout_is_byte_identical_after_copies_are_removed() {
     std::fs::write(d.repo.path().join("notes/todo.txt"), "untracked\n").unwrap();
     let (before, refs_before) = (checkout(&d.repo), refs(&d.repo));
 
-    let clean = task(&d, &d.code, "Add CSV export");
-    let dirty = task(&d, &d.code, "Add PDF export");
+    let clean = own_copy_task(&d, "Add CSV export").await;
+    let dirty = own_copy_task(&d, "Add PDF export").await;
     settle().await;
     let kept = copy_row(&d, &dirty.id).unwrap();
     std::fs::write(Path::new(&kept.path).join("draft.txt"), "half done\n").unwrap();
@@ -1284,9 +1437,9 @@ async fn a_tampered_row_never_removes_anything_outside_sonatas_folder() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("sentinel.txt"), "keep me\n").unwrap();
     let (theirs, outside) = (canonical(&theirs), canonical(&outside));
-    let at_theirs = task(&d, &d.code, "Add CSV export");
-    let at_outside = task(&d, &d.code, "Add PDF export");
-    let linked = task(&d, &d.code, "Add XML export");
+    let at_theirs = own_copy_task(&d, "Add CSV export").await;
+    let at_outside = own_copy_task(&d, "Add PDF export").await;
+    let linked = own_copy_task(&d, "Add XML export").await;
     settle().await;
     let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
     for (tampered, path) in [(&at_theirs, &theirs), (&at_outside, &outside)] {
@@ -1318,7 +1471,7 @@ async fn a_tampered_row_never_removes_anything_outside_sonatas_folder() {
 #[tokio::test]
 async fn a_branch_another_worktree_has_checked_out_is_kept() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -1333,7 +1486,7 @@ async fn a_branch_another_worktree_has_checked_out_is_kept() {
 }
 
 #[tokio::test]
-async fn a_copy_a_crash_left_half_made_is_cleaned_up_at_the_next_launch_and_made_again() {
+async fn a_copy_a_crash_left_half_made_is_cleaned_up_at_the_next_launch_and_the_task_starts_again() {
     let d = delivery();
     let waiting = waiting_task(&d, &d.code, "Add CSV export");
     let folder = task_folder(&d, &waiting);
@@ -1359,11 +1512,13 @@ async fn a_copy_a_crash_left_half_made_is_cleaned_up_at_the_next_launch_and_made
     assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
     assert_eq!(sonata_branches(&d.repo), Vec::<String>::new());
 
+    // The task then starts as every delivery does now: on the project's branch.
     next.engine.start_work_item(&waiting.id).unwrap();
     settle().await;
-    let row = copy_row(&d, &waiting.id).expect("a new copy");
-    assert_eq!((row.status, row.path.as_str(), row.branch.as_str()), (WorkspaceStatus::Ready, code.as_str(), &*branch));
-    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path()), code]);
+    let made = the_branch(&d);
+    assert_eq!(delivery_code(&d.h, &waiting.id).map(|code| code.path), Some(made.path.clone()));
+    assert_eq!(copy_row(&d, &waiting.id), None);
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path()), made.path]);
     let started = next.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == waiting.id).unwrap();
     assert_eq!((started.state.as_str(), started.session_ids.len()), ("working", 1));
 }
@@ -1371,7 +1526,7 @@ async fn a_copy_a_crash_left_half_made_is_cleaned_up_at_the_next_launch_and_made
 #[tokio::test]
 async fn with_no_copy_to_remove_tidying_runs_no_git() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     let failed = waiting_task(&d, &d.code, "Add PDF export");
     d.repo.git(&["branch", "-m", "main", "trunk"]);
     copy_failed(d.h.engine.start_work_item(&failed.id).unwrap_err());
@@ -1393,7 +1548,7 @@ async fn with_no_copy_to_remove_tidying_runs_no_git() {
 #[tokio::test]
 async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_removed() {
     let d = delivery();
-    let stuck = task(&d, &d.code, "Add CSV export");
+    let stuck = own_copy_task(&d, "Add CSV export").await;
     let other = git_repo();
     let settings = DeliverySettingsInput {
         repository: other.path().display().to_string(),
@@ -1408,7 +1563,7 @@ async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_re
         allow_no_review: false,
     };
     d.h.engine.save_delivery_settings(settings).unwrap();
-    let freed = task(&d, &d.code, "Add PDF export");
+    let freed = own_copy_task_in(&d, &other, "Add PDF export").await;
     settle().await;
     let now = Utc::now().trunc_subsecs(3);
     at(&d.h, now);
@@ -1454,7 +1609,7 @@ async fn a_copy_whose_folder_is_gone_is_let_go_without_pruning_any_worktree() {
     let unplugged = canonical(&unplugged);
     // The user's drive is unplugged: Git keeps the worktree's record, without its folder.
     std::fs::remove_dir_all(&unplugged).unwrap();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     std::fs::remove_dir_all(&made.path).unwrap();
@@ -1472,7 +1627,7 @@ async fn a_copy_whose_folder_is_gone_is_let_go_without_pruning_any_worktree() {
 #[tokio::test]
 async fn a_copy_git_no_longer_knows_is_kept_with_its_work() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).unwrap();
     let copy = Path::new(&made.path);
@@ -1537,7 +1692,10 @@ async fn a_copy_whose_submodule_holds_work_sonata_cannot_save_is_kept_with_it() 
             git_in(module.parent().unwrap(), &["add", "module"]);
         }),
     ];
-    let tasks: Vec<WorkItem> = changes.iter().map(|(title, _)| task(&d, &d.code, title)).collect();
+    let mut tasks = Vec::new();
+    for (title, _) in &changes {
+        tasks.push(own_copy_task(&d, title).await);
+    }
     settle().await;
     let mut kept = Vec::new();
     for (started, (title, change)) in tasks.iter().zip(&changes) {
@@ -1583,9 +1741,9 @@ async fn a_copy_whose_submodule_holds_work_sonata_cannot_save_is_kept_with_it() 
 #[tokio::test]
 async fn a_clean_or_unused_submodule_does_not_keep_the_copy() {
     let (d, _module) = with_submodule();
-    let checked_out = task(&d, &d.code, "Read the module");
-    let offline = task(&d, &d.code, "Read the module offline");
-    let unused = task(&d, &d.code, "Leave the module alone");
+    let checked_out = own_copy_task(&d, "Read the module").await;
+    let offline = own_copy_task(&d, "Read the module offline").await;
+    let unused = own_copy_task(&d, "Leave the module alone").await;
     settle().await;
     let made = copy_row(&d, &checked_out.id).unwrap();
     check_out_module(Path::new(&made.path));
@@ -1610,8 +1768,8 @@ async fn a_clean_or_unused_submodule_does_not_keep_the_copy() {
 #[tokio::test]
 async fn a_copy_whose_submodule_holds_commits_no_remote_has_is_kept_with_them() {
     let (d, _module) = with_submodule();
-    let recorded = task(&d, &d.code, "Record a change to the module");
-    let branched = task(&d, &d.code, "Try something in the module");
+    let recorded = own_copy_task(&d, "Record a change to the module").await;
+    let branched = own_copy_task(&d, "Try something in the module").await;
     settle().await;
     let copy_of = |task: &WorkItem| PathBuf::from(copy_row(&d, &task.id).unwrap().path);
     // The bot commits in the module and commits that on the copy's branch: the module is clean at what it records.
@@ -1687,9 +1845,9 @@ fn clone_in(copy: &Path, from: &GitRepo, place: &str) -> PathBuf {
 async fn a_copy_holding_a_repository_with_work_of_its_own_is_kept_with_it() {
     let d = delivery();
     let library = git_repo();
-    let committed = task(&d, &d.code, "Start a tool");
-    let patched = task(&d, &d.code, "Patch a library");
-    let drafted = task(&d, &d.code, "Draft a tool");
+    let committed = own_copy_task(&d, "Start a tool").await;
+    let patched = own_copy_task(&d, "Patch a library").await;
+    let drafted = own_copy_task(&d, "Draft a tool").await;
     settle().await;
     let copy_of = |task: &WorkItem| PathBuf::from(copy_row(&d, &task.id).unwrap().path);
     // Commits no remote has; a clone with a changed file; and a new repository with a file not committed yet.
@@ -1729,8 +1887,8 @@ async fn a_clean_clone_or_a_repository_in_an_ignored_folder_does_not_keep_the_co
     d.repo.git(&["add", ".gitignore"]);
     d.repo.git(&["commit", "-q", "-m", "Ignore scratch work"]);
     let library = git_repo();
-    let cloned = task(&d, &d.code, "Read a library");
-    let ignored = task(&d, &d.code, "Try a tool");
+    let cloned = own_copy_task(&d, "Read a library").await;
+    let ignored = own_copy_task(&d, "Try a tool").await;
     settle().await;
     let copy_of = |task: &WorkItem| PathBuf::from(copy_row(&d, &task.id).unwrap().path);
     // A fresh clone: every commit is on its remote. And a repository with work in a folder the copy ignores.
@@ -1781,7 +1939,7 @@ fn with_git(h: &Harness) {
 #[tokio::test]
 async fn a_copy_that_could_not_be_removed_is_not_tried_again_before_its_time() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let failed_at = Utc::now().trunc_subsecs(3);
     at(&d.h, failed_at);
@@ -1809,7 +1967,7 @@ async fn a_copy_that_could_not_be_removed_is_not_tried_again_before_its_time() {
 #[tokio::test]
 async fn each_failed_removal_doubles_the_wait_up_to_an_hour() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let mut now = Utc::now().trunc_subsecs(3);
     at(&d.h, now);
@@ -1828,7 +1986,7 @@ async fn each_failed_removal_doubles_the_wait_up_to_an_hour() {
 #[tokio::test]
 async fn a_launch_clears_the_wait_and_tries_again_at_once() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let now = Utc::now().trunc_subsecs(3);
     at(&d.h, now);
@@ -1979,12 +2137,16 @@ fn snapshots(d: &Delivery) -> Vec<String> {
     files(&d.h.paths.data_dir.join("result-evidence")).into_values().collect()
 }
 
-/// Starts a task that runs the approving workflow. Write hands in `docs/spec.md` and `docs/api.md` from where its bots
-/// work, the user approves them, and Ship opens. Returns the task and where its bots work.
+/// Starts a task that runs the approving workflow, and `approve_specs`.
 async fn specs_approved(d: &Delivery) -> (WorkItem, PathBuf) {
-    let started = task(d, &d.code, "Add CSV export");
+    approve_specs(d, task(d, &d.code, "Add CSV export")).await
+}
+
+/// Write of the task `started`, which runs the approving workflow, hands in `docs/spec.md` and `docs/api.md` from
+/// where its bots work, the user approves them, and Ship opens. Returns the task and where its bots work.
+async fn approve_specs(d: &Delivery, started: WorkItem) -> (WorkItem, PathBuf) {
     settle().await;
-    let code = copy_row(d, &started.id).map_or_else(|| d.repo.path().to_path_buf(), |row| PathBuf::from(row.path));
+    let code = code(d, &started.id).map_or_else(|| d.repo.path().to_path_buf(), |code| PathBuf::from(code.path));
     let (spec, api) = (write_at(&code, "docs/spec.md", "Spec v1"), write_at(&code, "docs/api.md", "API v1"));
     let handed = hand_in_files(&d.h, &open_step(d, &started), "The spec.", &[&spec, &api]).await;
     assert!(handed.ok, "{handed:?}");
@@ -2117,9 +2279,21 @@ async fn an_approved_file_swapped_for_a_link_out_of_the_copy_counts_as_removed_a
 #[tokio::test]
 async fn once_the_copy_is_removed_no_approved_file_counts_as_removed() {
     let d = approving(true);
-    let (started, copy) = specs_approved(&d).await;
+    let (started, copy) = approve_specs(&d, own_copy_task(&d, "Add CSV export").await).await;
     let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
     db.execute("UPDATE delivery_workspaces SET status = 'removed' WHERE work_item_id = ?1", [&started.id]).unwrap();
+    std::fs::remove_dir_all(copy.join("docs")).unwrap();
+    ship(&d, &started).await;
+    assert_eq!(run_status(&d, &started), RunStatus::Finished);
+    assert_eq!(statuses(&d, &started), ["approved"]);
+}
+
+#[tokio::test]
+async fn approved_files_are_read_only_while_the_delivery_holds_the_turn() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    end_turn(&d.h, &started.id);
+    // The branch is the next delivery's now, which may change or remove anything.
     std::fs::remove_dir_all(copy.join("docs")).unwrap();
     ship(&d, &started).await;
     assert_eq!(run_status(&d, &started), RunStatus::Finished);
@@ -2131,10 +2305,10 @@ async fn a_tampered_row_or_place_reads_nothing() {
     let d = approving(true);
     let (started, _) = specs_approved(&d).await;
     let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
-    // The row names the user's checkout, whose spec says something else.
+    // The branch's row names the user's checkout, whose spec says something else.
     write_at(d.repo.path(), "docs/spec.md", "The user's own spec");
     let checkout = canonical(d.repo.path());
-    db.execute("UPDATE delivery_workspaces SET path = ?2 WHERE work_item_id = ?1", [&started.id, &checkout]).unwrap();
+    db.execute("UPDATE project_branches SET path = ?1", [&checkout]).unwrap();
     ship(&d, &started).await;
     assert_eq!(run_status(&d, &started), RunStatus::Finished, "the user's checkout is not the copy");
     assert!(!snapshots(&d).contains(&hash(b"The user's own spec")));
@@ -2236,7 +2410,7 @@ async fn continuing_past_the_review_rounds_meets_an_approved_file_changed_on_dis
 async fn specs_waiting(d: &Delivery, workflow: &Workflow) -> (WorkItem, PathBuf, ApprovalView) {
     let started = task(d, workflow, "Add CSV export");
     settle().await;
-    let code = copy_row(d, &started.id).map_or_else(|| d.repo.path().to_path_buf(), |row| PathBuf::from(row.path));
+    let code = code(d, &started.id).map_or_else(|| d.repo.path().to_path_buf(), |code| PathBuf::from(code.path));
     let (spec, api) = (write_at(&code, "docs/spec.md", "Spec v1"), write_at(&code, "docs/api.md", "API v1"));
     let handed = hand_in_files(&d.h, &open_step(d, &started), "The spec.", &[&spec, &api]).await;
     assert!(handed.ok, "{handed:?}");
@@ -2411,10 +2585,9 @@ fn run_bots(d: &Delivery, task: &WorkItem) -> Vec<(String, Option<DeliveryRole>)
     run.def.steps.iter().map(|s| (s.bot_id.clone(), s.role)).collect()
 }
 
-/// "Do not change files in the copy" with the evidence folder of the copy `row`.
-fn hands_off(row: &DeliveryWorkspace) -> String {
-    let evidence = Path::new(&row.path).parent().unwrap().join("evidence");
-    format!("\nDo not change files in the copy. Put anything you write in `{}`.\n", evidence.display())
+/// "Do not change files in the copy" with the delivery's evidence folder.
+fn hands_off(code: &DeliveryCode) -> String {
+    format!("\nDo not change files in the copy. Put anything you write in `{}`.\n", code.evidence.display())
 }
 
 #[tokio::test]
@@ -2485,8 +2658,8 @@ async fn a_role_workflow_task_gets_a_copy_without_being_ticked_and_its_reviewer_
     let started = task(&d, &routed, "Add CSV export");
     settle().await;
 
-    let row = copy_row(&d, &started.id).expect("the task has a copy");
-    assert_eq!(row.status, WorkspaceStatus::Ready);
+    let row = code(&d, &started.id).expect("the task has a copy");
+    assert!(row.on_branch, "{row:?}");
     let [written] = &requests(&d.h, &only_session(&d.h, &d.writer))[..] else { panic!("one request") };
     assert!(written.contains(&format!("\n\n{}\n\nYour step:", copy_section(&d, &row))), "{written}");
     assert!(!written.contains("Do not change files"), "{written}");
@@ -2546,7 +2719,7 @@ async fn master_runs_a_role_workflow_only_from_inside_a_delivery() {
     d.h.engine.pump_session(&session.id).await;
     let response = d.h.engine.handle_bridge(request(&pane(&d.h, &session), run())).await;
     assert!(response.ok, "{response:?}");
-    let row = copy_row(&d, &root.id).unwrap();
+    let row = code(&d, &root.id).unwrap();
     let first: Vec<String> =
         d.h.engine
             .sessions_of(&d.writer.id)
@@ -2598,7 +2771,7 @@ async fn a_step_inside_a_delivery_plans_parts_that_run_a_role_workflow_with_its_
         bots,
         [(d.writer.id.clone(), Some(DeliveryRole::Writer)), (d.reviewer.id.clone(), Some(DeliveryRole::Reviewer))]
     );
-    let section = part_section(&d, &copy_row(&d, &root.id).unwrap());
+    let section = part_section(&d, &code(&d, &root.id).unwrap());
     let first = d.h.engine.session_messages(child.session_id.as_deref().unwrap()).unwrap().remove(0).body;
     assert!(first.contains(&section), "the part works in the delivery's copy: {first}");
 }
@@ -2724,7 +2897,7 @@ async fn stopping_a_parts_run_ends_that_part_as_cancelling_it_does_and_the_deliv
     let going = item(&d, &root.id).await;
     assert_eq!((going.state.as_str(), going.outcome), ("working", None), "the delivery goes on");
     assert_eq!(run_status(&d, &root), RunStatus::Running);
-    assert_kept(&d, &root, "the delivery's other parts still work in it");
+    assert_holds(&d, &root, "the delivery's other parts still work in it");
 
     let b = card(&d, &run, "b").await;
     d.h.engine.cancel_work_item(&b.id).await.unwrap();
@@ -2881,7 +3054,7 @@ async fn task_chat(d: &Delivery, task: &WorkItem) -> String {
 async fn a_program_a_bot_left_in_the_copy_is_stopped_before_the_copy_is_removed() {
     use std::os::unix::process::ExitStatusExt;
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let copy = PathBuf::from(copy_row(&d, &started.id).unwrap().path);
     let writer = open_step(&d, &started);
@@ -2908,7 +3081,7 @@ async fn a_program_a_bot_left_in_the_copy_is_stopped_before_the_copy_is_removed(
 #[tokio::test]
 async fn a_program_without_the_bots_socket_is_left_running_and_named() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let copy = PathBuf::from(copy_row(&d, &started.id).unwrap().path);
     let mut editor = program_in(&copy, None, "w9:p9");
@@ -2943,7 +3116,7 @@ fn fake_program(folder: &Path, argv: &[&str], socket: Option<&Path>, pane: &str)
 #[tokio::test]
 async fn a_program_that_moved_between_the_scan_and_the_signal_is_spared() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let copy = PathBuf::from(copy_row(&d, &started.id).unwrap().path);
     let writer = open_step(&d, &started);
@@ -2968,7 +3141,7 @@ async fn a_program_that_moved_between_the_scan_and_the_signal_is_spared() {
 #[tokio::test]
 async fn the_next_step_is_told_the_programs_the_last_bot_left_running_in_the_copy() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let row = copy_row(&d, &started.id).unwrap();
     let copy = PathBuf::from(&row.path);
@@ -3005,6 +3178,38 @@ async fn the_next_step_is_told_the_programs_the_last_bot_left_running_in_the_cop
     use processes::Signal::Term;
     assert_eq!(table.signals(), [(4242, Term), (4243, Term), (4244, Term)], "the bots' programs, not the user's");
     assert!(table.running(4245));
+}
+
+#[tokio::test]
+async fn the_next_step_on_the_projects_branch_is_told_the_programs_left_running_there() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let code = code(&d, &started.id).expect("the project's branch");
+    let copy = PathBuf::from(&code.path);
+    let writer = open_step(&d, &started);
+    let socket = d.h.paths.bridge_socket();
+    let table = processes::FakeProcesses::new();
+    let mine = pane(&d.h, &writer);
+    table.add(4242, fake_program(&copy.join("web"), &["npm", "start"], Some(&socket), &mine));
+    table.add(4243, fake_program(&code.evidence, &["tail", "-f", "server.log"], Some(&socket), &mine));
+    d.h.engine.set_process_table(table.clone());
+
+    assert!(hand_in(&d.h, &writer, "Wrote it.", None).await.ok);
+
+    let names = "“npm start”, “tail -f server.log”";
+    assert_eq!(
+        notices(&d.h, &writer.id, BOT_PROGRAMS_RUNNING),
+        [json!({"bot": d.writer.handle, "names": names})],
+        "in the branch's folder and in the delivery's own"
+    );
+    let told = requests(&d.h, &open_step(&d, &started)).pop().expect("the reviewer was asked");
+    let line = format!(
+        "Programs @{} left running in the copy: {names}. Sonata stops them before the next delivery starts.\n",
+        d.writer.handle
+    );
+    assert!(told.contains(&format!("never inside the copy.\n{line}Tests:")), "{told}");
+    assert_eq!(table.signals(), [], "a step's end stops nothing");
 }
 
 #[tokio::test]
@@ -3070,7 +3275,7 @@ async fn a_file_handed_in_from_the_copy_after_copies_are_turned_off_keeps_its_pl
     let d = approving(true);
     let started = task(&d, &d.code, "Add CSV export");
     settle().await;
-    let copy = PathBuf::from(copy_row(&d, &started.id).expect("the task's copy").path);
+    let copy = PathBuf::from(code(&d, &started.id).expect("the task's copy").path);
     turn_copies_off(&d);
 
     let spec = write_at(&copy, "docs/spec.md", "Spec v1");
@@ -3095,7 +3300,7 @@ async fn a_receipt_handed_in_after_copies_are_turned_off_still_names_the_copys_c
     let d = delivery();
     let started = task(&d, &d.code, "Add CSV export");
     settle().await;
-    let row = copy_row(&d, &started.id).expect("the task's copy");
+    let row = code(&d, &started.id).expect("the task's copy");
     turn_copies_off(&d);
     let copy = Path::new(&row.path);
     std::fs::write(copy.join("export.csv"), "id,total\n").unwrap();
@@ -3130,7 +3335,7 @@ async fn a_receipt_handed_in_after_copies_are_turned_off_still_names_the_copys_c
         repository: row.repository.clone(),
         worktree: row.path.clone(),
         branch: row.branch.clone(),
-        base_sha: row.base_sha.clone(),
+        base_sha: row.start.clone(),
         head_sha: head,
         dirty: false,
     };
@@ -3142,7 +3347,7 @@ async fn the_programs_a_bot_left_in_its_copy_are_still_named_after_copies_are_tu
     let d = delivery();
     let started = task(&d, &d.code, "Add CSV export");
     settle().await;
-    let copy = PathBuf::from(copy_row(&d, &started.id).expect("the task's copy").path);
+    let copy = PathBuf::from(code(&d, &started.id).expect("the task's copy").path);
     turn_copies_off(&d);
     let writer = open_step(&d, &started);
     let table = processes::FakeProcesses::new();
@@ -3161,7 +3366,7 @@ async fn the_programs_a_bot_left_in_its_copy_are_still_named_after_copies_are_tu
 #[tokio::test]
 async fn a_copy_made_before_copies_were_turned_off_is_removed_once_its_delivery_is_over() {
     let d = delivery();
-    let started = task(&d, &d.code, "Add CSV export");
+    let started = own_copy_task(&d, "Add CSV export").await;
     settle().await;
     let made = copy_row(&d, &started.id).expect("the task's copy");
     turn_copies_off(&d);
@@ -3205,7 +3410,8 @@ async fn a_task_that_waits_with_a_copy_made_before_copies_were_turned_off_is_tol
     settle().await;
 
     let [request] = &requests(&d.h, &only_session(&d.h, &d.writer))[..] else { panic!("one request") };
-    assert!(request.contains(&format!("\n\n{}\n\n", copy_section(&d, &row))), "{request}");
+    let section = copy_section(&d, &code(&d, &waiting.id).expect("its copy"));
+    assert!(request.contains(&format!("\n\n{section}\n\n")), "{request}");
     assert_eq!(copy_row(&d, &waiting.id), Some(row), "the same copy");
     assert_eq!(worktrees(&d.repo).len(), 2, "no other copy: {:?}", worktrees(&d.repo));
 }
@@ -3262,12 +3468,18 @@ async fn a_delivery_that_starts_after_copies_are_turned_on_gets_its_copy() {
 
     let after = task(&d, &d.code, "Add PDF export");
     settle().await;
+    assert_eq!(item(&d, &after.id).await.state, "pending", "it waits for the turn the delivery before holds");
+    end_turn(&d.h, &before.id);
+    reconcile(&d).await;
+    let after = item(&d, &after.id).await;
 
-    let row = copy_row(&d, &after.id).expect("its copy");
-    assert_eq!(row.status, WorkspaceStatus::Ready);
+    let code = code(&d, &after.id).expect("its copy");
+    assert!(code.on_branch, "{code:?}");
+    assert_eq!(the_branch(&d).status, BranchStatus::Ready);
     let [first] = &requests(&d.h, &open_step(&d, &after))[..] else { panic!("one request") };
-    assert!(first.contains(&format!("\n\n{}\n\n", copy_section(&d, &row))), "{first}");
+    assert!(first.contains(&format!("\n\n{}\n\n", copy_section(&d, &code))), "{first}");
     assert_eq!(copy_row(&d, &before.id), None, "the delivery that started before has none");
+    assert_eq!(turn_of(&d.h, &before.id).and_then(|turn| turn.branch_id), None, "nor a branch");
     assert_eq!(worktrees(&d.repo).len(), 2);
 }
 
@@ -3304,4 +3516,344 @@ async fn parts_of_a_delivery_without_a_copy_start_one_at_a_time() {
 #[tokio::test]
 async fn parts_of_a_delivery_started_with_copies_off_still_start_one_at_a_time_after_copies_are_turned_on() {
     parts_in_the_repository(turn_copies_on).await;
+}
+
+// One branch per project: deliveries take turns on it (project-branch.md §3.2-§3.7).
+
+/// A pass of the engine over the tasks that wait to start, as after any result a bot hands in.
+async fn reconcile(d: &Delivery) {
+    d.h.engine.set_paused(false).await.unwrap();
+    settle().await;
+}
+
+/// The delivery holds the turn on the project's ready branch, whose worktree is there.
+fn assert_holds(d: &Delivery, task: &WorkItem, why: &str) {
+    let turn = turn_of(&d.h, &task.id).expect("the delivery's turn");
+    assert_eq!(turn.state, TurnState::Holding, "{why}");
+    let branch = project_branches(&d.h).into_iter().find(|b| Some(&b.id) == turn.branch_id.as_ref());
+    let branch = branch.unwrap_or_else(|| panic!("{why}: the turn's branch"));
+    assert_eq!(branch.status, BranchStatus::Ready, "{why}");
+    assert!(Path::new(&branch.path).join("README.md").exists(), "{why}");
+    assert!(worktrees(&d.repo).contains(&branch.path), "{why}");
+}
+
+/// The delivery waits for its turn on the project's branch: pending, with no bot asked.
+async fn assert_waits(d: &Delivery, task: &WorkItem) {
+    let waiting = item(d, &task.id).await;
+    assert_eq!((waiting.state.as_str(), waiting.waiting_turn), ("pending", true), "{}", task.title);
+    assert!(waiting.session_ids.is_empty(), "{}", task.title);
+    assert_eq!(turn_of(&d.h, &task.id).map(|turn| turn.state), Some(TurnState::Waiting), "{}", task.title);
+}
+
+/// Commits `file` with `text` on the branch at `code`. Returns the commit.
+fn commit_on(code: &Path, file: &str, text: &str) -> String {
+    std::fs::write(code.join(file), text).unwrap();
+    git_in(code, &["add", file]);
+    git_in(code, &["commit", "-q", "-m", &format!("Add {file}")]);
+    git_in(code, &["rev-parse", "HEAD"])
+}
+
+/// Two deliveries started one after the other: the first commits `export.csv` on the project's branch while the
+/// second waits, then its turn ends and the second takes the turn. Returns both and the first's last commit.
+async fn one_after_the_other(d: &Delivery) -> (WorkItem, WorkItem, String) {
+    let first = task(d, &d.code, "Add CSV export");
+    let second = task(d, &d.code, "Add PDF export");
+    settle().await;
+    assert_holds(d, &first, "the first delivery takes the turn");
+    assert_waits(d, &second).await;
+    let tip = commit_on(Path::new(&the_branch(d).path), "export.csv", "id,total\n");
+
+    end_turn(&d.h, &first.id);
+    reconcile(d).await;
+    (first, item(d, &second.id).await, tip)
+}
+
+#[tokio::test]
+async fn two_deliveries_queue_and_the_second_starts_from_the_firsts_tip() {
+    let d = delivery();
+    let (first, second, tip) = one_after_the_other(&d).await;
+
+    let started = item(&d, &second.id).await;
+    assert_eq!((started.state.as_str(), started.waiting_turn), ("working", false));
+    assert_holds(&d, &second, "the second takes the turn once the first's ends");
+    let code = code(&d, &second.id).expect("the project's branch");
+    let branch = the_branch(&d);
+    assert_eq!((&code.path, &code.branch, &code.start), (&branch.path, &branch.branch, &tip));
+    assert_ne!(tip, branch.base_sha, "not the base the branch was made from");
+    assert_eq!(started.execution.and_then(|task| task.started_from), Some(tip.clone()));
+    assert_eq!(std::fs::read_to_string(Path::new(&code.path).join("export.csv")).unwrap(), "id,total\n");
+    assert_eq!(code.evidence, task_folder(&d, &second).join("evidence").canonicalize().unwrap());
+    assert!(code.evidence.is_dir() && task_folder(&d, &first).join("evidence").is_dir(), "one folder each");
+    assert_eq!((project_branches(&d.h).len(), worktrees(&d.repo).len()), (1, 2), "one branch for both");
+    let request = request_of(&d, &second.id).await;
+    assert!(request.contains(&format!("\n\n{}\n\n", copy_section(&d, &code))), "{request}");
+}
+
+#[tokio::test]
+async fn the_second_deliverys_reviewer_is_told_the_firsts_end_as_its_start() {
+    let d = delivery();
+    let (_, second, tip) = one_after_the_other(&d).await;
+    let code = code(&d, &second.id).expect("the project's branch");
+    commit_on(Path::new(&code.path), "export.pdf", "%PDF\n");
+
+    assert!(hand_in(&d.h, &open_step(&d, &second), "Wrote it.", None).await.ok);
+
+    let review = open_step(&d, &second);
+    assert_eq!(review.bot_id, d.reviewer.id);
+    let told = requests(&d.h, &review).pop().expect("the reviewer was asked");
+    assert!(told.contains(&format!("on branch `{}` (from `{tip}`).\n", code.branch)), "{told}");
+    let start = format!("This delivery started from commit `{tip}` and is reviewed for what it changes since then.");
+    assert!(told.contains(&start), "{told}");
+    assert!(told.contains(&copy_section(&d, &code)), "{told}");
+}
+
+#[tokio::test]
+async fn deliveries_take_the_turn_in_the_order_they_were_started() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    let [a, b, c] =
+        ["Add PDF export", "Add XML export", "Add XLSX export"].map(|title| waiting_task(&d, &d.code, title));
+    // The PM starts them in another order than they were made, while the first holds the turn.
+    let now = Utc::now().trunc_subsecs(3);
+    for (n, started) in [&c, &a, &b].into_iter().enumerate() {
+        at(&d.h, now + Duration::seconds(n as i64));
+        d.h.engine.start_work_item(&started.id).unwrap();
+    }
+    for waiting in [&a, &b, &c] {
+        assert_waits(&d, waiting).await;
+    }
+
+    let mut order = Vec::new();
+    let mut holder = first;
+    for _ in 0..3 {
+        end_turn(&d.h, &holder.id);
+        // Each pass tries the waiting deliveries in the order they were made: only the first in line starts.
+        reconcile(&d).await;
+        let items = d.h.engine.list_work_items().await.unwrap();
+        let working: Vec<&WorkItem> =
+            items.iter().filter(|w| [&a, &b, &c].iter().any(|t| t.id == w.id) && w.state == "working").collect();
+        let next = working.into_iter().find(|w| !order.contains(&w.title)).expect("the next in line starts").clone();
+        assert_holds(&d, &next, &next.title);
+        order.push(next.title.clone());
+        holder = next;
+    }
+    assert_eq!(order, ["Add XLSX export", "Add PDF export", "Add XML export"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_starts_at_once_give_the_turn_to_one() {
+    let d = delivery();
+    let waiting = [waiting_task(&d, &d.code, "Add CSV export"), waiting_task(&d, &d.code, "Add PDF export")];
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = waiting
+        .iter()
+        .map(|task| {
+            let (engine, barrier, id) = (d.h.engine.clone(), barrier.clone(), task.id.clone());
+            tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                engine.start_work_item(&id)
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.await.unwrap().unwrap();
+    }
+    settle().await;
+
+    let mut states = Vec::new();
+    for task in &waiting {
+        let started = item(&d, &task.id).await;
+        states.push((started.state, started.waiting_turn, started.session_ids.len()));
+    }
+    states.sort();
+    assert_eq!(states, [("pending".to_string(), true, 0), ("working".to_string(), false, 1)]);
+    let turns: Vec<TurnState> = waiting.iter().filter_map(|task| turn_of(&d.h, &task.id)).map(|t| t.state).collect();
+    assert!(turns.contains(&TurnState::Holding) && turns.contains(&TurnState::Waiting), "{turns:?}");
+    assert_eq!((project_branches(&d.h).len(), worktrees(&d.repo).len()), (1, 2));
+    assert_eq!(sonata_branches(&d.repo), ["refs/heads/sonata/default"]);
+}
+
+#[tokio::test]
+async fn copies_off_deliveries_take_turns_in_the_users_folder() {
+    let d = delivery_with(false);
+    let first = task(&d, &d.code, "Add CSV export");
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.branch_id, turn.start_sha), (TurnState::Holding, None, None));
+    assert_waits(&d, &second).await;
+    let before = (checkout(&d.repo), refs(&d.repo));
+
+    end_turn(&d.h, &first.id);
+    reconcile(&d).await;
+
+    assert_eq!(item(&d, &second.id).await.state, "working");
+    let turn = turn_of(&d.h, &second.id).expect("the second's turn");
+    assert_eq!((turn.state, turn.branch_id, turn.start_sha), (TurnState::Holding, None, None));
+    let request = request_of(&d, &second.id).await;
+    assert!(request.contains(&format!("\n\n{}\n\n", repository_section(&d))), "{request}");
+    assert_eq!(project_branches(&d.h), vec![], "no branch");
+    assert_eq!(worktrees(&d.repo).len(), 1);
+    assert!(!task_folder(&d, &first).exists() && !task_folder(&d, &second).exists(), "no folder of Sonata's");
+    assert_eq!((checkout(&d.repo), refs(&d.repo)), before, "the user's checkout is as it was");
+}
+
+#[tokio::test]
+async fn the_setup_check_never_waits_for_the_turn() {
+    let d = delivery();
+    choose(&d, roles(&d.writer, &d.reviewer));
+    let delivery = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    assert_holds(&d, &delivery, "a delivery holds the turn");
+
+    let check = d.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
+    settle().await;
+
+    let started = item(&d, &check).await;
+    assert_eq!((started.state.as_str(), started.waiting_turn), ("working", false));
+    assert_eq!(turn_of(&d.h, &check), None, "it asks for no turn");
+    let own = copy_row(&d, &check).expect("a copy of its own");
+    assert_eq!(own.status, WorkspaceStatus::Ready);
+    assert_eq!(code(&d, &check).map(|code| code.on_branch), Some(false));
+    assert_holds(&d, &delivery, "the delivery keeps the turn");
+}
+
+#[tokio::test]
+async fn a_branch_that_cannot_be_made_fails_its_delivery_and_the_next_one_tries_again() {
+    let d = delivery();
+    d.repo.git(&["branch", "-m", "main", "trunk"]);
+    let error =
+        copy_failed(d.h.engine.create_work_item(new_task("Add CSV export", run_by(&d.code), None, false)).unwrap_err());
+    let [failed] = &d.h.engine.list_work_items().await.unwrap()[..] else { panic!("one task") };
+    assert_failed_without_a_branch(&d, &failed.id, &error).await;
+
+    d.repo.git(&["branch", "-m", "trunk", "main"]);
+    let next = task(&d, &d.code, "Add PDF export");
+    settle().await;
+
+    assert_eq!(item(&d, &next.id).await.state, "working");
+    let branches = project_branches(&d.h);
+    let [made, failed_branch] = &branches[..] else { panic!("{branches:?}") };
+    assert_eq!((made.status, failed_branch.status), (BranchStatus::Ready, BranchStatus::Failed));
+    assert_eq!(made.branch, "sonata/default", "the failed one never had a name");
+    assert_holds(&d, &next, "the next delivery made the branch");
+}
+
+#[tokio::test]
+async fn a_missing_branch_folder_is_put_back_at_the_next_take() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let branch = the_branch(&d);
+    let tip = commit_on(Path::new(&branch.path), "export.csv", "id,total\n");
+    end_turn(&d.h, &first.id);
+    // Deleted outside Sonata: Git still lists the worktree.
+    std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
+    assert!(worktrees(&d.repo).contains(&branch.path));
+
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+
+    assert_eq!(item(&d, &second.id).await.state, "working");
+    assert_holds(&d, &second, "the folder is back");
+    let code = Path::new(&branch.path);
+    assert_eq!(git_in(code, &["symbolic-ref", "HEAD"]), format!("refs/heads/{}", branch.branch));
+    assert_eq!(git_in(code, &["rev-parse", "HEAD"]), tip, "on the branch as it was");
+    assert_eq!(std::fs::read_to_string(code.join("export.csv")).unwrap(), "id,total\n");
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path()), branch.path.clone()]);
+    assert_eq!(code_start(&d, &second), tip);
+
+    // And once Git no longer lists it either, as after the user pruned their worktrees.
+    end_turn(&d.h, &second.id);
+    std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
+    d.repo.git(&["worktree", "prune"]);
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    let third = task(&d, &d.code, "Add XML export");
+    settle().await;
+    assert_holds(&d, &third, "the folder is back again");
+    assert_eq!(git_in(code, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(the_branch(&d), branch, "the same branch, with no error");
+}
+
+/// The commit the delivery `task` started from on the project's branch.
+fn code_start(d: &Delivery, task: &WorkItem) -> String {
+    code(d, &task.id).expect("the project's branch").start
+}
+
+#[tokio::test]
+async fn a_branch_whose_folder_cannot_be_put_back_makes_the_line_wait_and_is_tried_again_later() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let branch = the_branch(&d);
+    end_turn(&d.h, &first.id);
+    std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
+    d.repo.git(&["worktree", "prune"]);
+    d.repo.git(&["branch", "-D", "-q", &branch.branch]);
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+
+    assert_waits(&d, &second).await;
+    let unusable = the_branch(&d);
+    let error = format!("the branch {} is no longer in {}", branch.branch, branch.repository);
+    let due = stamp(now + Duration::minutes(1));
+    assert_eq!(
+        (unusable.status, unusable.error.as_deref(), unusable.attempts, unusable.retry_at.as_deref()),
+        (BranchStatus::Ready, Some(error.as_str()), 1, Some(due.as_str()))
+    );
+    assert!(!branch_folder(&branch).exists(), "nothing is made for a branch that can't be used");
+
+    // The branch is back; nothing takes the turn before its time, and the next pass after it does.
+    d.repo.git(&["branch", &branch.branch, &branch.base_sha]);
+    reconcile(&d).await;
+    assert_waits(&d, &second).await;
+    at(&d.h, now + Duration::minutes(1));
+    reconcile(&d).await;
+    assert_holds(&d, &second, "tried again once its time came");
+    let usable = the_branch(&d);
+    assert_eq!((usable.error, usable.attempts, usable.retry_at), (None, 0, None));
+}
+
+#[tokio::test]
+async fn the_candidate_base_is_the_delivery_start() {
+    let d = delivery();
+    let (_, second, tip) = one_after_the_other(&d).await;
+    let code = code(&d, &second.id).expect("the project's branch");
+    let head = commit_on(Path::new(&code.path), "export.pdf", "%PDF\n");
+
+    let log = write_at(&d.h.paths.data_dir, "tests.log", "All tests passed");
+    let receipt = serde_json::from_value(json!({
+        "version": 2, "stage": "implement_change", "verdict": "passed", "specs": [],
+        "checks": [{"name": "Tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": [log]}],
+        "coverage": []
+    }))
+    .unwrap();
+    let command = BridgeCommand::Result {
+        receipt: Some(receipt),
+        body: "Wrote it.".into(),
+        files: vec![log.display().to_string()],
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
+    let handed = hand_in_command(&d.h, &open_step(&d, &second), command).await;
+    assert!(handed.ok, "{handed:?}");
+
+    let id = handed.message_id.expect("the result's message");
+    let message = Store::open(&d.h.paths.db_path()).unwrap().get_message(&id).unwrap().expect("the result");
+    let [recorded] = &message.receipts[..] else { panic!("one receipt") };
+    let candidate = recorded.stamp.as_ref().expect("a stamp").candidate.clone();
+    let expected = bridge_proto::receipt::Candidate {
+        repository: code.repository.clone(),
+        worktree: code.path.clone(),
+        branch: code.branch.clone(),
+        base_sha: tip,
+        head_sha: head,
+        dirty: false,
+    };
+    assert_eq!(candidate, Some(expected), "measured from where the delivery started, not from the branch's base");
 }

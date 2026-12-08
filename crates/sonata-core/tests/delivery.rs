@@ -1623,7 +1623,7 @@ async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
     let [writer] = &s.h.engine.sessions_of(&s.writer.id).unwrap()[..] else { panic!("one writer session") };
     let messages = s.h.engine.session_messages(&writer.id).unwrap();
     let request = messages.iter().find(|m| m.recipient_session.as_ref() == Some(&writer.id)).expect("its request");
-    assert!(request.body.contains("\nCommit your changes there and do not push. Leave `"), "{}", request.body);
+    assert!(request.body.contains("\nCommit your changes there and do not push. "), "{}", request.body);
 }
 
 #[tokio::test]
@@ -1965,8 +1965,10 @@ async fn concurrent_checks_make_one_check_task() {
 // The setup check's word on browser testing, in the Code section of later deliveries.
 
 /// Starts a delivery titled `title` in the ticked workflow and returns the request its writer got, which carries
-/// the Code section.
+/// the Code section. The turn of the delivery before it on the project's branch ends first, as it does once that
+/// delivery is over.
 fn delivery_request(s: &Setup, title: &str) -> String {
+    end_turns(&s.h);
     let instructions = format!("{title}, please.");
     let delivery = sonata_core::work_items::NewWorkItem {
         parent_id: None,

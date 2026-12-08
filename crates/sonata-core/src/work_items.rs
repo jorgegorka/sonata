@@ -34,7 +34,8 @@ pub struct WorkItem {
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<RunGlance>,
     /// A part of a delivery that is ready to start but waits while another part of the delivery runs: parts share
-    /// one copy of the code, so they run one at a time. Filled for the UI by `Engine::list_work_items`, never stored.
+    /// one copy of the code, so they run one at a time. Or a delivery that waits for its turn on the project's
+    /// branch, which deliveries take one at a time. Filled for the UI by `Engine::list_work_items`, never stored.
     #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_turn: bool,
     /// How many bots review the change at its workflow's scaled review loops; set when the task is created, fixed

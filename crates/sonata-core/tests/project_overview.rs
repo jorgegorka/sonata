@@ -59,8 +59,12 @@ async fn project() -> Project {
     Project { h, repo }
 }
 
-/// A board task that runs `route`; it starts at once unless `manual`.
+/// A board task that runs `route`; it starts at once unless `manual`, once the turn of the delivery before it on the
+/// project's branch ends, as it does once that delivery is over.
 async fn task(p: &Project, route: &str, title: &str, manual: bool) -> WorkItem {
+    if !manual {
+        end_turns(&p.h);
+    }
     let task = NewWorkItem {
         parent_id: None,
         title: title.into(),
@@ -99,10 +103,19 @@ fn marks(card: &DeliveryGlance) -> Vec<MarkState> {
     card.steps.iter().map(|s| s.state).collect()
 }
 
-/// The delivery's copy of the code, where its bots work.
+/// The delivery's copy of the code, where its bots work: the project's branch, or a copy of its own.
 fn copy_of(p: &Project, task: &WorkItem) -> PathBuf {
-    let store = Store::open(&p.h.paths.db_path()).unwrap();
-    PathBuf::from(store.delivery_copy(&task.id).unwrap().expect("the delivery has a copy").path)
+    PathBuf::from(delivery_code(&p.h, &task.id).expect("the delivery has a copy").path)
+}
+
+/// A board task that runs `route` and started before the project's branch, in a copy of the code of its own as every
+/// delivery had then: Sonata still removes that copy once the delivery is over.
+async fn task_with_own_copy(p: &Project, route: &str, title: &str) -> WorkItem {
+    let task = task(p, route, title, true).await;
+    own_copy(&p.h, p.repo.path(), &task.id, &format!("sonata/own-{}", task.id.to_lowercase()));
+    p.h.engine.start_work_item(&task.id).unwrap();
+    settle().await;
+    task
 }
 
 /// The step the run has open, which must be `step_id`: its conversation, ready for the result.
@@ -238,7 +251,8 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     let writing = card(&p, &task).await;
     assert_eq!(writing.now, DeliveryNow::Working { step: "Write the spec".into(), round: None });
     assert_eq!(marks(&writing), [Current, Ahead, Ahead, Ahead, Ahead, Ahead]);
-    assert_eq!(writing.copy, CopyState::Ready);
+    // The card says nothing yet of the project's branch the delivery works on (project-branch.md §6.1).
+    assert_eq!(writing.copy, CopyState::NoCopy);
 
     let spec_writer = at(&p, &run, "spec").await;
     let spec = commit(&copy, SPEC_PLACE, "# Export notes as CSV\n\nA first try.\n");
@@ -430,7 +444,7 @@ fn with_submodule(p: &Project) -> GitRepo {
 async fn a_cancelled_delivery_marks_where_it_stopped_and_says_why_sonata_kept_its_copy() {
     let p = project().await;
     let _module = with_submodule(&p);
-    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let task = task_with_own_copy(&p, "Dev: Quick fix", "Fix the export button label").await;
     let run = run_of(&p, &task).await;
     let copy = copy_of(&p, &task);
     make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
@@ -461,7 +475,9 @@ const START: std::time::Duration = std::time::Duration::from_secs(5);
 async fn an_ended_delivery_says_its_copy_is_being_removed_until_sonata_has_tried() {
     let p = project().await;
     p.h.rt.state().start_delay = Some(START);
-    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let task = task(&p, "Dev: Quick fix", "Fix the export button label", true).await;
+    own_copy(&p.h, p.repo.path(), &task.id, &format!("sonata/own-{}", task.id.to_lowercase()));
+    p.h.engine.start_work_item(&task.id).unwrap();
     while p.h.rt.state().starts.is_empty() {
         tokio::task::yield_now().await;
     }
@@ -894,7 +910,7 @@ fn watched_git(p: &Project) -> tempfile::TempDir {
 #[tokio::test]
 async fn a_finished_delivery_stays_done_once_its_copy_is_removed_and_the_overview_runs_no_git() {
     let p = project().await;
-    let task = task(&p, "Dev: Quick fix", "Fix the export button label", false).await;
+    let task = task_with_own_copy(&p, "Dev: Quick fix", "Fix the export button label").await;
     let run = run_of(&p, &task).await;
     let copy = copy_of(&p, &task);
     make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;

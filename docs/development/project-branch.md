@@ -406,7 +406,9 @@ Then, outside the transaction:
 - **start_sha.** If the turn has no `start_sha`, it reads `rev-parse --verify --quiet
   refs/heads/<branch>^{commit}` in the worktree, with the ceiling, and calls `turn_started`. A
   turn that already has one, after a restart, keeps it.
-- **The delivery's folder.** It makes `<task>/evidence` (fails if it is a link).
+- **The delivery's folder.** It makes `<task>/evidence`. If that fails (for example, a link or a
+  file is in its place), it calls `turn_failed` and answers `Refusal::DeliveryCopyFailed`: the
+  delivery fails, and the branch stays ready for the next one.
 - It answers `Workspace::Ready(brief)`. The brief has `copy = { path, branch, evidence:
   <task>/evidence }` and `delivery_start = start_sha`.
 
@@ -1680,7 +1682,8 @@ Each task is one agent, then validation (read the diff, `cargo test --workspace`
   - `a_branch_that_cannot_be_made_fails_its_delivery_and_the_next_one_tries_again`;
   - `a_missing_branch_folder_is_put_back_at_the_next_take`;
   - `the_candidate_base_is_the_delivery_start`;
-  - `a_proof_on_the_project_branch_reads_from_the_delivery_start`;
+  - `a_proof_on_the_project_branch_reads_from_the_delivery_start` (in `tests/receipts.rs`, beside
+    its `defect()` fixture);
   - `approved_files_are_read_only_while_the_delivery_holds_the_turn`.
 - **Rewrites:** the create, branch-name, approved-file (`:2002-2349`), part (`:2669`) and copies
   on/off (`:3051-3304`) tests.

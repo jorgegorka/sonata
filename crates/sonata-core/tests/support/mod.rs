@@ -462,6 +462,92 @@ pub fn git_repo() -> GitRepo {
     repo
 }
 
+/// Where a delivery's bots work on the code: its own copy, as every delivery had before the project's branch, or the
+/// project's branch while the delivery holds the turn on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeliveryCode {
+    pub repository: String,
+    pub path: String,
+    pub branch: String,
+    /// The commit the delivery's change is measured from: its own copy's base, or the commit it started from on the
+    /// project's branch.
+    pub start: String,
+    pub evidence: std::path::PathBuf,
+    /// The project's branch, not a copy of the delivery's own.
+    pub on_branch: bool,
+}
+
+/// Where the delivery `task` works on the code now: its own ready copy, else the project's branch while it holds the
+/// turn on it. None otherwise.
+pub fn delivery_code(h: &Harness, task: &str) -> Option<DeliveryCode> {
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    if let Some(row) = store.delivery_copy(task).unwrap().filter(|row| row.status == WorkspaceStatus::Ready) {
+        let evidence = std::path::Path::new(&row.path).with_file_name("evidence");
+        let (repository, path, branch, start) = (row.repository, row.path, row.branch, row.base_sha);
+        return Some(DeliveryCode { repository, path, branch, start, evidence, on_branch: false });
+    }
+    let turn = store.delivery_turn(task).unwrap().filter(|turn| turn.state == TurnState::Holding)?;
+    let branch = store.project_branch(turn.branch_id.as_deref()?).unwrap()?;
+    let project = std::path::Path::new(&branch.path).parent()?.parent()?;
+    let evidence = project.join(task).join("evidence");
+    let (repository, path, start) = (branch.repository, branch.path, turn.start_sha?);
+    Some(DeliveryCode { repository, path, branch: branch.branch, start, evidence, on_branch: true })
+}
+
+/// The project's branches, newest first.
+pub fn project_branches(h: &Harness) -> Vec<ProjectBranch> {
+    Store::open(&h.paths.db_path()).unwrap().project_branches().unwrap()
+}
+
+/// The turn of the delivery `task` on its project's branch.
+pub fn turn_of(h: &Harness, task: &str) -> Option<DeliveryTurn> {
+    Store::open(&h.paths.db_path()).unwrap().delivery_turn(task).unwrap()
+}
+
+/// Ends the turn the delivery `task` holds, `done` at the tip of its project's branch, as the engine will at the
+/// simplest once a delivery is over (project-branch.md §3.8), so that the next delivery can take the turn.
+pub fn end_turn(h: &Harness, task: &str) {
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    let turn = store.delivery_turn(task).unwrap().expect("the delivery's turn");
+    assert_eq!(turn.state, TurnState::Holding, "{turn:?}");
+    let end_sha = turn.branch_id.map(|id| {
+        let branch = store.project_branch(&id).unwrap().expect("its branch");
+        git_in(std::path::Path::new(&branch.path), &["rev-parse", &branch.branch])
+    });
+    let end = sonata_core::store::TurnEnd { hold: None, end_sha, commits: None, leftovers: None };
+    store.turn_ended(task, &end, &sonata_core::ids::now()).unwrap();
+}
+
+/// Ends every turn a delivery of the project holds on its branch (`end_turn`).
+pub fn end_turns(h: &Harness) {
+    let turns = Store::open(&h.paths.db_path()).unwrap().delivery_turns().unwrap();
+    for turn in turns.into_iter().filter(|turn| turn.state == TurnState::Holding) {
+        end_turn(h, &turn.work_item_id);
+    }
+}
+
+/// Gives the delivery `task`, which waits to be started, a copy of its own on `branch`, made from `base` of the
+/// repository at `repository` as Sonata made one for every delivery before the project's branch: a worktree at
+/// `<data>/deliveries/<project>/<task>/code`, its evidence folder beside it, and its ready row.
+pub fn own_copy(h: &Harness, repository: &std::path::Path, task: &str, branch: &str) -> DeliveryWorkspace {
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    let project = store.root_task(task).unwrap().expect("a root task").project_id;
+    let folder = h.paths.data_dir.join("deliveries").join(&project).join(task);
+    std::fs::create_dir_all(folder.join("evidence")).unwrap();
+    let code = folder.canonicalize().unwrap().join("code").display().to_string();
+    let repository = repository.canonicalize().unwrap().display().to_string();
+    let base = git_in(std::path::Path::new(&repository), &["rev-parse", "main"]);
+    git_in(std::path::Path::new(&repository), &["worktree", "add", "-q", "-b", branch, &code, &base]);
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO delivery_workspaces (work_item_id, project_id, repository, path, branch, base_branch, base_sha, \
+         status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'main', ?6, 'ready', '2026-12-05T00:00:00.000Z')",
+        [task, &project, &repository, &code, branch, &base],
+    )
+    .unwrap();
+    store.delivery_copy(task).unwrap().expect("the copy is on record")
+}
+
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes))
 }

@@ -638,8 +638,8 @@ pub struct Confirms<'a> {
 
 /// The rule for a passed verdict at a step whose test fails first (`proves: fails_first`, compounding.md §2.4), run
 /// once Sonata stamped `receipt`, the step's own: it has one `failed_as_expected` check, and Sonata read the copy of
-/// the code clean at a commit after the one the work started from (`part_start` for a part of a delivery, else the
-/// copy's base), so a commit holds the test. The project's setup check (`setup`) must not have seen the command
+/// the code clean at a commit after the one the work started from (`part_start`: the part's or the delivery's start,
+/// else the candidate's base), so a commit holds the test. The project's setup check (`setup`) must not have seen the command
 /// fail, or its failure would show nothing new. At the checker of a loop, `confirms` names the maker, whose latest
 /// proof the checker must rerun: the same command at the same commit. Ok: the proof Sonata records. Err: the English
 /// refusal; the result is not recorded.

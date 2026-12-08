@@ -335,7 +335,8 @@ async fn delivered() -> Delivery {
 
 /// A delivery that succeeded: its writer committed on the delivery's branch, and its reviewer, at another AI company,
 /// passed that commit. `prepare` sets up the repository after its remotes are there and before Delivery setup is
-/// saved.
+/// saved. The delivery started before the project's branch, in a copy of the code of its own on a branch of its own,
+/// which is what Sonata publishes per delivery.
 async fn delivery(options: Options, prepare: impl FnOnce(&GitRepo, &Fixture)) -> Delivery {
     let fixture = Fixture::new();
     let h = harness_after(|_| {});
@@ -372,14 +373,16 @@ async fn delivery(options: Options, prepare: impl FnOnce(&GitRepo, &Fixture)) ->
             title: TITLE.into(),
             instructions: REQUEST.into(),
             executor: Executor::Workflow { name: "Build".into() },
-            manual_start: false,
+            manual_start: true,
             depends_on: vec![],
             files: vec![],
             review_depth: Default::default(),
         })
         .unwrap();
+    let suffix = task.id[task.id.len() - 6..].to_lowercase();
+    let copy = own_copy(&h, repo.path(), &task.id, &format!("sonata/add-csv-export-{suffix}"));
+    h.engine.start_work_item(&task.id).unwrap();
     settle().await;
-    let copy = Store::open(&h.paths.db_path()).unwrap().delivery_copy(&task.id).unwrap().expect("the task's copy");
     let code = PathBuf::from(&copy.path);
     std::fs::write(code.join("export.csv"), "id,name\n").unwrap();
     git_in(&code, &["add", "export.csv"]);

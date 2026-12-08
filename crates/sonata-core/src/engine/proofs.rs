@@ -51,7 +51,7 @@ impl Engine {
     ) -> Result<std::result::Result<Option<ProofStamp>, String>> {
         let Some(proves) = gates::proves(step) else { return Ok(Ok(None)) };
         let visits = self.store.run_visits(&run.id)?;
-        let part_start = self.store.part_started_from(&run.id)?;
+        let part_start = self.store.delivery_start_of_run(&run.id)?;
         match proves {
             Proof::FailsFirst => {
                 let setup = self.setup_record()?;
@@ -79,7 +79,8 @@ impl Engine {
                     Ok(proved) => proved,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                // The base the copy started from, or the part's start: the proof's commits run from it to the test's.
+                // The part's start, else the delivery's, else the base of its own copy: the proof's commits run from
+                // it to the test's.
                 let base =
                     receipt.and_then(|r| r.stamp.as_ref()).and_then(|s| s.candidate.as_ref()).map(|c| &c.base_sha);
                 if let (Some((code, ceiling)), Some(start), Some(head)) =
@@ -137,7 +138,7 @@ impl Engine {
         let (Some((code, ceiling)), Some(now)) = (self.run_copy_git(&run.id)?, self.run_candidate(&run.id)?) else {
             return Ok(Vec::new());
         };
-        let start = self.store.part_started_from(&run.id)?.unwrap_or(now.base_sha);
+        let start = self.store.delivery_start_of_run(&run.id)?.unwrap_or(now.base_sha);
         Ok(self.changed_again(&code, &ceiling, &start, failed_at, &now.head_sha))
     }
 

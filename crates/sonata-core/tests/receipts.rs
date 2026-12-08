@@ -974,8 +974,9 @@ async fn build_task(d: &Delivery) -> WorkItem {
     task
 }
 
-fn copy_of(d: &Delivery, task: &WorkItem) -> DeliveryWorkspace {
-    Store::open(&d.h.paths.db_path()).unwrap().delivery_copy(&task.id).unwrap().expect("the task's copy")
+/// Where the task's bots work on the code: the project's branch, from the commit the task started at.
+fn copy_of(d: &Delivery, task: &WorkItem) -> DeliveryCode {
+    delivery_code(&d.h, &task.id).expect("the task's copy")
 }
 
 /// The step conversation of `bot` that the run has open.
@@ -1018,12 +1019,12 @@ async fn hand_in_v2(h: &Harness, session: &Session, stage: &str, verdict: &str) 
     message.receipts.remove(0)
 }
 
-fn candidate(copy: &DeliveryWorkspace, head: &str, dirty: bool) -> Option<Candidate> {
+fn candidate(copy: &DeliveryCode, head: &str, dirty: bool) -> Option<Candidate> {
     Some(Candidate {
         repository: copy.repository.clone(),
         worktree: copy.path.clone(),
         branch: copy.branch.clone(),
-        base_sha: copy.base_sha.clone(),
+        base_sha: copy.start.clone(),
         head_sha: head.into(),
         dirty,
     })
@@ -1070,7 +1071,7 @@ async fn the_stamp_carries_the_run_the_step_the_review_round_and_the_copys_head_
     git_in(&code, &["add", "export.csv"]);
     git_in(&code, &["commit", "-q", "-m", "Export"]);
     let first = git_in(&code, &["rev-parse", "HEAD"]);
-    assert_ne!(first, copy.base_sha);
+    assert_ne!(first, copy.start);
 
     let written = hand_in_v2(&d.h, &open_session(&d.h, &d.writer), "implement_change", "passed").await;
     assert_eq!(written.report.candidate, None, "the bot gave none");
@@ -1520,6 +1521,36 @@ async fn a_test_that_no_clean_commit_after_the_start_holds_does_not_fail_first()
     assert_eq!(path(&d, &task), ["reproduce"], "the run waits for Reproduce");
     std::fs::remove_file(code.join("notes.txt")).unwrap();
     assert_eq!(refusal(&shown().await), None);
+    assert_eq!(path(&d, &task), ["reproduce", "check"]);
+}
+
+#[tokio::test]
+async fn a_proof_on_the_project_branch_reads_from_the_delivery_start() {
+    let d = defect();
+    let (earlier, code) = defect_task(&d).await;
+    // An earlier delivery of the project leaves a commit on its branch, and its turn ends.
+    commit_in(&code, "src/vat.js", "export const vat = 21;\n", "Add the VAT rate");
+    d.h.engine.cancel_work_item(&earlier.id).await.unwrap();
+    end_turn(&d.h, &earlier.id);
+    let (task, code) = defect_task(&d).await;
+    let start = copy_of(&d, &task).start;
+    assert_eq!(start, git_in(&code, &["rev-parse", "HEAD"]), "it starts where the earlier delivery ended");
+    assert_ne!(start, d.repo.git(&["rev-parse", "main"]));
+
+    // The earlier delivery's commit is not this one's test.
+    let reproduce = open_session(&d.h, &d.writer);
+    let shown = || hand_in_checks(&d.h, &reproduce, "implement_change", vec![new_test(NEW_TEST, true)]);
+    assert_eq!(
+        refusal(&shown().await).as_deref(),
+        Some(
+            "The copy of the code is still at the commit this work started from, so the test isn't committed. Commit \
+             the test alone, without a fix, then hand in again."
+        )
+    );
+    let tested = commit_in(&code, "test/price.test.js", "expect(cents(150)).toBe('1.50');\n", "Test the cents");
+    let shown = shown().await;
+    assert_eq!(refusal(&shown), None);
+    assert_eq!(proof_of(&d.h, &shown).map(|proof| proof.failed_at), Some(tested));
     assert_eq!(path(&d, &task), ["reproduce", "check"]);
 }
 

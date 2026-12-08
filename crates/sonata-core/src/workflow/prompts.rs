@@ -229,8 +229,8 @@ pub fn open_step_line(workflow: &str, step: &str, finish: impl Into<Finish>) -> 
     format!("You are still working on step \"{step}\" of the workflow \"{workflow}\". {}", finish_line(finish))
 }
 
-/// Where a delivery's bots work on the code: the task's own copy, or the repository when the project gives tasks
-/// no separate copies.
+/// Where a delivery's bots work on the code: the project's branch, the task's own copy, or the repository when the
+/// project gives tasks no separate copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeBrief {
     pub repository: String,
@@ -298,7 +298,7 @@ impl CodeBrief {
     }
 }
 
-/// A task's copy of the code, its branch, and the folder for the bots' evidence beside it.
+/// The copy of the code a delivery works in, its branch, and the folder for the bots' evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeCopy {
     pub path: String,
@@ -336,24 +336,46 @@ const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or
 /// The programs the bot of the step that just ended left running in the copy are named after the copy, in quotes they
 /// cannot leave, since a program's name is the bot's words. In a live Large feature a bot left a server holding a port
 /// and said it had stopped it.
+///
+/// A delivery on the project's branch (`delivery_start`) works from the commit it started from too, with earlier
+/// deliveries below it, and adds commits on top of the branch, which the next delivery starts from. A delivery with
+/// its own copy is told as before.
 pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
     let mut lines = vec!["Code:".to_string()];
-    let commit = if brief.commits { "Commit your changes there and do not push. " } else { "" };
+    let delivery_start = brief.delivery_start.as_deref().filter(|sha| !sha.trim().is_empty());
+    let commit = match (brief.commits, delivery_start) {
+        (false, _) => "",
+        (true, None) => "Commit your changes there and do not push. ",
+        (true, Some(_)) => {
+            "Commit your changes there and do not push. Stay on this branch and add commits on top of it: never \
+             amend, rebase or reset a commit that was on it when this work started. "
+        }
+    };
     match &brief.copy {
         Some(copy) => {
-            let start = brief.part_start.as_deref().filter(|sha| !sha.trim().is_empty());
+            let part_start = brief.part_start.as_deref().filter(|sha| !sha.trim().is_empty());
             lines.push(format!(
                 "Work in the copy of the code at `{}`, on branch `{}` (from `{}`).",
                 copy.path,
                 copy.branch,
-                start.unwrap_or(&brief.base_branch)
+                part_start.or(delivery_start).unwrap_or(&brief.base_branch)
             ));
-            if let Some(start) = start {
-                lines.push(format!(
+            match (part_start, delivery_start) {
+                (Some(start), None) => lines.push(format!(
                     "This is one part of a larger change: any earlier parts of the same delivery are already on \
                      this branch, and this part started from commit `{start}`. It is reviewed for what it builds, not \
                      for whether it could ship without the earlier parts."
-                ));
+                )),
+                (Some(start), Some(_)) => lines.push(format!(
+                    "This is one part of a larger change: earlier deliveries of this project and any earlier parts \
+                     of the same delivery are already on this branch, and this part started from commit `{start}`. It \
+                     is reviewed for what it builds, not for whether it could ship without the earlier parts."
+                )),
+                (None, Some(start)) => lines.push(format!(
+                    "Earlier deliveries of this project are already on this branch. This delivery started from \
+                     commit `{start}` and is reviewed for what it changes since then."
+                )),
+                (None, None) => {}
             }
             let leave = format!("Leave `{}` as it is: the user works in it.", brief.repository);
             if brief.read_only {
@@ -367,8 +389,12 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
                 ));
             }
             if let Some(left) = brief.left_running.as_ref().filter(|left| !left.names.is_empty()) {
+                let stops = match delivery_start {
+                    Some(_) => "before the next delivery starts",
+                    None => "before it removes the copy",
+                };
                 lines.push(format!(
-                    "Programs @{} left running in the copy: {}. Sonata stops them before it removes the copy.",
+                    "Programs @{} left running in the copy: {}. Sonata stops them {stops}.",
                     flat(&left.handle).trim(),
                     crate::engine::processes::quoted_names(&left.names)
                 ));
@@ -1611,6 +1637,122 @@ mod tests {
         }
         let without_a_copy = CodeBrief { part_start: Some(PART_START.into()), ..brief(false) };
         assert_eq!(code_section(&without_a_copy, WRITER), code_section(&brief(false), WRITER), "no copy, no commit");
+    }
+
+    /// The commit `on_branch`'s delivery started from on the project's branch.
+    const DELIVERY_START: &str = "9f1c2d3e4b5a69788796a5b4c3d2e1f0a9b8c7d6";
+
+    /// A delivery on the project's branch, with its evidence in its own folder.
+    fn on_branch() -> CodeBrief {
+        let copy = CodeCopy {
+            path: "/data/deliveries/p/branch-b/code".into(),
+            branch: "sonata/shop".into(),
+            evidence: "/data/deliveries/p/t/evidence".into(),
+        };
+        CodeBrief { copy: Some(copy), delivery_start: Some(DELIVERY_START.into()), ..brief(true) }
+    }
+
+    /// The line a writer on the project's branch is told to commit with.
+    const ON_TOP: &str =
+        "Commit your changes there and do not push. Stay on this branch and add commits on top of it: never amend, \
+         rebase or reset a commit that was on it when this work started. Leave `/code/shop` as it is: the user works \
+         in it.";
+
+    #[test]
+    fn a_delivery_on_the_project_branch_is_told_where_it_started_and_that_earlier_deliveries_are_below() {
+        let line = format!(
+            "Earlier deliveries of this project are already on this branch. This delivery started from commit \
+             `{DELIVERY_START}` and is reviewed for what it changes since then."
+        );
+        assert_eq!(
+            code_section(&on_branch(), WRITER),
+            format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
+                 (from `{DELIVERY_START}`).\n{line}\n{ON_TOP}\nPut logs, screenshots and other evidence in \
+                 `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
+            )
+        );
+        let review = code_section(&on_branch().for_role(Some(DeliveryRole::Reviewer)), REVIEWER);
+        assert_eq!(
+            review,
+            format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
+                 (from `{DELIVERY_START}`).\n{line}\nDo not change files in the copy. Put anything you write in \
+                 `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
+                 test`\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
+            )
+        );
+        assert!(!review.contains("one part of a larger change"), "{review}");
+    }
+
+    #[test]
+    fn a_part_on_the_project_branch_names_earlier_deliveries_and_parts() {
+        let part = CodeBrief { part_start: Some(PART_START.into()), ..on_branch() };
+        let line = format!(
+            "This is one part of a larger change: earlier deliveries of this project and any earlier parts of the \
+             same delivery are already on this branch, and this part started from commit `{PART_START}`. It is \
+             reviewed for what it builds, not for whether it could ship without the earlier parts."
+        );
+        let section = code_section(&part, WRITER);
+        assert!(
+            section.starts_with(&format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
+                 (from `{PART_START}`).\n{line}\n{ON_TOP}\n"
+            )),
+            "{section}"
+        );
+        assert!(!section.contains("Earlier deliveries of this project are already"), "{section}");
+        assert!(!section.contains(DELIVERY_START), "the part's own start only: {section}");
+    }
+
+    #[test]
+    fn a_writer_on_the_project_branch_is_told_to_add_commits_on_top() {
+        assert!(code_section(&on_branch(), WRITER).contains(&format!("\n{ON_TOP}\n")));
+        for role in [DeliveryRole::Reviewer, DeliveryRole::Qa] {
+            let reads = code_section(&on_branch().for_role(Some(role)), REVIEWER);
+            assert!(!reads.contains("Commit your changes") && !reads.contains("on top of it"), "{role:?}: {reads}");
+        }
+        let check = CodeBrief { commits: false, ..on_branch() };
+        assert!(!code_section(&check, QA).contains("on top of it"));
+    }
+
+    #[test]
+    fn programs_left_on_the_project_branch_are_stopped_before_the_next_delivery() {
+        let left = LeftRunning { handle: "dev-writer".into(), names: vec!["npm start".into()] };
+        let told = CodeBrief { left_running: Some(left), ..on_branch() };
+        let section = code_section(&told, WRITER);
+        assert!(
+            section.contains(
+                "\nPrograms @dev-writer left running in the copy: “npm start”. Sonata stops them before the next \
+                 delivery starts.\nTests:"
+            ),
+            "{section}"
+        );
+        assert!(!section.contains("removes the copy"), "{section}");
+    }
+
+    #[test]
+    fn a_delivery_with_its_own_copy_keeps_todays_code_section() {
+        let left = LeftRunning { handle: "dev-writer".into(), names: vec!["npm start".into()] };
+        let own = CodeBrief { left_running: Some(left), ..brief(true) };
+        assert_eq!(
+            code_section(&own, WRITER),
+            format!(
+                "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
+                 (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
+                 works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
+                 inside the copy.\nPrograms @dev-writer left running in the copy: “npm start”. Sonata stops them \
+                 before it removes the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Test environment: Start Postgres first.\nThen seed it."
+            )
+        );
+        let part = CodeBrief { part_start: Some(PART_START.into()), ..brief(true) };
+        let section = code_section(&part, WRITER);
+        assert!(section.contains("any earlier parts of the same delivery are already on this branch"), "{section}");
+        assert!(!section.contains("earlier deliveries") && !section.contains("on top of it"), "{section}");
+        let without_a_copy = CodeBrief { delivery_start: Some(DELIVERY_START.into()), ..brief(false) };
+        assert_eq!(code_section(&without_a_copy, WRITER), code_section(&brief(false), WRITER), "copies off");
     }
 
     #[test]
