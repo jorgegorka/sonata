@@ -464,7 +464,8 @@
     "copy_programs_stopped_other": "Sonata hat {{count}} Programme beendet, die Bots in der Kopie laufen ließen: {{names}}",
     "copy_programs_left": "Laufen noch in der Kopie und wurden von keinem Bot gestartet: {{names}}. Sonata hat sie weiterlaufen lassen.",
     "bot_programs_running": "@{{bot}} hat Programme in der Kopie laufen lassen: {{names}}",
-    "review_not_skipped": "Die Aufgabe wollte keine Prüfung, aber @{{bot}} hat keinen sauberen, bestandenen Lauf der Projekttests abgegeben, daher prüft @{{reviewer}} die Änderung."
+    "review_not_skipped": "Die Aufgabe wollte keine Prüfung, aber @{{bot}} hat keinen sauberen, bestandenen Lauf der Projekttests abgegeben, daher prüft @{{reviewer}} die Änderung.",
+    "review_not_skipped_code_changed": "Die Aufgabe wollte keine Prüfung, aber der Code hat sich nach dem Testlauf von @{{bot}} geändert, daher prüft @{{reviewer}} die Änderung."
   },
   "about": {
     "logoAlt": "Das Sonata-Logo",

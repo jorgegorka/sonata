@@ -26,6 +26,8 @@
   applies to new deliveries only. Deliveries already working in their own copy
   keep their checks until they finish, such as asking again when an approved file
   changes, and Sonata still removes their copy once they are over.
+- A task that asked for no review is now reviewed when its code changed after
+  the writer's test run, for example by a subtask. The task's chat says so.
 
 ## 2.0.2 — 2026-12-07
 

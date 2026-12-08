@@ -99,8 +99,9 @@ which you can change and create; it doesn't start the work itself.
 - **No review.** When Delivery setup lets tasks skip the review of small changes,
   the task form's **Review** offers **No review** for Quick fix and Feature. The
   review of the change is then skipped only if the writer's own run of the test
-  command passed on committed work; otherwise the reviewer still runs, and the
-  task's chat says why. Feature still checks the requirements.
+  command passed on committed work, and the code hasn't changed since, for
+  example by a subtask; otherwise the reviewer still runs, and the task's chat
+  says why. Feature still checks the requirements.
 - **Lessons.** When Review the change or Review the fix passes work it first sent
   back, the reviewing bot may suggest a lesson: one line about your project that
   later work should know. It waits for you; only the lessons you keep go to the

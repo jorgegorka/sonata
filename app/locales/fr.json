@@ -464,7 +464,8 @@
     "copy_programs_stopped_other": "Sonata a arrêté {{count}} programmes que des bots avaient laissés tourner dans la copie : {{names}}",
     "copy_programs_left": "Toujours en cours dans la copie, sans avoir été lancés par un bot : {{names}}. Sonata les a laissés tourner.",
     "bot_programs_running": "@{{bot}} a laissé des programmes tourner dans la copie : {{names}}",
-    "review_not_skipped": "La tâche demandait de ne pas relire, mais @{{bot}} n'a remis aucun passage propre et réussi des tests du projet, donc @{{reviewer}} relit la modification."
+    "review_not_skipped": "La tâche demandait de ne pas relire, mais @{{bot}} n'a remis aucun passage propre et réussi des tests du projet, donc @{{reviewer}} relit la modification.",
+    "review_not_skipped_code_changed": "La tâche demandait de ne pas relire, mais le code a changé après le passage des tests de @{{bot}}, donc @{{reviewer}} relit la modification."
   },
   "about": {
     "logoAlt": "Le logo de Sonata",

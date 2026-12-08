@@ -117,9 +117,14 @@ only if a trial shows a part misled by stale instructions (§8, Q3). The design,
 - **Depth none and its evidence.** At a scaled step, before opening the visit (`visit_open`), the engine looks at the
   maker's latest result in this round. It skips the review only when that result carries an engine-stamped receipt
   (stage `implement_change`) whose candidate is clean, with a `passed` check backed by a local file whose command is
-  the Delivery setup test command (`same_command`, `workflow/gates.rs:552`). It then records a visit with outcome
-  `skipped`, no bot and no session, whose verdict is `passed` with that receipt as its evidence, and the run follows
-  the passed arrow. Otherwise it opens the review with one reviewer and posts `review_not_skipped`, which says why.
+  the Delivery setup test command (`same_command`, `workflow/gates.rs:552`). The receipt was stamped when the maker
+  handed it in, which can be well before the review: a result handed in while the maker's own subtasks still work
+  is held until they are accepted, and they work in the same copy. So, at the moment of skipping, the engine reads
+  the copy again (`run_candidate`) and skips only if it is clean and on the receipt's branch, base and HEAD
+  (`gates::still_covers`). It then records a visit with outcome `skipped`, no bot and no session, whose verdict is
+  `passed` with that receipt as its evidence, and the run follows the passed arrow. Otherwise it opens the review
+  with one reviewer and posts a notice that says why: `review_not_skipped` when no receipt stands in,
+  `review_not_skipped_code_changed` when one does but the copy changed since, or can't be read.
   The maker learns of it from an engine line in its "Your step": "No review follows this step. Hand in a receipt with
   your test run (--receipt), or @<reviewer> reviews the change." Independence is not checked for a skipped visit,
   since no bot reviews (2026-12-07: nor for any visit; advice only, see workflow-gates.md §3.4). A run in which
@@ -335,7 +340,9 @@ error and system codes. English values below.
   `board.visitSkipped` = "Skipped"; `work.instructionsChanged` = "Instructions updated after part {{number}} by
   @{{bot}}"; `work.whatChanged` = "What changed".
 - **System notices:** `system.review_not_skipped` = "The task asked for no review, but @{{bot}} handed in no clean,
-  passing run of the project's tests, so @{{reviewer}} reviews the change."; `system.workflow_finished_review_skipped`
+  passing run of the project's tests, so @{{reviewer}} reviews the change."; `system.review_not_skipped_code_changed`
+  = "The task asked for no review, but the code changed after @{{bot}}'s test run, so @{{reviewer}} reviews the
+  change."; `system.workflow_finished_review_skipped`
   = "{{name}} finished at step {{step}}. Review skipped: the task asked for none. @{{bot}}'s tests passed.";
   `system.step_turn_no_result` =
   "@{{bot}}'s turn ended without a result. Last line on its screen: {{line}}", where the engine gives `line` already

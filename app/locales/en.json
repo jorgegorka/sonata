@@ -464,7 +464,8 @@
     "copy_programs_stopped_other": "Sonata stopped {{count}} programs bots left running in the copy: {{names}}",
     "copy_programs_left": "Still running in the copy, not started by a bot: {{names}}. Sonata left them running.",
     "bot_programs_running": "@{{bot}} left programs running in the copy: {{names}}",
-    "review_not_skipped": "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change."
+    "review_not_skipped": "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change.",
+    "review_not_skipped_code_changed": "The task asked for no review, but the code changed after @{{bot}}'s test run, so @{{reviewer}} reviews the change."
   },
   "about": {
     "logoAlt": "The Sonata logo",

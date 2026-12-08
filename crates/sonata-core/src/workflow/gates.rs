@@ -855,6 +855,15 @@ pub fn stands_in(receipt: &RecordedReceipt, run_id: &str, test_command: &str) ->
         && report.checks.iter().any(tested)
 }
 
+/// Whether the copy of the code, as Sonata reads it `now`, is still the code `receipt` was stamped on: the same
+/// branch, base and commit, with no change that no commit holds. A commit that came after the stamp, such as a
+/// subtask's while Sonata held the maker's result, or uncommitted work, means the receipt's test run no longer
+/// covers the code.
+pub fn still_covers(receipt: &RecordedReceipt, now: &bridge_proto::receipt::Candidate) -> bool {
+    let Some(code) = receipt.stamp.as_ref().and_then(|stamp| stamp.candidate.as_ref()) else { return false };
+    !now.dirty && now.head_sha == code.head_sha && now.branch == code.branch && now.base_sha == code.base_sha
+}
+
 /// A check's status as the receipt writes it.
 fn status_word(status: CheckStatus) -> &'static str {
     match status {
@@ -2871,5 +2880,21 @@ mod tests {
                  failed: fatal: Not a valid commit name. Hand in blocked and say so."
                 .into())
         );
+    }
+
+    #[test]
+    fn a_receipt_still_covers_the_copy_only_on_its_commit_with_nothing_uncommitted() {
+        let receipt = handed(vec![], Some((TESTED, false)));
+        let stamped = receipt.stamp.clone().and_then(|stamp| stamp.candidate).unwrap();
+        assert!(still_covers(&receipt, &stamped));
+        let moved = bridge_proto::receipt::Candidate { head_sha: FIXED.into(), ..stamped.clone() };
+        assert!(!still_covers(&receipt, &moved), "a commit came after the stamp");
+        let dirty = bridge_proto::receipt::Candidate { dirty: true, ..stamped.clone() };
+        assert!(!still_covers(&receipt, &dirty), "work no commit holds");
+        let branch = bridge_proto::receipt::Candidate { branch: "sonata/another".into(), ..stamped.clone() };
+        assert!(!still_covers(&receipt, &branch), "another branch");
+        let base = bridge_proto::receipt::Candidate { base_sha: FIXED.into(), ..stamped.clone() };
+        assert!(!still_covers(&receipt, &base), "another base");
+        assert!(!still_covers(&handed(vec![], None), &stamped), "a receipt stamped without the copy covers nothing");
     }
 }

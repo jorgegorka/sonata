@@ -143,9 +143,12 @@ receipt of the test run stands in for the review when its stage is
 `command` is the Delivery setup's test command (spacing aside), with its exit
 code and an attached local file with the output. Sonata must also have read the
 copy of the code clean when the receipt was handed in: commit your work first.
-Sonata then records the review as skipped, with that receipt as its evidence, and
-the run goes on as if the review passed. Otherwise the review runs as usual, and
-the task's chat says why.
+Sonata reads the copy again when the review would start, and it must still be
+clean at that commit, so run the tests once your subtasks are done: a subtask
+that commits after your test run, while Sonata holds your result, brings the
+review back. Sonata then records the review as skipped, with that receipt as its
+evidence, and the run goes on as if the review passed. Otherwise the review runs
+as usual, and the task's chat says why.
 
 ## What Sonata records
 

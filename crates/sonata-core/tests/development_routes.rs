@@ -1153,6 +1153,106 @@ async fn the_same_test_command_however_it_is_spaced_stands_in_for_the_review() {
     assert_done(&p, &task).await;
 }
 
+/// A Quick fix that asked for no review, whose writer commits, starts a subtask of its own, and hands in a clean,
+/// passing test run while the subtask works, so Sonata holds the result. The subtask then does `work` in the copy and
+/// hands in, and once it is accepted Sonata releases the writer's result. The task, its copy, and the commit the
+/// writer's test run was on.
+async fn held_while_a_subtask_works(p: &Project, title: &str, work: impl FnOnce(&Path)) -> (WorkItem, PathBuf, String) {
+    use sonata_core::orchestration::{Plan, Review, TaskSpec, Update};
+    p.h.engine.save_delivery_settings(allowing(p)).unwrap();
+    let task = start_with(p, "Dev: Quick fix", title, ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(p, &task));
+    let change = at(p, run, "change", &p.writer).await;
+    commit(&copy, "src/export.js", "label = 'Export';\n");
+    let tested = git_in(&copy, &["rev-parse", "HEAD"]);
+    let request = p.h.engine.get_workflow_run(run).unwrap().visits[0].request_message.clone();
+    let child = TaskSpec {
+        key: "child".into(),
+        title: "Finish the export".into(),
+        instructions: "Finish the export button.".into(),
+        acceptance_criteria: vec!["The export button works.".into()],
+        executor: Executor::Bot { handle: p.qa.handle.clone() },
+        depends_on: vec![],
+        files: vec![],
+        manual_start: false,
+    };
+    let plan = Plan { title: "The export".into(), goal: "Finish the export button".into(), tasks: vec![child] };
+    let plan = p.h.engine.start_orchestration(&change.id, &request, "child", plan).unwrap();
+    let log = evidence(&copy, "tests.log", "4 passing");
+    let report = test_run("npm test", "passed", &log.display().to_string());
+    let held = submit(p, &change, result("Made the change; the tests pass.", &[&log], Some(report), None)).await;
+    assert!(held.output.as_deref().unwrap_or_default().contains("Waiting for subtasks"), "{held:?}");
+
+    let session = plan.tasks[0].session_id.as_deref().expect("the subtask's chat");
+    let child = p.h.engine.find_session_view(session).await.unwrap().session;
+    p.h.engine.pump_session(&child.id).await;
+    work(&copy);
+    assert!(hand_in(p, &child, result("Finished the export button.", &[], None, None)).await.ok);
+    let revision = p.h.engine.orchestration_view(&plan.id).unwrap().run.revision;
+    let accepted = Review { task: "child".into(), succeeded: true, explanation: "The export works.".into() };
+    let update = Update { reviews: vec![accepted], ..Update::default() };
+    p.h.engine.update_orchestration(&plan.id, revision, "accept", update, None).unwrap();
+    let stamped = receipt_at(p, run, "change", 1).stamp.and_then(|s| s.candidate).expect("the copy as read");
+    assert_eq!((stamped.head_sha.as_str(), stamped.dirty), (tested.as_str(), false), "the writer's run was clean");
+    (task, copy, tested)
+}
+
+/// A subtask of the writer's committed after the writer's clean test run, while Sonata held the result: that run no
+/// longer covers the code the delivery ends on, so the review runs, and the chat says why. Before, Sonata skipped the
+/// review on the held receipt and the run finished on a commit no passing test run covered.
+#[tokio::test]
+async fn a_task_that_asked_for_no_review_is_reviewed_when_a_subtask_changed_the_code_after_the_writers_test_run() {
+    let p = project().await;
+    let added = |copy: &Path| {
+        commit(copy, "src/child.js", "export const done = true;\n");
+    };
+    let (task, copy, tested) = held_while_a_subtask_works(&p, "Fix the export button label", added).await;
+    let run = run_of(&task);
+    let view = p.h.engine.get_workflow_run(run).unwrap();
+    assert_ne!(view.run.status, RunStatus::Finished, "the run waits for the review");
+    let review = view.visits.iter().find(|v| v.step_id == "review").expect("the review's visit");
+    assert_eq!((review.outcome.as_deref(), review.ended_at.is_some()), (None, false), "not skipped: {review:?}");
+    assert_ne!(git_in(&copy, &["rev-parse", "HEAD"]), tested, "the subtask committed");
+    at(&p, run, "review", &p.reviewer).await;
+    let chat = writers_chat(&p, run);
+    let said = notices(&p, &chat, "review_not_skipped_code_changed");
+    assert_eq!(said, [json!({"bot": "dev-writer", "reviewer": "dev-reviewer"})], "the PM learns why");
+    assert!(notices(&p, &chat, "review_not_skipped").is_empty(), "the writer did hand in a test run");
+
+    review_change(&p, run, &copy, "passed").await;
+    assert_done(&p, &task).await;
+    let visits = p.h.engine.get_workflow_run(run).unwrap().visits;
+    assert_eq!(visits.last().unwrap().outcome.as_deref(), Some("passed"), "the review ran: {visits:?}");
+    let overview = p.h.engine.project_overview().await.unwrap();
+    let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
+    assert_eq!(card.review_skipped, None);
+}
+
+/// Work no commit holds, left in the copy after the writer's clean test run, brings the review back too.
+#[tokio::test]
+async fn work_left_uncommitted_after_the_writers_test_run_brings_the_review_back() {
+    let p = project().await;
+    let left = |copy: &Path| std::fs::write(copy.join("notes.txt"), "Not committed.\n").unwrap();
+    let (task, copy, tested) = held_while_a_subtask_works(&p, "Fix the export button label", left).await;
+    let run = run_of(&task);
+    assert_ne!(p.h.engine.get_workflow_run(run).unwrap().run.status, RunStatus::Finished, "the review runs");
+    assert_eq!(git_in(&copy, &["rev-parse", "HEAD"]), tested, "no commit came after the test run");
+    at(&p, run, "review", &p.reviewer).await;
+    let said = notices(&p, &writers_chat(&p, run), "review_not_skipped_code_changed");
+    assert_eq!(said, [json!({"bot": "dev-writer", "reviewer": "dev-reviewer"})]);
+}
+
+/// A held test run still stands in for the review when the code is what it ran on: the subtask changed nothing.
+#[tokio::test]
+async fn a_held_test_run_stands_in_for_the_review_when_the_subtask_left_the_code_as_it_was() {
+    let p = project().await;
+    let (task, _, _) = held_while_a_subtask_works(&p, "Fix the export button label", |_| {}).await;
+    assert_done(&p, &task).await;
+    let review = p.h.engine.get_workflow_run(run_of(&task)).unwrap().visits.pop().unwrap();
+    assert_eq!((review.step_id.as_str(), review.outcome.as_deref()), ("review", Some("skipped")));
+    assert!(p.h.engine.list_sessions(&p.reviewer.id).await.unwrap().is_empty(), "no reviewer was started");
+}
+
 #[tokio::test]
 async fn a_feature_that_asked_for_no_review_still_reviews_its_spec_and_checks_the_requirements() {
     let p = project().await;

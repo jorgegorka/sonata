@@ -47,6 +47,7 @@ const SYSTEM_CODES = [
   "copy_programs_left",
   "bot_programs_running",
   "review_not_skipped",
+  "review_not_skipped_code_changed",
 ];
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",
@@ -305,6 +306,9 @@ describe("en.json", () => {
     expect(en.deliverySetup.allowNoReviewHint).toBe("The writer's own test run then stands in for the review.");
     expect(en.system.review_not_skipped).toBe(
       "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change.",
+    );
+    expect(en.system.review_not_skipped_code_changed).toBe(
+      "The task asked for no review, but the code changed after @{{bot}}'s test run, so @{{reviewer}} reviews the change.",
     );
     expect(en.overview.reviewSkipped).toBe("Review skipped: the task asked for none. @{{bot}}'s tests passed.");
     expect(en.system.workflow_finished_review_skipped).toBe(

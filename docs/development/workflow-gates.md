@@ -437,7 +437,11 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   (`gates::stands_in`): stamped by the engine for this run, stage
   `implement_change`, a clean candidate, verdict `passed`, and a `passed`
   check whose command is the Delivery setup test command (`same_command`)
-  and whose evidence is a local file the receipt binds. It then records the
+  and whose evidence is a local file the receipt binds. The engine also reads
+  the copy again as it skips (`run_candidate`): a result held while the
+  maker's subtasks worked in the copy is released later, so the copy must
+  still be clean and on the receipt's branch, base and HEAD
+  (`gates::still_covers`). It then records the
   review's visit with outcome `skipped` and verdict `passed`, no session, the
   maker's result as its request and result (`RunThen::Skip`), and follows the
   passed arrow as a passed review would (`gates::skipped` tells such a visit
@@ -445,7 +449,9 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   for independence or a missing reviewer gives way to the skip on the main
   path. (2026-12-07: no visit checks independence now, §3.4, so only a missing
   reviewer gives way.) Otherwise the review opens as usual with one reviewer,
-  and the engine posts `review_not_skipped` in the maker's chat. A skipped visit is left out
+  and the engine posts `review_not_skipped` in the maker's chat, or
+  `review_not_skipped_code_changed` when a receipt stood in but the copy
+  changed since or can't be read. A skipped visit is left out
   of "Results so far" and of the run's finished message, and the run map marks
   the step "Skipped". A run with no opener that skipped a review finishes with
   the notice `workflow_finished_review_skipped`, not `workflow_finished`: "Dev:

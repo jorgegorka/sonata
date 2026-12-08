@@ -48,6 +48,16 @@ pub(super) fn forget_copies(then: &RunThen) {
     }
 }
 
+/// Why a review its task asked to skip runs after all, as the maker's chat is told (`open_step`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unskipped {
+    /// The maker's latest result in the round carries no receipt that stands in for the review (`gates::stands_in`).
+    NoTestRun,
+    /// A receipt stands in, but the copy of the code is no longer what Sonata stamped it on (`gates::still_covers`),
+    /// as when a subtask committed while Sonata held the maker's result, or Sonata can't read the copy to tell.
+    CodeChanged,
+}
+
 /// The maker's latest result in a loop's round, as a review its task asked to skip reads it: the visit that handed it
 /// in, with the result's id, words and files.
 #[derive(Clone)]
@@ -455,21 +465,34 @@ impl Engine {
         extra_files: &[String],
         made: Option<&Made>,
     ) -> Result<RunThen> {
-        if let Some(skipped) = self.skip(run, ledger, step_id, n, extra, extra_files, made)? {
-            return Ok(skipped);
-        }
+        let Some(review) = self.skippable(run, ledger, step_id) else {
+            return Ok(RunThen::Visit(self.visit_open(run, ledger, step_id, n, extra, extra_files)?));
+        };
+        let why = match self.skip(run, ledger, review, n, extra, extra_files, made)? {
+            Ok(skipped) => return Ok(skipped),
+            Err(why) => why,
+        };
         let mut open = self.visit_open(run, ledger, step_id, n, extra, extra_files)?;
-        if let Some(review) = self.skippable(run, ledger, step_id) {
-            let maker = review.review.as_ref().and_then(|r| workflow::step(&run.def, &r.maker));
-            let chat = self.latest_made(run, ledger, review, made)?.and_then(|made| made.visit.session_id);
-            let params = json!({"bot": maker.map(|s| self.step_handle(s)).unwrap_or_default(), "reviewer": self.step_handle(review)});
-            match self.chat_of(run, chat.as_deref()) {
-                Ok(chat) => open.notice = Some(NewMessage::system(&chat, REVIEW_NOT_SKIPPED, params)),
-                Err(error) => {
-                    tracing::warn!(workflow = %run.name, %error, "could not say why a review the task asked to skip runs")
-                }
+        let maker = review.review.as_ref().and_then(|r| workflow::step(&run.def, &r.maker));
+        let chat = self.latest_made(run, ledger, review, made)?.and_then(|made| made.visit.session_id);
+        let params = json!({"bot": maker.map(|s| self.step_handle(s)).unwrap_or_default(), "reviewer": self.step_handle(review)});
+        let code = match why {
+            Unskipped::NoTestRun => REVIEW_NOT_SKIPPED,
+            Unskipped::CodeChanged => REVIEW_NOT_SKIPPED_CODE_CHANGED,
+        };
+        match self.chat_of(run, chat.as_deref()) {
+            Ok(chat) => open.notice = Some(NewMessage::system(&chat, code, params)),
+            Err(error) => {
+                tracing::warn!(workflow = %run.name, %error, "could not say why a review the task asked to skip runs")
             }
-            tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review, but the maker handed in no test run that stands in for it; the review runs");
+        }
+        match why {
+            Unskipped::NoTestRun => {
+                tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review, but the maker handed in no test run that stands in for it; the review runs")
+            }
+            Unskipped::CodeChanged => {
+                tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review, but the code in the copy changed after the maker's test run that would stand in for it, or Sonata could not read the copy; the review runs")
+            }
         }
         Ok(RunThen::Visit(open))
     }
@@ -480,26 +503,35 @@ impl Engine {
         (ledger.review_depth == ReviewDepth::None && gates::scaled(step)).then_some(step)
     }
 
-    /// The skipped review at step `step_id`, visit `n`, when the task asked for none and the maker's latest result in
-    /// the round stands in for it: Sonata records the visit with no bot, its verdict passed, and the run follows the
-    /// passed arrow. None when the review must run.
+    /// The skipped review at the step `review` the task asked to skip (`skippable`), visit `n`, when the maker's latest
+    /// result in the round stands in for it: Sonata records the visit with no bot, its verdict passed, and the run
+    /// follows the passed arrow. A receipt stands in only while the copy of the code, read again now, is still what
+    /// Sonata stamped it on: a result held for the maker's subtasks is released after they worked in the same copy.
+    /// Otherwise, why the review runs.
     #[allow(clippy::too_many_arguments)]
     fn skip(
         &self,
         run: &WorkflowRun,
         ledger: &Ledger,
-        step_id: &str,
+        review: &Step,
         n: u32,
         extra: Option<Seen>,
         extra_files: &[String],
         made: Option<&Made>,
-    ) -> Result<Option<RunThen>> {
-        let Some(review) = self.skippable(run, ledger, step_id) else { return Ok(None) };
-        let Some(made) = self.latest_made(run, ledger, review, made)? else { return Ok(None) };
+    ) -> Result<std::result::Result<RunThen, Unskipped>> {
+        let Some(made) = self.latest_made(run, ledger, review, made)? else { return Ok(Err(Unskipped::NoTestRun)) };
         let settings = self.store.scoped(&run.project_id).delivery_settings()?;
         let command = settings.map(|s| s.test_command).unwrap_or_default();
-        if !made.receipts.iter().any(|receipt| gates::stands_in(receipt, &run.id, &command)) {
-            return Ok(None);
+        let standing: Vec<_> = made.receipts.iter().filter(|r| gates::stands_in(r, &run.id, &command)).collect();
+        if standing.is_empty() {
+            return Ok(Err(Unskipped::NoTestRun));
+        }
+        let Some(copy) = self.run_candidate(&run.id)? else {
+            tracing::warn!(workflow = %run.name, step = %review.name.trim(), "could not read the copy of the code to tell whether the maker's test run still covers it; the review runs");
+            return Ok(Err(Unskipped::CodeChanged));
+        };
+        if !standing.iter().any(|receipt| gates::still_covers(receipt, &copy)) {
+            return Ok(Err(Unskipped::CodeChanged));
         }
         // The gates read the maker's visit as handed in and the review as handing in its passed verdict.
         let at = now();
@@ -538,12 +570,12 @@ impl Engine {
                 let seen = made.seen();
                 self.finish_then(run, ledger, &made.visit, seen, &made.files, report.verdict, Some(&made.handle))?
             }
-            Next::Decide(_) => return Ok(None),
+            Next::Decide(_) => return Ok(Err(Unskipped::NoTestRun)),
         };
         tracing::info!(workflow = %run.name, step = %review.name.trim(), "the task asked for no review and the maker's test run stands in for it; Sonata skipped the review");
         let id = visits.pop().map(|v| v.id).unwrap_or_default();
         let skipped = SkippedVisit { visit_id: id, step_id: review.id.clone(), n, evidence: made.result_id.clone() };
-        Ok(Some(RunThen::Skip { skipped, then: Box::new(then) }))
+        Ok(Ok(RunThen::Skip { skipped, then: Box::new(then) }))
     }
 
     /// The maker's latest result in the round of `review`'s loop: `made` when the maker hands it in now, else the
@@ -843,12 +875,15 @@ impl Engine {
         Ok(match gates::next(run, &ledger.visits, &ledger.approvals, &self.roster(&run.def)?, from) {
             Next::Visit { step_id, n } => self.open_step(run, &ledger, &step_id, n, Some(seen), &paths, Some(made))?,
             // No bot reviews a skipped review, so its missing bot doesn't hold the run.
-            Next::Pause(reason @ PauseReason::BotMissing { .. })
-                if self.skippable(run, &ledger, reason.step_id()).is_some() =>
-            {
-                let n = gates::next_n(&ledger.visits, reason.step_id());
-                let skipped = self.skip(run, &ledger, reason.step_id(), n, Some(seen), &paths, Some(made))?;
-                skipped.unwrap_or(RunThen::Pause(reason))
+            Next::Pause(reason @ PauseReason::BotMissing { .. }) => {
+                match self.skippable(run, &ledger, reason.step_id()) {
+                    Some(review) => {
+                        let n = gates::next_n(&ledger.visits, reason.step_id());
+                        let skipped = self.skip(run, &ledger, review, n, Some(seen), &paths, Some(made))?;
+                        skipped.unwrap_or(RunThen::Pause(reason))
+                    }
+                    None => RunThen::Pause(reason),
+                }
             }
             Next::Approve(ask) => self.approval_then(run, ask, Some(Source { visit, files: snapshots }))?,
             Next::Decide(asked) => RunThen::AwaitDecision(DecisionOpen {
