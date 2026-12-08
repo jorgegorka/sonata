@@ -122,14 +122,21 @@ Everything goes into the trial folder:
 - `results.json`: every check as `passed`, `failed` or `not_observed`, with its evidence (ids, commit SHAs,
   receipt ids, file hashes); checks a mode does not run are `skipped (dry)`, `skipped (live)` or
   `skipped (not selected)`. Nothing passes by default: a correction round, for example, may be `not_observed`.
-  `pauses` lists every stop by its `kind`; `observers` lists the processes the leftover check left alone.
-  `bots_started` lists every bot start with its pane, its CLI's kind (`claude`, `codex`), the arguments it was
-  started with and the environment Sonata set for it.
+  `outcome` is `finished` when the trial ran to its end, else what stopped it: a refusal before Sonata started,
+  Sonata's engine or bridge not starting, an error that stopped the run, or Ctrl-C. The `trial_outcome` check fails
+  with that text whenever the trial did not finish, whatever the other checks saw. `pauses` lists every stop by its
+  `kind`; `observers` lists the processes the leftover check left alone. `bots_started` lists every bot start with
+  its pane, its CLI's kind (`claude`, `codex`), the arguments it was started with and the environment Sonata set
+  for it.
 - `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
   reads it.
 - `receipts/`: copies of the receipts and the files they bind, and the specs the PM was asked to approve.
 - `engine.log`: the engine's own log.
 - `forge/` (`publish` only): the fake forge, with what its `gh`, `ssh` and Git logged under `state/`.
+
+The program exits 0 only when the trial finished and no check failed; `not_observed` and skipped checks do not fail
+it. It exits 1 otherwise, and 2 when it refuses to run at all (options it does not take, or data and bot folders that
+are not fresh folders of one trial folder).
 
 A pause a scenario did not plan for is logged with its reason, the step and the app's words for it, and stops that
 scenario; the next one goes on. With `--allow-pm-recovery` the harness may answer it as a PM would (Another round,

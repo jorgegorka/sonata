@@ -526,6 +526,7 @@ const CHECKS: &[CheckDef] = &[
     check(Runs::Both, TRIAL, "runtime_stopped", "The runtime stopped cleanly"),
     check(Runs::Both, TRIAL, "no_process_left", "No trial process is left; observers are only listed"),
     check(Runs::Both, TRIAL, "port_free_at_end", "Nothing listens on the page's port after the trial"),
+    check(Runs::Both, TRIAL, "trial_outcome", "The trial ran to its end: nothing refused, broke or interrupted it"),
     check(Runs::Live, "setup", "setup_finished", "The setup check finished"),
     check(Runs::Live, "setup", "setup_engine_items", "Repository, copy, roles and publication pass"),
     check(Runs::Live, "setup", "setup_qa_probe", "The QA bot handed in a qa_probe receipt"),
@@ -1882,13 +1883,25 @@ impl Trial {
             self.check("herdr", Status::Failed, e.clone(), Value::Null);
             refusals.push(e);
         }
-        let outcome = match (herdr, &baseline) {
+        let ended = match (herdr, &baseline) {
             (Some(herdr), Some(_)) if self.args.mode == Mode::Dry || refusals.is_empty() => {
                 self.with_engine(herdr, &user).await
             }
-            _ => format!("refused before starting Sonata: {}", refusals.join("; ")),
+            _ => Err(format!("refused before starting Sonata: {}", refusals.join("; "))),
         };
         self.closing_checks(baseline.as_ref());
+        self.finish(ended)
+    }
+
+    /// Records how the trial ended, `finished` or what stopped it, and says whether it succeeded: it ran to its end
+    /// and no check failed. A trial that stopped early fails `trial_outcome` with what stopped it, whatever its other
+    /// checks saw.
+    fn finish(&self, ended: Res<()>) -> bool {
+        let outcome = match &ended {
+            Ok(()) => "finished".to_string(),
+            Err(e) => e.clone(),
+        };
+        self.passed_if("trial_outcome", ended.is_ok(), outcome.clone(), Value::Null);
         let failed = {
             let mut results = self.results.lock().unwrap();
             results.outcome = outcome.clone();
@@ -2029,17 +2042,18 @@ impl Trial {
         Ok(baseline)
     }
 
-    /// Starts Sonata's engine as the app does, runs the trial in it and stops it, also on Ctrl-C.
-    async fn with_engine(&self, herdr: PathBuf, user: &UserEnv) -> String {
+    /// Starts Sonata's engine as the app does, runs the trial in it and stops it, also on Ctrl-C. Ends `Ok` when
+    /// the trial ran to its end, else with what stopped it.
+    async fn with_engine(&self, herdr: PathBuf, user: &UserEnv) -> Res<()> {
         let paths = AppPaths::new(&self.layout.data, &self.layout.bots);
         if let Err(e) =
             paths.ensure().map_err(|e| e.to_string()).and_then(|()| refuse_links(&[&paths.data_dir, &paths.bots_root]))
         {
-            return format!("refused: {e}");
+            return Err(format!("refused: {e}"));
         }
         let _lock = match paths.lock() {
             Ok(lock) => lock,
-            Err(e) => return format!("refused: could not lock the data folder: {e}"),
+            Err(e) => return Err(format!("refused: could not lock the data folder: {e}")),
         };
         let (sbot, _) = sbot_dir();
         let guard = Arc::new(TrialRuntime {
@@ -2050,7 +2064,7 @@ impl Trial {
         });
         let store = match Store::open(&paths.db_path()) {
             Ok(store) => store,
-            Err(e) => return format!("could not open the trial's database: {}", why(e)),
+            Err(e) => return Err(format!("could not open the trial's database: {}", why(e))),
         };
         let engine = Engine::new(
             store,
@@ -2076,16 +2090,13 @@ impl Trial {
         let watchdog = engine.run_watchdog(WATCHDOG_EVERY);
         let bridge = sonata_core::bridge::serve(&paths.bridge_socket(), engine.clone());
         let outcome = match bridge {
-            Err(e) => format!("could not serve the bridge: {e}"),
+            Err(e) => Err(format!("could not serve the bridge: {e}")),
             Ok(bridge) => {
                 let outcome = tokio::select! {
-                    result = self.inside(&engine, &paths) => match result {
-                        Ok(()) => "finished".to_string(),
-                        Err(e) => format!("stopped: {e}"),
-                    },
+                    result = self.inside(&engine, &paths) => result.map_err(|e| format!("stopped: {e}")),
                     signal = interrupted() => {
                         self.say(format!("{signal}: stopping the trial and cleaning up"));
-                        format!("interrupted by {signal}")
+                        Err(format!("interrupted by {signal}"))
                     }
                 };
                 self.snapshot(&engine, "end").await;
@@ -7298,6 +7309,107 @@ mod tests {
         assert_eq!(json["summary"]["failed"], 1);
         assert_eq!(results.failed(), ["qf_finished"]);
         assert_eq!(json["observers"][0]["command"], "tail -f trial.log", "listed, not counted");
+    }
+
+    /// A trial in `dir` as `main` makes it, with nothing recorded yet.
+    fn trial_in(dir: &Path, flags: &[&str]) -> Trial {
+        let layout = Layout { root: dir.into(), data: dir.join("data"), bots: dir.join("bots") };
+        let args = args(flags).unwrap();
+        let results = Results {
+            path: layout.root.join("results.json"),
+            head: json!({}),
+            mode: args.mode,
+            scenarios: args.scenarios.clone(),
+            records: BTreeMap::new(),
+            actions: vec![],
+            pauses: vec![],
+            snapshots: vec![],
+            receipts: vec![],
+            kept: BTreeSet::new(),
+            scenario_ends: BTreeMap::new(),
+            bots_started: vec![],
+            cleanup: serde_json::Map::new(),
+            observers: vec![],
+            outcome: "running".into(),
+            complete: false,
+        };
+        let log = std::fs::File::create(layout.root.join("trial.log")).unwrap();
+        Trial {
+            args,
+            layout,
+            words: Words::english(),
+            log: Mutex::new(log),
+            results: Mutex::new(results),
+            project: OnceLock::new(),
+            snapshots: AtomicU32::new(0),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bridge_sonata_cannot_serve_fails_the_trial_and_results_say_why() {
+        std::fs::create_dir_all(ISOLATION).unwrap();
+        // A trial folder this long puts the bridge's socket past the length a Unix socket's path may have.
+        let prefix = format!("bridge-{}", "x".repeat(130));
+        let dir = tempfile::Builder::new().prefix(&prefix).tempdir_in(ISOLATION).unwrap();
+        let trial = trial_in(dir.path(), &["--dry"]);
+        let user = UserEnv { search_path: String::new(), server_env: vec![] };
+        // The bridge fails before Herdr is asked anything, and a dry runtime refuses every bot start.
+        let ended = trial.with_engine(PathBuf::from("/nonexistent/herdr"), &user).await;
+        let error = ended.clone().unwrap_err();
+        assert!(error.starts_with("could not serve the bridge:"), "{error}");
+        assert!(trial.results.lock().unwrap().failed().is_empty(), "no check of its own failed");
+
+        assert!(!trial.finish(ended), "a trial Sonata could not run in must not succeed");
+        assert!(trial.results.lock().unwrap().bots_started.is_empty());
+        assert_eq!(trial.results.lock().unwrap().failed(), ["trial_outcome"]);
+        let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join("results.json")).unwrap()).unwrap();
+        let checks = saved["checks"].as_array().unwrap();
+        let outcome = checks.iter().find(|c| c["id"] == "trial_outcome").unwrap();
+        assert_eq!(outcome["status"], "failed");
+        assert_eq!(outcome["detail"], error.as_str());
+        assert_eq!(saved["outcome"], error.as_str());
+        assert_eq!(saved["complete"], true);
+        assert_eq!(saved["summary"]["failed"], 1);
+    }
+
+    #[test]
+    fn a_trial_refused_before_sonata_started_fails_even_when_no_check_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let trial = trial_in(dir.path(), &["--live"]);
+        trial.check("isolation", Status::Passed, "fresh folders", Value::Null);
+        assert!(trial.results.lock().unwrap().failed().is_empty(), "no check failed");
+
+        let refused = "refused before starting Sonata: codex is not installed or not signed in".to_string();
+        assert!(!trial.finish(Err(refused.clone())), "a refused trial must not succeed");
+        let results = trial.results.lock().unwrap();
+        assert_eq!(results.failed(), ["trial_outcome"]);
+        assert_eq!(results.records["trial_outcome"].detail, refused);
+        assert_eq!(results.outcome, refused);
+        assert!(results.complete);
+    }
+
+    #[test]
+    fn a_trial_that_finished_succeeds_unless_a_check_failed_and_not_observed_is_no_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let trial = trial_in(dir.path(), &["--dry"]);
+        for id in ["isolation", "herdr", "no_bot_started", "baseline"] {
+            trial.check(id, Status::Passed, "as planned", Value::Null);
+        }
+        assert!(trial.finish(Ok(())), "finished with nothing failed");
+        let json = trial.results.lock().unwrap().json();
+        let checks = json["checks"].as_array().unwrap();
+        let status = |id: &str| checks.iter().find(|c| c["id"] == id).unwrap()["status"].clone();
+        assert_eq!(status("trial_outcome"), "passed");
+        assert_eq!(status("routes_exist"), "not_observed");
+        assert_eq!(status("qf_finished"), "skipped (dry)");
+        assert_eq!(json["outcome"], "finished");
+        assert_eq!(json["complete"], true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let trial = trial_in(dir.path(), &["--dry"]);
+        trial.check("baseline", Status::Failed, "HEAD moved", Value::Null);
+        assert!(!trial.finish(Ok(())), "a failed check still fails a trial that finished");
+        assert_eq!(trial.results.lock().unwrap().failed(), ["baseline"]);
     }
 
     #[test]
