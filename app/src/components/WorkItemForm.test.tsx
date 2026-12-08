@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { BotView, DeliveryRoles, DeliveryView, Workflow, WorkflowStep } from "../api";
+import type { BotView, DeliveryRoles, DeliveryView, WorkItem, Workflow, WorkflowStep } from "../api";
 import i18n from "../i18n";
 import WorkItemForm, { type TaskCreation } from "./WorkItemForm";
 
@@ -184,6 +184,60 @@ describe("the task form", () => {
     await choose("workflow:summary");
     await choose("workflow:feature");
     expect(tauri.invoked.filter(([command]) => command === "get_delivery_settings")).toHaveLength(1);
+  });
+});
+
+describe("a workflow that proves a defect", () => {
+  beforeAll(() => i18n.changeLanguage("en"));
+  afterEach(async () => {
+    await act(async () => root.unmount()); host.remove();
+    tauri.invoked = []; onSaved.mockReset();
+  });
+  const defect = workflow("defect", "Dev: Fix a defect", [
+    step("reproduce", { bot_id: "", role: "writer", verdict: { evidence: "receipt", proves: "fails_first" } }),
+  ]);
+  const roles = { writer: "b-writer", reviewer: "b-reviewer", qa: null };
+  const copies = (on: boolean): DeliveryView => {
+    const set = view(roles);
+    return { ...set, settings: { ...set.settings!, separate_copies: on } };
+  };
+  const NEEDS_COPIES = "Dev: Fix a defect proves the defect with commits in its own copy of the code. "
+    + "Turn on “Give each task its own copy of the code” in Delivery setup to run it.";
+
+  it("says why it can't run where Delivery setup gives tasks no copy of the code, and creates nothing", async () => {
+    await mount([defect, feature], "defect", copies(false));
+    await describeTask("Prices lose their last zero");
+    expect(form().textContent).toContain(NEEDS_COPIES);
+    expect(create().disabled).toBe(true);
+    await choose("workflow:feature");
+    expect(form().textContent).not.toContain(NEEDS_COPIES);
+    expect(create().disabled).toBe(false);
+  });
+
+  it("is created where each task gets its own copy of the code", async () => {
+    await mount([defect], "defect", copies(true));
+    await describeTask("Prices lose their last zero");
+    expect(form().textContent).not.toContain(NEEDS_COPIES);
+    await act(async () => create().click());
+    expect(created()).toEqual([{ input: expect.objectContaining({ executor: { kind: "workflow", name: "Dev: Fix a defect" } }) }]);
+  });
+
+  it("leaves a subtask to Sonata, which knows whether its delivery already has a copy", async () => {
+    const parent = { id: "parent", title: "Prices", parent_id: null } as unknown as WorkItem;
+    await open([defect], { id: 1, parent, executor: { kind: "workflow", id: "defect" } }, copies(false));
+    await describeTask("Prices lose their last zero");
+    expect(form().textContent).not.toContain(NEEDS_COPIES);
+    expect(create().disabled).toBe(false);
+  });
+
+  it("shows Sonata's refusal when Delivery setup changed after the form read it", async () => {
+    tauri.refusal = { code: "deliveryProofNeedsCopies", params: { workflow: "Dev: Fix a defect" } };
+    await mount([defect], "defect", copies(true));
+    await describeTask("Prices lose their last zero");
+    await act(async () => create().click());
+    expect(form().textContent).toContain(NEEDS_COPIES);
+    expect(onSaved).not.toHaveBeenCalled();
+    tauri.refusal = null;
   });
 });
 

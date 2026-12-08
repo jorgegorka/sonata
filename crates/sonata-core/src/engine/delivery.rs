@@ -867,6 +867,32 @@ impl Engine {
         )))
     }
 
+    /// A workflow with a step that proves a defect (`VerdictRule.proves`) proves it with the commits Sonata reads in its
+    /// delivery's own copy of the code (`gates::fails_first`, `gates::passes_after`): Sonata runs no Git in the user's
+    /// own checkout. So a run of it starts only where it has such a copy: the delivery `root` has a ready one, or, for
+    /// a delivery that has not started yet (`fresh`), Delivery setup gives each task its own copy. A delivery that has
+    /// its copy keeps it after separate copies are turned off. Refused before anything is made, so no bot works on a
+    /// defect it can't prove.
+    pub(super) fn check_proof_copy(
+        &self,
+        workflow: &str,
+        def: &WorkflowDef,
+        root: Option<&str>,
+        fresh: bool,
+    ) -> Result<()> {
+        if def.steps.iter().all(|step| crate::workflow::gates::proves(step).is_none()) {
+            return Ok(());
+        }
+        let ready = match root {
+            Some(root) => self.store.delivery_copy(root)?.is_some_and(|row| row.status == WorkspaceStatus::Ready),
+            None => false,
+        };
+        if ready || (fresh && self.store.delivery_settings()?.is_some_and(|settings| settings.separate_copies)) {
+            return Ok(());
+        }
+        Err(Refusal::DeliveryProofNeedsCopies { workflow: workflow.to_string() }.into())
+    }
+
     /// The chat `session` belongs to a task inside a delivery.
     fn in_delivery(&self, session: Option<&str>) -> Result<bool> {
         let Some(root) = session.map(|s| self.store.root_task_of_session(s)).transpose()?.flatten() else {

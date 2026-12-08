@@ -122,6 +122,8 @@ export function botOf(s: WorkflowStep, roles: DeliveryRoles | null): string {
 export const usesRoles = (def: WorkflowDef) => def.steps.some((s) => s.role != null);
 /** Whether a task that runs `def` may ask for no review: one of its review loops is scaled. */
 export const scalesReview = (def: WorkflowDef) => def.steps.some((s) => s.review?.scaled === true);
+/** A step of `def` proves a defect with a test, which Sonata checks in the task's own copy of the code. */
+export const provesDefect = (def: WorkflowDef) => def.steps.some((s) => s.verdict?.proves != null);
 
 /** Step `s` done by what the bot select chose: a bot id, or `role:<role>` for the bot the Delivery setup chose for
  * that role. */

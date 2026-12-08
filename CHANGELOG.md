@@ -28,6 +28,10 @@
   changes, and Sonata still removes their copy once they are over.
 - A task that asked for no review is now reviewed when its code changed after
   the writer's test run, for example by a subtask. The task's chat says so.
+- **Dev: Fix a defect** needs each task to have its own copy of the code. With
+  **Give each task its own copy of the code** off in Delivery setup, Sonata now
+  says so before the delivery starts, instead of the bot finding out after doing
+  the work.
 
 ## 2.0.2 — 2026-12-07
 

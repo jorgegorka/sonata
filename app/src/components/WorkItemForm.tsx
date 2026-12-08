@@ -8,7 +8,7 @@ import { useProjectApi } from "../projectContext";
 import { errorMessage } from "../errors";
 import { addFiles, fileName } from "../files";
 import { inRouteOrder } from "../delivery";
-import { botOf, isApproval, scalesReview, usesRoles } from "../workflows";
+import { botOf, isApproval, provesDefect, scalesReview, usesRoles } from "../workflows";
 
 export interface TaskCreation {
   id: number;
@@ -94,7 +94,12 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const missingBot = botSteps.find((s) => !s.role && !inProject(s.bot_id));
   const needsSetup = delivery !== undefined
     && botSteps.some((s) => s.role && !inProject(botOf(s, delivery?.roles ?? null)));
-  const canSubmit = instructions.trim() !== "" && Boolean(selectedBot || selectedWorkflow) && !missingBot && !needsSetup;
+  // A workflow that proves a defect does so in the task's own copy of the code, which Delivery setup may give no new
+  // delivery. A subtask works in its delivery's copy, which the form can't see, so the engine decides for it.
+  const needsCopies = Boolean(!parent && selectedWorkflow && provesDefect(selectedWorkflow.def)
+    && delivery?.separate_copies === false);
+  const canSubmit = instructions.trim() !== "" && Boolean(selectedBot || selectedWorkflow) && !missingBot && !needsSetup
+    && !needsCopies;
   // A task may skip its review only at a loop its workflow scales, and only where Delivery setup allows it.
   const reviewOffered = Boolean(selectedWorkflow && scalesReview(selectedWorkflow.def) && delivery?.allow_no_review);
   const depth: ReviewDepth = reviewOffered ? review : "one";
@@ -196,6 +201,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
         {workflowError != null && <div role="alert" className="error">{errorMessage(t, workflowError)} <button type="button" disabled={locked} onClick={() => setAttempt((n) => n + 1)}>{t("work.retry")}</button></div>}
         {missingBot && <p className="error" role="alert">{t("errors.workflowStepNoBot", { step: missingBot.name })}</p>}
         {needsSetup && <p className="error" role="alert">{t("work.routeNeedsSetup")}</p>}
+        {needsCopies && <p className="error" role="alert">{t("errors.deliveryProofNeedsCopies", { workflow: selectedWorkflow!.name })}</p>}
         {error != null && <div className="error" role="alert">{errorMessage(t, error)}</div>}
       </div>
       {dragging && <div className="task-drop-hint" role="status"><Icon name="attach" />{t("chat.dropHere")}</div>}

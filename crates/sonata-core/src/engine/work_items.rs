@@ -294,6 +294,11 @@ impl Engine {
                 if w.def.steps.iter().any(|s| s.role.is_some()) && self.store.delivery_settings()?.is_none() {
                     return Err(Refusal::WorkflowNeedsDelivery { workflow: w.name }.into());
                 }
+                // A subtask works in its delivery's copy; a new delivery gets one when it starts, or never.
+                let root = parent.map(|parent| self.store.root_task(&parent.id)).transpose()?.flatten();
+                let fresh =
+                    root.as_ref().is_none_or(|root| items.iter().any(|i| i.id == root.id && i.state == "pending"));
+                self.check_proof_copy(&w.name, &w.def, root.as_ref().map(|root| root.id.as_str()), fresh)?;
                 // Checked now; the task keeps the workflow as saved and its run takes the roles' bots at its start.
                 self.startable(&NewWorkflow {
                     name: w.name.clone(),
@@ -438,14 +443,25 @@ impl Engine {
                 return Ok(());
             }
             let checked = attachments::check(&task.spec.files, Path::new("/")).map_err(Refusal::Attachment)?;
-            let workspace = match self.ensure_copy(&item) {
+            // A task made while Delivery setup gave each task a copy may start after it stopped doing so.
+            let proof = match &assignment {
+                Assignment::Workflow { name, definition, .. } => {
+                    self.check_proof_copy(name, definition, Some(id), true)
+                }
+                Assignment::Bot { .. } => Ok(()),
+            };
+            let workspace = match proof.and_then(|()| self.ensure_copy(&item)) {
                 Ok(Workspace::None) => None,
                 Ok(Workspace::Ready(brief)) => Some(brief),
                 Ok(Workspace::Creating) => {
                     self.emit_work_items();
                     return Ok(());
                 }
-                Err(e @ CoreError::Refused(Refusal::DeliveryCopyFailed { .. })) => {
+                Err(
+                    e @ CoreError::Refused(
+                        Refusal::DeliveryCopyFailed { .. } | Refusal::DeliveryProofNeedsCopies { .. },
+                    ),
+                ) => {
                     self.store.fail_pending_work_item(id, &e.to_string())?;
                     self.emit_work_items();
                     return Err(e);

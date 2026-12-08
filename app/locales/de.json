@@ -893,6 +893,7 @@
     "deliveryRemoteUnsupported": "Sonata erkennt nicht, wohin {{remote}} Änderungen sendet. Es braucht genau eine https- oder ssh-Adresse.",
     "deliveryTargetRequired": "Gib den Branch an, in den Pull Requests gehen.",
     "deliveryCopyFailed": "Sonata konnte für diese Aufgabe keine Kopie des Codes vorbereiten: {{error}}",
+    "deliveryProofNeedsCopies": "{{workflow}} weist den Fehler mit Commits in einer eigenen Kopie des Codes nach. Schalte in der Auslieferungs-Einrichtung „Jeder Aufgabe eine eigene Kopie des Codes geben“ ein, um ihn auszuführen.",
     "deliveryNotSet": "Speichere die Auslieferungs-Einrichtung, bevor du sie prüfst.",
     "deliveryCheckRunning": "Die Prüfung der Einrichtung läuft noch.",
     "deliveryCheckNoBot": "Wähle einen Bot, der den Code schreibt oder testet, bevor du die Tests oder den Browser prüfst.",

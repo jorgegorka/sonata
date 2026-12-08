@@ -1272,10 +1272,31 @@ delivery's copy of the code.
 - **Save, import and install.** A step with `proves` must require an evidence receipt:
   `workflowProofNeedsReceipt` (§4.1), checked by `gates::check_step` and mirrored in
   the editor (`app/src/workflows.ts`).
+- **Where it runs.** Sonata reads the commits that prove a defect only in the
+  delivery's own copy of the code; it runs no Git in the user's own checkout. So a
+  run of a workflow with a step that has `proves` starts only where it has such a
+  copy (`Engine::check_proof_copy`, `engine/delivery.rs`), and is refused with
+  `deliveryProofNeedsCopies` (§4.3) before any bot is asked:
+  - a board task (`create_work_item`), unless Delivery setup gives each task its
+    own copy (`separate_copies` on); a subtask, unless its delivery has a ready
+    copy, or has not started yet and copies are on. The New task form says so
+    under the workflow and keeps Create off for a new delivery while copies are
+    off (`provesDefect`, `app/src/workflows.ts`); a subtask's delivery copy is the
+    engine's to judge;
+  - a task made while copies were on that starts after they were turned off
+    (`start_work_item`): it fails with the refusal's text, as a copy that can't be
+    made does (`deliveryCopyFailed`), unless its delivery already has a ready copy;
+  - a run started from a chat (`start_workflow`, `sbot workflow run`; both
+    `start_run_by`) or a part a bot plans (`prepare_orchestration_tasks`), unless
+    the delivery the chat belongs to has a ready copy. Outside a delivery it never
+    has one, so there it is refused whatever the setting;
+  - a bot's suggestion (`sbot board propose`) while copies are off, in English
+    (§4.4), so no card leads to the refusal.
+
+  A delivery that already works in its copy keeps proving there after copies are
+  turned off.
 - **What it can't tell.** That the one test is the defect's: the bot's reason
-  names it and the reviewer reads the test. A delivery without separate copies of
-  the code (`separate_copies` off) has no candidate, so its steps can't prove a defect
-  and are refused until they hand in blocked.
+  names it and the reviewer reads the test.
 
 ## 4. Validation rules and messages
 
@@ -1314,12 +1335,18 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
 | `deliveryRoleNotSet { role }` | create, start, run build or Check again with no bot for a role | Delivery setup has no bot for “{{role}}”. Ask whoever set up the project to choose one. |
 | `deliveryRoleMissing { role }` | the role's bot is gone | as in §4.2 |
 | `workflowNeedsDelivery { workflow }` | a role workflow with no Delivery setup | {{workflow}} works on the project's code. Set up delivery for this project first. |
+| `deliveryProofNeedsCopies { workflow }` | create, start or plan a run of a workflow that proves a defect where it would have no copy of the code of its own (§3.18); a task that can't start for it fails with the text | {{workflow}} proves the defect with commits in its own copy of the code. Turn on “Give each task its own copy of the code” in Delivery setup to run it. |
 
 ### 4.4 Bridge (English, `ErrorCode::BadRequest`)
 
 - Role workflow outside a delivery: "\"Dev: Feature\" works on the project's code, so
   it runs as a task on the board. Suggest it to the user with `sbot board
   propose`."
+- Suggesting a workflow that proves a defect while copies are off (§3.18): "A task
+  that runs \"Dev: Fix a defect\" proves the defect with commits in its own copy of
+  the code, and Delivery setup gives tasks no copy of their own here. Suggest
+  another workflow, or tell the user that it needs “Give each task its own copy of
+  the code” turned on in Delivery setup."
 - Coverage: "A passed verdict here must cover every requirement the user approved.
   Missing: notes:R3, notes:R4." / "The approved file notes.md has requirement
   bullets Sonata can't read: <parser message>. Hand in blocked and say so."

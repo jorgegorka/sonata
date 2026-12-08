@@ -1576,3 +1576,183 @@ async fn master_sees_the_defect_route_with_when_to_use_it() {
     let quick = p.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Dev: Quick fix").unwrap();
     assert!(!quick.when_to_use.contains("bug"), "a defect goes to its own route: {}", quick.when_to_use);
 }
+
+// Dev: Fix a defect proves the defect with the commits Sonata reads in the delivery's own copy of the code
+// (`gates::fails_first`, `gates::passes_after`), and Sonata runs no Git in the user's own checkout. So a run of it
+// needs a copy, and Sonata says so before any bot works.
+
+/// The refusal of Dev: Fix a defect where its run would have no copy of the code of its own.
+const NEEDS_COPIES: &str = "Dev: Fix a defect proves the defect with commits in its own copy of the code. Turn on \
+                            “Give each task its own copy of the code” in Delivery setup to run it.";
+
+/// Saves the project's Delivery setup with separate copies of the code `on` or off.
+fn separate_copies(p: &Project, on: bool) {
+    p.h.engine.save_delivery_settings(DeliverySettingsInput { separate_copies: on, ..settings(p) }).unwrap();
+}
+
+/// The code and the English text of the refusal `made` failed with.
+fn refusal_of<T>(made: sonata_core::Result<T>) -> (&'static str, String) {
+    match made {
+        Err(sonata_core::CoreError::Refused(why)) => (why.code(), why.to_string()),
+        Err(other) => panic!("expected a refusal, got {other}"),
+        Ok(_) => panic!("expected a refusal, but it was made"),
+    }
+}
+
+fn needs_copies() -> (&'static str, String) {
+    ("deliveryProofNeedsCopies", NEEDS_COPIES.to_string())
+}
+
+/// The runs of workflows the project has, in any state.
+fn runs(p: &Project) -> i64 {
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    db.query_row("SELECT COUNT(*) FROM workflow_runs", [], |row| row.get(0)).unwrap()
+}
+
+fn has_copy(p: &Project, task: &WorkItem) -> bool {
+    Store::open(&p.h.paths.db_path()).unwrap().delivery_copy(&task.id).unwrap().is_some()
+}
+
+#[tokio::test]
+async fn dev_fix_a_defect_is_refused_before_anything_is_made_while_tasks_get_no_copy_of_their_own() {
+    let p = project().await;
+    separate_copies(&p, false);
+    let made = p.h.engine.create_work_item(task(FIX_A_DEFECT, "Keep the zero in small cents", ReviewDepth::One));
+    assert_eq!(refusal_of(made), needs_copies());
+    settle().await;
+    assert!(p.h.engine.list_work_items().await.unwrap().is_empty(), "no task is made");
+    assert_eq!(runs(&p), 0, "no run is made");
+    assert!(p.h.engine.list_sessions(&p.writer.id).await.unwrap().is_empty(), "no bot is asked");
+
+    let quick = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    at(&p, run_of(&quick), "change", &p.writer).await;
+    assert!(!has_copy(&p, &quick), "a route that proves nothing still works in the user's own checkout");
+
+    separate_copies(&p, true);
+    let defect = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    assert_eq!(path(&p, run_of(&defect)), ["reproduce"]);
+    copy_of(&p, &defect);
+}
+
+#[tokio::test]
+async fn a_waiting_defect_task_fails_with_the_reason_when_copies_were_turned_off_before_it_starts() {
+    let p = project().await;
+    let input =
+        NewWorkItem { manual_start: true, ..task(FIX_A_DEFECT, "Keep the zero in small cents", ReviewDepth::One) };
+    let waiting = p.h.engine.create_work_item(input).unwrap();
+    assert_eq!(waiting.state, "pending");
+    separate_copies(&p, false);
+
+    assert_eq!(refusal_of(p.h.engine.start_work_item(&waiting.id)), needs_copies());
+    settle().await;
+    let failed = item(&p, &waiting.id).await;
+    assert_eq!((failed.state.as_str(), failed.outcome.as_deref()), ("finished", Some("failed")));
+    assert_eq!(failed.execution.as_ref().and_then(|task| task.review.as_deref()), Some(NEEDS_COPIES));
+    assert!(failed.workflow_run_id.is_none() && failed.session_ids.is_empty(), "no bot was asked");
+    assert_eq!(runs(&p), 0, "no run is made");
+    assert!(!has_copy(&p, &waiting));
+}
+
+#[tokio::test]
+async fn a_defect_delivery_that_has_its_copy_still_proves_the_defect_there_after_copies_are_turned_off() {
+    let p = project().await;
+    let task = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    separate_copies(&p, false);
+
+    let tested = reproduce(&p, run, &copy, FAILING_TEST).await;
+    let told = check_reproduction(&p, run, &copy, "passed").await;
+    assert!(told.contains(&format!("at commit {}, the test @dev-writer saw fail.", &tested[..12])), "{told}");
+    let fixed = fix_defect(&p, run, &copy, &[SRC_FIX]).await;
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let (report, files) = fix_reviewed(&copy, NEW_TEST);
+    let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    assert!(hand_in(&p, &review, result("The fix is ready.", &files, Some(report), None)).await.ok);
+    assert_done(&p, &task).await;
+    let proved = receipt_at(&p, run, "review", 1).stamp.and_then(|s| s.proof).expect("Sonata recorded the proof");
+    assert_eq!((proved.failed_at, proved.passes_at), (tested, Some(fixed)));
+}
+
+#[tokio::test]
+async fn a_part_that_proves_a_defect_is_added_only_to_a_delivery_that_has_its_own_copy() {
+    let p = project().await;
+    let with_copy = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    separate_copies(&p, false);
+    let without = start(&p, "Dev: Quick fix", "Fix the import button label").await;
+    let writer = at(&p, run_of(&without), "change", &p.writer).await;
+
+    let request = p.h.engine.get_workflow_run(run_of(&without)).unwrap().visits[0].request_message.clone();
+    let plan = sonata_core::orchestration::Plan {
+        title: "Keep the zero in small cents".into(),
+        goal: "Prices keep their cents".into(),
+        tasks: vec![sonata_core::orchestration::TaskSpec {
+            key: "defect".into(),
+            title: "Keep the zero in small cents".into(),
+            instructions: "Prices under a euro lose their last zero.".into(),
+            acceptance_criteria: vec!["Prices keep their cents".into()],
+            executor: Executor::Workflow { name: FIX_A_DEFECT.into() },
+            depends_on: vec![],
+            files: vec![],
+            manual_start: false,
+        }],
+    };
+    let planned = p.h.engine.start_orchestration(&writer.id, &request, "defect-part", plan);
+    assert_eq!(refusal_of(planned), needs_copies(), "a bot's part");
+
+    let under = |parent: &WorkItem| NewWorkItem {
+        parent_id: Some(parent.id.clone()),
+        ..task(FIX_A_DEFECT, "Keep the zero in small cents", ReviewDepth::One)
+    };
+    assert_eq!(refusal_of(p.h.engine.create_work_item(under(&without))), needs_copies(), "a subtask on the board");
+    assert_eq!(runs(&p), 2, "no run is made");
+    let kept = p.h.engine.create_work_item(under(&with_copy));
+    assert!(kept.is_ok(), "the delivery that has a copy keeps it: {kept:?}");
+}
+
+#[tokio::test]
+async fn a_workflow_that_proves_a_defect_does_not_start_from_a_chat_outside_a_delivery() {
+    let p = project().await;
+    separate_copies(&p, false);
+    let route = p.h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == FIX_A_DEFECT).expect(FIX_A_DEFECT);
+    let mut def = route.def;
+    for step in &mut def.steps {
+        step.bot_id = match step.role.take() {
+            Some(DeliveryRole::Writer) => p.writer.id.clone(),
+            Some(DeliveryRole::Reviewer) => p.reviewer.id.clone(),
+            Some(DeliveryRole::Qa) => p.qa.id.clone(),
+            None => step.bot_id.clone(),
+        };
+    }
+    let name = "Fix it test first";
+    let own = p.h.engine.create_workflow(NewWorkflow { name: name.into(), when_to_use: String::new(), def }).unwrap();
+
+    let started = p.h.engine.start_workflow(&own.id, "Prices under a euro lose their last zero.", &[]);
+    let why = NEEDS_COPIES.replace(FIX_A_DEFECT, name);
+    assert_eq!(refusal_of(started), ("deliveryProofNeedsCopies", why));
+    assert_eq!(runs(&p), 0, "no run is made");
+}
+
+/// A bot suggests Dev: Fix a defect only where the PM could create it: the card would lead to a refusal.
+#[tokio::test]
+async fn a_bot_suggests_dev_fix_a_defect_only_where_tasks_get_their_own_copy() {
+    let p = project().await;
+    let (chat, _) = p.h.engine.start_session_with_message(&p.writer.id, "Prices lose their last zero.", &[]).unwrap();
+    p.h.engine.pump_session(&chat.id).await;
+    separate_copies(&p, false);
+    let said = submit(&p, &chat, suggest(FIX_A_DEFECT, None)).await.error.map(|e| e.message);
+    assert_eq!(
+        said.as_deref(),
+        Some(
+            "A task that runs \"Dev: Fix a defect\" proves the defect with commits in its own copy of the code, and \
+             Delivery setup gives tasks no copy of their own here. Suggest another workflow, or tell the user that \
+             it needs “Give each task its own copy of the code” turned on in Delivery setup."
+        )
+    );
+    let cards =
+        || p.h.engine.session_messages(&chat.id).unwrap().into_iter().filter(|m| m.system_code.is_some()).count();
+    assert_eq!(cards(), 0, "no card is shown");
+    assert!(submit(&p, &chat, suggest("Dev: Quick fix", None)).await.ok);
+    separate_copies(&p, true);
+    assert!(submit(&p, &chat, suggest(FIX_A_DEFECT, None)).await.ok);
+    assert_eq!(cards(), 2);
+}

@@ -547,7 +547,10 @@ tasks that start afterwards: a delivery whose copy is `ready` keeps working in i
 the engine keeps reading it for its checks (approved files on disk, the receipt's
 candidate, proofs, the programs bots left running; `ready_copy` asks only for the
 `ready` row, not for the setting), and `tidy_copies` removes it once the delivery
-is over, as before.
+is over, as before. A workflow that proves a defect needs a copy to prove it in, so
+with separate copies off a new delivery of it is refused, and one made earlier
+that starts afterwards without a `ready` copy fails, with `deliveryProofNeedsCopies`
+(delivery-routes.md §3.18).
 
 **What the engine does to the user's repository** (the only writes):
 

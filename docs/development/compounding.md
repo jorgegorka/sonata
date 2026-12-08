@@ -178,6 +178,9 @@ The route proves from receipts and commits that a test failed before the fix and
   says "Test first: `npm test -- price.test.js` failed before the fix and passes after it.", the command in a code
   element, exactly as the bot ran it, quote marks included (live-trial.md, findings, fifth run, 3). The receipt view
   labels the status "Failed as expected (shows the defect)".
+- **Where it runs.** Only where its run has the delivery's own copy of the code, where the engine reads the commits:
+  with separate copies off, a new delivery of it is refused before any bot works, with `deliveryProofNeedsCopies`
+  (delivery-routes.md §3.18). A delivery that already has its copy keeps proving there.
 - **What it can't tell.** That the test tests the reported defect. The independent confirm step judges that.
 
 ### 2.5 Publication in the engine

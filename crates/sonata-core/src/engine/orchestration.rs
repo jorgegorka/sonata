@@ -46,6 +46,14 @@ impl Engine {
                             .get_workflow_by_name(name)?
                             .ok_or_else(|| invalid(format!("Workflow {name} does not exist in this project.")))?;
                         self.check_runs_in_delivery(&workflow.name, &workflow.def, Some(&session.id))?;
+                        // A part works in the copy of the delivery the planner's chat belongs to, which has started.
+                        let root = self.store.root_task_of_session(&session.id)?;
+                        self.check_proof_copy(
+                            &workflow.name,
+                            &workflow.def,
+                            root.as_ref().map(|root| root.id.as_str()),
+                            false,
+                        )?;
                         let input = NewWorkflow {
                             name: workflow.name.clone(),
                             when_to_use: workflow.when_to_use,

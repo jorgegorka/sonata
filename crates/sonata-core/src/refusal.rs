@@ -278,6 +278,14 @@ pub enum Refusal {
     /// The task fails with this text, so it is the whole sentence.
     #[error("Sonata could not prepare a copy of the code for this task: {error}")]
     DeliveryCopyFailed { error: String },
+    /// A run of a workflow with a step that proves a defect (`VerdictRule.proves`) that would have no copy of the code
+    /// of its own, where Sonata reads the commits that prove it: Delivery setup gives new tasks none, and its delivery
+    /// has none. A task that can't start for it fails with this text, so it is the whole sentence.
+    #[error(
+        "{workflow} proves the defect with commits in its own copy of the code. Turn on “Give each task its own copy \
+         of the code” in Delivery setup to run it."
+    )]
+    DeliveryProofNeedsCopies { workflow: String },
     #[error("the delivery settings are not saved yet")]
     DeliveryNotSet,
     #[error("the setup check is still running")]
@@ -459,6 +467,7 @@ impl Refusal {
             Refusal::DeliveryRemoteUnsupported { .. } => "deliveryRemoteUnsupported",
             Refusal::DeliveryTargetRequired => "deliveryTargetRequired",
             Refusal::DeliveryCopyFailed { .. } => "deliveryCopyFailed",
+            Refusal::DeliveryProofNeedsCopies { .. } => "deliveryProofNeedsCopies",
             Refusal::DeliveryNotSet => "deliveryNotSet",
             Refusal::DeliveryCheckRunning => "deliveryCheckRunning",
             Refusal::DeliveryCheckNoBot => "deliveryCheckNoBot",
@@ -567,7 +576,9 @@ impl Refusal {
             Refusal::ImportDependsOn(name) => json!({ "name": name }),
             Refusal::DeliveryRepositoryNotGit { path } => json!({ "path": path }),
             Refusal::DeliveryBaseBranchUnknown { branch } => json!({ "branch": branch }),
-            Refusal::DeliveryWorkflowOwnCopy { workflow } => json!({ "workflow": workflow }),
+            Refusal::DeliveryWorkflowOwnCopy { workflow } | Refusal::DeliveryProofNeedsCopies { workflow } => {
+                json!({ "workflow": workflow })
+            }
             Refusal::DeliveryRoleMissing { role } | Refusal::DeliveryRoleNotSet { role } => {
                 json!({ "role": role.as_str() })
             }
@@ -735,6 +746,7 @@ impl Refusal {
             Refusal::DeliveryRemoteUnsupported { remote: "origin".into() },
             Refusal::DeliveryTargetRequired,
             Refusal::DeliveryCopyFailed { error: "the repository has no branch main".into() },
+            Refusal::DeliveryProofNeedsCopies { workflow: "Dev: Fix a defect".into() },
             Refusal::DeliveryNotSet,
             Refusal::DeliveryCheckRunning,
             Refusal::DeliveryCheckNoBot,
@@ -857,6 +869,21 @@ mod tests {
             assert_eq!((refusal.code(), refusal.params()), (code, params));
             assert!(examples.iter().any(|e| e.code() == code), "{code} has no example for the locale check");
         }
+    }
+
+    #[test]
+    fn a_proof_refusal_names_the_workflow_in_the_sentence_a_task_fails_with() {
+        let refusal = Refusal::DeliveryProofNeedsCopies { workflow: "Dev: Fix a defect".into() };
+        assert_eq!(
+            (refusal.code(), refusal.params()),
+            ("deliveryProofNeedsCopies", json!({ "workflow": "Dev: Fix a defect" }))
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "Dev: Fix a defect proves the defect with commits in its own copy of the code. Turn on “Give each task its \
+             own copy of the code” in Delivery setup to run it."
+        );
+        assert!(Refusal::examples().iter().any(|e| e.code() == "deliveryProofNeedsCopies"));
     }
 
     #[test]

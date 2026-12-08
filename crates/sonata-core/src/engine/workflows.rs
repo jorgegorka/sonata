@@ -249,6 +249,9 @@ impl Engine {
             def: workflow.def.clone(),
         };
         self.check_runs_in_delivery(&workflow.name, &workflow.def, opener.map(|(session, _)| session))?;
+        // The run works in the copy of the delivery its opener belongs to, which has one by now or never will.
+        let root = opener.map(|(session, _)| self.store.root_task_of_session(session)).transpose()?.flatten();
+        self.check_proof_copy(&workflow.name, &workflow.def, root.as_ref().map(|root| root.id.as_str()), false)?;
         let def = self.startable(&snapshot)?;
         attachments::check(files, Path::new("/")).map_err(Refusal::Attachment)?;
         let first = def.start.clone().ok_or(Refusal::WorkflowNoStart)?;

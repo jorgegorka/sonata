@@ -80,7 +80,7 @@ const ERROR_CODES = [
   "deliveryGitMissing", "deliveryRepositoryNotGit", "deliveryRepositoryInsideSonata", "deliveryBaseBranchUnknown",
   "deliveryWorkflowOwnCopy", "deliveryWorkflowGone", "deliveryTestCommandLines", "deliveryRoleMissing", "deliveryRoleVendorUnknown",
   "deliveryReviewerSameVendor", "deliveryTesterSameVendor", "deliveryRemoteUnknown", "deliveryRemoteUnsupported",
-  "deliveryTargetRequired", "deliveryCopyFailed", "deliveryNotSet", "deliveryCheckRunning", "deliveryCheckNoBot",
+  "deliveryTargetRequired", "deliveryCopyFailed", "deliveryProofNeedsCopies", "deliveryNotSet", "deliveryCheckRunning", "deliveryCheckNoBot",
   "deliveryRolesBreakWorkflow", "deliveryRoleNotSet", "deliveryForgeMissing", "deliveryForgeSignedOut",
   "publicationNotAllowed", "publicationBranchMoved", "publicationUnreviewed", "publicationRemoteChanged",
   "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed", "publicationProgramFailed",

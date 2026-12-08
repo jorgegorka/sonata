@@ -79,6 +79,22 @@ impl Engine {
                 );
             }
         }
+        // Nor a workflow that proves a defect where the new task would have no copy of the code to prove it in.
+        match self.check_proof_copy(&workflow.name, &workflow.def, None, true) {
+            Ok(()) => {}
+            Err(CoreError::Refused(Refusal::DeliveryProofNeedsCopies { .. })) => {
+                return refuse(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "A task that runs \"{}\" proves the defect with commits in its own copy of the code, and \
+                         Delivery setup gives tasks no copy of their own here. Suggest another workflow, or tell the \
+                         user that it needs “Give each task its own copy of the code” turned on in Delivery setup.",
+                        workflow.name
+                    ),
+                );
+            }
+            Err(e) => return internal(e),
+        }
         let session = match self.store.get_session(&caller.session_id) {
             Ok(Some(session)) => session,
             Ok(None) => return not_a_bot(),
