@@ -738,6 +738,9 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-publication-state.uncertain, .delivery-publication-state.merged, .delivery-publication-state.closed,
 .delivery-publication-behind { color: var(--waits); }
 .delivery-publication-url { font-size: 12px; }
+/* A pull request's address reads as the app's other links do, in its accent, in every theme. */
+.delivery-publication-url a { color: var(--accent); text-decoration: none; }
+.delivery-publication-url a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .delivery-card > .actions { margin-top: 16px; }
 .delivery-now .link-button { font-size: inherit; text-align: left; overflow-wrap: anywhere; }
 .delivery-held { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
@@ -768,6 +771,12 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .overview-task .link-button { text-align: left; padding: 0; display: block; overflow-wrap: anywhere; }
 .overview-task span, .overview-task small { display: block; font-size: 12px; margin-top: 4px; }
 .overview-task p { margin-top: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* An earlier branch reads as a task row does: when it was put away, then its deliveries beside its pull request, then
+ * Details, each line flush with the one above. After the task row's rules, which it overrides. */
+.overview-branch-left { align-items: baseline; gap: 4px 12px; }
+.overview-branch-left > p, .overview-branch-left > details { margin: 0; }
+.overview-branch-left > .overview-branch-left-when, .overview-branch-left > details { flex-basis: 100%; }
+.overview-branch-left > .overview-branch-left-when { font-weight: 500; }
 .overview-note { font-size: 12px; }
 .overview-empty { padding: 40px 24px; border: 1px dashed var(--border); border-radius: 12px; text-align: center; }
 .overview-empty > .ui-icon { width: 32px; height: 32px; color: var(--accent); margin-bottom: 16px; }

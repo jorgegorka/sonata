@@ -20,12 +20,12 @@ interface Props {
 
 /** The project's branch, above its deliveries: how many finished deliveries are on it, which delivery works on it now, its
  * draft pull request, which the PM opens and updates, and Start a new branch. None of it is automatic. Below, folded, the
- * earlier branches that hold finished deliveries, each with its pull request when it has one, so that no delivery's work
- * drops out of sight with its branch. A branch's name, folder and Sonata's own error are for whoever set up the project,
- * under Details. Nothing shows when the project has no branch and never had one, as with separate copies off from the
- * start. */
+ * earlier branches that hold finished deliveries, each with when it was put away, which tells two of them apart, and its pull
+ * request when it has one, so that no delivery's work drops out of sight with its branch. A branch's name, folder and
+ * Sonata's own error are for whoever set up the project, under Details. Nothing shows when the project has no branch and
+ * never had one, as with separate copies off from the start. */
 export default function ProjectBranchPanel({ branch, earlier, onChanged, onError }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   if (!branch && earlier.length === 0) return null;
   return <section className="overview-branch" aria-label={t("overview.branch.title")}>
     <div className="overview-section-heading"><h2>{t("overview.branch.title")}</h2></div>
@@ -33,7 +33,9 @@ export default function ProjectBranchPanel({ branch, earlier, onChanged, onError
     {branch && <CurrentBranch key={branch.id} branch={branch} onChanged={onChanged} onError={onError} />}
     {earlier.length > 0 && <details className="overview-branch-earlier"><summary>{t("overview.branch.earlier")}</summary>
       <ul className="overview-task-list">{earlier.map(left => <li key={left.id} className="overview-task overview-branch-left">
-        <p>{deliveriesText(left.deliveries, t)}</p>
+        {left.retired_at && <p className="overview-branch-left-when">
+          {t("overview.branch.putAway", { date: putAwayDate(left.retired_at, i18n.language) })}</p>}
+        <p className="muted">{deliveriesText(left.deliveries, t)}</p>
         {left.publication?.url && <ForgeLink url={left.publication.url} repository={left.publication.repository}
           label={t("publication.view", { forge: t(`deliverySetup.forge_${left.publication.forge}`) })} onError={onError} />}
         {left.branch && <details><summary>{t("overview.copyKeptDetails")}</summary>
@@ -42,6 +44,11 @@ export default function ProjectBranchPanel({ branch, earlier, onChanged, onError
       </li>)}</ul>
     </details>}
   </section>;
+}
+
+/** When an earlier branch was put away, in the UI's language, as a task's runs are dated. */
+function putAwayDate(iso: string, locale: string): string {
+  return new Date(iso).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /** How many finished deliveries a branch holds. A delivery that works on it now is not one yet, though its commits are

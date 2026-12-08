@@ -320,7 +320,7 @@ describe("en.json", () => {
     }
     for (const key of [
       "title", "intro", "deliveries_one", "deliveries_other", "none", "working", "name", "startNew", "startNewConfirm", "startNewUnpublished_one",
-      "startNewUnpublished_other", "retiring", "problem", "earlier",
+      "startNewUnpublished_other", "retiring", "problem", "earlier", "putAway",
     ]) {
       expect(en).toHaveProperty(["overview", "branch", key]);
     }

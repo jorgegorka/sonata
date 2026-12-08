@@ -1011,7 +1011,7 @@ describe("the project's branch", () => {
     const earlier = panel()!.querySelector<HTMLDetailsElement>("details.overview-branch-earlier")!;
     expect(earlier.open).toBe(false);
     const items = [...earlier.querySelectorAll<HTMLElement>(".overview-branch-left")];
-    expect(items.map(item => item.querySelector(":scope > p")?.textContent)).toEqual(
+    expect(items.map(item => item.querySelector(":scope > p:not(.overview-branch-left-when)")?.textContent)).toEqual(
       ["2 finished deliveries on it", "1 finished delivery on it", "3 finished deliveries on it"]);
     expect(items.map(item => item.querySelectorAll("a").length)).toEqual([0, 0, 1]);
     const link = items[2].querySelector("a")!;
@@ -1025,6 +1025,36 @@ describe("the project's branch", () => {
       expect(details.querySelector("code")?.textContent).toBe(name);
       expect([...items[at].querySelectorAll(":scope > p")].some(p => p.textContent?.includes(name)), name).toBe(false);
     }
+  });
+
+  it("dates each earlier branch by when it was put away, in the UI's language, and gives no date while it is still put away", async () => {
+    const at = { b2: "2026-12-02T10:00:00.000Z", b1: "2026-11-20T15:30:00.000Z" };
+    data.earlier_branches = [
+      { id: "b2", branch: "sonata/shop-2", retired_at: at.b2, deliveries: 2, publication: null },
+      { id: "b1", branch: "sonata/shop-1", retired_at: at.b1, deliveries: 2, publication: null },
+      { id: "b0", branch: "sonata/shop", retired_at: null, deliveries: 3, publication: null },
+    ];
+    const rows = () => [...panel()!.querySelectorAll<HTMLElement>(".overview-branch-left")];
+    // The date, then the count: the first line of a row says which branch it is, without its name.
+    const firstLines = () => rows().map(row => row.querySelector(":scope > p")?.textContent);
+    const dated = (iso: string, language: string) =>
+      new Date(iso).toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+    await render();
+    expect(firstLines()).toEqual([`Put away on ${dated(at.b2, "en")}`, `Put away on ${dated(at.b1, "en")}`, "3 finished deliveries on it"]);
+    expect(firstLines()[0]).toMatch(/^Put away on (Dec|Nov) \d{1,2}, 2026, \d{1,2}:\d{2}\s[AP]M$/);
+    expect(firstLines()[0]).not.toBe(firstLines()[1]);
+    expect(rows().map(row => row.querySelectorAll(".overview-branch-left-when").length)).toEqual([1, 1, 0]);
+    expect(rows().map(row => [...row.querySelectorAll(":scope > p")].map(p => p.textContent))[1])
+      .toEqual([`Put away on ${dated(at.b1, "en")}`, "2 finished deliveries on it"]);
+
+    for (const [language, word] of [["es", "Guardada el"], ["de", "Beiseitegelegt am"], ["fr", "Rangée le"]] as const) {
+      await act(async () => { await i18n.changeLanguage(language); });
+      await act(async () => root.unmount()); root = createRoot(host);
+      await render();
+      expect(firstLines()[0], language).toBe(`${word} ${dated(at.b2, language)}`);
+      expect(rows()[2].querySelector(".overview-branch-left-when"), language).toBeNull();
+    }
+    expect(firstLines()[0]).toMatch(/^Rangée le \d{1,2} (nov\.|déc\.) 2026/);
   });
 
   it("never says the pull request is updated or has every delivery beside Update pull request, nor offers Update when it lacks none", async () => {

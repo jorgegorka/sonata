@@ -1374,7 +1374,8 @@
       "startNewUnpublished_other": "{{count}} entregas terminadas de esta rama aún no están en su pull request.",
       "retiring": "Sonata está guardando la rama anterior. La siguiente entrega empieza una nueva.",
       "problem": "Sonata no puede usar esta rama ahora mismo y lo volverá a intentar más tarde. Pide a quien configuró este proyecto que la revise.",
-      "earlier": "Ramas anteriores"
+      "earlier": "Ramas anteriores",
+      "putAway": "Guardada el {{date}}"
     },
     "openTask": "Abrir tarea",
     "asks": "@{{handle}} pregunta",

@@ -1374,7 +1374,8 @@
       "startNewUnpublished_other": "{{count}} livraisons terminées sur cette branche ne sont pas encore dans sa pull request.",
       "retiring": "Sonata range l’ancienne branche. La livraison suivante en commence une nouvelle.",
       "problem": "Sonata ne peut pas utiliser cette branche pour l’instant et réessaiera plus tard. Demandez à la personne qui a configuré ce projet de l’examiner.",
-      "earlier": "Branches précédentes"
+      "earlier": "Branches précédentes",
+      "putAway": "Rangée le {{date}}"
     },
     "openTask": "Ouvrir la tâche",
     "asks": "@{{handle}} demande",

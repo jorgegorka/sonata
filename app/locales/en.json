@@ -1374,7 +1374,8 @@
       "startNewUnpublished_other": "{{count}} finished deliveries on this branch aren't in its pull request yet.",
       "retiring": "Sonata is putting the old branch away. The next delivery starts a new one.",
       "problem": "Sonata can't use this branch right now and will try again later. Ask whoever set up this project to look at it.",
-      "earlier": "Earlier branches"
+      "earlier": "Earlier branches",
+      "putAway": "Put away on {{date}}"
     },
     "openTask": "Open task",
     "asks": "@{{handle}} asks",

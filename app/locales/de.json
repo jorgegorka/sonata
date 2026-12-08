@@ -1374,7 +1374,8 @@
       "startNewUnpublished_other": "{{count}} fertige Lieferungen auf diesem Branch sind noch nicht in seinem Pull Request.",
       "retiring": "Sonata legt den alten Branch beiseite. Die nächste Lieferung beginnt einen neuen.",
       "problem": "Sonata kann diesen Branch gerade nicht verwenden und versucht es später erneut. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen.",
-      "earlier": "Frühere Branches"
+      "earlier": "Frühere Branches",
+      "putAway": "Beiseitegelegt am {{date}}"
     },
     "openTask": "Aufgabe öffnen",
     "asks": "@{{handle}} fragt",
