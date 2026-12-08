@@ -103,7 +103,7 @@ pub struct Publication {          // drafts only: there is no other mode
     pub remote: String,           // e.g. "origin"
     pub target: String,           // branch pull requests go into
     pub remote_url: String,       // recorded by the engine at save
-    pub repository: String,       // host/owner/repo, recorded by the engine at save
+    pub repository: String,       // host[:port]/owner/repo, recorded by the engine at save
     pub allowed_at: String,
 }
 ```
@@ -112,6 +112,19 @@ pub struct Publication {          // drafts only: there is no other mode
 (`remote_identity`, `engine/delivery.rs`); publishing checks both again before it
 pushes ([compounding.md](compounding.md) §2.5, `engine/publication.rs`).
 The engine fills them; the UI never sends them.
+
+`repository` is the address's host in lower case (an IPv6 one in its brackets),
+then its path without trailing slashes or `.git`. An https address on a port
+other than 443 keeps the port, `gitlab.example:8443/group/repo`, because the
+forge's web pages and API answer there too: the setup check's sign-in question,
+`gh` and `glab` go to that port, and the pull request's link opens only there.
+`:443` is the same as no port. An `ssh://` address's port is only its SSH
+server's, so it is left out (`user@host:path` names none). A record saved before
+this rule names an https address's host without its port. Publishing then
+refuses with "no longer sends changes to the address Delivery setup recorded",
+and the setup check's `publication` item fails with the address as its detail,
+as it passes only when the remote's one push address is `remote_url` and still
+names `repository`. Saving Delivery setup again records the port.
 
 The view returned to the UI:
 
@@ -303,19 +316,21 @@ break later. They come back in `problems`, and nothing is blocked.
    - `roles`: §4.1 rules. Skipped when no role is set. (2026-12-07: a role whose
      bot left the project fails it; the AI company rules only warn, result
      `warning`, shown as "Passed, with advice".)
-   - `publication`: the remote still has exactly one push URL, and it equals the
-     recorded `remote_url`. Skipped when draft pull requests are not allowed, or
-     when Git is missing or the folder is not the checkout root. It still runs
-     when only the base branch is missing. A gone remote gives
-     `deliveryRemoteUnknown`. Two or more push URLs, or one that is not a plain
-     https or ssh address, give `deliveryRemoteUnsupported`. A single push URL
-     that changed matches no §4.1 rule: it fails with that URL in `detail`.
+   - `publication`: the remote still has exactly one push URL, it equals the
+     recorded `remote_url`, and it still names the recorded `repository` (a
+     repository recorded before an https port was kept does not). Skipped when
+     draft pull requests are not allowed, or when Git is missing or the folder is
+     not the checkout root. It still runs when only the base branch is missing. A
+     gone remote gives `deliveryRemoteUnknown`. Two or more push URLs, or one
+     that is not a plain https or ssh address, give `deliveryRemoteUnsupported`.
+     A single push URL that changed, or names another repository than the
+     recorded one, matches no §4.1 rule: it fails with that URL in `detail`.
    - `forge`: the forge's own tool, `gh` or `glab`, found on the engine's command
-     PATH, says it is signed in to the host of the recorded `repository`
-     (`<cli> auth status --hostname=<host>`, run from an empty folder of
-     Sonata's). It asks the tool only; Sonata reads and stores no token. Skipped
-     when draft pull requests are not allowed. A missing tool gives
-     `deliveryForgeMissing`; a tool that is not signed in gives
+     PATH, says it is signed in to the host of the recorded `repository`, with
+     its port when it names one (`<cli> auth status --hostname=<host>`, run from
+     an empty folder of Sonata's). It asks the tool only; Sonata reads and stores
+     no token. Skipped when draft pull requests are not allowed. A missing tool
+     gives `deliveryForgeMissing`; a tool that is not signed in gives
      `deliveryForgeSignedOut`; a tool that times out or can't run fails with its
      words in `detail`. Since Phase 4 (compounding.md T20).
 4. **Bot checks**: `tests` if a test command is set, `browser` if browser QA is

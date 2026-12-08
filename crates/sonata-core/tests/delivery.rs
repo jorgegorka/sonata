@@ -1301,6 +1301,32 @@ fn the_publication_check_names_a_push_address_that_changed() {
 }
 
 #[test]
+fn the_publication_check_fails_on_a_repository_recorded_without_its_https_port_until_setup_is_saved_again() {
+    let s = setup();
+    let address = "https://git.example.com:8443/acme/shop.git";
+    s.repo.git(&["remote", "add", "origin", address]);
+    let input = DeliverySettingsInput { publication: drafts("origin", "main"), ..engine_only(&s) };
+    let saved = s.h.engine.save_delivery_settings(input.clone()).unwrap().settings.unwrap();
+    assert_eq!(saved.publication.as_ref().map(|p| p.repository.as_str()), Some("git.example.com:8443/acme/shop"));
+    // As a version that dropped an https address's port recorded it.
+    let mut earlier = saved;
+    earlier.publication.as_mut().unwrap().repository = "git.example.com/acme/shop".into();
+    Store::open(&s.h.paths.db_path()).unwrap().save_delivery_settings(&earlier).unwrap();
+
+    let view = check(&s.h.engine).unwrap();
+
+    let stale = item(&view, "publication");
+    assert_eq!(
+        (word(stale.result), stale.detail.as_deref(), stale.problems.len()),
+        ("failed".into(), Some(address), 0)
+    );
+    assert_eq!(status(&view), "problems");
+
+    s.h.engine.save_delivery_settings(input).unwrap();
+    assert_eq!(word(item(&check(&s.h.engine).unwrap(), "publication").result), "passed", "saved again");
+}
+
+#[test]
 fn with_separate_copies_off_no_bots_and_no_pull_requests_those_checks_are_skipped() {
     let s = setup();
     let input = DeliverySettingsInput { separate_copies: false, roles: DeliveryRoles::default(), ..engine_only(&s) };

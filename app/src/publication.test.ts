@@ -12,6 +12,25 @@ describe("a pull request's link", () => {
       .toBe("https://gitlab.example.com/acme/shop/-/merge_requests/3");
   });
 
+  it("opens an address on the port the recorded repository names, and 443 is the same as no port", () => {
+    const onPort = "gitlab.example.com:8443/acme/shop";
+    expect(forgeLink("https://gitlab.example.com:8443/acme/shop/-/merge_requests/3", onPort))
+      .toBe("https://gitlab.example.com:8443/acme/shop/-/merge_requests/3");
+    expect(forgeLink("https://GitLab.example.com:8443/acme/shop/-/merge_requests/3", "GitLab.example.com:8443/acme/shop"))
+      .toBe("https://gitlab.example.com:8443/acme/shop/-/merge_requests/3");
+    expect(forgeLink("https://[2001:db8::1]:8443/acme/shop/pull/7", "[2001:db8::1]:8443/acme/shop"))
+      .toBe("https://[2001:db8::1]:8443/acme/shop/pull/7");
+    expect(forgeLink("https://github.com:443/acme/shop/pull/7", repository)).toBe("https://github.com/acme/shop/pull/7");
+    for (const url of [
+      "https://gitlab.example.com/acme/shop/-/merge_requests/3",
+      "https://gitlab.example.com:443/acme/shop/-/merge_requests/3",
+      "https://gitlab.example.com:9443/acme/shop/-/merge_requests/3",
+      "http://gitlab.example.com:8443/acme/shop/-/merge_requests/3",
+    ]) {
+      expect(forgeLink(url, onPort), url).toBeNull();
+    }
+  });
+
   it("opens no other address", () => {
     for (const url of [
       "http://github.com/acme/shop/pull/7",

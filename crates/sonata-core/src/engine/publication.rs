@@ -162,6 +162,8 @@ struct ForgeTool<'a> {
     forge: Forge,
     tool: PathBuf,
     scratch: Scratch,
+    /// `host/owner/repo`, the host with its port when it names one. `gh` takes it as it is; `glab` as an https
+    /// address, which keeps the port. (`gh` would drop the port from an address.)
     repository: &'a str,
     branch: &'a str,
     target: &'a str,
@@ -215,7 +217,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether the forge's tool is there and signed in to the forge's host: the setup check's `forge` item.
+    /// Whether the forge's tool is there and signed in to the forge's host: the setup check's `forge` item. The host
+    /// is the recorded repository's, with its port when it names one (`gitlab.example:8443`), so the tool is asked
+    /// about the server that publishing goes to.
     pub(super) fn forge_sign_in(&self, publication: &Publication) -> SignIn {
         let cli = cli(publication.forge);
         let Some(tool) = self.forge_tool(cli) else {

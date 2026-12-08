@@ -203,9 +203,11 @@ The route proves from receipts and commits that a test failed before the fix and
   after Sonata's last check"). The copy is usually gone by then; the branch stays in the repository
   (`delivery-settings.md`, §3.3), so the push runs there. (3) The remote again, as `publication.py` did: `git remote
   get-url --push --all <remote>` must be exactly the recorded `remote_url`, naming the recorded `repository`
-  (`remote_identity`, `engine/delivery.rs:1546`). `get-url` has already applied `pushurl`, `insteadOf` and
-  `pushInsteadOf`, and `git ls-remote --get-url <remote_url>` must print it unchanged, so no `insteadOf` rule rewrites
-  it again. (4) Look first: `gh pr list --repo <repository> --state all --head <branch> --base <target> --json
+  (`remote_identity`, `engine/delivery.rs`; an https address on a port other than 443 keeps it in `repository`,
+  `gitlab.example:8443/group/repo`, while an ssh address's port is the SSH server's and is left out,
+  `delivery-settings.md` §2.1). `get-url` has already applied `pushurl`, `insteadOf` and `pushInsteadOf`, and `git
+  ls-remote --get-url <remote_url>` must print it unchanged, so no `insteadOf` rule rewrites it again. (4) Look first:
+  `gh pr list --repo <repository> --state all --head <branch> --base <target> --json
   url,state,headRefName,baseRefName,isCrossRepository`, keeping same-repository matches (`glab mr list` likewise). One
   open: record it, push nothing. One closed or merged: stop and link it. More than one: stop. (5) Record `pushing`,
   then `git push --porcelain --no-follow-tags <remote_url> <head>:refs/heads/<branch>`: an explicit refspec, no `+`,
@@ -224,8 +226,9 @@ The route proves from receipts and commits that a test failed before the fix and
   show the pinned head; a `pushInsteadOf` rule that sent the push elsewhere fails here. (7) Record `creating`, then
   `gh pr create --repo <repository> --head <branch> --base <target> --draft --title <title> --body-file <file>` (or
   `glab mr create --repo https://<repository> --source-branch … --target-branch … --draft --yes`), run from an empty
-  folder of Sonata's so that the forge CLI reads no repository of the user's. (8) Look again: `created` with the link,
-  or `uncertain`.
+  folder of Sonata's so that the forge CLI reads no repository of the user's. Both forms keep a port in `repository`:
+  `gh` reads `--repo` as `[HOST/]OWNER/REPO` with the port in the host (it would drop the port from an https
+  address), `glab` keeps it in the address. (8) Look again: `created` with the link, or `uncertain`.
 - **Title and body.** The task's title, flattened. The body is the engine's: "Opened by Sonata as a draft.", the
   request quoted line by line (`prompts::quote`), each verdict step's last outcome and round, "Verified: 5/5
   requirements", the `failed_before` list, the test-first line, and "Reviewed commit: <sha>". No bot result text.
@@ -234,8 +237,9 @@ The route proves from receipts and commits that a test failed before the fix and
   was opened. Check on GitHub, then try again." Try again always looks first, so a request that was opened is found;
   if none is found after `uncertain`, the PM confirms "Open one now?". At startup, `pushing` becomes `failed` and
   `creating` becomes `uncertain`. A failed publication never changes the delivery's own outcome.
-- **The setup check.** A new item `forge`: `gh auth status --hostname <host>` (or `glab`), passed, or a problem that
-  says to sign in. This and publishing are the engine's first network use (`delivery-settings.md`, §7 kept it out).
+- **The setup check.** A new item `forge`: `gh auth status --hostname <host>` (or `glab`), `<host>` being
+  `repository`'s, with its port when it names one, passed, or a problem that says to sign in. This and publishing are
+  the engine's first network use (`delivery-settings.md`, §7 kept it out).
 - **Tests without a network.** `tests/publication.rs`: a fixture repository whose `origin` is
   `ssh://forge.test/acme/app.git`, with `core.sshCommand` set to a fixture script that serves a local bare
   repository and `ssh.variant=simple`; an `upstream` remote to a second bare repository that must stay untouched; a

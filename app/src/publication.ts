@@ -1,8 +1,9 @@
 import type { DeliveryPublication } from "./api";
 
 /** The address of a delivery's pull request that Sonata may open in the user's browser: only an `https:` address, without
- * a user or password, on the host of the forge repository Sonata recorded (`repository` is `host/owner/repo`, the host in
- * lower case and without a port). Null for any other: the UI shows it as plain text. */
+ * a user or password, on the host and port of the forge repository Sonata recorded (`repository` is `host/owner/repo`,
+ * the host in lower case, with a port other than 443 when the remote's https address names one). Null for any other:
+ * the UI shows it as plain text. */
 export function forgeLink(url: string | null, repository: string): string | null {
   const host = repository.split("/")[0];
   if (!url || !host) return null;

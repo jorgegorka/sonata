@@ -36,6 +36,13 @@
   after the push, and a remote set to use no proxy is respected. Sonata now
   checks the pushed branch through the same proxy as the push, and through the
   remote's own upload program when it names one.
+- Publishing through a remote on a GitLab or GitHub server's own HTTPS port,
+  such as https://gitlab.example:8443/group/repo.git, now goes to that port.
+  The setup check asks whether `glab` or `gh` is signed in to
+  gitlab.example:8443, and the draft pull request opens there instead of on the
+  server's default port. If you allowed draft pull requests through such a
+  remote before, **Check setup** now flags it under **Where pull requests go**:
+  save Delivery setup again.
 
 ### Workflows
 

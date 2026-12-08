@@ -26,6 +26,9 @@ use sonata_core::CoreError;
 use support::*;
 
 const ORIGIN: &str = "ssh://forge.test/acme/app.git";
+/// A forge whose web pages answer on a port of its own. Nothing serves it: a test that gives `origin` this address
+/// neither pushes nor fetches.
+const HTTPS_PORT_ORIGIN: &str = "https://forge.test:8443/acme/app.git";
 const PULL: &str = "https://forge.test/acme/app/pull/7";
 const TITLE: &str = "Add CSV export";
 const REQUEST: &str = "Add CSV export, please.\n\nKeep the header row.";
@@ -884,6 +887,36 @@ async fn an_open_request_found_first_is_recorded_and_nothing_is_pushed() {
 }
 
 #[tokio::test]
+async fn a_forge_on_its_own_https_port_is_looked_at_there() {
+    for (forge, cli, asked) in [
+        (Forge::Github, "gh", ["pr", "list", "--repo=forge.test:8443/acme/app"]),
+        (Forge::Gitlab, "glab", ["mr", "list", "--repo=https://forge.test:8443/acme/app"]),
+    ] {
+        let d = delivery(Options { forge, ..GITHUB }, |repo, _| {
+            repo.git(&["remote", "set-url", "origin", HTTPS_PORT_ORIGIN]);
+        })
+        .await;
+        let open = match forge {
+            Forge::Github => pull(PULL, "OPEN", &d.branch, false),
+            Forge::Gitlab => merge_request(PULL, "opened", &d.branch, false),
+        };
+        d.fixture.answer("list.json", &json!([headed(open, &d.head)]).to_string());
+
+        let published = d.publish(false).await.unwrap();
+
+        assert_eq!(
+            (published.state, published.repository.as_str(), published.remote_url.as_str()),
+            (PublicationState::Found, "forge.test:8443/acme/app", HTTPS_PORT_ORIGIN),
+            "{forge:?}"
+        );
+        let calls = d.fixture.calls(cli);
+        let [call] = &calls[..] else { panic!("one call of {cli}: {calls:?}") };
+        assert_eq!(call.args[..3], asked, "{cli} is asked about the repository on its port");
+        assert!(d.fixture.pushes().is_empty(), "nothing is pushed: {forge:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_open_request_without_the_reviewed_commit_is_recorded_as_behind_and_nothing_is_pushed() {
     for forge in [Forge::Github, Forge::Gitlab] {
         let d = delivery(Options { forge, ..GITHUB }, |_, _| {}).await;
@@ -1441,10 +1474,16 @@ fn a_proxy_given_to_the_check_wins_over_the_repositorys_and_an_empty_one_turns_t
 
 /// A project whose Delivery setup allows draft pull requests on `forge` and has nothing for a bot to check.
 fn allowed(forge: Forge) -> (Harness, GitRepo, Fixture) {
+    allowed_at(forge, ORIGIN)
+}
+
+/// As `allowed`, with `origin` pushing to `address` when Delivery setup is saved.
+fn allowed_at(forge: Forge, address: &str) -> (Harness, GitRepo, Fixture) {
     let fixture = Fixture::new();
     let h = harness_after(|_| {});
     let repo = git_repo();
     fixture.serve(&repo, ORIGIN);
+    repo.git(&["remote", "set-url", "origin", address]);
     h.engine.set_command_path(fixture.bin().display().to_string());
     h.engine.set_forge_resolver(fixture.resolver(None));
     h.engine
@@ -1526,6 +1565,26 @@ fn gitlab_is_checked_with_glab() {
         forge_item(&h).problems,
         vec![Problem { code: "deliveryForgeSignedOut".into(), params: json!({ "cli": "glab", "host": "forge.test" }) }]
     );
+}
+
+#[test]
+fn a_forge_on_its_own_https_port_is_asked_about_the_sign_in_there() {
+    for (forge, cli) in [(Forge::Github, "gh"), (Forge::Gitlab, "glab")] {
+        let (h, _repo, fixture) = allowed_at(forge, HTTPS_PORT_ORIGIN);
+
+        assert_eq!(forge_item(&h).result, CheckResult::Passed, "{cli}");
+        let [call] = &fixture.calls(cli)[..] else { panic!("one call of {cli}") };
+        assert_eq!(call.args, ["auth", "status", "--hostname=forge.test:8443"]);
+
+        fixture.switch("signed_out");
+        assert_eq!(
+            forge_item(&h).problems,
+            vec![Problem {
+                code: "deliveryForgeSignedOut".into(),
+                params: json!({ "cli": cli, "host": "forge.test:8443" })
+            }]
+        );
+    }
 }
 
 #[test]

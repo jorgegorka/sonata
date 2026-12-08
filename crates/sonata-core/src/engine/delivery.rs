@@ -407,15 +407,20 @@ impl Engine {
         })
     }
 
-    /// The remote still pushes to the one address recorded when draft pull requests were allowed.
+    /// The remote still pushes to the one address recorded when draft pull requests were allowed, and that address
+    /// still names the recorded repository, as publishing checks. A repository recorded by an earlier rule, such as an
+    /// https address's host without its port, fails with the address as its detail, so Delivery setup is saved again.
     fn check_publication(&self, repository: Option<&Path>, publication: Option<&Publication>) -> CheckItem {
         let (Some(repository), Some(publication)) = (repository, publication) else { return skipped(PUBLICATION) };
         let remote = publication.remote.clone();
         let Ok(pushes) = self.git(repository, &["remote", "get-url", "--push", "--all", &remote]) else {
             return broke(PUBLICATION, &[Refusal::DeliveryRemoteUnknown { remote }]);
         };
+        let recorded = |url: &str| {
+            url == publication.remote_url && remote_identity(url).is_some_and(|name| name == publication.repository)
+        };
         match pushes.lines().collect::<Vec<_>>()[..] {
-            [url] if url == publication.remote_url => passed(PUBLICATION),
+            [url] if recorded(url) => passed(PUBLICATION),
             [url] if remote_identity(url).is_some() => CheckItem { detail: Some(url.into()), ..failed(PUBLICATION) },
             _ => broke(PUBLICATION, &[Refusal::DeliveryRemoteUnsupported { remote }]),
         }
@@ -1865,32 +1870,152 @@ fn git_version(text: &str) -> Option<(u32, u32)> {
 }
 
 /// The forge's `host/owner/repo` that a push address names: the identity Delivery setup binds the permission to
-/// open draft pull requests to, and that publishing checks again. None unless it is an https or ssh address without
-/// a password.
+/// open draft pull requests to, and that publishing checks again. The host is in lower case, an IPv6 one in its
+/// brackets. An https address on a port other than 443 keeps it, `gitlab.example:8443/group/repo`: the forge's web
+/// pages and API answer there too, so the sign-in check and `gh` or `glab` go there. An ssh address's port is only its
+/// SSH server's, so it is left out. None unless it is an https or ssh address without a password.
 pub(super) fn remote_identity(url: &str) -> Option<String> {
-    let (host, path) = scp_address(url).or_else(|| web_address(url))?;
+    let (host, port, path) = scp_address(url).map(|(host, path)| (host, None, path)).or_else(|| web_address(url))?;
+    let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
-    (!host.is_empty() && !path.is_empty()).then(|| format!("{}/{path}", host.to_lowercase()))
+    let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+    (!host.is_empty() && !path.is_empty()).then(|| format!("{}{port}/{path}", host.to_lowercase()))
 }
 
-/// `user@host:path`.
+/// `user@host:path` or `user@[host]:path`.
 fn scp_address(url: &str) -> Option<(&str, &str)> {
     let (user, rest) = url.split_once('@')?;
-    let (host, path) = rest.split_once(':')?;
+    let (host, Some(path)) = host_and_rest(rest)? else { return None };
     let plain = !user.is_empty() && !user.contains(['/', ':']) && !host.is_empty() && !host.contains('/');
     plain.then_some((host, path))
 }
 
-/// `https://…` or `ssh://…`: the host without user or port, and the path.
-fn web_address(url: &str) -> Option<(&str, &str)> {
+/// `https://…` or `ssh://…`: the host without user, the port of an https address unless it is 443, and the path.
+/// None when an https address's port is not a number.
+fn web_address(url: &str) -> Option<(&str, Option<u16>, &str)> {
     let (scheme, rest) = url.split_once("://")?;
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "https" | "ssh") {
-        return None;
-    }
+    let https = match scheme.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "ssh" => false,
+        _ => return None,
+    };
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let (user, host) = authority.rsplit_once('@').map_or(("", authority), |(user, host)| (user, host));
+    let (user, address) = authority.rsplit_once('@').map_or(("", authority), |(user, address)| (user, address));
     if user.split_once(':').is_some_and(|(_, password)| !password.is_empty()) {
         return None;
     }
-    Some((host.split(':').next().unwrap_or_default(), path.trim_start_matches('/')))
+    let (host, port) = host_and_rest(address)?;
+    let port = match port {
+        Some(port) if https && !port.is_empty() => {
+            let number: u16 = port.bytes().all(|b| b.is_ascii_digit()).then(|| port.parse().ok()).flatten()?;
+            (number != 443).then_some(number)
+        }
+        _ => None,
+    };
+    Some((host, port, path.trim_start_matches('/')))
+}
+
+/// `host`, `host:rest`, `[host]` or `[host]:rest`: the host, an IPv6 one with its brackets, and what follows the colon
+/// after it, if there is one. None when a bracket is left open or something other than a colon follows it.
+fn host_and_rest(text: &str) -> Option<(&str, Option<&str>)> {
+    let end = if text.starts_with('[') { text.find(']')? + 1 } else { text.find(':').unwrap_or(text.len()) };
+    let (host, rest) = text.split_at(end);
+    match rest {
+        "" => Some((host, None)),
+        _ => Some((host, Some(rest.strip_prefix(':')?))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_https_address_keeps_a_port_other_than_443() {
+        let name = Some("gitlab.example:8443/group/repo".to_string());
+        assert_eq!(remote_identity("https://gitlab.example:8443/group/repo.git"), name);
+        assert_eq!(remote_identity("https://GitLab.Example:8443/group/repo"), name, "the host in lower case");
+        assert_eq!(remote_identity("https://someone@gitlab.example:8443/group/repo.git"), name, "without the user");
+        assert_eq!(remote_identity("https://gitlab.example:08443/group/repo.git"), name, "the port as a number");
+        assert_eq!(
+            remote_identity("https://gitlab.example:8443/group/subgroup/repo.git").as_deref(),
+            Some("gitlab.example:8443/group/subgroup/repo")
+        );
+    }
+
+    #[test]
+    fn port_443_names_the_same_repository_as_no_port() {
+        for url in [
+            "https://gitlab.example/group/repo.git",
+            "https://gitlab.example:443/group/repo.git",
+            "https://gitlab.example:/group/repo.git",
+            "HTTPS://gitlab.example:443/group/repo",
+        ] {
+            assert_eq!(remote_identity(url).as_deref(), Some("gitlab.example/group/repo"), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_ssh_port_is_the_ssh_servers_and_is_left_out() {
+        // Built with `format!`, so that the repository's secret scan doesn't read the user and host as an email.
+        let without_port = format!("ssh://git@{}/group/repo.git", "gitlab.example");
+        for url in [
+            "ssh://git@gitlab.example:2222/group/repo.git",
+            "ssh://gitlab.example:22/group/repo.git",
+            without_port.as_str(),
+            "git@gitlab.example:group/repo.git",
+            "git@GitLab.example:group/repo",
+        ] {
+            assert_eq!(remote_identity(url).as_deref(), Some("gitlab.example/group/repo"), "{url}");
+        }
+    }
+
+    #[test]
+    fn trailing_slashes_go_before_git_is_taken_off() {
+        for (url, name) in [
+            ("https://gitlab.example/group/repo.git/", "gitlab.example/group/repo"),
+            ("https://gitlab.example:8443/group/repo.git//", "gitlab.example:8443/group/repo"),
+            ("ssh://git@gitlab.example:2222/group/repo.git/", "gitlab.example/group/repo"),
+            ("git@gitlab.example:group/repo.git/", "gitlab.example/group/repo"),
+            ("https://gitlab.example/group/repo/", "gitlab.example/group/repo"),
+            ("https://gitlab.example/group/repo/.git", "gitlab.example/group/repo"),
+        ] {
+            assert_eq!(remote_identity(url).as_deref(), Some(name), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_ipv6_host_keeps_its_brackets() {
+        for (url, name) in [
+            ("https://[2001:DB8::1]:8443/group/repo.git", "[2001:db8::1]:8443/group/repo"),
+            ("https://[2001:db8::1]:443/group/repo.git", "[2001:db8::1]/group/repo"),
+            ("https://[2001:db8::1]/group/repo.git", "[2001:db8::1]/group/repo"),
+            ("ssh://git@[2001:db8::1]:2222/group/repo.git", "[2001:db8::1]/group/repo"),
+            ("git@[2001:db8::1]:group/repo.git", "[2001:db8::1]/group/repo"),
+        ] {
+            assert_eq!(remote_identity(url).as_deref(), Some(name), "{url}");
+        }
+    }
+
+    #[test]
+    fn an_address_sonata_cant_publish_through_names_no_repository() {
+        // Built with `format!`, so that the repository's secret scan doesn't take it for a real password.
+        let with_password = format!("https://{}@gitlab.example:8443/group/repo.git", "user:token-placeholder");
+        for url in [
+            with_password.as_str(),
+            "http://gitlab.example:8443/group/repo.git",
+            "file:///srv/git/repo.git",
+            "/srv/git/repo.git",
+            "https://gitlab.example:https/group/repo.git",
+            "https://gitlab.example:70000/group/repo.git",
+            "https://gitlab.example:+8443/group/repo.git",
+            "https://[2001:db8::1/group/repo.git",
+            "https://[2001:db8::1]x/group/repo.git",
+            "https://gitlab.example:8443/",
+            "https://gitlab.example:8443/.git",
+            "https://:8443/group/repo.git",
+        ] {
+            assert_eq!(remote_identity(url), None, "{url}");
+        }
+    }
 }
