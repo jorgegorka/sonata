@@ -732,9 +732,10 @@ creates.
 
 ### 3.7 Parts share one copy: one part at a time
 
-Superseded by [project-branch.md](project-branch.md) for the copy itself: a delivery's
-parts now share the project's branch, which whole deliveries also take turns on (its
-§3.1-3.2). The part-by-part turn below is unchanged inside a delivery.
+Superseded by [project-branch.md](project-branch.md), now implemented, for the copy
+itself: a delivery's parts now share the project's branch, which whole deliveries also
+take turns on (its §3.1-3.2). The part-by-part turn below is unchanged inside a
+delivery.
 
 Copies belong to root tasks: `delivery_workspaces.work_item_id` is the primary key
 (`store/delivery.rs:12-18`), and `ensure_copy` makes one only for a root

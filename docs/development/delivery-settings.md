@@ -40,8 +40,9 @@ needs nothing technical from you.
   that changes code, Sonata makes a separate copy of the code on a new branch, and
   bots work there. Your own folder stays as you left it, and you can keep working
   in it. A batch no longer stops because "the original checkout changed".
-  Superseded by [project-branch.md](project-branch.md) for deliveries: Sonata keeps
-  one copy per project on its own branch, and deliveries take turns on it.
+  Superseded by [project-branch.md](project-branch.md), now implemented, for
+  deliveries: Sonata keeps one copy per project on its own branch, and deliveries
+  take turns on it.
 - **Approved files are watched.** If you approved a file (for example a spec) and a
   bot later changes or deletes it in the task's copy without handing it in, the run
   stops and asks you to approve it again before it goes on.
@@ -393,10 +394,10 @@ The legacy Development pack keeps its own probe until Phase 3 (§6).
 
 ### 3.3 Copy lifecycle
 
-Superseded by [project-branch.md](project-branch.md) for deliveries that start after
-it ships: they take turns on one Sonata branch per project (its §2 and §3). This
-section still describes the setup check's copy, and deliveries that started before
-the change with a copy of their own.
+Superseded by [project-branch.md](project-branch.md), now implemented, for
+deliveries that start after it ships: they take turns on one Sonata branch per
+project (its §2 and §3). This section still describes the setup check's copy, and
+deliveries that started before the change with a copy of their own.
 
 **Layout.** `<data_dir>/deliveries/<project_id>/<work_item_id>/code` is the
 worktree, and `…/evidence` is a scratch folder for the bots' logs and screenshots.

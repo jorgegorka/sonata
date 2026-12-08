@@ -38,9 +38,9 @@ Whoever looks after the project's code opens **Manage projects → Delivery
 setup** and chooses:
 
 - the project's code folder and the branch new work starts from;
-- whether each task gets its own copy of the code (recommended): the bots then
-  work on a new branch in a separate copy, and your own folder stays as you left
-  it;
+- whether the bots work in a separate copy of the code (recommended): Sonata
+  keeps one copy for the project on a branch of its own, deliveries take turns
+  and add their commits to it, and your own folder stays as you left it;
 - the bots that write the code, review the code and test the result, with each
   bot's coding tool and model. A tool or model you change there is saved to that
   bot with **Save**; a new tool starts on its default model. The pack's helpers
@@ -60,7 +60,10 @@ a page in a browser. Later tasks are told whether browser testing worked, and on
 that bot is asked to test in a browser.
 
 The routes always work on the project's code, so they need this setup before
-they can start. The bots commit their work in the task's copy and never push.
+they can start. The bots commit their work on the project's branch in Sonata's
+copy and never push. Deliveries of a project run one at a time, in the order you
+started them, and each starts where the last one ended. With separate copies
+off, they take turns in your own folder.
 
 ## The four routes
 
@@ -122,14 +125,31 @@ it is sent, and can edit, retire or delete one, or add your own.
 A finished delivery's **View result** opens its final report under the name of
 the bot that wrote it, with its evidence.
 
+A delivery that waits for its turn says on its card which delivery it waits for,
+and why. If a delivery fails or is cancelled after changing the code, the next
+one waits, and the Overview lists the delivery under **Needs you**. On its card,
+**Keep changes** leaves its changes on the project's branch for the next
+delivery to build on, and **Discard changes** takes them off. With separate
+copies off there is no Keep or Discard: Sonata never undoes anything in your
+own folder.
+
 ## Draft pull requests
 
-When Delivery setup allows them, a delivery that succeeded on a branch of its own
-offers **Open a draft pull request**, on its Overview card and on the board. The
-person running the delivery chooses it; nothing opens one on its own. Sonata
-pushes the reviewed commit to the remote chosen in Delivery setup, which runs
-your `pre-push` hook, and opens a draft with your own `gh` or `glab` sign-in.
-Sonata only ever opens drafts and never merges.
+When Delivery setup allows them, the Overview's panel **The project's branch**
+offers **Open a draft pull request** once a delivery on the branch succeeded.
+There is one draft pull request for the branch, and it lists every finished
+delivery on it. As more deliveries finish, the button reads **Update pull
+request (N new deliveries)**. The person running deliveries chooses it; nothing
+opens or updates one on its own. Sonata pushes up to the newest reviewed
+delivery, never one still working, to the remote chosen in Delivery setup, which
+runs your `pre-push` hook, and opens or updates the draft with your own `gh` or
+`glab` sign-in. Sonata only ever opens drafts and never merges.
+
+Once the pull request is merged, choose **Start a new branch** on the Overview:
+the next delivery then starts a new branch from the one chosen in Delivery
+setup, as it is at that moment. The old branch and its pull request stay as they
+are. A delivery that started before Sonata kept one branch per project still
+offers its own pull request on its card.
 
 ## Deliveries made with the earlier pack
 

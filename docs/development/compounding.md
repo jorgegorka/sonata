@@ -187,8 +187,8 @@ The route proves from receipts and commits that a test failed before the fix and
 
 ### 2.5 Publication in the engine
 
-Superseded by [project-branch.md](project-branch.md) §4 for deliveries on the project's
-branch: one draft pull request per branch, opened and then updated by the PM. This
+Superseded by [project-branch.md](project-branch.md) §4, now implemented, for deliveries on the
+project's branch: one draft pull request per branch, opened and then updated by the PM. This
 section still describes a delivery that has a branch of its own.
 
 - **Trigger: a button.** The finished delivery's card, and its task, offer "Open a draft pull request" when Delivery

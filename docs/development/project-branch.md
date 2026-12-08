@@ -1,10 +1,10 @@
 # One project branch: design
 
-Status: proposal, not implemented. This is T1 of the plan
-`~/.claude/plans/we-are-following-this-twinkling-sonnet.md`. It replaces "a copy of the code
-per delivery" ([delivery-settings.md](delivery-settings.md) §3.3) with "one Sonata branch per
-project; deliveries take turns and add commits to it". It builds on the per-part turns of
-[delivery-routes.md](delivery-routes.md) §3.7 and on publication from
+Status: implemented (T2–T8); the live trial (T9) is still pending. This design is T1 of
+the plan `~/.claude/plans/we-are-following-this-twinkling-sonnet.md`. It replaces "a copy
+of the code per delivery" ([delivery-settings.md](delivery-settings.md) §3.3) with "one
+Sonata branch per project; deliveries take turns and add commits to it". It builds on the
+per-part turns of [delivery-routes.md](delivery-routes.md) §3.7 and on publication from
 [compounding.md](compounding.md) §2.5. The product owner decided the five points in §1 on
 2026-12-08. The released version is 2.0.2 (`app/package.json`), so existing users have copies
 per delivery and per-delivery pull requests. §9 covers them.

@@ -43,7 +43,8 @@ your approval.
 - **Development delivery** — an optional workflow pack with four routes for changing a
   project's code: Quick fix, Fix a defect, Feature and Large feature. Specs you approve, review
   by another bot (ideally from another AI company; one company works too), recorded evidence,
-  lessons, a separate copy of the code for each delivery, and optional draft pull requests.
+  lessons, one branch per project that deliveries take turns on, and an optional draft pull
+  request for it.
 - **Recurring tasks** — give a bot the same request in a fresh session every few days, at a time
   you choose, while Sonata is running.
 - **Built-in browser** — open pages next to the chat, pick an element on the page and send a
@@ -100,12 +101,12 @@ than the writer are recommended, not required: bots of one company work too. The
    installs offline. If you changed part of an installed pack, the preview lists it, backs it
    up and asks before replacing it.
 2. **Set up delivery, once per project.** Whoever looks after the code opens **Manage projects
-   → Delivery setup** and chooses the code folder and base branch, a separate copy of the code
-   for each task, the bots that write, review and test, with each one's coding tool and model,
-   the test command and what the tests need, and whether tasks may need browser testing. Two
-   options are off until you turn them on: skipping the review of small changes, and draft pull
-   requests. Then choose **Check setup**: a bot runs the tests and, if asked, tries a browser,
-   and each item is reported in plain words.
+   → Delivery setup** and chooses the code folder and base branch, whether the bots work in a
+   separate copy of the code, the bots that write, review and test, with each one's coding tool
+   and model, the test command and what the tests need, and whether tasks may need browser
+   testing. Two options are off until you turn them on: skipping the review of small changes,
+   and draft pull requests. Then choose **Check setup**: a bot runs the tests and, if asked,
+   tries a browser, and each item is reported in plain words.
 3. **Start a delivery.** On the project's **Overview**, choose **New delivery** (Dev: Feature is
    selected), or pick another route in **New task**, and describe what you need. Master can
    also suggest a route as a card for you to review and create.
@@ -130,9 +131,19 @@ While a delivery runs:
   asks again if it changes.
 - Reviews can send the work back up to three times, and the final check twice. When the rounds
   run out, the delivery waits for you.
-- The bots work on a new branch in the delivery's own copy of the code. They commit there and
-  never push, and your own folder stays as you left it. When the task ends, Sonata stops any
-  program a bot left running in the copy and removes the copy; the branch stays.
+- **One branch for the project.** Sonata keeps one copy of the code for the project, on a
+  branch of its own started from the base branch, and your own folder stays as you left it.
+  Deliveries take turns on it, one at a time, in the order you started them. Each starts where
+  the last one ended, so it builds on its changes. The bots commit there and never push. When a
+  delivery ends, Sonata stops any program a bot left running and saves any work left
+  uncommitted. A delivery that waits says on its card which delivery it waits for, and why.
+- **Keep or discard.** If a delivery fails or is cancelled after changing the code, the next
+  one waits, and the Overview lists the delivery under **Needs you**. On its card, **Keep
+  changes** leaves its changes on the branch for the next delivery to build on, and **Discard
+  changes** takes them off.
+- With **Work in a separate copy of the code** off in Delivery setup, the bots work in your own
+  folder, and deliveries still take turns there. There is no Keep or Discard: Sonata never
+  undoes anything in your folder.
 - The **Overview** shows each delivery's steps, where it stands and what it needs from you,
   such as "Ready for your approval" or "Verified: 3/3 requirements". **View result** opens the
   final report under the name of the bot that wrote it, with its evidence.
@@ -141,10 +152,16 @@ While a delivery runs:
 - **No review for small changes.** When Delivery setup allows it, a task can ask for **No
   review**. Sonata skips the review only when the writer's full test run passed; otherwise a
   reviewer still runs.
-- **Draft pull requests.** When Delivery setup allows them, on GitHub or GitLab, the card of a
-  delivery that succeeded offers **Open a draft pull request**. Sonata pushes the reviewed commit, runs
-  your `pre-push` hook, and opens the draft with your own `gh` or `glab` sign-in. It never
-  merges.
+- **One draft pull request for the branch.** When Delivery setup allows draft pull requests, on
+  GitHub or GitLab, the Overview's panel **The project's branch** offers **Open a draft pull
+  request** once a delivery on it has succeeded. The pull request lists every finished delivery on the
+  branch. As more finish, the button reads **Update pull request (N new deliveries)**. Sonata
+  pushes up to the newest reviewed delivery, never one still working, runs your `pre-push` hook,
+  and opens or updates the draft with your own `gh` or `glab` sign-in. Nothing is pushed until
+  you press the button, and Sonata never merges.
+- **Start a new branch.** The branch is used until you choose **Start a new branch** on the
+  Overview, typically after the pull request is merged. The next delivery then starts from the
+  base branch as it is at that moment; the old branch and its pull request stay as they are.
 
 **Upgrading from the earlier pack.** Sonata 1.0.15 to 1.0.17 shipped an earlier version of the
 pack, whose work ran through **Dev: Deliver batch**. Update the pack from **Workflows** once

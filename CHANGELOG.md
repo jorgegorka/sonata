@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### One branch per project
+
+Deliveries of a project now take turns on one branch that Sonata keeps for the
+project, and each builds on the ones before it. This reverses two 2.0.0
+changes: a delivery no longer gets its own copy of the code on a new branch, and
+no longer opens a draft pull request of its own.
+
+- Sonata keeps one copy of the code for each project, on a branch of its own,
+  started from the branch chosen in Delivery setup. Your own folder stays as you
+  left it.
+- One delivery changes the code at a time, in the order you started them. The
+  next one starts where the last one ended, so it sees and builds on its
+  changes, and its reviews look at what it changed. A delivery that waits says
+  on its card which delivery it waits for, and why.
+- A delivery that fails or is cancelled after changing the code holds up the
+  next ones until you choose on its card. **Keep changes** leaves its changes on
+  the branch for the next delivery to build on. **Discard changes** takes them
+  off; whoever set up the project can still get them back. The Overview lists it
+  under **Needs you** until you choose. A delivery whose bot rewrote earlier
+  deliveries' changes, or left the code on another branch, waits the same way.
+- One draft pull request for the branch. When Delivery setup allows draft pull
+  requests, the Overview's panel **The project's branch** offers **Open a draft
+  pull request**, then **Update pull request (N new deliveries)** as more
+  deliveries finish. The pull request lists every finished delivery on the
+  branch. Sonata never pushes a delivery that is still working, and pushes
+  nothing until you press the button.
+- **Start a new branch** on the Overview puts the branch aside, typically once
+  the pull request is merged; when you update a merged pull request, the panel
+  says so. The next delivery then starts from the start branch as it is at that
+  moment. The old branch and its
+  pull request stay as they are. You can't press it while a delivery works or
+  waits for Keep or Discard. Changing the code folder or the start branch in
+  Delivery setup also starts a new branch, with the next delivery.
+- **Give each task its own copy of the code** in Delivery setup is now **Work in
+  a separate copy of the code**, and keeps its setting. With it off, deliveries
+  take turns in your own folder. There is no Keep or Discard there: Sonata never
+  undoes anything in your folder.
+- When you update, deliveries already running finish as before, in their own
+  copy or in your folder, and new deliveries start after them. Earlier
+  deliveries keep their branches and pull requests, and their cards still offer
+  their own pull request. Nothing moves them onto the project's branch: the
+  first new delivery starts it from the start branch.
+
 ### Tasks
 
 - A task no longer moves to **Finished** while one of its bots still works or
@@ -17,34 +60,34 @@
 
 ### Deliveries
 
-- When Sonata removes a finished delivery's copy of the code, it now also saves
-  changes that were staged but not committed. A copy is kept instead of removed
-  when a submodule in it holds uncommitted work or commits that aren't pushed,
-  when another Git repository in it (one a bot cloned or created there, outside
-  ignored folders) holds changes or commits that aren't pushed, or when it was
-  left with unresolved merge conflicts.
-- Approving a file now checks that the delivery's copy of the code still holds
-  the version you saw. If a bot changed or deleted it while you looked, Sonata
-  asks you to approve the new version before the next step starts or the
-  delivery finishes.
-- Turning **Give each task its own copy of the code** on or off in Delivery
-  setup now applies to new deliveries only. Deliveries already working in their
-  own copy keep their checks until they finish, such as asking again when an
-  approved file changes, and Sonata still removes their copy once they are over.
-  A delivery that started without its own copy keeps working in your folder:
-  its bots are still told where the code is, and its parts still run one at a
-  time.
+- When a delivery ends, Sonata now also saves the changes it left staged but
+  not committed in Sonata's copy of the code. Sonata leaves the copy as it is,
+  and tries again later, when a submodule in it holds uncommitted work or
+  commits that aren't pushed, when another Git repository in it (one a bot
+  cloned or created there, outside ignored folders) holds changes or commits
+  that aren't pushed, or when it was left with unresolved merge conflicts. On
+  the project's branch, the next delivery waits until then.
+- Approving a file now checks that Sonata's copy of the code still holds the
+  version you saw. If a bot changed or deleted it while you looked, Sonata asks
+  you to approve the new version before the next step starts or the delivery
+  finishes.
+- Turning **Work in a separate copy of the code** on or off in Delivery setup
+  now applies to new deliveries only. A delivery already working in Sonata's
+  copy keeps its checks there until it finishes, such as asking again when an
+  approved file changes, and Sonata still tidies up after it once it is over.
+  A delivery that started in your folder keeps working there: its bots are
+  still told where the code is, and its parts still run one at a time.
 - A task that asked for no review is now reviewed when its code changed after
   the writer's test run, for example by a subtask. The task's chat says so.
-- **Dev: Fix a defect** needs each task to have its own copy of the code. With
-  **Give each task its own copy of the code** off in Delivery setup, Sonata now
-  says so before the delivery starts, instead of the bot finding out after doing
-  the work. Inside a delivery that started without its own copy, Sonata asks you
-  to start it as a new task instead.
-- Publishing a delivery through a remote that has its own proxy no longer fails
-  after the push, and a remote set to use no proxy is respected. Sonata now
-  checks the pushed branch through the same proxy as the push, and through the
-  remote's own upload program when it names one.
+- **Dev: Fix a defect** needs Sonata's copy of the code. With **Work in a
+  separate copy of the code** off in Delivery setup, Sonata now says so before
+  the delivery starts, instead of the bot finding out after doing the work.
+  Inside a delivery that started without Sonata's copy, Sonata asks you to start
+  it as a new task instead.
+- Publishing through a remote that has its own proxy no longer fails after the
+  push, and a remote set to use no proxy is respected. Sonata now checks the
+  pushed branch through the same proxy as the push, and through the remote's own
+  upload program when it names one.
 - Publishing through a remote on a GitLab or GitHub server's own HTTPS port,
   such as https://gitlab.example:8443/group/repo.git, now goes to that port.
   The setup check asks whether `glab` or `gh` is signed in to
@@ -52,9 +95,11 @@
   server's default port. If you allowed draft pull requests through such a
   remote before, **Check setup** now flags it under **Where pull requests go**:
   save Delivery setup again.
-- A delivery's card on the Overview now says when Sonata kept its copy of the
-  code instead of removing it, where it used to say it was still removing it.
-  Under **Details**, whoever set up the project sees why and the copy's folder.
+- A delivery's card on the Overview now says when Sonata couldn't tidy up the
+  code after it, so later deliveries wait. The card of a delivery with its own
+  copy says when Sonata kept that copy instead of removing it, where it used to
+  say it was still removing it. Under **Details**, whoever set up the project
+  sees why and the folder.
 
 ### Workflows
 
