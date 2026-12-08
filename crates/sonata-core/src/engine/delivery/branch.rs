@@ -73,7 +73,8 @@ impl Engine {
     /// commit the delivery started from, are read before the put-back, so that a pass that tries again reads the same,
     /// and the ref is recorded on the turn, so that a pass that tries again after a put-back that failed part-way
     /// keeps the ref as it is. The delivery's own folder goes last. A worktree whose folder is gone is read in the
-    /// repository, and nothing else runs on it. Done when the delivery succeeded on the branch, or left it where it
+    /// repository, and nothing else runs on it: HEAD counts as off the branch, and the ref as saved, when an earlier
+    /// pass that failed later found or saved them. Done when the delivery succeeded on the branch, or left it where it
     /// started; otherwise held: as `rewritten` when the start is no longer below the tip, `moved` when HEAD was left
     /// off the branch, and else `unfinished`. Err with why it can't be handed on now.
     fn hand_on(&self, branch: &ProjectBranch, due: &TurnToEnd) -> std::result::Result<TurnEnd, String> {
@@ -111,7 +112,10 @@ impl Engine {
         let (moved, leftovers) = match gone {
             true => {
                 tracing::warn!(task, branch = %branch.path, "the folder of the project's branch is gone; Sonata reads the branch in the repository");
-                (false, None)
+                // What an earlier pass found before the folder went still holds: HEAD off the branch, and its ref.
+                let saved = format!("{LEFTOVERS}/{task}");
+                let earlier = read(&["rev-parse", "--verify", "--quiet", &saved]).is_ok();
+                (due.turn.hold == Some(TurnHold::Moved), earlier.then_some(saved))
             }
             false => {
                 // The scratch index goes in the delivery's folder, made again if something removed it.

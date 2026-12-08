@@ -4281,6 +4281,40 @@ async fn a_turn_end_retried_after_head_was_put_back_still_holds_it_as_moved() {
 }
 
 #[tokio::test]
+async fn a_turn_end_retried_once_the_branch_folder_is_gone_still_holds_it_as_moved() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let start = code_start(&d, &first);
+    let branch = the_branch(&d);
+    git_in(&code, &["checkout", "-q", "--detach"]);
+    let off = commit_on(&code, "export.csv", "id,total\n");
+    std::fs::write(code.join("draft.txt"), "Half a thought.\n").unwrap();
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+    let no_clean = git_that_cannot_clean(&d);
+    review(&d, &first, Verdict::Passed).await;
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert!(turn.error.as_deref().is_some_and(|error| error.contains("cannot clean")), "{turn:?}");
+    assert_eq!(git_in(&code, &["symbolic-ref", "HEAD"]), format!("refs/heads/{}", branch.branch));
+
+    // The folder that would not clean is deleted outside Sonata: Git still lists the worktree.
+    std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
+    drop(no_clean);
+    with_git(&d.h);
+    at(&d.h, now + Duration::minutes(1));
+    reconcile(&d).await;
+
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.end_sha.as_deref(), turn.commits, turn.leftovers.as_deref(), turn.error),
+        (TurnState::Held, Some(TurnHold::Moved), Some(start.as_str()), Some(0), Some(saved.as_str()), None)
+    );
+    assert_eq!(tip(&d.repo, &format!("{saved}^")), Some(off), "the commit made off the branch is still kept");
+    assert_waits(&d, &second).await;
+}
+
+#[tokio::test]
 async fn a_turn_end_retried_after_the_worktree_was_reset_keeps_the_work_the_first_pass_saved() {
     let d = delivery();
     let (first, second, code) = first_and_second(&d).await;

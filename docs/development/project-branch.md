@@ -568,7 +568,10 @@ each turn from `turns_to_end`:
   `branch-<id>`, hooks off and `-c submodule.recurse=false`.
   1. `branch_folders` passes, and Git lists the worktree. If the folder is gone (deleted
      outside Sonata), skip steps 2 and 4 and read the tip in the repository. Step 3 still
-     runs, as `remove_copy` does: programs may still run in the delivery's folder.
+     runs, as `remove_copy` does: programs may still run in the delivery's folder. What an
+     earlier pass that failed later wrote still counts: a `moved` finding on the row, and the
+     ref `refs/sonata/leftovers/<task>` if it saved one, so a folder deleted between two
+     passes doesn't hand the branch on without the PM's Keep or Discard.
   2. `repositories_with_work(folders, start_sha)`. If a submodule or an inner repository
      holds work Sonata can't save, record the error with `turn_end_error` and a backoff, and do
      nothing else. The line waits, and the card says so (§6.1). This is the rule
