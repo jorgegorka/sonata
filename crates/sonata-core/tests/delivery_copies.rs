@@ -728,6 +728,74 @@ async fn the_projects_branch_is_named_after_the_project_and_never_takes_a_name_u
     assert_eq!(names.len(), count, "every branch has its own name");
 }
 
+/// Renames the project "Shop", and records that its branches, and those of another project, "Shop!", whose name
+/// gives the same branch name, already had the names `sonata/shop` and `sonata/shop-2` to `sonata/shop-<last>`.
+/// They are retired or failed, and the repository has none of them.
+fn names_used_before(d: &Delivery, last: u32) {
+    rename_project(d, "Shop");
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO projects (id, name, default_provider, created_at, updated_at) \
+         VALUES ('other', 'Shop!', 'claude', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    for n in 1..=last {
+        let branch = if n == 1 { "sonata/shop".to_string() } else { format!("sonata/shop-{n}") };
+        let (project, status) = if n % 2 == 0 { ("other", "retired") } else { ("default", "failed") };
+        db.execute(
+            "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+             created_at) VALUES (?1, ?2, '/code/shop', ?3, ?4, 'main', '', ?5, '2026-12-01T00:00:00.000Z')",
+            [format!("OLD{n}"), project.into(), format!("/old/{n}/code"), branch, status.into()],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_project_gets_a_new_branch_name_however_many_names_were_used_before() {
+    let d = delivery();
+    names_used_before(&d, 101);
+
+    let started = task(&d, &d.code, "Add CSV export");
+
+    assert_eq!(code(&d, &started.id).expect("the project's branch").branch, "sonata/shop-102");
+}
+
+#[tokio::test]
+async fn a_new_branch_name_after_many_used_before_skips_a_branch_the_repository_has() {
+    let d = delivery();
+    names_used_before(&d, 101);
+    d.repo.git(&["branch", "sonata/shop-102", "main"]);
+
+    let started = task(&d, &d.code, "Add CSV export");
+
+    assert_eq!(code(&d, &started.id).expect("the project's branch").branch, "sonata/shop-103");
+    assert_eq!(tip(&d.repo, "refs/heads/sonata/shop-102"), Some(d.repo.git(&["rev-parse", "main"])));
+}
+
+#[tokio::test]
+async fn a_project_fails_to_make_its_branch_once_the_repository_has_the_next_names_it_looks_up() {
+    let d = delivery();
+    names_used_before(&d, 101);
+    for n in 102..=201 {
+        d.repo.git(&["branch", &format!("sonata/shop-{n}"), "main"]);
+    }
+    let before = branches(&d.repo);
+
+    let error =
+        copy_failed(d.h.engine.create_work_item(new_task("Add CSV export", run_by(&d.code), None, false)).unwrap_err());
+
+    assert_eq!(error, "the branches sonata/shop to sonata/shop-201 are all taken");
+    let [failed] = &d.h.engine.list_work_items().await.unwrap()[..] else { panic!("one task") };
+    assert_failed_unasked(&d, &failed.id, &error).await;
+    let turn = turn_of(&d.h, &failed.id).expect("the delivery's turn");
+    assert_eq!((turn.state, turn.error.as_deref()), (TurnState::Failed, Some(error.as_str())));
+    assert_eq!(branches(&d.repo), before, "the repository's branches are as they were");
+    assert_eq!(worktrees(&d.repo).len(), 1, "no worktree is registered");
+    assert_eq!(branch_folders(&d), Vec::<String>::new(), "no branch folder is left");
+}
+
 #[tokio::test]
 async fn a_missing_base_branch_fails_the_task_and_leaves_no_folder_or_copy() {
     let d = delivery();

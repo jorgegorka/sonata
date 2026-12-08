@@ -443,9 +443,13 @@ a workflow.
    slug is the project's name folded as `branch_name` folds a title (`:1935-1943`), at most 40
    characters, else `project`. Skip any name that an existing `project_branches` row ever
    used (`branch_name_used`), as well as local refs. So `-2`, `-3` and so on are never reused.
-   A forge's list of pull requests for a name then never shows an earlier branch's pull
-   request (§12 Q5). Record the name and base with `name_branch`, as `make_copy` calls
-   `name_delivery_copy` (`:1001`), so recovery knows which branch to undo.
+   A name a row had is skipped without asking Git; only the names left are looked up as local
+   refs, and the make fails ("the branches `sonata/<slug>` to `sonata/<slug>-<n>` are all
+   taken") only once the repository has 100 of them. However many branches had the name
+   before, a project gets a new one. A forge's list of pull requests for a name then never
+   shows an earlier branch's pull request (§12 Q5). Record the name and base with
+   `name_branch`, as `make_copy` calls `name_delivery_copy` (`:1001`), so recovery knows which
+   branch to undo.
 4. Run `worktree add -b <branch> <path> <base_sha>`, as `check_out_copy` does (`:993-1016`).
 5. Call `branch_ready`. On failure, run `undo_copy`'s steps for the branch (`:1043`). That
    means Git's record only if Git registered it, the folder only inside the deliveries root,

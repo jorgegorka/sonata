@@ -42,7 +42,7 @@ const EVIDENCE: &str = "evidence";
 const BRANCH_FOLDER: &str = "branch-";
 /// The longest part of a branch name taken from the task's title or the project's name.
 const SLUG_MAX: usize = 40;
-/// How many numbered names a new branch tries when its name is taken.
+/// How many names a new branch looks up in the repository before it gives up. Names taken before are not looked up.
 const BRANCH_TRIES: u32 = 100;
 /// Every copy's branch is under it; the engine deletes no other branch.
 pub(super) const BRANCHES: &str = "sonata/";
@@ -1221,25 +1221,32 @@ impl Engine {
         }
     }
 
-    /// `name`, or `name-2`, `name-3`…: the first valid branch name the repository does not have yet, nor `used`.
+    /// `name`, or `name-2`, `name-3`…: the first valid branch name the repository does not have yet, nor `used`. A
+    /// name `used` holds is passed over without looking it up in the repository, so `used` must hold finitely many;
+    /// after `BRANCH_TRIES` names the repository has, it gives up.
     fn free_branch(
         &self,
         repository: &Path,
         name: &str,
         used: &dyn Fn(&str) -> std::result::Result<bool, String>,
     ) -> std::result::Result<String, String> {
-        for n in 1..=BRANCH_TRIES {
+        let (mut n, mut looked_up) = (0u64, 0);
+        loop {
+            n += 1;
             let candidate = if n == 1 { name.to_string() } else { format!("{name}-{n}") };
-            self.git(repository, &["check-ref-format", "--branch", &candidate]).map_err(|e| e.to_string())?;
             if used(&candidate)? {
                 continue;
             }
+            self.git(repository, &["check-ref-format", "--branch", &candidate]).map_err(|e| e.to_string())?;
             let taken = self.git(repository, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{candidate}")]);
             if taken.is_err() {
                 return Ok(candidate);
             }
+            looked_up += 1;
+            if looked_up == BRANCH_TRIES {
+                return Err(format!("the branches {name} to {candidate} are all taken"));
+            }
         }
-        Err(format!("the branches {name} to {name}-{BRANCH_TRIES} are all taken"))
     }
 
     /// Makes the project's branch the delivery `task` claimed as it took the first turn on it, in a folder of its own
