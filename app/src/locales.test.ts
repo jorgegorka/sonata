@@ -91,6 +91,8 @@ const ERROR_CODES = [
   "lessonNotFound", "lessonEmpty", "lessonTooLong", "reviewSkipNotAllowed",
   "projectBranchBusy", "projectBranchHeld", "projectBranchPublishing", "projectBranchNone", "deliveryTurnNotHeld",
   "deliveryDiscardMoved", "deliveryDiscardFailed",
+  "publicationBranchNotAllowed", "publicationBranchUnreviewed", "publicationBranchUnderway", "publicationBranchMerged",
+  "publicationBranchClosed", "publicationNotFastForward", "publicationUpdateFailed", "publicationUpdateProgramFailed",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 
@@ -272,6 +274,9 @@ describe("en.json", () => {
 
   it("words a program's failure as the program's words, which the engine quotes", () => {
     expect(en.errors.publicationProgramFailed).toBe("Sonata could not open the draft pull request: {{program}} said {{said}}");
+    expect(en.errors.publicationUpdateProgramFailed).toBe(
+      "Sonata could not update the draft pull request: {{program}} said {{said}}",
+    );
   });
 
   it("has the strings of a delivery's draft pull request", () => {

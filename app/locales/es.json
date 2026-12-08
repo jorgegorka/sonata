@@ -924,7 +924,15 @@
     "projectBranchNone": "Este proyecto aún no tiene una rama de Sonata. La siguiente entrega empieza una.",
     "deliveryTurnNotHeld": "Estos cambios ya no esperan a que los conserves o los descartes.",
     "deliveryDiscardMoved": "La rama del proyecto cambió después de que esta entrega se detuviera, así que Sonata no descartó sus cambios. Pide a quien configuró este proyecto que la revise.",
-    "deliveryDiscardFailed": "Sonata no pudo descartar los cambios de esta entrega: {{error}}"
+    "deliveryDiscardFailed": "Sonata no pudo descartar los cambios de esta entrega: {{error}}",
+    "publicationBranchNotAllowed": "Sonata solo abre una pull request en borrador para la rama del proyecto cuando la configuración de entrega permite pull requests en borrador y una entrega de la rama terminó bien.",
+    "publicationBranchUnreviewed": "Ninguna comprobación aprobó un commit de esta rama con todo su trabajo confirmado, así que Sonata no la publicó.",
+    "publicationBranchUnderway": "Sonata ya está publicando la pull request de esta rama.",
+    "publicationBranchMerged": "La pull request de esta rama se fusionó: {{url}}. Empieza una rama nueva para las siguientes entregas.",
+    "publicationBranchClosed": "La pull request de esta rama se cerró: {{url}}. Vuelve a abrirla o empieza una rama nueva para las siguientes entregas.",
+    "publicationNotFastForward": "La copia remota de esta rama tiene commits que la rama de Sonata no tiene, así que Sonata no subió nada. Pide a quien configuró este proyecto que lo revise.",
+    "publicationUpdateFailed": "Sonata no pudo actualizar la pull request en borrador: {{error}}",
+    "publicationUpdateProgramFailed": "Sonata no pudo actualizar la pull request en borrador: {{program}} dijo {{said}}"
   },
   "linux": {
     "skills": {

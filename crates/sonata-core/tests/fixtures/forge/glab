@@ -3,13 +3,17 @@
 # fixture folder as bin/glab; it logs each call to ../state/glab.log (`=== <entries in its folder> <its folder>`, then
 # one argument a line) and answers from the files in ../state:
 #   signed_out    `auth status` fails as glab does for a host it isn't signed in to
-#   list.json     what `mr list` prints; `[]` when missing
+#   list.json     what `mr list` prints; `[]` when missing. Its entries may carry `iid`, and a
+#                 `state` of opened, closed, merged or locked
 #   list_fails    `mr list` fails with this file's text
 #   list_waits    `mr list` waits until `release` is there
 #   created.json  becomes list.json when `mr create` creates
 #   created.url   what `mr create` prints
 #   fail_before   `mr create` fails without creating
 #   fail_after    `mr create` creates, then fails
+#   edited.md     where `mr update` copies its --description-file file
+#   update_fails  `mr update` fails with this file's text, after it copied the file
+#   updated.json  becomes list.json when `mr update` edits
 here="$(cd "${0%/*}/.." && pwd)"
 PATH="$here/bin:/usr/bin:/bin"
 export PATH
@@ -41,6 +45,13 @@ case "$1 $2" in
     if [ -f "$state/created.json" ]; then cp "$state/created.json" "$state/list.json"; fi
     if [ -f "$state/created.url" ]; then cat "$state/created.url"; fi
     if [ -f "$state/fail_after" ]; then echo "connection reset after the request was sent" >&2; exit 1; fi
+    exit 0;;
+  "mr update")
+    for argument in "$@"; do
+      case "$argument" in --description-file=*) cp "${argument#--description-file=}" "$state/edited.md";; esac
+    done
+    if [ -f "$state/update_fails" ]; then cat "$state/update_fails" >&2; exit 1; fi
+    if [ -f "$state/updated.json" ]; then cp "$state/updated.json" "$state/list.json"; fi
     exit 0;;
 esac
 echo "fake glab: unexpected arguments: $*" >&2

@@ -1,9 +1,12 @@
 //! Publication: a finished delivery's branch pushed to the remote's checked address and opened as a draft pull
-//! request, from the PM's button (compounding.md §2.5). Git runs through `git.rs`, the push alone with the
-//! repository's hooks on; the forge only through its own tool, `gh` or `glab`, from an empty folder of Sonata's.
+//! request, from the PM's button (compounding.md §2.5), and the project's branch opened as one draft pull request and
+//! brought up to date as more deliveries finish on it, each time from the PM's button
+//! (`docs/development/project-branch.md` §4). Git runs through `git.rs`, the push alone with the repository's hooks
+//! on, never with force; the forge only through its own tool, `gh` or `glab`, from an empty folder of Sonata's.
 //! Sonata stores and passes no credentials: Git uses the user's credential helper or SSH agent, the tools their own
 //! sign-in. What Git and the tools say reaches the answer, the record and the log only without the credentials an
 //! address in it may carry (`redact`).
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -34,6 +37,15 @@ const SCRATCH: &str = "publication";
 const SAID_MAX: usize = 2000;
 /// The most characters of them the reason quotes.
 const QUOTED_MAX: usize = 200;
+/// The most characters of a branch's pull request description; GitHub takes 65,536.
+const BODY_MAX: usize = 60_000;
+/// The most characters of a delivery's request the branch's description quotes.
+const REQUEST_MAX: usize = 2_000;
+/// How a branch's description begins.
+const BRANCH_INTRO: &str =
+    "Opened by Sonata as a draft. Sonata rewrites this description each time it updates the pull request.";
+/// The outcome of a root task that succeeded.
+const SUCCEEDED: &str = "succeeded";
 
 /// A delivery Sonata may publish, with what it needs for it.
 struct Publishable {
@@ -42,6 +54,37 @@ struct Publishable {
     publication: Publication,
     copy: DeliveryWorkspace,
     run: WorkflowRun,
+}
+
+/// The project's branch Sonata may publish, with Delivery setup as saved now.
+struct BranchTarget {
+    branch: ProjectBranch,
+    settings: DeliverySettings,
+    publication: Publication,
+}
+
+/// The commit Sonata pushes for a project's branch: the reviewed head of the newest delivery on it that succeeded and
+/// has one (§4.2), with that delivery's turn.
+struct BranchPin {
+    head: String,
+    turn: DeliveryTurn,
+}
+
+/// What the deliveries on a project's branch give to publish.
+enum PinOf {
+    /// No delivery on the branch succeeded.
+    NoDelivery,
+    /// Deliveries succeeded, and no passed check of theirs saw a clean commit.
+    Unreviewed,
+    Pin(Box<BranchPin>),
+}
+
+/// One delivery of a branch's description: its heading, its request, quoted, which goes first when the description
+/// is too long, and its other blocks.
+struct Section {
+    heading: String,
+    request: Option<String>,
+    rest: Vec<String>,
 }
 
 /// Why an attempt stopped: a rule, Git's or the tool's words among them, or the store.
@@ -69,21 +112,40 @@ impl From<CoreError> for Stop {
 enum Ended {
     /// It recorded the row.
     Recorded,
-    /// The last attempt was uncertain and the forge lists no pull request for the branch: the PM confirms first.
+    /// The last attempt was uncertain, or knew a pull request, and the forge lists no pull request for the branch:
+    /// the PM confirms first.
     AskFirst,
+    /// It recorded the row, and refuses with why: the branch's pull request was merged or closed, or its description
+    /// could not be rewritten after the push.
+    Refused(Refusal),
 }
 
-/// What the forge lists for the delivery's branch into its target, from the forge's own repository only.
+/// What the forge lists for the branch into its target, from the forge's own repository only.
 enum Look {
     Nothing,
-    /// The open pull request's address, and its head commit when the forge names one.
+    /// The open pull request's address, its head commit when the forge names one, and its number when the forge's
+    /// tool was asked for it.
     Open {
         url: String,
         head: Option<String>,
+        number: Option<String>,
     },
-    /// Closed or merged.
-    Closed(String),
+    /// Closed or merged, and none open.
+    Closed {
+        url: String,
+        merged: bool,
+        number: Option<String>,
+    },
     Many,
+}
+
+/// A pull request as the forge's tool lists it.
+struct Listed {
+    open: bool,
+    merged: bool,
+    url: String,
+    head: Option<String>,
+    number: Option<String>,
 }
 
 /// The remote's settings that Git uses when it is given the remote's name but drops when it is given its address,
@@ -119,15 +181,16 @@ pub(super) enum SignIn {
     Unknown(String),
 }
 
-/// A publication under way for a delivery; dropping it ends it.
+/// A publication under way for a delivery, by its task's id, or for a project's branch, as `branch:<id>`; dropping it
+/// ends it.
 struct Attempt<'a> {
     publishing: &'a std::sync::Mutex<HashSet<String>>,
-    task: String,
+    key: String,
 }
 
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
-        self.publishing.lock().unwrap().remove(&self.task);
+        self.publishing.lock().unwrap().remove(&self.key);
     }
 }
 
@@ -167,6 +230,8 @@ struct ForgeTool<'a> {
     repository: &'a str,
     branch: &'a str,
     target: &'a str,
+    /// For a project's branch: the list names each pull request's number, and only open ones count as many.
+    per_branch: bool,
 }
 
 impl Engine {
@@ -205,14 +270,60 @@ impl Engine {
         Ok(PublicationView { publishable, publication })
     }
 
+    /// Opens the draft pull request of the project's branch `branch_id`, or brings it up to date, one attempt per
+    /// branch at a time (`docs/development/project-branch.md` §4.3), off the async workers. Only ever from the PM's
+    /// button. Sonata pushes the newest reviewed commit on the branch (§4.2), never with force, and rewrites the
+    /// description only of a pull request it opened itself. A pull request the forge lists as merged or closed gets
+    /// nothing: the attempt records it and refuses, pointing to Start a new branch. After an `uncertain` attempt, or
+    /// once it knew a pull request the forge no longer lists, Sonata opens one only with `confirm_create`: without
+    /// it, the answer is the record as it was, with `confirm_create` set.
+    pub async fn publish_branch(&self, branch_id: &str, confirm_create: bool) -> Result<BranchPublication> {
+        let engine = self.clone();
+        let branch = branch_id.to_string();
+        tokio::task::spawn_blocking(move || engine.publish_branch_now(&branch, confirm_create))
+            .await
+            .map_err(|error| CoreError::Internal(format!("publishing stopped: {error}")))?
+    }
+
+    /// Whether the project's branch `branch_id` may offer to open or update its draft pull request, and what Sonata's
+    /// last attempt did, with the deliveries it lacks counted: what the Overview's branch panel shows. Runs no Git.
+    pub fn branch_publication_view(&self, branch_id: &str) -> Result<BranchPublicationView> {
+        let Some(branch) = self.store.project_branch(branch_id)? else {
+            return Ok(BranchPublicationView { publishable: false, publication: None });
+        };
+        let engine = self.for_project(&branch.project_id)?;
+        let settings = engine.store.delivery_settings()?;
+        let allowed = settings.as_ref().is_some_and(|settings| branch_allowed(settings, &branch));
+        let turns = engine.branch_turns(&branch.id)?;
+        let pin = engine.branch_pin(&branch, &turns, &engine.items()?)?;
+        let mut publication = engine.store.branch_publication(&branch.id)?;
+        if let (Some(publication), PinOf::Pin(pin)) = (publication.as_mut(), &pin) {
+            publication.unpublished = unpublished(&turns, &pin.turn, publication.head_turn.as_deref());
+        }
+        Ok(BranchPublicationView { publishable: allowed && matches!(pin, PinOf::Pin(_)), publication })
+    }
+
     /// At startup: an attempt an earlier run left `pushing` opened nothing, so it failed; one left `creating` may have
-    /// opened the pull request, so it is uncertain. The folders the forge's tools ran in go.
+    /// opened the pull request, so it is uncertain; a branch's left `editing` had pushed, and failed to rewrite the
+    /// description. The folders the forge's tools ran in go.
     pub(super) fn recover_publications(&self) -> Result<()> {
         let _ = std::fs::remove_dir_all(self.inner.cfg.paths.data_dir.join(SCRATCH));
-        let stopped = Refusal::PublicationFailed { error: "Sonata stopped while it pushed the branch.".into() };
-        let changed = self.store.recover_delivery_publications(&self.started_at()?, &problem(&stopped))?;
-        if changed > 0 {
-            tracing::info!(changed, "recorded the publications an earlier run left under way");
+        let pushing = "Sonata stopped while it pushed the branch.";
+        let stopped = Refusal::PublicationFailed { error: pushing.into() };
+        let started = self.started_at()?;
+        let changed = self.store.recover_delivery_publications(&started, &problem(&stopped))?;
+        let updating = Refusal::PublicationUpdateFailed { error: pushing.into() };
+        let editing = Refusal::PublicationUpdateFailed {
+            error: "Sonata stopped while it rewrote the pull request's description.".into(),
+        };
+        let branches = self.store.recover_branch_publications(
+            &started,
+            &problem(&stopped),
+            &problem(&updating),
+            &problem(&editing),
+        )?;
+        if changed + branches > 0 {
+            tracing::info!(changed, branches, "recorded the publications an earlier run left under way");
         }
         Ok(())
     }
@@ -247,7 +358,7 @@ impl Engine {
     }
 
     fn publish_task(&self, item: WorkItem, confirm_create: bool) -> Result<DeliveryPublication> {
-        let _attempt = self.attempt(&item.id)?;
+        let _attempt = self.attempt(&item.id, Refusal::PublicationUnderway)?;
         let before = self.store.delivery_publication(&item.id)?;
         if let Some(published) = before.as_ref().filter(|p| published(p.state)) {
             return Ok(published.clone());
@@ -264,6 +375,7 @@ impl Engine {
                 let asked = uncertain.cloned().ok_or_else(|| CoreError::Internal("no uncertain attempt".into()))?;
                 Ok(DeliveryPublication { confirm_create: true, ..asked })
             }
+            Ok(Ended::Refused(rule)) => Err(rule.into()),
             Err(Stop::Store(error)) => Err(error),
             Err(Stop::Rule(rule)) => {
                 tracing::warn!(task = %row.work_item_id, code = rule.code(), reason = %rule, "the draft pull request was not opened");
@@ -296,28 +408,19 @@ impl Engine {
         let branch = delivery.copy.branch.as_str();
         // (2) The commit the last passed check saw, where the branch still is.
         let visits = self.store.run_visits(&delivery.run.id)?;
-        let head = self.reviewed_head(delivery, &visits)?.ok_or(Refusal::PublicationUnreviewed)?;
+        let (copy, run) = (&delivery.copy, &delivery.run.id);
+        let head = self.reviewed_head(run, &visits, &copy.branch, &copy.repository)?;
+        let head = head.ok_or(Refusal::PublicationUnreviewed)?;
         row.head_sha = Some(head.clone());
         self.branch_at(repository, branch, &head)?;
         // (3) The remote still pushes where Delivery setup recorded, and nothing rewrites that address.
         let extras = self.checked_remote(repository, publication)?;
         // (4) Look first.
-        let cli = cli(publication.forge);
-        let tool = self.forge_tool(cli).ok_or_else(|| Refusal::DeliveryForgeMissing { cli: cli.into() })?;
-        let scratch = Scratch::new(&self.inner.cfg.paths.data_dir).map_err(failed)?;
-        let forge = ForgeTool {
-            engine: self,
-            forge: publication.forge,
-            tool,
-            scratch,
-            repository: &publication.repository,
-            branch,
-            target: &publication.target,
-        };
+        let forge = self.forge_for(publication, branch, false)?;
         let first = forge.look()?;
         *looked = true;
         match first {
-            Look::Open { url, head: open } => {
+            Look::Open { url, head: open, .. } => {
                 row.state = PublicationState::Found;
                 row.url = Some(url);
                 row.error = None;
@@ -327,7 +430,7 @@ impl Engine {
                 self.record(row)?;
                 return Ok(Ended::Recorded);
             }
-            Look::Closed(url) => return Err(Refusal::PublicationClosed { url }.into()),
+            Look::Closed { url, .. } => return Err(Refusal::PublicationClosed { url }.into()),
             Look::Many => return Err(Refusal::PublicationAmbiguous.into()),
             Look::Nothing if ask_first => return Ok(Ended::AskFirst),
             Look::Nothing => {}
@@ -366,12 +469,381 @@ impl Engine {
         Ok(Ended::Recorded)
     }
 
-    fn attempt(&self, task: &str) -> Result<Attempt<'_>> {
-        let publishing = &self.inner.publishing;
-        if !publishing.lock().unwrap().insert(task.to_string()) {
-            return Err(Refusal::PublicationUnderway.into());
+    fn publish_branch_now(&self, branch_id: &str, confirm_create: bool) -> Result<BranchPublication> {
+        self.store.require_active()?;
+        let Some(branch) = self.store.project_branch(branch_id)? else {
+            return Err(Refusal::PublicationBranchNotAllowed.into());
+        };
+        self.for_project(&branch.project_id)?.publish_project_branch(&branch.id, confirm_create)
+    }
+
+    fn publish_project_branch(&self, branch_id: &str, confirm_create: bool) -> Result<BranchPublication> {
+        let _attempt = self.attempt(&format!("branch:{branch_id}"), Refusal::PublicationBranchUnderway)?;
+        // Read once the attempt holds the branch: Start a new branch is refused from now on.
+        let branch = self.store.project_branch(branch_id)?.ok_or(Refusal::PublicationBranchNotAllowed)?;
+        let Some(settings) = self.store.delivery_settings()? else {
+            return Err(Refusal::PublicationBranchNotAllowed.into());
+        };
+        let publication = settings.publication.clone().filter(|_| branch_allowed(&settings, &branch));
+        let Some(publication) = publication else { return Err(Refusal::PublicationBranchNotAllowed.into()) };
+        let turns = self.branch_turns(&branch.id)?;
+        let items = self.items()?;
+        let pin = match self.branch_pin(&branch, &turns, &items)? {
+            PinOf::NoDelivery => return Err(Refusal::PublicationBranchNotAllowed.into()),
+            PinOf::Unreviewed => None,
+            PinOf::Pin(pin) => Some(*pin),
+        };
+        let before = self.store.branch_publication(&branch.id)?;
+        let uncertain = before.as_ref().filter(|p| p.state == PublicationState::Uncertain);
+        let target = BranchTarget { branch, settings, publication };
+        let mut row = first_branch_row(&target, before.as_ref());
+        let mut looked = false;
+        let ended = match &pin {
+            Some(pin) => {
+                let sections = self.branch_sections(&turns, &items, pin)?;
+                self.branch_steps(&target, pin, &sections, &mut row, before.as_ref(), confirm_create, &mut looked)
+            }
+            None => Err(Refusal::PublicationBranchUnreviewed.into()),
+        };
+        let counted = |row: BranchPublication| match &pin {
+            Some(pin) => {
+                BranchPublication { unpublished: unpublished(&turns, &pin.turn, row.head_turn.as_deref()), ..row }
+            }
+            None => row,
+        };
+        let branch = target.branch.id.as_str();
+        match ended {
+            Ok(Ended::Recorded) => Ok(counted(row)),
+            Ok(Ended::AskFirst) => {
+                let asked = before.ok_or_else(|| CoreError::Internal("no earlier attempt".into()))?;
+                Ok(counted(BranchPublication { confirm_create: true, ..asked }))
+            }
+            Ok(Ended::Refused(rule)) => {
+                tracing::warn!(branch, code = rule.code(), reason = %rule, "the branch's pull request was not brought up to date");
+                Err(rule.into())
+            }
+            Err(Stop::Store(error)) => Err(error),
+            Err(Stop::Rule(rule)) => {
+                tracing::warn!(branch, code = rule.code(), reason = %rule, "the branch's pull request was not opened or updated");
+                // Until the forge was asked again, an uncertain attempt stays uncertain: the PM must still check.
+                if uncertain.is_none() || looked {
+                    row.state = PublicationState::Failed;
+                    row.error = Some(problem(&rule));
+                    self.record_branch(&mut row)?;
+                }
+                Err(rule.into())
+            }
         }
-        Ok(Attempt { publishing, task: task.to_string() })
+    }
+
+    /// §4.3 for the project's branch, once the pin is known. `looked` turns true once the forge was asked.
+    #[allow(clippy::too_many_arguments)]
+    fn branch_steps(
+        &self,
+        target: &BranchTarget,
+        pin: &BranchPin,
+        sections: &[Section],
+        row: &mut BranchPublication,
+        before: Option<&BranchPublication>,
+        confirm_create: bool,
+        looked: &mut bool,
+    ) -> std::result::Result<Ended, Stop> {
+        let repository = Path::new(&target.settings.repository);
+        let publication = &target.publication;
+        let branch = target.branch.branch.as_str();
+        // (1) The pin is on the branch: its tip, or below it.
+        self.pin_on_branch(repository, branch, &pin.head)?;
+        // (2) The remote still pushes where Delivery setup recorded, and nothing rewrites that address.
+        let extras = self.checked_remote(repository, publication)?;
+        // (3) Look first.
+        let forge = self.forge_for(publication, branch, true)?;
+        let first = forge.look()?;
+        *looked = true;
+        let body = branch_body(sections, &pin.head);
+        let body_sha256 = format!("{:x}", Sha256::digest(body.as_bytes()));
+        let reviewed = |row: &mut BranchPublication| {
+            row.head_sha = Some(pin.head.clone());
+            row.head_turn = Some(pin.turn.work_item_id.clone());
+        };
+        match first {
+            Look::Many => Err(Refusal::PublicationAmbiguous.into()),
+            // (4) Merged or closed: nothing is pushed to it.
+            Look::Closed { url, merged, number } => {
+                row.state = if merged { PublicationState::Merged } else { PublicationState::Closed };
+                (row.url, row.error, row.behind) = (Some(url.clone()), None, false);
+                row.number = number.or(row.number.take());
+                self.record_branch(row)?;
+                Ok(Ended::Refused(match merged {
+                    true => Refusal::PublicationBranchMerged { url },
+                    false => Refusal::PublicationBranchClosed { url },
+                }))
+            }
+            // (5) Nothing: open one, unless the PM must confirm first.
+            Look::Nothing => {
+                let knew = before.is_some_and(|b| b.state == PublicationState::Uncertain || b.number.is_some());
+                if knew && !confirm_create {
+                    return Ok(Ended::AskFirst);
+                }
+                let title = format!(
+                    "{}: changes from Sonata",
+                    flat(&self.store.get_project(&target.branch.project_id)?.name).trim()
+                );
+                row.title = Some(title.clone());
+                row.body_sha256 = Some(body_sha256);
+                (row.number, row.opened, row.head_sha, row.head_turn) = (None, false, None, None);
+                (row.url, row.error, row.behind) = (None, None, false);
+                row.state = PublicationState::Pushing;
+                self.record_branch(row)?;
+                self.push_branch(repository, publication, &extras, &pin.head, branch)?;
+                self.pushed(repository, publication, &extras, &pin.head, branch)?;
+                row.state = PublicationState::Creating;
+                self.record_branch(row)?;
+                let created = forge.create(&title, &body);
+                match (forge.look(), created) {
+                    (Ok(Look::Open { url, head, number }), _) => {
+                        row.state = PublicationState::Created;
+                        (row.url, row.number, row.opened, row.error) = (Some(url), number, true, None);
+                        row.behind = head.is_some_and(|head| self.lacks(repository, &pin.head, &head));
+                        reviewed(row);
+                    }
+                    (again, created) => {
+                        let reason = created.err().or_else(|| again.err());
+                        let said = reason
+                            .as_ref()
+                            .map_or_else(|| "the forge doesn't list it".to_string(), ToString::to_string);
+                        tracing::warn!(branch, reason = %said, "Sonata can't tell whether the branch's draft pull request was opened");
+                        row.state = PublicationState::Uncertain;
+                        row.error = reason.map(|rule| problem(&rule));
+                    }
+                }
+                self.record_branch(row)?;
+                Ok(Ended::Recorded)
+            }
+            // (7) Open, and the one Sonata knew: an update.
+            Look::Open { url, head, number: Some(number) } if row.number.as_deref() == Some(number.as_str()) => {
+                row.url = Some(url);
+                if head.as_deref() != Some(pin.head.as_str()) {
+                    row.state = PublicationState::Pushing;
+                    row.error = None;
+                    self.record_branch(row)?;
+                    self.push_branch(repository, publication, &extras, &pin.head, branch)?;
+                    self.pushed(repository, publication, &extras, &pin.head, branch)?;
+                }
+                reviewed(row);
+                row.behind = false;
+                let mut stopped = None;
+                // Only the description of a pull request Sonata opened, and only when it changed.
+                if row.opened && row.body_sha256.as_deref() != Some(body_sha256.as_str()) {
+                    row.state = PublicationState::Editing;
+                    row.error = None;
+                    self.record_branch(row)?;
+                    match forge.edit(&number, &body) {
+                        Ok(()) => row.body_sha256 = Some(body_sha256),
+                        Err(rule) => stopped = Some(rule),
+                    }
+                }
+                // The look refreshes the link only. The forge may list the old head for a moment after the push, and
+                // `pushed` already read the pin on the forge's branch, which the pull request follows: it isn't behind.
+                match forge.look() {
+                    Ok(Look::Open { url, number: listed, .. }) if listed.as_deref() == Some(number.as_str()) => {
+                        row.url = Some(url);
+                    }
+                    Ok(_) => tracing::warn!(
+                        branch,
+                        "after the update, the forge no longer lists the branch's pull request as open"
+                    ),
+                    Err(error) => {
+                        tracing::warn!(branch, reason = %error, "could not look at the branch's pull request after the update")
+                    }
+                }
+                match stopped {
+                    Some(rule) => {
+                        row.state = PublicationState::Failed;
+                        row.error = Some(problem(&rule));
+                        self.record_branch(row)?;
+                        Ok(Ended::Refused(rule))
+                    }
+                    None => {
+                        row.state = PublicationState::Updated;
+                        row.error = None;
+                        self.record_branch(row)?;
+                        Ok(Ended::Recorded)
+                    }
+                }
+            }
+            // (6) Open, and not one Sonata knew: someone opened it. It is recorded as found, and nothing is pushed.
+            Look::Open { url, head, number } => {
+                row.state = PublicationState::Found;
+                (row.url, row.number, row.opened, row.error) = (Some(url), number, false, None);
+                row.behind = head.as_ref().is_some_and(|head| self.lacks(repository, &pin.head, head));
+                (row.head_sha, row.head_turn) = (head.clone(), None);
+                if head.is_some() && !row.behind {
+                    row.head_turn = Some(pin.turn.work_item_id.clone());
+                }
+                self.record_branch(row)?;
+                Ok(Ended::Recorded)
+            }
+        }
+    }
+
+    /// The project's branch `branch` is still at the pin `pin`, or the pin is below its tip: a later delivery may have
+    /// added commits since, which Sonata doesn't push. A pin a rewrite left off the branch is not published.
+    fn pin_on_branch(&self, repository: &Path, branch: &str, pin: &str) -> std::result::Result<(), Stop> {
+        let reference = format!("refs/heads/{branch}^{{commit}}");
+        let tip = match self.git(repository, &["rev-parse", "--verify", "--quiet", &reference]) {
+            Ok(tip) if !tip.trim().is_empty() => tip.trim().to_string(),
+            Ok(_) | Err(GitError::Failed { code: Some(1), .. }) => return Err(Refusal::PublicationBranchMoved.into()),
+            Err(error) => return Err(git_failed(&error)),
+        };
+        if tip == pin {
+            return Ok(());
+        }
+        match git::is_ancestor(self.command_path().as_deref(), repository, &[], pin, &tip) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Refusal::PublicationBranchMoved.into()),
+            Err(error) => Err(git_failed(&error)),
+        }
+    }
+
+    /// `push`, for the project's branch: Git's rejection of a push that is not a fast-forward, as the forge's branch
+    /// has commits Sonata's lacks, says so in Sonata's words. Git's own are logged.
+    fn push_branch(
+        &self,
+        repository: &Path,
+        publication: &Publication,
+        extras: &RemoteExtras,
+        head: &str,
+        branch: &str,
+    ) -> std::result::Result<(), Stop> {
+        match self.push(repository, publication, extras, head, branch) {
+            Err(Stop::Rule(Refusal::PublicationProgramFailed { error, .. })) if not_fast_forward(&error) => {
+                tracing::warn!(branch, said = %error, "the forge's branch has commits Sonata's lacks; Sonata pushed nothing");
+                Err(Refusal::PublicationNotFastForward.into())
+            }
+            other => other,
+        }
+    }
+
+    /// The turns of the deliveries on the project's branch `branch`, in the order they ended, the ones that have not
+    /// ended last.
+    fn branch_turns(&self, branch: &str) -> Result<Vec<DeliveryTurn>> {
+        let mut turns: Vec<DeliveryTurn> =
+            self.store.delivery_turns()?.into_iter().filter(|turn| turn.branch_id.as_deref() == Some(branch)).collect();
+        turns.sort_by(|a, b| ended(a).cmp(&ended(b)));
+        Ok(turns)
+    }
+
+    /// The project's tasks, by id.
+    fn items(&self) -> Result<HashMap<String, WorkItem>> {
+        Ok(self.store.list_work_items()?.into_iter().map(|item| (item.id.clone(), item)).collect())
+    }
+
+    /// The pin of the project's `branch` (§4.2): the reviewed head of the newest `done` turn on it, by when it ended,
+    /// whose delivery succeeded and whose run's last passed check saw a clean commit of the branch. Runs no Git.
+    fn branch_pin(
+        &self,
+        branch: &ProjectBranch,
+        turns: &[DeliveryTurn],
+        items: &HashMap<String, WorkItem>,
+    ) -> Result<PinOf> {
+        let mut succeeded = false;
+        for turn in turns.iter().rev().filter(|turn| turn.state == TurnState::Done) {
+            let Some(item) = items.get(&turn.work_item_id) else { continue };
+            if item.outcome.as_deref() != Some(SUCCEEDED) {
+                continue;
+            }
+            succeeded = true;
+            let Some(run) = item.workflow_run_id.as_deref() else { continue };
+            let visits = self.store.run_visits(run)?;
+            if let Some(head) = self.reviewed_head(run, &visits, &branch.branch, &branch.repository)? {
+                return Ok(PinOf::Pin(Box::new(BranchPin { head, turn: turn.clone() })));
+            }
+        }
+        Ok(if succeeded { PinOf::Unreviewed } else { PinOf::NoDelivery })
+    }
+
+    /// The sections of the branch's description (§4.4): one per delivery, done or kept, with commits on the branch,
+    /// in the order they ended, up to the pin's. The engine's facts and the PMs' requests, never a bot's result text.
+    fn branch_sections(
+        &self,
+        turns: &[DeliveryTurn],
+        items: &HashMap<String, WorkItem>,
+        pin: &BranchPin,
+    ) -> Result<Vec<Section>> {
+        let mut sections = Vec::new();
+        for turn in listed(turns, &pin.turn) {
+            let item = items.get(&turn.work_item_id);
+            let title = item.map_or_else(|| turn.work_item_id.clone(), |item| flat(&item.title).trim().to_string());
+            let heading = format!("## {title}");
+            let commits = match (turn.start_sha.as_deref(), turn.end_sha.as_deref()) {
+                (Some(start), Some(end)) => Some(format!("Commits: {}..{}", short(start), short(end))),
+                _ => None,
+            };
+            if turn.state == TurnState::Kept {
+                let outcome = item.and_then(|item| item.outcome.as_deref()).unwrap_or("unfinished");
+                let kept = format!("Kept after it stopped ({outcome}). Its changes were not reviewed as a whole.");
+                let rest = std::iter::once(kept).chain(commits).collect::<Vec<_>>().join("\n");
+                sections.push(Section { heading, request: None, rest: vec![rest] });
+                continue;
+            }
+            let request = item.map(|item| item.instructions.trim()).filter(|request| !request.is_empty());
+            let request = request.map(|request| prompts::quote(&cut(request, REQUEST_MAX)));
+            let mut rest = Vec::new();
+            let mut lines = Vec::new();
+            let run = item.and_then(|item| item.workflow_run_id.as_deref());
+            if let Some(run) = run.map(|run| self.store.get_run(run)).transpose()?.flatten() {
+                let visits = self.store.run_visits(&run.id)?;
+                let (checks, verified, failing) = self.review_facts(&run, &visits)?;
+                rest.extend(checks);
+                lines.extend(verified);
+                lines.extend(failing);
+            }
+            lines.extend(commits);
+            if !lines.is_empty() {
+                rest.push(lines.join("\n"));
+            }
+            sections.push(Section { heading, request, rest });
+        }
+        Ok(sections)
+    }
+
+    fn record_branch(&self, row: &mut BranchPublication) -> Result<()> {
+        row.updated_at = now();
+        self.store.save_branch_publication(row)?;
+        self.emit_work_items();
+        Ok(())
+    }
+
+    /// One attempt at a time per `key`: a delivery's task id, or `branch:<id>`, which Start a new branch checks too.
+    /// A second is refused with `underway`.
+    fn attempt(&self, key: &str, underway: Refusal) -> Result<Attempt<'_>> {
+        let publishing = &self.inner.publishing;
+        if !publishing.lock().unwrap().insert(key.to_string()) {
+            return Err(underway.into());
+        }
+        Ok(Attempt { publishing, key: key.to_string() })
+    }
+
+    /// The forge's tool, found, for the pull requests of `branch` into Delivery setup's target.
+    fn forge_for<'a>(
+        &'a self,
+        publication: &'a Publication,
+        branch: &'a str,
+        per_branch: bool,
+    ) -> std::result::Result<ForgeTool<'a>, Stop> {
+        let cli = cli(publication.forge);
+        let tool = self.forge_tool(cli).ok_or_else(|| Refusal::DeliveryForgeMissing { cli: cli.into() })?;
+        let scratch = Scratch::new(&self.inner.cfg.paths.data_dir).map_err(failed)?;
+        Ok(ForgeTool {
+            engine: self,
+            forge: publication.forge,
+            tool,
+            scratch,
+            repository: &publication.repository,
+            branch,
+            target: &publication.target,
+            per_branch,
+        })
     }
 
     /// (1) The task, with Delivery setup as saved now, when Sonata may publish it (`publishable`).
@@ -395,15 +867,16 @@ impl Engine {
         Ok(())
     }
 
-    /// The commit the run's last passed verdict was handed in on, as Sonata stamped it on the bot's own receipt: in
-    /// the delivery's copy, on its branch, with nothing uncommitted. None when there is no such commit.
-    fn reviewed_head(&self, delivery: &Publishable, visits: &[Visit]) -> Result<Option<String>> {
+    /// The commit the last passed verdict of the run `run` was handed in on, as Sonata stamped it on the bot's own
+    /// receipt: in the repository `repository`, on `branch`, with nothing uncommitted. None when there is no such
+    /// commit.
+    fn reviewed_head(&self, run: &str, visits: &[Visit], branch: &str, repository: &str) -> Result<Option<String>> {
         let last = visits.iter().rev().find(|v| v.verdict == Some(Verdict::Passed) && v.result_message.is_some());
         let Some(visit) = last else { return Ok(None) };
         let stamp = self.own_receipt(visit)?.and_then(|receipt| receipt.stamp);
-        let candidate = stamp.filter(|stamp| stamp.run_id == delivery.run.id).and_then(|stamp| stamp.candidate);
+        let candidate = stamp.filter(|stamp| stamp.run_id == run).and_then(|stamp| stamp.candidate);
         Ok(candidate
-            .filter(|c| !c.dirty && c.branch == delivery.copy.branch && c.repository == delivery.copy.repository)
+            .filter(|c| !c.dirty && c.branch == branch && c.repository == repository)
             .map(|c| c.head_sha)
             .filter(|head| commit_id(head)))
     }
@@ -560,6 +1033,22 @@ impl Engine {
         if !request.is_empty() {
             sections.push(format!("Request:\n\n{}", prompts::quote(request)));
         }
+        let (checks, verified, failing) = self.review_facts(run, visits)?;
+        sections.extend(checks);
+        sections.extend(verified);
+        sections.extend(failing);
+        sections.push(format!("Reviewed commit: {head}"));
+        Ok(format!("{}\n", sections.join("\n\n")))
+    }
+
+    /// What a pull request's description says of the checks of the run `run`: each verdict step's last verdict and
+    /// round, as one `Checks:` block; how many approved requirements were verified; and, a line each, the checks a
+    /// step's bot reported as already failing before the change.
+    fn review_facts(
+        &self,
+        run: &WorkflowRun,
+        visits: &[Visit],
+    ) -> Result<(Option<String>, Option<String>, Vec<String>)> {
         let mut checks = Vec::new();
         for step in run.def.steps.iter().filter(|step| gates::reports_verdict(step)) {
             let latest = visits.iter().rev().find(|v| v.step_id == step.id && v.result_message.is_some());
@@ -568,20 +1057,17 @@ impl Engine {
             let round = round.map(|round| format!(", round {round}")).unwrap_or_default();
             checks.push(format!("- {}: {}{round}", flat(&step.name).trim(), verdict_words(verdict)));
         }
-        if !checks.is_empty() {
-            sections.push(format!("Checks:\n{}", checks.join("\n")));
-        }
-        if let Some(verified) = self.verified_of(run, visits)? {
-            sections.push(format!("Verified: {}/{} requirements", verified.passed, verified.total));
-        }
-        for failing in self.failed_before_of(&run.def, visits)? {
+        let checks = (!checks.is_empty()).then(|| format!("Checks:\n{}", checks.join("\n")));
+        let verified = self.verified_of(run, visits)?;
+        let verified =
+            verified.map(|verified| format!("Verified: {}/{} requirements", verified.passed, verified.total));
+        let mut failing = Vec::new();
+        for before in self.failed_before_of(&run.def, visits)? {
             // A check's name is the bot's: as code, so that it can't mention anyone or format the body.
-            let names: Vec<String> =
-                failing.checks.iter().map(|name| format!("`{}`", name.replace('`', "'"))).collect();
-            sections.push(format!("{} passed. Already failing before this change: {}", failing.step, names.join(", ")));
+            let names: Vec<String> = before.checks.iter().map(|name| format!("`{}`", name.replace('`', "'"))).collect();
+            failing.push(format!("{} passed. Already failing before this change: {}", before.step, names.join(", ")));
         }
-        sections.push(format!("Reviewed commit: {head}"));
-        Ok(format!("{}\n", sections.join("\n\n")))
+        Ok((checks, verified, failing))
     }
 
     /// Where the forge's `cli` is: as the resolver finds it, else on the engine's command PATH.
@@ -626,9 +1112,44 @@ impl ForgeTool<'_> {
         cli(self.forge)
     }
 
-    /// The pull requests from the forge's own repository for the branch into the target, in any state.
+    /// The pull requests from the forge's own repository for the branch into the target, in any state. For a
+    /// delivery's own branch, one pull request is open or closed, and two are many. For a project's branch, two open
+    /// ones are many, one open one is it, whatever else is closed, and with none open a merged one is it, else a
+    /// closed one.
     fn look(&self) -> std::result::Result<Look, Refusal> {
+        let mut found = self.list()?;
+        if !self.per_branch {
+            return Ok(match found.len() {
+                0 => Look::Nothing,
+                1 => match found.pop() {
+                    Some(Listed { open: true, url, head, number, .. }) => Look::Open { url, head, number },
+                    Some(Listed { url, merged, number, .. }) => Look::Closed { url, merged, number },
+                    None => Look::Nothing,
+                },
+                _ => Look::Many,
+            });
+        }
+        let open: Vec<usize> = (0..found.len()).filter(|&at| found[at].open).collect();
+        let pick = match open[..] {
+            [] => found.iter().position(|listed| listed.merged).or((!found.is_empty()).then_some(0)),
+            [one] => Some(one),
+            _ => return Ok(Look::Many),
+        };
+        Ok(match pick.map(|at| found.swap_remove(at)) {
+            None => Look::Nothing,
+            Some(Listed { open: true, url, head, number, .. }) => Look::Open { url, head, number },
+            Some(Listed { url, merged, number, .. }) => Look::Closed { url, merged, number },
+        })
+    }
+
+    /// The pull requests from the forge's own repository for the branch into the target, in any state, as the
+    /// forge's tool lists them.
+    fn list(&self) -> std::result::Result<Vec<Listed>, Refusal> {
         let (branch, target) = (self.branch, self.target);
+        let fields = match self.per_branch {
+            true => "url,state,headRefName,baseRefName,isCrossRepository,headRefOid,number",
+            false => "url,state,headRefName,baseRefName,isCrossRepository,headRefOid",
+        };
         let args: Vec<String> = match self.forge {
             Forge::Github => vec![
                 "pr".into(),
@@ -637,7 +1158,7 @@ impl ForgeTool<'_> {
                 "--state=all".into(),
                 format!("--head={branch}"),
                 format!("--base={target}"),
-                "--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid".into(),
+                format!("--json={fields}"),
             ],
             Forge::Gitlab => vec![
                 "mr".into(),
@@ -656,38 +1177,40 @@ impl ForgeTool<'_> {
         let text = |request: &Value, key: &str| request.get(key).and_then(Value::as_str).map(str::to_string);
         let mut found = Vec::new();
         for request in &requests {
-            let (ours, open, url, head) = match self.forge {
+            // gh says OPEN, CLOSED or MERGED; glab opened, closed, merged or locked, which is neither open nor
+            // merged yet.
+            let (ours, state, url, head, number) = match self.forge {
                 Forge::Github => (
                     text(request, "headRefName").as_deref() == Some(branch)
                         && text(request, "baseRefName").as_deref() == Some(target)
                         && request.get("isCrossRepository") == Some(&Value::Bool(false)),
-                    text(request, "state").as_deref() == Some("OPEN"),
+                    text(request, "state").map(|state| state.to_lowercase()),
                     text(request, "url"),
                     text(request, "headRefOid"),
+                    request.get("number"),
                 ),
                 Forge::Gitlab => (
                     text(request, "source_branch").as_deref() == Some(branch)
                         && text(request, "target_branch").as_deref() == Some(target)
                         && request.get("source_project_id").is_some_and(|id| !id.is_null())
                         && request.get("source_project_id") == request.get("target_project_id"),
-                    text(request, "state").as_deref() == Some("opened"),
+                    text(request, "state").map(|state| if state == "opened" { "open".into() } else { state }),
                     text(request, "web_url"),
                     text(request, "sha"),
+                    request.get("iid"),
                 ),
             };
             if ours {
-                found.push((open, redact(&url.ok_or_else(unreadable)?), head.filter(|head| commit_id(head))));
+                found.push(Listed {
+                    open: state.as_deref() == Some("open"),
+                    merged: state.as_deref() == Some("merged"),
+                    url: redact(&url.ok_or_else(unreadable)?),
+                    head: head.filter(|head| commit_id(head)),
+                    number: number.and_then(request_number),
+                });
             }
         }
-        Ok(match found.len() {
-            0 => Look::Nothing,
-            1 => match found.pop() {
-                Some((true, url, head)) => Look::Open { url, head },
-                Some((false, url, _)) => Look::Closed(url),
-                None => Look::Nothing,
-            },
-            _ => Look::Many,
-        })
+        Ok(found)
     }
 
     /// Opens the draft, its body in a file beside the empty folder the tool runs in. Gives why when it fails.
@@ -721,6 +1244,35 @@ impl ForgeTool<'_> {
             ],
         };
         self.run(&args, CREATE_TIMEOUT).map(drop)
+    }
+
+    /// Rewrites the description of the pull request `number`, which Sonata opened, from a file beside the empty
+    /// folder the tool runs in. By its number, so that it can't land on another pull request of the branch. Gives why
+    /// when it fails, as an update's refusal.
+    fn edit(&self, number: &str, body: &str) -> std::result::Result<(), Refusal> {
+        let file = self.scratch.dir.join("body.md");
+        std::fs::write(&file, body).map_err(|error| Refusal::PublicationUpdateFailed {
+            error: format!("could not write the pull request's description: {error}"),
+        })?;
+        let file = file.display();
+        let args: Vec<String> = match self.forge {
+            Forge::Github => vec![
+                "pr".into(),
+                "edit".into(),
+                number.into(),
+                format!("--repo={}", self.repository),
+                format!("--body-file={file}"),
+            ],
+            Forge::Gitlab => vec![
+                "mr".into(),
+                "update".into(),
+                number.into(),
+                format!("--repo=https://{}", self.repository),
+                format!("--description-file={file}"),
+                "--yes".into(),
+            ],
+        };
+        self.run(&args, CREATE_TIMEOUT).map(drop).map_err(updating)
     }
 
     /// Runs the tool in its empty folder. Gives what it printed, or why it failed: its own words, quoted as its own,
@@ -769,9 +1321,155 @@ pub(super) fn publishable(
         && own_branch
 }
 
+/// A pull request's number as the forge's tool lists it, gh's `number` or glab's `iid`, as text: digits only, so that
+/// it can only ever be read as a number where Sonata passes it to the tool.
+fn request_number(value: &Value) -> Option<String> {
+    let number = match value {
+        Value::Number(number) => number.as_u64().map(|number| number.to_string()),
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    };
+    number.filter(|number| !number.is_empty() && number.len() <= 20 && number.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// An update's refusal for why the forge's tool could not open a pull request: the same words, saying "update".
+fn updating(rule: Refusal) -> Refusal {
+    match rule {
+        Refusal::PublicationFailed { error } => Refusal::PublicationUpdateFailed { error },
+        Refusal::PublicationProgramFailed { program, said, error } => {
+            Refusal::PublicationUpdateProgramFailed { program, said, error }
+        }
+        other => other,
+    }
+}
+
 /// The pull request is open: Sonata opened it, or found it open.
 fn published(state: PublicationState) -> bool {
     matches!(state, PublicationState::Created | PublicationState::Found)
+}
+
+/// Delivery setup allows draft pull requests, and `branch` is the project's ready branch, in the repository Delivery
+/// setup names now.
+fn branch_allowed(settings: &DeliverySettings, branch: &ProjectBranch) -> bool {
+    settings.publication.is_some()
+        && branch.status == BranchStatus::Ready
+        && branch.repository == settings.repository
+        && !branch.branch.is_empty()
+}
+
+/// The row a branch's attempt starts from: what the last attempt knew of the pull request is kept, and so is its start.
+fn first_branch_row(target: &BranchTarget, before: Option<&BranchPublication>) -> BranchPublication {
+    let at = now();
+    let publication = &target.publication;
+    let kept = |field: fn(&BranchPublication) -> Option<String>| before.and_then(field);
+    BranchPublication {
+        branch_id: target.branch.id.clone(),
+        project_id: target.branch.project_id.clone(),
+        forge: publication.forge,
+        repository: publication.repository.clone(),
+        remote: publication.remote.clone(),
+        remote_url: publication.remote_url.clone(),
+        branch: target.branch.branch.clone(),
+        target: publication.target.clone(),
+        number: kept(|b| b.number.clone()),
+        opened: before.is_some_and(|b| b.opened),
+        head_sha: kept(|b| b.head_sha.clone()),
+        head_turn: kept(|b| b.head_turn.clone()),
+        title: kept(|b| b.title.clone()),
+        body_sha256: kept(|b| b.body_sha256.clone()),
+        state: before.map_or(PublicationState::Failed, |b| b.state),
+        url: kept(|b| b.url.clone()),
+        error: None,
+        behind: before.is_some_and(|b| b.behind),
+        created_at: before.map_or_else(|| at.clone(), |before| before.created_at.clone()),
+        updated_at: at,
+        unpublished: 0,
+        confirm_create: false,
+    }
+}
+
+/// When `turn` ended, for the order of a branch's deliveries: then by when it asked for its turn.
+fn ended(turn: &DeliveryTurn) -> (bool, Option<&str>, &str, &str) {
+    (turn.ended_at.is_none(), turn.ended_at.as_deref(), turn.asked_at.as_str(), turn.work_item_id.as_str())
+}
+
+/// The deliveries a branch's pull request lists once `pin` is pushed (§4.4): of `turns`, in the order they ended, the
+/// done and kept ones with commits that ended no later than the pin's.
+fn listed<'a>(turns: &'a [DeliveryTurn], pin: &'a DeliveryTurn) -> impl Iterator<Item = &'a DeliveryTurn> {
+    turns.iter().filter(move |turn| {
+        matches!(turn.state, TurnState::Done | TurnState::Kept)
+            && turn.commits.is_some_and(|commits| commits > 0)
+            && turn.ended_at.is_some()
+            && ended(turn) <= ended(pin)
+    })
+}
+
+/// How many deliveries the pull request lacks (§4.2): of those it lists once `pin` is pushed, the ones that ended
+/// after `head_turn`, the delivery whose reviewed head it has; all of them when it has none Sonata knows.
+fn unpublished(turns: &[DeliveryTurn], pin: &DeliveryTurn, head_turn: Option<&str>) -> u32 {
+    let head =
+        head_turn.and_then(|id| turns.iter().find(|turn| turn.work_item_id == id)).filter(|t| t.ended_at.is_some());
+    let count = listed(turns, pin).filter(|turn| head.is_none_or(|head| ended(turn) > ended(head))).count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// The description of a branch's pull request (§4.4): the sections, then the pin. Over `BODY_MAX` characters, the
+/// oldest sections lose their requests first, then become one line that counts them, until it fits.
+fn branch_body(sections: &[Section], pin: &str) -> String {
+    let mut requests: Vec<bool> = sections.iter().map(|section| section.request.is_some()).collect();
+    let mut earlier = 0;
+    let mut body = render_body(sections, &requests, earlier, pin);
+    let mut next = 0;
+    while body.chars().count() > BODY_MAX && next < sections.len() {
+        if std::mem::replace(&mut requests[next], false) {
+            body = render_body(sections, &requests, earlier, pin);
+        }
+        next += 1;
+    }
+    while body.chars().count() > BODY_MAX && earlier < sections.len() {
+        earlier += 1;
+        body = render_body(sections, &requests, earlier, pin);
+    }
+    body
+}
+
+/// The description with the `earlier` oldest sections counted on one line, and requests only where `requests` says.
+fn render_body(sections: &[Section], requests: &[bool], earlier: usize, pin: &str) -> String {
+    let mut parts = vec![BRANCH_INTRO.to_string()];
+    if earlier > 0 {
+        parts.push(format!("Earlier deliveries: {earlier}"));
+    }
+    for (section, request) in sections.iter().zip(requests).skip(earlier) {
+        parts.push(section.heading.clone());
+        if let Some(quoted) = section.request.as_ref().filter(|_| *request) {
+            parts.push(format!("Request:\n\n{quoted}"));
+        }
+        parts.extend(section.rest.iter().cloned());
+    }
+    parts.push(format!("Reviewed commit: {pin}"));
+    format!("{}\n", parts.join("\n\n"))
+}
+
+/// `text`, cut to `max` characters, with `…` where it was cut.
+fn cut(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+/// The first 12 characters of a commit id.
+fn short(sha: &str) -> &str {
+    sha.get(..12).unwrap_or(sha)
+}
+
+/// Git's words about a push name a ref the remote rejected as not a fast-forward: `--porcelain` prints
+/// `!<TAB><from>:<to><TAB>[rejected] (non-fast-forward)`, or `(fetch first)` when Sonata lacks the remote's commits.
+fn not_fast_forward(said: &str) -> bool {
+    said.lines().any(|line| {
+        line.starts_with('!')
+            && (line.contains("[rejected] (non-fast-forward)") || line.contains("[rejected] (fetch first)"))
+    })
 }
 
 /// The row an attempt starts from: the last attempt's start is kept.

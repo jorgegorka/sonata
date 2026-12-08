@@ -39,7 +39,7 @@ pub fn harness_after(previous_run: impl FnOnce(&Store)) -> Harness {
 }
 
 /// The database version this build migrates to.
-pub const LATEST: i64 = 27;
+pub const LATEST: i64 = 28;
 
 pub fn relaunch(previous: &Harness) -> Harness {
     let tmp = tempfile::tempdir().unwrap();

@@ -924,7 +924,15 @@
     "projectBranchNone": "Ce projet n'a pas encore de branche de Sonata. La livraison suivante en commencera une.",
     "deliveryTurnNotHeld": "Ces modifications n'attendent plus que vous les gardiez ou les écartiez.",
     "deliveryDiscardMoved": "La branche du projet a changé après l'arrêt de cette livraison, donc Sonata n'a pas écarté ses modifications. Demandez à la personne qui a configuré ce projet de l'examiner.",
-    "deliveryDiscardFailed": "Sonata n'a pas pu écarter les modifications de cette livraison : {{error}}"
+    "deliveryDiscardFailed": "Sonata n'a pas pu écarter les modifications de cette livraison : {{error}}",
+    "publicationBranchNotAllowed": "Sonata n'ouvre une pull request en brouillon pour la branche du projet que si la configuration de la livraison autorise les pull requests en brouillon et qu'une livraison de la branche a réussi.",
+    "publicationBranchUnreviewed": "Aucune vérification n'a validé un commit de cette branche avec tout son travail commité, donc Sonata ne l'a pas publiée.",
+    "publicationBranchUnderway": "Sonata publie déjà la pull request de cette branche.",
+    "publicationBranchMerged": "La pull request de cette branche a été fusionnée : {{url}}. Commencez une nouvelle branche pour les livraisons suivantes.",
+    "publicationBranchClosed": "La pull request de cette branche a été fermée : {{url}}. Rouvrez-la, ou commencez une nouvelle branche pour les livraisons suivantes.",
+    "publicationNotFastForward": "La copie distante de cette branche a des commits que la branche de Sonata n'a pas, donc Sonata n'a rien poussé. Demandez à la personne qui a configuré ce projet de l'examiner.",
+    "publicationUpdateFailed": "Sonata n'a pas pu mettre à jour la pull request en brouillon : {{error}}",
+    "publicationUpdateProgramFailed": "Sonata n'a pas pu mettre à jour la pull request en brouillon : {{program}} a répondu {{said}}"
   },
   "linux": {
     "skills": {

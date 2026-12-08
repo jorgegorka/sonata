@@ -3,13 +3,17 @@
 # fixture folder as bin/gh; it logs each call to ../state/gh.log (`=== <entries in its folder> <its folder>`, then
 # one argument a line) and answers from the files in ../state:
 #   signed_out    `auth status` fails as gh does for a host it isn't signed in to
-#   list.json     what `pr list` prints; `[]` when missing
+#   list.json     what `pr list` prints; `[]` when missing. Its entries may carry `number`, and a
+#                 `state` of OPEN, CLOSED or MERGED
 #   list_fails    `pr list` fails with this file's text
 #   list_waits    `pr list` waits until `release` is there
 #   created.json  becomes list.json when `pr create` creates
 #   created.url   what `pr create` prints
 #   fail_before   `pr create` fails without creating
 #   fail_after    `pr create` creates, then fails
+#   edited.md     where `pr edit` copies its --body-file file
+#   edit_fails    `pr edit` fails with this file's text, after it copied the file
+#   edited.json   becomes list.json when `pr edit` edits
 here="$(cd "${0%/*}/.." && pwd)"
 PATH="$here/bin:/usr/bin:/bin"
 export PATH
@@ -41,6 +45,13 @@ case "$1 $2" in
     if [ -f "$state/created.json" ]; then cp "$state/created.json" "$state/list.json"; fi
     if [ -f "$state/created.url" ]; then cat "$state/created.url"; fi
     if [ -f "$state/fail_after" ]; then echo "connection reset after the request was sent" >&2; exit 1; fi
+    exit 0;;
+  "pr edit")
+    for argument in "$@"; do
+      case "$argument" in --body-file=*) cp "${argument#--body-file=}" "$state/edited.md";; esac
+    done
+    if [ -f "$state/edit_fails" ]; then cat "$state/edit_fails" >&2; exit 1; fi
+    if [ -f "$state/edited.json" ]; then cp "$state/edited.json" "$state/list.json"; fi
     exit 0;;
 esac
 echo "fake gh: unexpected arguments: $*" >&2

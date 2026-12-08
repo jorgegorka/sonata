@@ -29,9 +29,9 @@ use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, Impor
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
-    ApprovalAnswer, Bot, BotView, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance, Lesson, Message,
-    NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider, PublicationView, RunView, SessionActivity,
-    SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
+    ApprovalAnswer, Bot, BotView, BranchPublication, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance,
+    Lesson, Message, NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider, PublicationView, RunView,
+    SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -200,6 +200,18 @@ async fn start_new_project_branch(
 ) -> Result<(), CommandError> {
     let engine = engine.request_project(project_id.as_deref(), &[("project_branches", &branch_id)])?;
     Ok(engine.start_new_branch(&branch_id)?)
+}
+/// Opens the draft pull request of the project's branch `branch_id`, or brings it up to date, from the PM's button. The
+/// engine runs it off the async workers, one attempt per branch at a time; Start a new branch is refused meanwhile.
+#[tauri::command]
+async fn publish_project_branch(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    branch_id: String,
+    confirm_create: bool,
+) -> Result<BranchPublication, CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("project_branches", &branch_id)])?;
+    Ok(engine.publish_branch(&branch_id, confirm_create).await?)
 }
 /// Whether the task `task_id` may offer to open its draft pull request, and what Sonata's last attempt to open it did:
 /// the task view's reading of the Overview's card.
@@ -1389,6 +1401,7 @@ fn main() {
             keep_delivery_changes,
             discard_delivery_changes,
             start_new_project_branch,
+            publish_project_branch,
             get_delivery_publication,
             list_lessons,
             add_lesson,

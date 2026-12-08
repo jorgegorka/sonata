@@ -924,7 +924,15 @@
     "projectBranchNone": "This project has no branch of Sonata's yet. The next delivery starts one.",
     "deliveryTurnNotHeld": "These changes no longer wait for you to keep or discard them.",
     "deliveryDiscardMoved": "The project's branch changed after this delivery stopped, so Sonata didn't discard its changes. Ask whoever set up this project to look at it.",
-    "deliveryDiscardFailed": "Sonata could not discard this delivery's changes: {{error}}"
+    "deliveryDiscardFailed": "Sonata could not discard this delivery's changes: {{error}}",
+    "publicationBranchNotAllowed": "Sonata opens a draft pull request for the project's branch only when Delivery setup allows draft pull requests and a delivery on the branch succeeded.",
+    "publicationBranchUnreviewed": "No check passed on a commit of this branch with all its work committed, so Sonata didn't publish it.",
+    "publicationBranchUnderway": "Sonata is already publishing this branch's pull request.",
+    "publicationBranchMerged": "The pull request for this branch was merged: {{url}}. Start a new branch for the next deliveries.",
+    "publicationBranchClosed": "The pull request for this branch was closed: {{url}}. Reopen it, or start a new branch for the next deliveries.",
+    "publicationNotFastForward": "The remote's copy of this branch has commits that Sonata's branch doesn't have, so Sonata pushed nothing. Ask whoever set up this project to look at it.",
+    "publicationUpdateFailed": "Sonata could not update the draft pull request: {{error}}",
+    "publicationUpdateProgramFailed": "Sonata could not update the draft pull request: {{program}} said {{said}}"
   },
   "linux": {
     "skills": {

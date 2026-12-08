@@ -210,6 +210,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Code(lessons::migrate),
     Migration::Code(work_items::review_depth),
     Migration::Sql(branch::SCHEMA),
+    Migration::Sql(publication::BRANCH_SCHEMA),
 ];
 
 const GATES_SCHEMA: &str = "

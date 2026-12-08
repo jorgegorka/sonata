@@ -1866,7 +1866,9 @@ pub struct DeliveryTurn {
     pub decided_at: Option<String>,
 }
 
-/// Where Sonata's attempt to open a delivery's draft pull request stands.
+/// Where Sonata's attempt to open a delivery's draft pull request, or to open or update the one of a project's
+/// branch, stands. A delivery's own pull request is only ever `pushing`, `creating`, `created`, `found`, `uncertain`
+/// or `failed`; the four others are the branch's alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PublicationState {
@@ -1878,11 +1880,21 @@ pub enum PublicationState {
     Created,
     /// Looking first found an open pull request for the branch: Sonata pushed nothing.
     Found,
+    /// Sonata pushed the branch to the pull request, and is rewriting the description of the one it opened. Left by
+    /// a crash, it reads as `failed` at the next start: the push had finished.
+    Editing,
+    /// Sonata brought the branch's pull request up to date: it pushed the newest reviewed commit, and rewrote the
+    /// description of the one it opened.
+    Updated,
     /// Opening the pull request failed or was cut short, or the forge didn't list it right after: Sonata can't tell
     /// whether it was opened.
     Uncertain,
-    /// The attempt stopped before it opened anything.
+    /// The attempt stopped before it opened anything, or an update stopped.
     Failed,
+    /// The forge lists the branch's pull request as closed, and none open: Sonata pushes nothing to it.
+    Closed,
+    /// The forge lists the branch's pull request as merged, and none open: the next deliveries go on a new branch.
+    Merged,
 }
 
 impl PublicationState {
@@ -1892,8 +1904,12 @@ impl PublicationState {
             PublicationState::Creating => "creating",
             PublicationState::Created => "created",
             PublicationState::Found => "found",
+            PublicationState::Editing => "editing",
+            PublicationState::Updated => "updated",
             PublicationState::Uncertain => "uncertain",
             PublicationState::Failed => "failed",
+            PublicationState::Closed => "closed",
+            PublicationState::Merged => "merged",
         }
     }
 
@@ -1903,8 +1919,12 @@ impl PublicationState {
             "creating" => Some(PublicationState::Creating),
             "created" => Some(PublicationState::Created),
             "found" => Some(PublicationState::Found),
+            "editing" => Some(PublicationState::Editing),
+            "updated" => Some(PublicationState::Updated),
             "uncertain" => Some(PublicationState::Uncertain),
             "failed" => Some(PublicationState::Failed),
+            "closed" => Some(PublicationState::Closed),
+            "merged" => Some(PublicationState::Merged),
             _ => None,
         }
     }
@@ -2020,4 +2040,66 @@ pub struct PublicationView {
     pub publishable: bool,
     /// What Sonata's last attempt to open it did; None when it never tried.
     pub publication: Option<DeliveryPublication>,
+}
+
+/// The draft pull request of a project's branch, as Sonata's last attempt to open or update it left it
+/// (`docs/development/project-branch.md` §4). One per branch: each attempt overwrites the last, keeping when the
+/// first began. The engine writes every field; no bot's words are in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BranchPublication {
+    /// The project's branch (`ProjectBranch::id`).
+    pub branch_id: String,
+    pub project_id: String,
+    pub forge: Forge,
+    /// The forge's `host/owner/repo`, as Delivery setup recorded it.
+    pub repository: String,
+    pub remote: String,
+    /// The address the branch is pushed to: the remote's push address, as Delivery setup recorded it.
+    pub remote_url: String,
+    /// The branch's name (`ProjectBranch::branch`).
+    pub branch: String,
+    /// The branch the pull request goes into.
+    pub target: String,
+    /// The forge's number for the pull request, gh's `number` or glab's `iid`, as text, once Sonata saw it listed.
+    /// Sonata edits a pull request by this number, so an edit never lands on another one of the same branch.
+    pub number: Option<String>,
+    /// Sonata opened the pull request, so it rewrites its description on each update. Never true for one Sonata
+    /// only found.
+    pub opened: bool,
+    /// The commit the pull request has, as Sonata pushed it or found it there: the reviewed head of `head_turn`.
+    pub head_sha: Option<String>,
+    /// The delivery (its turn's root task) whose reviewed head `head_sha` is.
+    pub head_turn: Option<String>,
+    pub title: Option<String>,
+    /// SHA-256 of the description Sonata last wrote, once it wrote one.
+    pub body_sha256: Option<String>,
+    pub state: PublicationState,
+    /// The pull request's address: the one opened or found, or the closed or merged one that stopped the attempt.
+    pub url: Option<String>,
+    /// Why the attempt stopped, as a refusal's code and params for the UI to word. Git's and the forge tool's own
+    /// words are in its `error` param, without credentials.
+    pub error: Option<Problem>,
+    /// The forge names the open pull request's head, and it lacks the newest reviewed commit.
+    #[serde(default)]
+    pub behind: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Not stored: the finished deliveries with commits on the branch, up to the newest reviewed one, that ended after
+    /// `head_turn`, so that the pull request lacks them ("Update pull request (N new deliveries)").
+    #[serde(default)]
+    pub unpublished: u32,
+    /// Only in `publish_branch`'s answer: the forge lists no pull request for the branch, though the last attempt
+    /// left one uncertain or knew one, and Sonata opens another only when asked again with `confirm_create`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_create: bool,
+}
+
+/// The draft pull request of a project's branch as the Overview's branch panel shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BranchPublicationView {
+    /// The branch may offer to open or update its pull request: Delivery setup allows draft pull requests, the branch
+    /// is the project's ready branch in Delivery setup's repository, and a delivery on it has a reviewed head.
+    pub publishable: bool,
+    /// What Sonata's last attempt did, with `unpublished` filled; None when it never tried.
+    pub publication: Option<BranchPublication>,
 }

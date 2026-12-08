@@ -924,7 +924,15 @@
     "projectBranchNone": "Dieses Projekt hat noch keinen Branch von Sonata. Die nächste Auslieferung beginnt einen.",
     "deliveryTurnNotHeld": "Diese Änderungen warten nicht mehr darauf, dass du sie behältst oder verwirfst.",
     "deliveryDiscardMoved": "Der Branch des Projekts hat sich geändert, nachdem diese Auslieferung angehalten wurde, daher hat Sonata ihre Änderungen nicht verworfen. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen.",
-    "deliveryDiscardFailed": "Sonata konnte die Änderungen dieser Auslieferung nicht verwerfen: {{error}}"
+    "deliveryDiscardFailed": "Sonata konnte die Änderungen dieser Auslieferung nicht verwerfen: {{error}}",
+    "publicationBranchNotAllowed": "Sonata öffnet einen Pull Request als Entwurf für den Branch des Projekts nur, wenn die Auslieferungs-Einrichtung Pull Requests als Entwurf erlaubt und eine Auslieferung auf dem Branch erfolgreich war.",
+    "publicationBranchUnreviewed": "Keine Prüfung hat einen Commit dieses Branches bestanden, in dem alle Arbeit committet war, daher hat Sonata ihn nicht veröffentlicht.",
+    "publicationBranchUnderway": "Sonata veröffentlicht den Pull Request dieses Branches bereits.",
+    "publicationBranchMerged": "Der Pull Request für diesen Branch wurde zusammengeführt: {{url}}. Beginne einen neuen Branch für die nächsten Auslieferungen.",
+    "publicationBranchClosed": "Der Pull Request für diesen Branch wurde geschlossen: {{url}}. Öffne ihn wieder oder beginne einen neuen Branch für die nächsten Auslieferungen.",
+    "publicationNotFastForward": "Die entfernte Kopie dieses Branches hat Commits, die Sonatas Branch nicht hat, daher hat Sonata nichts gepusht. Bitte die Person, die dieses Projekt eingerichtet hat, sich das anzusehen.",
+    "publicationUpdateFailed": "Sonata konnte den Pull Request als Entwurf nicht aktualisieren: {{error}}",
+    "publicationUpdateProgramFailed": "Sonata konnte den Pull Request als Entwurf nicht aktualisieren: {{program}} meldete {{said}}"
   },
   "linux": {
     "skills": {

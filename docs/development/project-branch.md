@@ -795,18 +795,20 @@ turns with `commits > 0` that ended after `head_turn` (§4.6) and no later than 
 `branch:<id>` (§4.7). The steps reuse `steps` (`:287-367`), `checked_remote` (`:457`), `push`
 (`:516-531`), `pushed` (`:535`) and the `ForgeTool`:
 
-1. The pin (§4.2), or refuse `publicationBranchUnreviewed`.
+1. The pin (§4.2), or refuse `publicationBranchUnreviewed`, recorded as `failed`. With no
+   delivery on the branch that succeeded, it refuses `publicationBranchNotAllowed` and records
+   nothing.
 2. `checked_remote`, as today.
 3. **Look.** `look` (`:630-691`) adds the number. gh adds `number` to `--json`; glab reads
    `iid`. It also tells merged from closed:
    - gh reads `state` (`OPEN`, `CLOSED`, `MERGED`);
-   - glab reads `opened`, `closed`, `merged`, `locked`.
+   - glab reads `opened`, `closed`, `merged`, `locked`; `locked` counts as closed.
    `Look` becomes `{ Nothing, Open { url, head, number }, Closed { url, merged }, Many }`.
    `Many` now means more than one *open* pull request. One open pull request beside closed
    ones is `Open`. With none open, a merged one gives `merged`, else a closed one gives
    `closed`.
-4. **Merged or closed.** Record the state (`merged` or `closed`) and the url, then refuse
-   `publicationBranchMerged { url }` or `publicationBranchClosed { url }` (§4.5).
+4. **Merged or closed.** Record the state (`merged` or `closed`), the url and the number,
+   then refuse `publicationBranchMerged { url }` or `publicationBranchClosed { url }` (§4.5).
 5. **Nothing.** If there is no row, or the last state is `uncertain` and the PM did not
    confirm, this is today's path: `AskFirst` for an uncertain row, else push, `pushed`,
    `creating`, `create`, look again, then `created` or `uncertain`.
@@ -816,21 +818,24 @@ turns with `commits > 0` that ended after `head_turn` (§4.6) and no later than 
    - `opened` is set when Sonata created it.
    - A row that was `created` or `updated` but whose pull request the forge no longer lists
      goes the same way: the PM confirms before Sonata opens another (`confirmCreate`).
-6. **Open, no row yet** (someone opened it by hand). Record `found` with `behind`, as today
-   (`:319-328`), and push nothing.
-7. **Open, with a row** (an update):
+6. **Open, and not the one Sonata recorded** (no row, no number on record, or another
+   number: someone opened it by hand, or an `uncertain` attempt did). Record `found` with
+   `behind`, as today (`:319-328`), `opened` false, and push nothing.
+7. **Open, with the number Sonata recorded** (an update):
    1. If the forge's head is already the pin, skip to step 7.4.
    2. Set `pushing`. Push the pin to `refs/heads/<branch>` without force (`push` as today).
       Git's "rejected (non-fast-forward)" or "(fetch first)" refuses
-      `publicationNotFastForward`.
+      `publicationNotFastForward`, as it does for step 5's first push.
    3. `pushed`, as today.
    4. If `opened` is true and the body's SHA-256 differs from `body_sha256`, set `editing` and
       edit the body:
       - gh: `pr edit <number> --repo=<repository> --body-file=<file>`;
       - glab: `mr update <iid> --repo=https://<repository> --description-file=<file> --yes`.
       A pull request Sonata only found keeps its description (§12 Q7).
-   5. Look again. Record `updated`, with `head_sha` = pin, `head_turn` = the pin's turn, and
-      `behind` from the forge's head. A failed edit records `failed` with
+   5. Look again, for the url. Record `updated`, with `head_sha` = pin, `head_turn` = the
+      pin's turn, and `behind` false: `pushed` read the pin on the forge's branch, which the
+      pull request follows, and a look right after a push may still list the old head. A
+      failed edit records `failed` with
       `publicationUpdateFailed` or `publicationUpdateProgramFailed`. The push already
       happened, so `head_sha` and `head_turn` are recorded anyway.
 
@@ -928,9 +933,11 @@ old table's `CHECK` doesn't list them, and no code writes them there.
 - **Lock.** `inner.publishing` (`:369`) holds `branch:<id>` keys beside task ids. A second press
   refuses `publicationBranchUnderway`. Start a new branch checks the same set (§3.10).
 - **Recovery.** `recover_publications` (`:210`) also rewrites `branch_publications`:
-  - `pushing` becomes `failed`, keeping its url;
+  - `pushing` becomes `failed`, keeping its url: `publicationUpdateFailed` when the row has a
+    number (an update's push), else `publicationFailed`;
   - `creating` becomes `uncertain`;
-  - `editing` becomes `failed`, keeping its url, because the push had finished.
+  - `editing` becomes `failed` with `publicationUpdateFailed`, keeping its url, because the
+    push had finished.
 - **Old rows.** `delivery_publications` rows stay readable on legacy deliveries' cards and in
   the task view (`get_delivery_publication`, `app/src-tauri/src/main.rs:175`). Nothing moves
   them into `branch_publications`.
@@ -1653,7 +1660,7 @@ before. New deliveries take turns on one branch for the project."
 | Two starts race for the turn | Two deliveries in one worktree | the atomic `take_turn` plus the unique index | `two_starts_at_once_give_the_turn_to_one` (two threads) |
 | A delivery created later jumps the line | Unfair order | `asked_at` order in `take_turn` | `deliveries_take_the_turn_in_the_order_they_were_started` |
 | The next delivery waits for an unrelated event | The line stalls after a turn ends | `tidy_copies` returns whether a turn ended, and reconcile loops | `the_next_delivery_starts_as_soon_as_the_last_one_is_tidied` |
-| glab lacks `mr update --description-file` | The update fails after the push | `publicationUpdateProgramFailed` with glab's words; the pushed head is recorded; T9 runs the real glab version once | fake test `an_update_whose_edit_fails_records_the_push_and_says_why` |
+| glab lacks `mr update --description-file` | The update fails after the push | `publicationUpdateProgramFailed` with glab's words; the pushed head is recorded; T9 runs the real glab version once. Checked 2026-12-08 against the help of gh 2.106.1 (`pr edit <n> --repo --body-file`, `number` in `--json`) and glab 1.135.0 (`mr update <iid> -R <url> --description-file --yes`): all present | fake test `an_update_whose_edit_fails_records_the_push_and_says_why` |
 | The body grows over the forge's limit | The edit fails | 60,000-character cap with shortening (§4.4) | `a_long_branch_body_is_shortened_from_the_oldest_delivery` |
 | A branch name was used on the remote before | The first look finds an old closed pull request | `publicationBranchClosed`, then Start a new branch gives a new name | `a_closed_pull_request_for_the_branch_points_to_start_a_new_branch` |
 | A user hand-edits the description | Sonata overwrites it | Sonata edits only pull requests it opened; the body says it rewrites it (§12 Q7) | `a_found_pull_request_keeps_its_description_on_update` |
@@ -1959,6 +1966,17 @@ Implementation goes ahead on each recommendation until the product owner answers
   - `Look::Many` counts only open pull requests.
   - The description of a found pull request is never rewritten.
   - Update failures get their own codes, because today's texts say "could not open".
+  - An update needs the open pull request's number to be the recorded one. Any other open
+    one, including one an `uncertain` attempt may have opened, is `found`: nothing is pushed
+    and its description is never rewritten.
+  - After an update's push, `behind` is false rather than read from the look: the forge may
+    list the old head for a moment, and `pushed` already read the pin on its branch.
+  - A branch with no succeeded delivery refuses `publicationBranchNotAllowed` and records
+    nothing; `publicationBranchUnreviewed` is recorded as `failed`.
+  - The first push maps a non-fast-forward rejection to `publicationNotFastForward` too.
+  - There is no Tauri read command for the branch's publication.
+    `Engine::branch_publication_view` gives `BranchPublicationView { publishable, publication }`,
+    with `unpublished` filled, for `ProjectBranchView` (§6.2, T7).
 - **The writer's Code section** gains "stay on this branch, never amend, rebase or reset".
   `write_spec.md` asks for a spec name not yet used.
 - **Code references in the plan.** All resolve, with these notes:

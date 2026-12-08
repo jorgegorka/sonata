@@ -1628,3 +1628,924 @@ fn a_forge_tool_outside_the_fixture_never_runs() {
     assert_eq!(held, [elsewhere.path().join("gh")], "the guard held it back");
     assert_eq!(item.problems[0].code, "deliveryForgeMissing");
 }
+
+// Publishing the project's branch (project-branch.md §4): one draft pull request per branch, opened and then brought
+// up to date only when the PM presses the button.
+
+const BRANCH: &str = "sonata/default";
+const BRANCH_TITLE: &str = "Default: changes from Sonata";
+const BRANCH_INTRO: &str =
+    "Opened by Sonata as a draft. Sonata rewrites this description each time it updates the pull request.";
+const TOTALS: &str = "Add a totals row.";
+
+/// A project whose deliveries take turns on its branch, `sonata/default`, in a repository whose `origin` is the fake
+/// forge, with draft pull requests allowed.
+struct Project {
+    h: Harness,
+    repo: GitRepo,
+    fixture: Fixture,
+    forge: Forge,
+    writer: Bot,
+    reviewer: Bot,
+}
+
+impl Project {
+    fn new(forge: Forge) -> Project {
+        let fixture = Fixture::new();
+        let h = harness_after(|_| {});
+        let repo = git_repo();
+        fixture.serve(&repo, ORIGIN);
+        h.engine.set_command_path(fixture.bin().display().to_string());
+        h.engine.set_forge_resolver(fixture.resolver(None));
+        let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+        let reviewer = h.engine.create_bot(codex_bot("Reviewer")).unwrap();
+        let build = h.engine.create_workflow(build_workflow(&writer, &reviewer)).unwrap();
+        h.engine
+            .save_delivery_settings(DeliverySettingsInput {
+                repository: repo.path().display().to_string(),
+                base_branch: "main".into(),
+                separate_copies: true,
+                workflows: vec![build.id],
+                test_command: String::new(),
+                test_environment: String::new(),
+                browser_qa: false,
+                roles: DeliveryRoles::default(),
+                publication: Some(PublicationInput { forge, remote: "origin".into(), target: "main".into() }),
+                allow_no_review: false,
+            })
+            .unwrap();
+        Project { h, repo, fixture, forge, writer, reviewer }
+    }
+
+    fn task(&self, title: &str, request: &str) -> WorkItem {
+        self.h
+            .engine
+            .create_work_item(NewWorkItem {
+                parent_id: None,
+                title: title.into(),
+                instructions: request.into(),
+                executor: Executor::Workflow { name: "Build".into() },
+                manual_start: true,
+                depends_on: vec![],
+                files: vec![],
+                review_depth: Default::default(),
+            })
+            .unwrap()
+    }
+
+    /// Starts the delivery `title`, which takes its turn on the project's branch at once, and commits `file` there.
+    /// Gives the task and the commit.
+    async fn start(&self, title: &str, request: &str, file: &str) -> (WorkItem, String) {
+        let task = self.task(title, request);
+        self.h.engine.start_work_item(&task.id).unwrap();
+        settle().await;
+        let code = delivery_code(&self.h, &task.id).expect("the delivery holds the turn");
+        assert!(code.on_branch, "{code:?}");
+        let path = Path::new(&code.path);
+        std::fs::write(path.join(file), format!("{title}\n")).unwrap();
+        git_in(path, &["add", file]);
+        git_in(path, &["commit", "-q", "-m", title]);
+        (task, git_in(path, &["rev-parse", "HEAD"]))
+    }
+
+    /// The writer hands in, and the reviewer passes the branch's commit, with work no commit holds when `dirty`: the
+    /// delivery succeeds, and its turn is done.
+    async fn pass(&self, task: &WorkItem, dirty: bool) {
+        hand_in(&self.h, &open_session(&self.h, &self.writer), WRITER_SAID, None).await;
+        if dirty {
+            std::fs::write(Path::new(&self.branch().path).join("notes.txt"), "Not committed.\n").unwrap();
+        }
+        hand_in(&self.h, &open_session(&self.h, &self.reviewer), REVIEWER_SAID, Some("passed")).await;
+        settle().await;
+        let done = task_of(&self.h, &task.id).await;
+        assert_eq!((done.state.as_str(), done.outcome.as_deref()), ("finished", Some("succeeded")));
+        let turn = turn_of(&self.h, &task.id).expect("its turn");
+        assert_eq!((turn.state, turn.commits), (TurnState::Done, Some(1)), "{turn:?}");
+    }
+
+    /// A delivery that commits `file` on the branch and passes review. Gives the task and the reviewed commit.
+    async fn deliver(&self, title: &str, request: &str, file: &str) -> (WorkItem, String) {
+        let (task, head) = self.start(title, request, file).await;
+        self.pass(&task, false).await;
+        (task, head)
+    }
+
+    fn branch(&self) -> ProjectBranch {
+        project_branches(&self.h).into_iter().next().expect("the project's branch")
+    }
+
+    /// Where the project's branch is in the user's repository.
+    fn tip(&self) -> String {
+        self.repo.git(&["rev-parse", &format!("refs/heads/{BRANCH}")])
+    }
+
+    async fn publish(&self, confirm_create: bool) -> sonata_core::Result<BranchPublication> {
+        self.h.engine.publish_branch(&self.branch().id, confirm_create).await
+    }
+
+    fn row(&self) -> Option<BranchPublication> {
+        Store::open(&self.h.paths.db_path()).unwrap().branch_publication(&self.branch().id).unwrap()
+    }
+
+    fn view(&self) -> BranchPublicationView {
+        self.h.engine.branch_publication_view(&self.branch().id).unwrap()
+    }
+
+    fn cli(&self) -> &'static str {
+        match self.forge {
+            Forge::Github => "gh",
+            Forge::Gitlab => "glab",
+        }
+    }
+
+    /// What the forge's tool was asked to do, in gh's words or glab's for `what`: list, create or edit.
+    fn words(&self, what: &str) -> String {
+        match (self.forge, what) {
+            (Forge::Github, what) => format!("pr {what}"),
+            (Forge::Gitlab, "edit") => "mr update".into(),
+            (Forge::Gitlab, what) => format!("mr {what}"),
+        }
+    }
+
+    /// `words` of each of `whats`.
+    fn said(&self, whats: &[&str]) -> Vec<String> {
+        whats.iter().map(|what| self.words(what)).collect()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.fixture.asked(self.cli())
+    }
+
+    /// The state file that makes the edit fail, and the one that becomes the list once it edits.
+    fn edit_files(&self) -> (&'static str, &'static str) {
+        match self.forge {
+            Forge::Github => ("edit_fails", "edited.json"),
+            Forge::Gitlab => ("update_fails", "updated.json"),
+        }
+    }
+
+    /// The branch's pull request, number 7, as the forge's tool lists it in `state` (gh's word: OPEN, CLOSED or
+    /// MERGED), its head at `head`.
+    fn request(&self, state: &str, head: &str) -> Value {
+        let mut request = match self.forge {
+            Forge::Github => pull(PULL, state, BRANCH, false),
+            Forge::Gitlab => {
+                let state = if state == "OPEN" { "opened".to_string() } else { state.to_lowercase() };
+                merge_request(PULL, &state, BRANCH, false)
+            }
+        };
+        let number = if self.forge == Forge::Github { "number" } else { "iid" };
+        request[number] = json!(7);
+        headed(request, head)
+    }
+
+    /// Makes the forge list `requests` from the state file `name`.
+    fn lists(&self, name: &str, requests: &[Value]) {
+        self.fixture.answer(name, &json!(requests).to_string());
+    }
+
+    /// The forge has nothing yet, and once the tool creates it lists the opened pull request at `head`.
+    fn opens_it(&self, head: &str) {
+        self.fixture.answer("created.url", PULL);
+        self.lists("created.json", &[self.request("OPEN", head)]);
+    }
+
+    /// The forge's branch is at `sha`, as a push from someone else's checkout leaves it.
+    fn push_by_hand(&self, sha: &str) {
+        in_fixture(
+            self.repo.path(),
+            &self.fixture.bin(),
+            &["push", "-q", "origin", &format!("{sha}:refs/heads/{BRANCH}")],
+        );
+    }
+
+    /// `count` deliveries on the branch that ended done, with a commit each, at `day`, before any that ran: each is
+    /// called and asks `what(n)`. They have no run, so their sections have no checks.
+    fn ended_before(&self, count: usize, day: &str, what: impl Fn(usize) -> (String, String)) {
+        let branch = self.branch();
+        let db = rusqlite::Connection::open(self.h.paths.db_path()).unwrap();
+        for n in 0..count {
+            let (title, request) = what(n);
+            let task = self.task(&title, &request);
+            let at = format!("{day}T00:{:02}:{:02}.000Z", n / 60, n % 60);
+            db.execute(
+                "INSERT INTO delivery_turns (work_item_id, project_id, branch_id, state, start_sha, end_sha, commits, \
+                 asked_at, started_at, ended_at) VALUES (?1, ?2, ?3, 'done', ?4, ?5, 1, ?6, ?6, ?6)",
+                rusqlite::params![task.id, branch.project_id, branch.id, "a".repeat(40), "b".repeat(40), at],
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// `start..end` of the turn, each commit cut to 12 characters, as a section of the branch's description says it.
+fn commits(turn: &DeliveryTurn) -> String {
+    let short = |sha: &Option<String>| sha.as_deref().expect("a commit")[..12].to_string();
+    format!("{}..{}", short(&turn.start_sha), short(&turn.end_sha))
+}
+
+/// The section of the delivery `task` in the branch's description: it passed review in round 1.
+fn done_section(h: &Harness, task: &WorkItem, quoted: &str) -> String {
+    let turn = turn_of(h, &task.id).unwrap();
+    format!(
+        "## {}\n\nRequest:\n\n{quoted}\n\nChecks:\n- Review: passed, round 1\n\nCommits: {}",
+        task.title,
+        commits(&turn)
+    )
+}
+
+const QUOTED: &str = "> Add CSV export, please.\n> \n> Keep the header row.";
+
+#[tokio::test]
+async fn the_branch_publishes_the_newest_reviewed_delivery() {
+    let p = Project::new(Forge::Github);
+    let (first, _) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.opens_it(&head);
+    let upstream = Fixture::refs(&p.fixture.upstream());
+    assert_eq!(p.view(), BranchPublicationView { publishable: true, publication: None });
+    let card = p.h.engine.publication_view(&second.id).unwrap();
+    assert!(!card.publishable, "a delivery on the project's branch offers nothing on its card");
+
+    let published = p.publish(false).await.unwrap();
+
+    let branch = p.branch();
+    assert_eq!(
+        (published.state, published.url.as_deref(), published.number.as_deref(), published.opened),
+        (PublicationState::Created, Some(PULL), Some("7"), true)
+    );
+    assert_eq!(
+        (published.head_sha.as_deref(), published.head_turn.as_deref(), published.unpublished, published.behind),
+        (Some(head.as_str()), Some(second.id.as_str()), 0, false)
+    );
+    assert_eq!(
+        (published.branch_id.as_str(), published.branch.as_str(), published.target.as_str()),
+        (branch.id.as_str(), BRANCH, "main")
+    );
+    assert_eq!((published.remote_url.as_str(), published.repository.as_str()), (ORIGIN, "forge.test/acme/app"));
+    assert_eq!((published.title.as_deref(), published.error.as_ref()), (Some(BRANCH_TITLE), None));
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(head.clone()), "the forge has the newest reviewed commit");
+    assert_eq!(Fixture::refs(&p.fixture.upstream()), upstream, "no other remote is touched");
+    let [push] = &p.fixture.pushes()[..] else { panic!("one push: {:?}", p.fixture.pushes()) };
+    assert!(
+        push.ends_with(&format!(
+            "push --porcelain --no-follow-tags --no-recurse-submodules -- {ORIGIN} {head}:refs/heads/{BRANCH}"
+        )),
+        "the pin to the branch at the checked address, no force: {push}"
+    );
+    let gh = p.fixture.calls("gh");
+    let list: Vec<String> = [
+        "pr",
+        "list",
+        "--repo=forge.test/acme/app",
+        "--state=all",
+        &format!("--head={BRANCH}"),
+        "--base=main",
+        "--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid,number",
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    assert_eq!(gh.len(), 3, "{gh:?}");
+    assert_eq!(gh[0].args, list, "it looks first, for the number too");
+    let body_file = gh[1].args.last().unwrap().strip_prefix("--body-file=").expect("the body in a file").to_string();
+    assert_eq!(
+        gh[1].args,
+        [
+            "pr".to_string(),
+            "create".into(),
+            "--repo=forge.test/acme/app".into(),
+            format!("--head={BRANCH}"),
+            "--base=main".into(),
+            "--draft".into(),
+            format!("--title={BRANCH_TITLE}"),
+            format!("--body-file={body_file}"),
+        ]
+    );
+    assert_eq!(gh[2].args, list, "it looks again");
+    assert!(gh.iter().all(|call| call.entries == 0), "gh runs in an empty folder: {gh:?}");
+    let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
+    let expected = format!(
+        "{BRANCH_INTRO}\n\n{}\n\n{}\n\nReviewed commit: {head}\n",
+        done_section(&p.h, &first, QUOTED),
+        done_section(&p.h, &second, &format!("> {TOTALS}"))
+    );
+    assert_eq!(body, expected);
+    assert!(!body.contains(WRITER_SAID) && !body.contains(REVIEWER_SAID), "no bot's words");
+    let row = p.row().unwrap();
+    assert_eq!(row, published);
+    assert_eq!(row.body_sha256.as_deref(), Some(hash(body.as_bytes()).as_str()));
+    assert_eq!(p.view(), BranchPublicationView { publishable: true, publication: Some(row) });
+}
+
+#[tokio::test]
+async fn a_branch_without_a_reviewed_delivery_is_not_published() {
+    let p = Project::new(Forge::Github);
+    let (working, _) = p.start(TITLE, REQUEST, "export.csv").await;
+    assert_eq!(p.view(), BranchPublicationView { publishable: false, publication: None });
+
+    assert_eq!(refused(p.publish(false).await), ("publicationBranchNotAllowed".into(), json!({})));
+    assert_eq!(p.row(), None, "nothing to record before a delivery succeeded");
+
+    p.pass(&working, true).await;
+    assert!(!p.view().publishable, "the check saw work no commit held");
+    assert_eq!(refused(p.publish(false).await), ("publicationBranchUnreviewed".into(), json!({})));
+    let row = p.row().expect("the attempt is recorded");
+    assert_eq!(row.state, PublicationState::Failed);
+    assert_eq!(row.error.map(|e| e.code), Some("publicationBranchUnreviewed".into()));
+    assert!(p.fixture.calls("gh").is_empty() && p.fixture.pushes().is_empty(), "nothing ran");
+}
+
+#[tokio::test]
+async fn publishing_while_a_later_delivery_works_pushes_the_pin_not_the_tip() {
+    let p = Project::new(Forge::Github);
+    let (first, pin) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    let (second, tip) = p.start("Add totals", TOTALS, "totals.csv").await;
+    p.opens_it(&pin);
+    assert_eq!(p.tip(), tip);
+
+    let published = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (published.state, published.head_sha.as_deref(), published.head_turn.as_deref()),
+        (PublicationState::Created, Some(pin.as_str()), Some(first.id.as_str()))
+    );
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(pin.clone()), "the pin, not the tip");
+    let [push] = &p.fixture.pushes()[..] else { panic!("one push: {:?}", p.fixture.pushes()) };
+    assert!(push.ends_with(&format!(" {pin}:refs/heads/{BRANCH}")), "{push}");
+    assert_eq!(p.tip(), tip, "the later delivery's work is where it was");
+    assert_eq!(turn_of(&p.h, &second.id).unwrap().state, TurnState::Holding);
+    let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
+    assert!(!body.contains("Add totals") && body.ends_with(&format!("Reviewed commit: {pin}\n")), "{body}");
+
+    p.pass(&second, false).await;
+    let view = p.view();
+    assert!(view.publishable);
+    assert_eq!(view.publication.map(|row| row.unpublished), Some(1), "the pull request lacks one delivery");
+}
+
+/// The first delivery's pull request is open, and a second delivery passed: an update pushes its commit, a
+/// fast-forward, and rewrites the description of the pull request by its number.
+async fn an_update(forge: Forge) {
+    let p = Project::new(forge);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    let opened = p.publish(false).await.unwrap();
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    assert_eq!(p.view().publication.map(|row| row.unpublished), Some(1));
+    p.lists(p.edit_files().1, &[p.request("OPEN", &head)]);
+
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (updated.state, updated.url.as_deref(), updated.number.as_deref(), updated.opened, updated.error.as_ref()),
+        (PublicationState::Updated, Some(PULL), Some("7"), true, None)
+    );
+    assert_eq!(
+        (updated.head_sha.as_deref(), updated.head_turn.as_deref(), updated.unpublished, updated.behind),
+        (Some(head.as_str()), Some(second.id.as_str()), 0, false)
+    );
+    assert_eq!(
+        (updated.title.as_deref(), updated.created_at.as_str()),
+        (Some(BRANCH_TITLE), opened.created_at.as_str())
+    );
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(head.clone()));
+    let pushes = p.fixture.pushes();
+    assert_eq!(pushes.len(), 2, "{pushes:?}");
+    assert!(
+        pushes[1].ends_with(&format!(
+            "push --porcelain --no-follow-tags --no-recurse-submodules -- {ORIGIN} {head}:refs/heads/{BRANCH}"
+        )),
+        "a fast-forward, no force: {}",
+        pushes[1]
+    );
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "edit", "list"]));
+    let edit = &p.fixture.calls(p.cli())[4];
+    let flag = if forge == Forge::Github { "--body-file=" } else { "--description-file=" };
+    let file = edit.args.iter().find_map(|arg| arg.strip_prefix(flag)).expect("the description in a file").to_string();
+    let expected: Vec<String> = match forge {
+        Forge::Github => {
+            vec!["pr".into(), "edit".into(), "7".into(), "--repo=forge.test/acme/app".into(), format!("{flag}{file}")]
+        }
+        Forge::Gitlab => vec![
+            "mr".into(),
+            "update".into(),
+            "7".into(),
+            "--repo=https://forge.test/acme/app".into(),
+            format!("{flag}{file}"),
+            "--yes".into(),
+        ],
+    };
+    assert_eq!(edit.args, expected, "by the pull request's number");
+    assert_eq!(edit.entries, 0, "in an empty folder");
+    let edited = std::fs::read_to_string(p.fixture.state("edited.md")).unwrap();
+    assert!(edited.starts_with(BRANCH_INTRO) && edited.contains(&format!("## {TITLE}\n")), "{edited}");
+    assert!(edited.contains("## Add totals\n") && edited.ends_with(&format!("Reviewed commit: {head}\n")), "{edited}");
+    assert_eq!(updated.body_sha256.as_deref(), Some(hash(edited.as_bytes()).as_str()));
+    assert_eq!(p.row().unwrap(), updated);
+}
+
+#[tokio::test]
+async fn update_pushes_fast_forward_and_rewrites_the_body() {
+    an_update(Forge::Github).await;
+}
+
+#[tokio::test]
+async fn a_gitlab_update_pushes_fast_forward_and_rewrites_the_description() {
+    an_update(Forge::Gitlab).await;
+}
+
+#[tokio::test]
+async fn update_with_the_head_already_there_only_edits_the_body() {
+    let p = Project::new(Forge::Github);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    p.publish(false).await.unwrap();
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.push_by_hand(&head);
+    p.lists("list.json", &[p.request("OPEN", &head)]);
+
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (updated.state, updated.head_sha.as_deref(), updated.head_turn.as_deref()),
+        (PublicationState::Updated, Some(head.as_str()), Some(second.id.as_str()))
+    );
+    assert_eq!(p.fixture.pushes().len(), 1, "the forge has the pin: nothing is pushed");
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "edit", "list"]));
+    let edited = std::fs::read_to_string(p.fixture.state("edited.md")).unwrap();
+    assert_eq!(updated.body_sha256.as_deref(), Some(hash(edited.as_bytes()).as_str()));
+
+    let again = p.publish(false).await.unwrap();
+
+    assert_eq!(p.asked().len(), 8, "with nothing new, it only looks: {:?}", p.asked());
+    assert_eq!(p.fixture.pushes().len(), 1);
+    assert_eq!(again, BranchPublication { updated_at: again.updated_at.clone(), ..updated });
+}
+
+#[tokio::test]
+async fn the_body_lists_every_delivery_and_marks_kept_ones() {
+    let p = Project::new(Forge::Github);
+    let (first, _) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    let (kept, _) = p.start("Import orders", "Import the orders.", "orders.csv").await;
+    move_on(&p.h).await;
+    assert_eq!(turn_of(&p.h, &kept.id).unwrap().state, TurnState::Kept);
+    let (dropped, _) = p.start("Drop the archive", "Drop the archive.", "archive.txt").await;
+    p.h.engine.cancel_work_item(&dropped.id).await.unwrap();
+    settle().await;
+    p.h.engine.discard_delivery_changes(&dropped.id).await.unwrap();
+    assert_eq!(turn_of(&p.h, &dropped.id).unwrap().state, TurnState::Discarded);
+    let (last, pin) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.opens_it(&pin);
+
+    p.publish(false).await.unwrap();
+
+    let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
+    let outcome = task_of(&p.h, &kept.id).await.outcome.expect("how it stopped");
+    let expected = format!(
+        "{BRANCH_INTRO}\n\n{}\n\n## Import orders\n\nKept after it stopped ({outcome}). Its changes were not reviewed as \
+         a whole.\nCommits: {}\n\n{}\n\nReviewed commit: {pin}\n",
+        done_section(&p.h, &first, QUOTED),
+        commits(&turn_of(&p.h, &kept.id).unwrap()),
+        done_section(&p.h, &last, &format!("> {TOTALS}"))
+    );
+    assert_eq!(body, expected);
+    assert!(!body.contains("Drop the archive"), "a discarded delivery is left out");
+}
+
+#[tokio::test]
+async fn a_long_branch_body_is_shortened_from_the_oldest_delivery() {
+    let p = Project::new(Forge::Github);
+    let (_, pin) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    // 32 earlier deliveries, each asking 2,500 characters, which the description cuts to 2,000: over 60,000 in all.
+    p.ended_before(32, "2000-01-02", |n| (format!("Earlier delivery {n:02}"), "r".repeat(2_500)));
+    p.opens_it(&pin);
+
+    p.publish(false).await.unwrap();
+
+    let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
+    let length = body.chars().count();
+    assert!(length <= 60_000, "{length}");
+    assert!(!body.contains("Earlier deliveries:"), "dropping requests was enough");
+    let sections: Vec<&str> = body.split("\n\n## ").skip(1).collect();
+    let titles: Vec<&str> = sections.iter().map(|section| section.lines().next().unwrap()).collect();
+    let mut all: Vec<String> = (0..32).map(|n| format!("Earlier delivery {n:02}")).collect();
+    all.push(TITLE.into());
+    assert_eq!(titles, all, "every delivery, oldest first");
+    let asked: Vec<bool> = sections.iter().map(|section| section.contains("\n\nRequest:\n\n")).collect();
+    let dropped = asked.iter().take_while(|asked| !**asked).count();
+    assert!(dropped > 0 && asked[dropped..].iter().all(|asked| *asked), "the oldest lose their requests: {asked:?}");
+    let request = format!("Request:\n\n> {}…", "r".repeat(2_000));
+    assert!(sections[dropped].contains(&format!("{request}\n\nCommits: ")), "a request is cut to 2,000 characters");
+    assert!(length + request.chars().count() + 2 > 60_000, "no more requests than it must lose");
+
+    // 30 more, older still, with titles of 2,500 characters: dropping every request is not enough.
+    let long = |n: usize| format!("Older delivery {n:02} {}", "t".repeat(2_500));
+    p.ended_before(30, "2000-01-01", |n| (long(n), "Something older.".into()));
+    p.lists("edited.json", &[p.request("OPEN", &pin)]);
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(updated.state, PublicationState::Updated);
+    let edited = std::fs::read_to_string(p.fixture.state("edited.md")).unwrap();
+    assert!(edited.chars().count() <= 60_000, "{}", edited.chars().count());
+    assert!(!edited.contains("\n\nRequest:\n\n"), "every request goes first");
+    let earlier =
+        edited.lines().find_map(|line| line.strip_prefix("Earlier deliveries: ")).expect("the oldest, folded");
+    let folded: usize = earlier.parse().unwrap();
+    let titles: Vec<&str> = edited.split("\n\n## ").skip(1).map(|section| section.lines().next().unwrap()).collect();
+    let mut all: Vec<String> = (0..30).map(long).collect();
+    all.extend((0..32).map(|n| format!("Earlier delivery {n:02}")));
+    all.push(TITLE.into());
+    assert!(folded > 0 && folded < 30, "{folded}");
+    assert_eq!(titles, all[folded..], "the oldest are folded into one line");
+    assert!(edited.starts_with(&format!("{BRANCH_INTRO}\n\nEarlier deliveries: {folded}\n\n## Older delivery")));
+    assert!(edited.ends_with(&format!("Reviewed commit: {pin}\n")));
+}
+
+/// The pull request Sonata opened was merged on the forge: a later delivery is not pushed to it, and the PM is told
+/// to start a new branch.
+async fn merged(forge: Forge) {
+    let p = Project::new(forge);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    p.publish(false).await.unwrap();
+    p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.lists("list.json", &[p.request("MERGED", &first)]);
+    p.lists(p.edit_files().1, &[p.request("OPEN", &first)]);
+
+    let result = p.publish(false).await;
+
+    let message = match &result {
+        Err(CoreError::Refused(refusal)) => refusal.to_string(),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("Start a new branch"), "{message}");
+    assert_eq!(refused(result), ("publicationBranchMerged".into(), json!({ "url": PULL })));
+    let row = p.row().unwrap();
+    assert_eq!(
+        (row.state, row.url.as_deref(), row.number.as_deref(), row.error.as_ref()),
+        (PublicationState::Merged, Some(PULL), Some("7"), None)
+    );
+    assert_eq!(row.head_sha.as_deref(), Some(first.as_str()), "the pull request holds what it held");
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(first), "nothing is pushed to a merged pull request's branch");
+    assert_eq!(p.fixture.pushes().len(), 1);
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list"]), "it looked, and changed nothing");
+}
+
+#[tokio::test]
+async fn a_merged_pull_request_is_refused_with_a_pointer_to_start_a_new_branch() {
+    merged(Forge::Github).await;
+}
+
+#[tokio::test]
+async fn a_merged_gitlab_merge_request_is_refused_with_a_pointer_to_start_a_new_branch() {
+    merged(Forge::Gitlab).await;
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_for_the_branch_points_to_start_a_new_branch() {
+    let p = Project::new(Forge::Github);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    p.publish(false).await.unwrap();
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.lists("list.json", &[p.request("CLOSED", &first)]);
+
+    let result = p.publish(false).await;
+
+    let message = match &result {
+        Err(CoreError::Refused(refusal)) => refusal.to_string(),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    assert!(message.contains("Reopen it, or start a new branch"), "{message}");
+    assert_eq!(refused(result), ("publicationBranchClosed".into(), json!({ "url": PULL })));
+    let row = p.row().unwrap();
+    assert_eq!((row.state, row.number.as_deref(), row.error), (PublicationState::Closed, Some("7"), None));
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(first.clone()), "nothing is pushed to a closed one's branch");
+    assert_eq!(p.asked(), ["pr list", "pr create", "pr list", "pr list"]);
+
+    // Reopened on the forge, beside an older one that stays closed: an open one is the branch's, and the next press
+    // brings it up to date as usual.
+    let older = json!({ "url": "https://forge.test/acme/app/pull/3", "state": "CLOSED", "headRefName": BRANCH,
+        "baseRefName": "main", "isCrossRepository": false, "number": 3 });
+    p.lists("list.json", &[older.clone(), p.request("OPEN", &first)]);
+    p.lists("edited.json", &[older, p.request("OPEN", &head)]);
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (updated.state, updated.number.as_deref(), updated.url.as_deref(), updated.head_turn.as_deref()),
+        (PublicationState::Updated, Some("7"), Some(PULL), Some(second.id.as_str()))
+    );
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(head));
+    assert_eq!(p.asked()[4..], ["pr list", "pr edit", "pr list"]);
+}
+
+#[tokio::test]
+async fn a_rejected_push_says_not_fast_forward() {
+    let p = Project::new(Forge::Github);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    p.publish(false).await.unwrap();
+    let theirs = p.repo.git(&["commit-tree", &format!("{first}^{{tree}}"), "-p", &first, "-m", "By hand"]);
+    p.push_by_hand(&theirs);
+    let (_, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+
+    assert_eq!(refused(p.publish(false).await), ("publicationNotFastForward".into(), json!({})));
+
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(theirs), "the forge's branch is as it was");
+    let row = p.row().unwrap();
+    assert_eq!(row.state, PublicationState::Failed);
+    assert_eq!(row.error.map(|e| e.code), Some("publicationNotFastForward".into()));
+    assert_eq!(row.head_sha.as_deref(), Some(first.as_str()), "the pull request holds what it held");
+    assert!(!p.asked().contains(&"pr edit".to_string()), "the description is left alone");
+    assert!(global_log().text().contains("[rejected]"), "Git's words are logged");
+    assert_ne!(p.fixture.remote_branch(BRANCH), Some(head));
+}
+
+/// The update pushed, then the forge's tool failed to rewrite the description: the push is recorded and the PM is told
+/// why. Trying again only rewrites the description.
+async fn an_edit_that_fails(forge: Forge) {
+    let p = Project::new(forge);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    let opened = p.publish(false).await.unwrap();
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.fixture.answer(p.edit_files().0, "HTTP 502: the forge could not save the description");
+
+    let (code, params) = refused(p.publish(false).await);
+
+    assert_eq!((code.as_str(), params["program"].as_str()), ("publicationUpdateProgramFailed", Some(p.cli())));
+    assert!(params["said"].as_str().unwrap().contains("HTTP 502"), "{params}");
+    let row = p.row().unwrap();
+    assert_eq!(row.state, PublicationState::Failed);
+    assert_eq!(row.error.as_ref().map(|e| e.code.as_str()), Some("publicationUpdateProgramFailed"));
+    assert_eq!(
+        (row.head_sha.as_deref(), row.head_turn.as_deref()),
+        (Some(head.as_str()), Some(second.id.as_str())),
+        "the push happened"
+    );
+    assert_eq!((row.body_sha256, row.url.as_deref()), (opened.body_sha256, Some(PULL)), "the description is unchanged");
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(head.clone()));
+
+    std::fs::remove_file(p.fixture.state(p.edit_files().0)).unwrap();
+    p.lists("list.json", &[p.request("OPEN", &head)]);
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!((updated.state, updated.error), (PublicationState::Updated, None));
+    assert_eq!(p.fixture.pushes().len(), 2, "pushed once for the update");
+    let edited = std::fs::read_to_string(p.fixture.state("edited.md")).unwrap();
+    assert_eq!(updated.body_sha256.as_deref(), Some(hash(edited.as_bytes()).as_str()));
+}
+
+#[tokio::test]
+async fn an_update_whose_edit_fails_records_the_push_and_says_why() {
+    an_edit_that_fails(Forge::Github).await;
+}
+
+#[tokio::test]
+async fn a_gitlab_update_whose_edit_fails_records_the_push_and_says_why() {
+    an_edit_that_fails(Forge::Gitlab).await;
+}
+
+#[tokio::test]
+async fn a_found_pull_request_keeps_its_description_on_update() {
+    let p = Project::new(Forge::Github);
+    let (first, head) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.push_by_hand(&head);
+    p.lists("list.json", &[p.request("OPEN", &head)]);
+
+    let found = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (found.state, found.number.as_deref(), found.opened, found.behind),
+        (PublicationState::Found, Some("7"), false, false)
+    );
+    assert_eq!(
+        (found.head_sha.as_deref(), found.head_turn.as_deref(), found.title.as_ref()),
+        (Some(head.as_str()), Some(first.id.as_str()), None)
+    );
+    assert!(p.fixture.pushes().is_empty(), "nothing is pushed");
+
+    let (second, later) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (updated.state, updated.head_sha.as_deref(), updated.head_turn.as_deref(), updated.opened),
+        (PublicationState::Updated, Some(later.as_str()), Some(second.id.as_str()), false)
+    );
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(later), "the update is pushed");
+    assert_eq!(p.asked(), ["pr list", "pr list", "pr list"], "its description is never rewritten");
+    assert!(!p.fixture.state("edited.md").exists());
+}
+
+#[tokio::test]
+async fn one_publication_per_branch_at_a_time() {
+    let p = Arc::new(Project::new(Forge::Github));
+    let (_, head) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&head);
+    p.fixture.switch("list_waits");
+    let first = tokio::spawn({
+        let p = p.clone();
+        async move { p.publish(false).await }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while p.fixture.calls("gh").is_empty() {
+        assert!(Instant::now() < deadline, "the first attempt never looked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(refused(p.publish(false).await), ("publicationBranchUnderway".into(), json!({})));
+
+    p.fixture.switch("release");
+    assert_eq!(first.await.unwrap().unwrap().state, PublicationState::Created);
+    assert_eq!(p.fixture.pushes().len(), 1);
+}
+
+#[tokio::test]
+async fn start_a_new_branch_is_refused_while_its_pull_request_is_being_updated() {
+    let p = Arc::new(Project::new(Forge::Github));
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    p.publish(false).await.unwrap();
+    let (_, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.lists("edited.json", &[p.request("OPEN", &head)]);
+    let looked = p.fixture.calls("gh").len();
+    p.fixture.switch("list_waits");
+    let update = tokio::spawn({
+        let p = p.clone();
+        async move { p.publish(false).await }
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while p.fixture.calls("gh").len() == looked {
+        assert!(Instant::now() < deadline, "the update never looked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let branch = p.branch();
+
+    assert_eq!(refused(p.h.engine.start_new_branch(&branch.id)), ("projectBranchPublishing".into(), json!({})));
+
+    p.fixture.switch("release");
+    assert_eq!(update.await.unwrap().unwrap().state, PublicationState::Updated);
+    assert_eq!(p.branch(), branch, "the branch is as it was");
+}
+
+#[tokio::test]
+async fn editing_left_by_a_crash_reads_as_failed() {
+    let h = harness_after(|_| {});
+    let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    for (id, status) in [("editing", "ready"), ("pushing", "retired"), ("first", "retired"), ("creating", "retired")] {
+        db.execute(
+            "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+             created_at) VALUES (?1, ?2, '/code/shop', ?3, 'sonata/default', 'main', ?4, ?5, '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![id, DEFAULT_PROJECT, format!("/data/branch-{id}/code"), "a".repeat(40), status],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+         created_at) VALUES ('updated', ?1, '/code/shop', '/data/branch-updated/code', 'sonata/default', 'main', ?2, \
+         'retired', '2026-01-01T00:00:00.000Z')",
+        rusqlite::params![DEFAULT_PROJECT, "a".repeat(40)],
+    )
+    .unwrap();
+    let store = Store::open(&h.paths.db_path()).unwrap();
+    let row = |id: &str, state: PublicationState, number: Option<&str>| BranchPublication {
+        branch_id: id.into(),
+        project_id: DEFAULT_PROJECT.into(),
+        forge: Forge::Github,
+        repository: "forge.test/acme/app".into(),
+        remote: "origin".into(),
+        remote_url: ORIGIN.into(),
+        branch: BRANCH.into(),
+        target: "main".into(),
+        number: number.map(Into::into),
+        opened: number.is_some(),
+        head_sha: Some("c".repeat(40)),
+        head_turn: Some("turn".into()),
+        title: Some(BRANCH_TITLE.into()),
+        body_sha256: Some("b".repeat(64)),
+        state,
+        url: number.map(|_| PULL.into()),
+        error: None,
+        behind: false,
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+        unpublished: 0,
+        confirm_create: false,
+    };
+    let updated = row("updated", PublicationState::Updated, Some("7"));
+    for saved in [
+        row("editing", PublicationState::Editing, Some("7")),
+        row("pushing", PublicationState::Pushing, Some("7")),
+        row("first", PublicationState::Pushing, None),
+        row("creating", PublicationState::Creating, None),
+        updated.clone(),
+    ] {
+        store.save_branch_publication(&saved).unwrap();
+    }
+
+    let next = relaunch(&h);
+    next.engine.recover().await.unwrap();
+
+    let now = |id: &str| Store::open(&next.paths.db_path()).unwrap().branch_publication(id).unwrap().unwrap();
+    let editing = now("editing");
+    assert_eq!(
+        (editing.state, editing.url.as_deref(), editing.number.as_deref(), editing.head_sha),
+        (PublicationState::Failed, Some(PULL), Some("7"), Some("c".repeat(40))),
+        "the push had finished"
+    );
+    let stopped = |error: &str| problem("publicationUpdateFailed", json!({ "error": error }));
+    assert_eq!(editing.error, stopped("Sonata stopped while it rewrote the pull request's description."));
+    let pushing = now("pushing");
+    assert_eq!((pushing.state, pushing.url.as_deref()), (PublicationState::Failed, Some(PULL)));
+    assert_eq!(pushing.error, stopped("Sonata stopped while it pushed the branch."));
+    let first = now("first");
+    assert_eq!(first.state, PublicationState::Failed);
+    assert_eq!(first.error.map(|e| e.code), Some("publicationFailed".into()));
+    let creating = now("creating");
+    assert_eq!((creating.state, creating.error), (PublicationState::Uncertain, None));
+    assert_eq!(now("updated"), updated);
+}
+
+#[tokio::test]
+async fn legacy_delivery_publications_still_open_and_read() {
+    let d = delivered().await;
+    d.forge_opens_it();
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!((published.state, published.url.as_deref()), (PublicationState::Created, Some(PULL)));
+    assert_eq!(d.h.engine.delivery_publication(&d.task.id).unwrap(), Some(published.clone()));
+    let view = d.h.engine.publication_view(&d.task.id).unwrap();
+    assert_eq!(view.publication, Some(published));
+    let gh = d.fixture.calls("gh");
+    assert!(gh[0].args.last().unwrap().ends_with(",headRefOid"), "the delivery's own look is as it was: {gh:?}");
+    let store = Store::open(&d.h.paths.db_path()).unwrap();
+    assert!(store.branch_publications().unwrap().is_empty(), "nothing moves into the branches' table");
+}
+
+/// Every row of `table`, each column as SQLite keeps it.
+fn table_rows(conn: &rusqlite::Connection, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut statement = conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
+    let count = statement.column_count();
+    let rows = statement.query_map([], |r| (0..count).map(|i| r.get(i)).collect()).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+/// The backups in the data folder.
+fn backups(dir: &Path) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok());
+    names.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|name| name.ends_with(".bak")).collect()
+}
+
+#[test]
+fn a_database_from_before_branch_publications_opens_with_its_publications_unchanged() {
+    let h = harness_after(|_| {});
+    let old = DeliveryPublication { behind: false, ..found_behind("old") };
+    Store::open(&h.paths.db_path()).unwrap().save_delivery_publication(&old).unwrap();
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    let before = table_rows(&conn, "delivery_publications");
+    conn.execute_batch("DROP TABLE branch_publications; PRAGMA user_version=27;").unwrap();
+    drop(conn);
+    let version =
+        |conn: &rusqlite::Connection| conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
+
+    let next = relaunch(&h);
+
+    let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
+    assert_eq!(version(&conn), LATEST);
+    assert!(backups(&next.paths.data_dir).is_empty(), "an added table needs no backup");
+    assert_eq!(table_rows(&conn, "delivery_publications"), before, "the delivery's publication is as it was");
+    assert_eq!(next.engine.delivery_publication("old").unwrap(), Some(old.clone()));
+    assert!(Store::open(&next.paths.db_path()).unwrap().branch_publications().unwrap().is_empty());
+    conn.execute(
+        "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+         created_at) VALUES ('b1', ?1, '/code/shop', '/data/branch-b1/code', 'sonata/default', 'main', ?2, 'ready', \
+         '2026-01-01T00:00:00.000Z')",
+        rusqlite::params![DEFAULT_PROJECT, "a".repeat(40)],
+    )
+    .unwrap();
+    let publication = |table: &str, key: &str, id: &str| {
+        conn.execute(
+            &format!(
+                "INSERT INTO {table} ({key}, project_id, forge, repository, remote, remote_url, branch, target, state, \
+                 created_at, updated_at) VALUES (?1, ?2, 'github', 'forge.test/acme/app', 'origin', ?3, 'sonata/x', \
+                 'main', 'merged', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')"
+            ),
+            rusqlite::params![id, DEFAULT_PROJECT, ORIGIN],
+        )
+    };
+    publication("branch_publications", "branch_id", "b1").unwrap();
+    assert!(publication("delivery_publications", "work_item_id", "t1").is_err(), "a delivery's is never merged");
+    conn.execute_batch("PRAGMA user_version=27;").unwrap();
+    drop(conn);
+
+    let rewound = relaunch(&next);
+
+    let conn = rusqlite::Connection::open(rewound.paths.db_path()).unwrap();
+    assert_eq!(version(&conn), LATEST);
+    assert!(backups(&rewound.paths.data_dir).is_empty());
+    assert_eq!(table_rows(&conn, "delivery_publications"), before);
+    let kept = rewound.engine.branch_publication_view("b1").unwrap().publication.expect("the branch's publication");
+    assert_eq!(kept.state, PublicationState::Merged);
+}

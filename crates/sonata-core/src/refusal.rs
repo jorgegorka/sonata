@@ -350,6 +350,36 @@ pub enum Refusal {
     DeliveryDiscardMoved,
     #[error("Sonata could not discard this delivery's changes: {error}")]
     DeliveryDiscardFailed { error: String },
+    /// Delivery setup doesn't allow draft pull requests, the branch is not the project's ready branch in Delivery
+    /// setup's repository, or no delivery on it succeeded.
+    #[error(
+        "Sonata opens a draft pull request for the project's branch only when Delivery setup allows draft pull \
+         requests and a delivery on the branch succeeded."
+    )]
+    PublicationBranchNotAllowed,
+    /// No delivery that succeeded on the branch has a passed verdict on a clean commit stamped on it.
+    #[error("No check passed on a commit of this branch with all its work committed, so Sonata didn't publish it.")]
+    PublicationBranchUnreviewed,
+    #[error("Sonata is already publishing this branch's pull request.")]
+    PublicationBranchUnderway,
+    #[error("The pull request for this branch was merged: {url}. Start a new branch for the next deliveries.")]
+    PublicationBranchMerged { url: String },
+    #[error(
+        "The pull request for this branch was closed: {url}. Reopen it, or start a new branch for the next deliveries."
+    )]
+    PublicationBranchClosed { url: String },
+    /// Git rejected the push of the branch as not a fast-forward: the forge's branch has commits Sonata's lacks.
+    #[error(
+        "The remote's copy of this branch has commits that Sonata's branch doesn't have, so Sonata pushed nothing. Ask \
+         whoever set up this project to look at it."
+    )]
+    PublicationNotFastForward,
+    /// An update of the branch's pull request stopped for a reason Sonata words in `error`.
+    #[error("Sonata could not update the draft pull request: {error}")]
+    PublicationUpdateFailed { error: String },
+    /// As `PublicationProgramFailed`, for an update of the branch's pull request.
+    #[error("Sonata could not update the draft pull request: {program} said {said}")]
+    PublicationUpdateProgramFailed { program: String, said: String, error: String },
     #[error("lesson {0} not found")]
     LessonNotFound(String),
     #[error("the lesson is empty")]
@@ -518,6 +548,14 @@ impl Refusal {
             Refusal::DeliveryTurnNotHeld => "deliveryTurnNotHeld",
             Refusal::DeliveryDiscardMoved => "deliveryDiscardMoved",
             Refusal::DeliveryDiscardFailed { .. } => "deliveryDiscardFailed",
+            Refusal::PublicationBranchNotAllowed => "publicationBranchNotAllowed",
+            Refusal::PublicationBranchUnreviewed => "publicationBranchUnreviewed",
+            Refusal::PublicationBranchUnderway => "publicationBranchUnderway",
+            Refusal::PublicationBranchMerged { .. } => "publicationBranchMerged",
+            Refusal::PublicationBranchClosed { .. } => "publicationBranchClosed",
+            Refusal::PublicationNotFastForward => "publicationNotFastForward",
+            Refusal::PublicationUpdateFailed { .. } => "publicationUpdateFailed",
+            Refusal::PublicationUpdateProgramFailed { .. } => "publicationUpdateProgramFailed",
             Refusal::LessonNotFound(_) => "lessonNotFound",
             Refusal::LessonEmpty => "lessonEmpty",
             Refusal::LessonTooLong { .. } => "lessonTooLong",
@@ -630,12 +668,16 @@ impl Refusal {
             }
             Refusal::DeliveryCopyFailed { error }
             | Refusal::PublicationFailed { error }
-            | Refusal::DeliveryDiscardFailed { error } => json!({ "error": error }),
+            | Refusal::DeliveryDiscardFailed { error }
+            | Refusal::PublicationUpdateFailed { error } => json!({ "error": error }),
             Refusal::DeliveryForgeMissing { cli } => json!({ "cli": cli }),
             Refusal::DeliveryForgeSignedOut { cli, host } => json!({ "cli": cli, "host": host }),
             Refusal::PublicationRemoteChanged { remote } => json!({ "remote": remote }),
-            Refusal::PublicationClosed { url } => json!({ "url": url }),
-            Refusal::PublicationProgramFailed { program, said, error } => {
+            Refusal::PublicationClosed { url }
+            | Refusal::PublicationBranchMerged { url }
+            | Refusal::PublicationBranchClosed { url } => json!({ "url": url }),
+            Refusal::PublicationProgramFailed { program, said, error }
+            | Refusal::PublicationUpdateProgramFailed { program, said, error } => {
                 json!({ "program": program, "said": said, "error": error })
             }
             Refusal::ProjectBranchBusy { task } | Refusal::ProjectBranchHeld { task } => json!({ "task": task }),
@@ -812,6 +854,18 @@ impl Refusal {
             Refusal::DeliveryTurnNotHeld,
             Refusal::DeliveryDiscardMoved,
             Refusal::DeliveryDiscardFailed { error: "git update-ref failed: cannot lock ref".into() },
+            Refusal::PublicationBranchNotAllowed,
+            Refusal::PublicationBranchUnreviewed,
+            Refusal::PublicationBranchUnderway,
+            Refusal::PublicationBranchMerged { url: "https://github.com/acme/shop/pull/7".into() },
+            Refusal::PublicationBranchClosed { url: "https://github.com/acme/shop/pull/7".into() },
+            Refusal::PublicationNotFastForward,
+            Refusal::PublicationUpdateFailed { error: "could not write the pull request's description".into() },
+            Refusal::PublicationUpdateProgramFailed {
+                program: "gh".into(),
+                said: "“HTTP 422: Validation Failed”".into(),
+                error: "gh pr edit: HTTP 422: Validation Failed".into(),
+            },
             Refusal::LessonNotFound("01JLESSON".into()),
             Refusal::LessonEmpty,
             Refusal::LessonTooLong { max: 200 },
@@ -963,6 +1017,62 @@ mod tests {
         assert_eq!(
             Refusal::DeliveryDiscardFailed { error: "x".into() }.to_string(),
             "Sonata could not discard this delivery's changes: x"
+        );
+    }
+
+    #[test]
+    fn a_branch_publication_refusal_names_the_pull_request_and_the_words_the_ui_shows() {
+        let url = "https://github.com/acme/shop/pull/7";
+        let cases = [
+            (Refusal::PublicationBranchNotAllowed, "publicationBranchNotAllowed", json!({})),
+            (Refusal::PublicationBranchUnreviewed, "publicationBranchUnreviewed", json!({})),
+            (Refusal::PublicationBranchUnderway, "publicationBranchUnderway", json!({})),
+            (Refusal::PublicationBranchMerged { url: url.into() }, "publicationBranchMerged", json!({ "url": url })),
+            (Refusal::PublicationBranchClosed { url: url.into() }, "publicationBranchClosed", json!({ "url": url })),
+            (Refusal::PublicationNotFastForward, "publicationNotFastForward", json!({})),
+            (
+                Refusal::PublicationUpdateFailed { error: "x".into() },
+                "publicationUpdateFailed",
+                json!({ "error": "x" }),
+            ),
+            (
+                Refusal::PublicationUpdateProgramFailed {
+                    program: "glab".into(),
+                    said: "“unknown flag”".into(),
+                    error: "glab mr update: unknown flag".into(),
+                },
+                "publicationUpdateProgramFailed",
+                json!({ "program": "glab", "said": "“unknown flag”", "error": "glab mr update: unknown flag" }),
+            ),
+        ];
+        let examples = Refusal::examples();
+        for (refusal, code, params) in cases {
+            assert_eq!((refusal.code(), refusal.params()), (code, params));
+            assert!(examples.iter().any(|e| e.code() == code), "{code} has no example for the locale check");
+        }
+        assert_eq!(
+            Refusal::PublicationBranchMerged { url: url.into() }.to_string(),
+            "The pull request for this branch was merged: https://github.com/acme/shop/pull/7. Start a new branch for \
+             the next deliveries."
+        );
+        assert_eq!(
+            Refusal::PublicationBranchClosed { url: url.into() }.to_string(),
+            "The pull request for this branch was closed: https://github.com/acme/shop/pull/7. Reopen it, or start a \
+             new branch for the next deliveries."
+        );
+        assert_eq!(
+            Refusal::PublicationUpdateProgramFailed {
+                program: "glab".into(),
+                said: "“unknown flag”".into(),
+                error: "glab mr update: unknown flag".into()
+            }
+            .to_string(),
+            "Sonata could not update the draft pull request: glab said “unknown flag”"
+        );
+        assert_eq!(
+            Refusal::PublicationBranchNotAllowed.to_string(),
+            "Sonata opens a draft pull request for the project's branch only when Delivery setup allows draft pull \
+             requests and a delivery on the branch succeeded."
         );
     }
 
