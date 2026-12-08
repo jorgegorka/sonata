@@ -26,6 +26,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 ## Reviewing
 - Check the work against the request and the approved spec first, then correctness, missing cases, regressions and tests.
 - A part of a larger change is reviewed for what it builds: its own commits since the commit it started from, against the requirements its request names.
+- A delivery is reviewed for its own commits since the commit it started from. Earlier deliveries of the project are already on the branch below it and are not part of the change.
 - Read the code and run the tests yourself; don't trust a summary.
 - Name each problem with its file and line and what would fix it. Ask for changes only for what must change; mention the rest as suggestions.
 - Suggest a lesson only when the changes you asked for taught a fact about this project that later work should know, such as a helper to use or two places that must change together: one or two sentences that stand on their own, never a summary of the change.

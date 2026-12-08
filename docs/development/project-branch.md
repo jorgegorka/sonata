@@ -1551,9 +1551,9 @@ Tests (`workflow/prompts.rs`, beside
 
 ### 8.2 Pack steps (`workflow-packs/development/steps/`)
 
-- `review_change.md:3`: after "…the Code section says the work started from,", add "Earlier
-  deliveries of the project may be on the branch below that commit: they are not part of this
-  change."
+- `review_change.md:3`: after the sentence that ends "…and `git status` for anything not
+  committed.", add "Earlier deliveries of the project may be on the branch below that commit:
+  they are not part of this change."
 - `make_change.md:4`: after the part bullet, add a bullet: "Earlier deliveries of the project
   may already be on the branch. Build on them, stay on the branch the Code section names, and
   never amend, rebase or reset commits that were there when your work started."
@@ -1584,13 +1584,18 @@ the change." Line 21 ("Commit the test before any fix…") stays.
 ### 8.5 Receipt contract (`docs/development/receipt-contract.md`, copied to `skills/dev-delivery/references/receipts.md`)
 
 - Lines 43-46: "It runs Git only to manage Sonata's copies of the code: the project's branch
-  that deliveries take turns on, and the separate copy an older delivery had of its own. It
-  also runs Git to read a copy's commit for a receipt's stamp."
+  that deliveries take turns on, and the copy of its own that the setup check, or a delivery
+  started with an earlier version of Sonata, works in. It also runs Git to read a copy's commit
+  for a receipt's stamp." The setup check keeps a copy of its own (§3.2), so it is named too.
 - Lines 161-166: "when the run's delivery works in Sonata's copy of the code, the candidate as
   Sonata reads it there: the repository, the copy and its branch, from Sonata's record of the
   copy; as its base, the commit the delivery started from on the project's branch, or for a
   delivery with a copy of its own, that copy's base; and the copy's commit and whether it has
   uncommitted changes (…)".
+- The lines that say "the delivery's copy of the code" (`:124`, `:240`) say "the copy of the
+  code" and "Sonata's copy of the code". "A delivery that already had its copy when separate
+  copies were turned off" (`:174`) says "already worked in Sonata's copy": a delivery on the
+  project's branch keeps it until it is over too (§3.6).
 
 Then `cp` it to the skill's `references/receipts.md` and run
 `python3 workflow-packs/development/build.py --output workflow-packs/development/development.sonata.yaml`.
@@ -1758,10 +1763,15 @@ Each task is one agent, then validation (read the diff, `cargo test --workspace`
   - the `build.py` rebuild.
 - **Tests:**
   - `tests/development_pack.rs` passes, receipts copy included;
-  - `the_master_guide_says_deliveries_take_turns_on_one_branch` (where the Master guide's text
-    is tested now);
-  - `fails_first_reads_from_the_delivery_start_on_the_project_branch` (gates);
-  - `changed_again_is_measured_from_the_delivery_start` (proofs).
+  - `the_master_guide_says_deliveries_take_turns_on_one_branch` (`tests/workflows.rs`, beside
+    the test of the guide a step that plans parts gets);
+  - `fails_first_reads_from_the_delivery_start_on_the_project_branch` (the unit tests of
+    `workflow/gates.rs`);
+  - `changed_again_is_measured_from_the_delivery_start` (`tests/receipts.rs`, where the proof
+    tests run on a real Git checkout).
+- **Pack version:** none changes. `build.py` writes fixed `version`, `exported_at` and
+  `app_version`, and a pack update compares the installed text with the bundle's, so only the
+  changed texts differ in `development.sonata.yaml`.
 - **Done:** bots and checks speak of the delivery's start everywhere, and the pack file is
   rebuilt.
 

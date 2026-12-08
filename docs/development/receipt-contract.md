@@ -41,9 +41,11 @@ Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
 claims. The parent checks the actual repository before acceptance and rejects a
 receipt for another worktree, branch, revision, or spec snapshot. The core does
-not execute receipt commands. It runs Git only to manage delivery copies, the
-separate copies of the code that delivery tasks work in, and to read a copy's
-commit for a receipt's stamp.
+not execute receipt commands. It runs Git only to manage Sonata's copies of the
+code: the project's branch that deliveries take turns on, and the copy of its
+own that the setup check, or a delivery started with an earlier version of
+Sonata, works in. It also runs Git to read a copy's commit for a receipt's
+stamp.
 When a receipt gives a candidate, in either version, both paths must be absolute
 and commit hashes contain exactly 40 or 64 hexadecimal characters. The CLI uses
 bridge protocol 2 for a version 1 receipt and protocol 4 for a version 2 receipt,
@@ -121,8 +123,8 @@ it fail, and hand in again."
 
 A passed verdict at such a step proves the defect from the receipt and the
 commits. The receipt has one `failed_as_expected` check, and Sonata read the
-delivery's copy of the code clean at a commit after the one the work started
-from: a commit holds the test. When Sonata could not read the copy (separate
+copy of the code clean at a commit after the one the work started from: a
+commit holds the test. When Sonata could not read the copy (separate
 copies off, or Git failed), it can't tell the commit, and the bot hands in
 `blocked`. The project's setup check must not have recorded
 the same command `failed` (spacing aside): "`npm test` already failed before this
@@ -158,11 +160,13 @@ receipt, never taken from the bot:
 - the run and the step's name;
 - for the review step of a review loop, the scope `<run id>/<review step id>` and
   the review round, counted as the run's view counts it;
-- when the run's delivery works in its own copy of the code, the candidate as
-  Sonata reads it there: the repository, the copy, its branch and its base from
-  Sonata's record of the copy, and the copy's commit and whether it has
-  uncommitted changes (`git rev-parse --verify HEAD` and
-  `git --no-optional-locks status --porcelain` in the copy, with hooks off);
+- when the run's delivery works in Sonata's copy of the code, the candidate as
+  Sonata reads it there: the repository, the copy and its branch, from Sonata's
+  record of the copy; as its base, the commit the delivery started from on the
+  project's branch, or for a delivery with a copy of its own, that copy's base;
+  and the copy's commit and whether it has uncommitted changes
+  (`git rev-parse --verify HEAD` and `git --no-optional-locks status --porcelain`
+  in the copy, with hooks off);
 - at a step that proves a defect, when its verdict passed: the proof Sonata
   checked, that is the command of the test that failed before the fix and the
   commit where it failed, and after the fix, the commit where it passes and the
@@ -171,8 +175,9 @@ receipt, never taken from the bot:
 For a delivery that started with separate copies off, Sonata records no
 candidate: it runs no Git in the user's own checkout for this, so no step can
 prove a defect there, and Sonata starts no workflow that proves one without a
-copy. A delivery that already had its copy when separate copies were turned off
-keeps getting the candidate from that copy, and its steps prove a defect there. When Git
+copy. A delivery that already worked in Sonata's copy when separate copies were
+turned off keeps getting the candidate from that copy, and its steps prove a
+defect there. When Git
 fails, Sonata records the receipt without a candidate and logs why; the bot's
 result stands. A receipt handed in outside a
 workflow step has no stamp, and neither do receipts recorded before stamps
@@ -237,7 +242,7 @@ passed receipt that covers every requirement the user approved. Sonata
 recommends, but doesn't require, a reviewer and a tester from another AI company
 than the writer; with bots of one company the routes run the same. A spec is a
 file a receipt lists in `specs`; the approval step asks the user about the spec
-the review named. Writers commit in the delivery's copy of the code and never
+the review named. Writers commit in Sonata's copy of the code and never
 push; reviewers and testers change no files in it.
 
 In `Dev: Fix a defect`, Reproduce the defect hands in a receipt at stage

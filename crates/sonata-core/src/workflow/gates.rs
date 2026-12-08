@@ -2750,6 +2750,30 @@ mod tests {
         );
     }
 
+    /// On the project's branch, earlier deliveries' commits lie between the base and the commit this delivery started
+    /// from. Sonata reads that start as the candidate's base, and its caller passes it as the start too: a copy still
+    /// there holds no test of this delivery's, though it is past the base.
+    #[test]
+    fn fails_first_reads_from_the_delivery_start_on_the_project_branch() {
+        const STARTED: &str = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3";
+        let repro = proving(Some(Proof::FailsFirst));
+        let at = |head| {
+            let mut receipt = handed(vec![new_test(CheckStatus::FailedAsExpected, NEW_TEST)], Some((head, false)));
+            receipt.stamp.as_mut().and_then(|s| s.candidate.as_mut()).expect("a candidate").base_sha = STARTED.into();
+            receipt
+        };
+        let uncommitted = "The copy of the code is still at the commit this work started from, so the test isn't \
+                           committed. Commit the test alone, without a fix, then hand in again.";
+        for start in [Some(STARTED), None] {
+            assert_eq!(
+                fails_first(&repro, Some(&at(STARTED)), &NOTHING_FAILED, start, None),
+                Err(uncommitted.into()),
+                "the earlier deliveries' commits are not the test: {start:?}"
+            );
+            assert_eq!(fails_first(&repro, Some(&at(TESTED)), &NOTHING_FAILED, start, None), Ok(failed_at(TESTED)));
+        }
+    }
+
     #[test]
     fn a_command_the_setup_check_saw_fail_shows_no_defect() {
         let repro = proving(Some(Proof::FailsFirst));

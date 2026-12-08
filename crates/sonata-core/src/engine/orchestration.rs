@@ -219,7 +219,8 @@ impl Engine {
         let context = self.store.work_item_dependency_context(&run)?;
         let turns = self.delivery_of_session(&run.session_id)?;
         for task in run.tasks.iter().filter(|t| orch::ready(&context, t)) {
-            // Parts of one delivery share one copy of the code: one starts, in plan order, while none runs.
+            // Deliveries of a project take turns on one branch, and the parts of a delivery share it: one part
+            // starts, in plan order, while none runs.
             if self.waits_turn(&run, turns.as_deref())? {
                 break;
             }

@@ -533,6 +533,29 @@ async fn a_step_that_accepts_its_parts_automatically_is_told_how_to_plan_them_an
     assert!(!plain.contains(guide.lines().next().unwrap()), "{plain}");
 }
 
+/// Deliveries of a project take turns on one branch, and the parts of a delivery share it: the guide that Master and
+/// a step that plans parts get says so, not that a delivery's parts share a copy of their own.
+#[tokio::test]
+async fn the_master_guide_says_deliveries_take_turns_on_one_branch() {
+    let h = harness_after(|_| {});
+    let (plan, feature, _) = plan_and_feature(&h);
+    let mut parts = flow(&[&plan, &feature]);
+    parts.name = "Parts".into();
+    parts.def.steps[0].automatic_child_review = true;
+    let parts = h.engine.create_workflow(parts).unwrap();
+    let root = h.engine.start_workflow(&parts.id, "Build the export in parts", &[]).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &root).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prompt.contains(
+            "Deliveries of a project take turns on one branch, and inside a delivery the parts share it, so Sonata \
+             starts them one at a time, in plan order."
+        ),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("one copy of the code"), "{prompt}");
+}
+
 #[tokio::test]
 async fn a_run_is_refused_when_a_steps_bot_is_gone() {
     let h = harness();

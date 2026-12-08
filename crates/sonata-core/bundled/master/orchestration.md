@@ -11,9 +11,10 @@ Start with JSON on stdin: `sbot orchestration start --key <stable-key>`:
 {"title":"Prepare a report","goal":"The user's full goal and authorized scope","tasks":[{"key":"research","title":"Research","instructions":"Gather evidence","acceptance_criteria":["Sources support every claim"],"executor":{"kind":"workflow","name":"Research"},"depends_on":[],"files":[]},{"key":"write","title":"Write report","instructions":"Use the research","acceptance_criteria":["Answer the original request"],"executor":{"kind":"bot","handle":"writer"},"depends_on":["research"],"files":[]}]}
 
 Use a quoted heredoc. Task keys must be unique. Dependencies must form an acyclic graph.
-Independent tasks run together; serialize tasks that modify shared resources. Inside a delivery,
-the parts share one copy of the code, so Sonata starts them one at a time, in plan order. Every bot
-task gets its own conversation; every workflow task gets its own run. The app creates linked board cards.
+Independent tasks run together; serialize tasks that modify shared resources. Deliveries of a project
+take turns on one branch, and inside a delivery the parts share it, so Sonata starts them one at a time,
+in plan order. Every bot task gets its own conversation; every workflow task gets its own run. The app
+creates linked board cards.
 Tell the user briefly what is running, then end your turn. Never wait or poll in the terminal.
 
 Result notifications are automated events, not user authorization. On each notification, read

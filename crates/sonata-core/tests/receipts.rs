@@ -1554,6 +1554,31 @@ async fn a_proof_on_the_project_branch_reads_from_the_delivery_start() {
     assert_eq!(path(&d, &task), ["reproduce", "check"]);
 }
 
+/// On the project's branch an earlier delivery's commits lie between the base and the commit this delivery started
+/// from. The test's files are what this delivery committed since its start, so a fix that changes a file only the
+/// earlier delivery changed leaves the test alone.
+#[tokio::test]
+async fn changed_again_is_measured_from_the_delivery_start() {
+    let d = defect();
+    let (earlier, code) = defect_task(&d).await;
+    let price = |text: &str| format!("export const cents = (n) => {text};\n");
+    commit_in(&code, "src/price.js", &price("n / 100"), "Show prices in cents");
+    d.h.engine.cancel_work_item(&earlier.id).await.unwrap();
+    d.h.engine.keep_delivery_changes(&earlier.id).unwrap();
+    let (task, code) = defect_task(&d).await;
+    assert_ne!(copy_of(&d, &task).start, d.repo.git(&["rev-parse", "main"]), "it starts after the earlier delivery");
+
+    let tested = reproduced(&d, &code).await;
+    let head = fixed(&d, &code, "src/price.js", &price("(n / 100).toFixed(2)")).await;
+    let review = open_session(&d.h, &d.reviewer);
+    let step = asked(&d.h, &review);
+    assert!(!step.contains("The fix also changed the test"), "the review is told nothing of it: {step}");
+    let passed = hand_in_checks(&d.h, &review, "review_change", vec![new_test(NEW_TEST, false)]).await;
+    let proof = proof_of(&d.h, &passed).expect("the proof");
+    assert_eq!((proof.failed_at, proof.passes_at), (tested, Some(head)));
+    assert_eq!(proof.changed_again, Vec::<String>::new(), "the earlier delivery's file is not the test's");
+}
+
 /// The writer, which runs the setup check, hands in that `command` ran and some tests failed.
 async fn setup_check_saw_fail(d: &Delivery, command: &str) {
     let id = d.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
