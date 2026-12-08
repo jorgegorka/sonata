@@ -4313,6 +4313,7 @@ async fn a_turn_end_retried_after_the_worktree_was_reset_keeps_the_work_the_firs
     );
     let kept = d.repo.git(&["rev-list", &saved]);
     assert!(kept.lines().any(|commit| commit == earlier), "the change the first pass saved is still under the ref");
+    assert_eq!(file_at(&d.repo, &saved, "README.md"), "# Shop\n\nChanged.", "the ref's files keep the change");
     assert_eq!(file_at(&d.repo, &saved, "draft.txt"), "Half a thought.");
     assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
     assert_holds(&d, &second, "the second takes the turn");

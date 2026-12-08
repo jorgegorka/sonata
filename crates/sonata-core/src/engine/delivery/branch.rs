@@ -70,11 +70,12 @@ impl Engine {
     /// running are stopped, the uncommitted work, and the commits of a HEAD the bots left off the branch, are saved
     /// under `refs/sonata/leftovers/<task>`, and the worktree is put back on the branch, as its tip has it, with its
     /// ignored files kept. Where the branch ends, how many commits the delivery added, and whether it still holds the
-    /// commit the delivery started from, are read before that, so that a pass that tries again reads the same. The
-    /// delivery's own folder goes last. A worktree whose folder is gone is read in the repository, and nothing else
-    /// runs on it. Done when the delivery succeeded on the branch, or left it where it started; otherwise held: as
-    /// `rewritten` when the start is no longer below the tip, `moved` when HEAD was left off the branch, and else
-    /// `unfinished`. Err with why it can't be handed on now.
+    /// commit the delivery started from, are read before the put-back, so that a pass that tries again reads the same,
+    /// and the ref is recorded on the turn, so that a pass that tries again after a put-back that failed part-way
+    /// keeps the ref as it is. The delivery's own folder goes last. A worktree whose folder is gone is read in the
+    /// repository, and nothing else runs on it. Done when the delivery succeeded on the branch, or left it where it
+    /// started; otherwise held: as `rewritten` when the start is no longer below the tip, `moved` when HEAD was left
+    /// off the branch, and else `unfinished`. Err with why it can't be handed on now.
     fn hand_on(&self, branch: &ProjectBranch, due: &TurnToEnd) -> std::result::Result<TurnEnd, String> {
         let task = due.turn.work_item_id.as_str();
         let folders = self.branch_folders(branch, task)?;
@@ -133,6 +134,9 @@ impl Engine {
         let counted = read(&["rev-list", "--count", &format!("{start}..{end}")]).map_err(|e| e.to_string())?;
         let commits = counted.trim().parse::<u32>().map_err(|_| format!("git rev-list counted {}", counted.trim()))?;
         if !gone {
+            if let Some(saved) = &leftovers {
+                self.store.turn_saved(task, saved).map_err(|e| e.to_string())?;
+            }
             self.put_back(&folders, &branch.branch, moved, ceiling)?;
         }
         remove_folder(&folders.task)?;
@@ -152,8 +156,10 @@ impl Engine {
     /// itself when the bots left it off the branch, `reference`, so its commits are kept too. That HEAD was off is
     /// recorded on the turn before the worktree is put back (`Store::turn_moved`), so a pass that tries again after an
     /// earlier one put HEAD back on the branch and then failed still finds it, and saves nothing over that pass's ref.
-    /// Whether HEAD was off the branch, and the ref, if anything was saved by this pass or an earlier one that failed
-    /// later.
+    /// Once the turn records the ref (`Store::turn_saved`), an earlier pass began to put the worktree back, so its
+    /// files are no longer what the delivery left: they are not saved again, and the ref keeps the files that pass
+    /// saved. Whether HEAD was off the branch, and the ref, if anything was saved by this pass or an earlier one that
+    /// failed later.
     fn save_turn_leftovers(
         &self,
         folders: &CopyFolders,
@@ -173,7 +179,7 @@ impl Engine {
             let earlier = read(&["rev-parse", "--verify", "--quiet", &saved]).is_ok();
             return Ok((true, earlier.then_some(saved)));
         }
-        let mut wrote = self.write_leftovers(folders, &saved, &due.title)?;
+        let mut wrote = due.turn.leftovers.is_none() && self.write_leftovers(folders, &saved, &due.title)?;
         if moved && !wrote {
             let head = read(&["rev-parse", "--verify", "HEAD"]).map_err(|e| e.to_string())?;
             let tip = read(&["rev-parse", "--verify", "--quiet", reference]).unwrap_or_default();
