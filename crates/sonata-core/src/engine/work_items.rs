@@ -479,7 +479,8 @@ impl Engine {
                             .map_err(Refusal::Attachment)?
                     };
                     let code = workspace.as_ref().map(|brief| code_section(brief, bot_id));
-                    let result = self.store.start_pending_work_item(id, Some(bot_id), None, &copies, code.as_deref());
+                    let result =
+                        self.store.start_pending_work_item(id, Some(bot_id), None, &copies, code.as_deref(), None);
                     if !matches!(result, Ok(Some(_))) {
                         for copy in copies {
                             let _ = std::fs::remove_file(copy.path);
@@ -526,7 +527,7 @@ impl Engine {
                         opener_session: None,
                         request_by: None,
                     };
-                    let result = self.store.start_pending_work_item(id, None, Some((&new, &first)), &[], None);
+                    let result = self.store.start_pending_work_item(id, None, Some((&new, &first)), &[], None, None);
                     if !matches!(result, Ok(Some(_))) {
                         for copy in &first.message.attachments {
                             let _ = std::fs::remove_file(&copy.path);

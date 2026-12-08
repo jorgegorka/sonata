@@ -1344,11 +1344,11 @@ fn a_version_23_database_gains_the_behind_column_and_a_rewound_one_still_opens()
         let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
         conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap()
     };
-    assert_eq!(version(&next), 26);
+    assert_eq!(version(&next), LATEST);
     assert_eq!(next.engine.delivery_publication("old").unwrap(), Some(row.clone()), "an earlier row is not behind");
     rusqlite::Connection::open(next.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=23;").unwrap();
     let rewound = relaunch(&next);
-    assert_eq!(version(&rewound), 26);
+    assert_eq!(version(&rewound), LATEST);
     assert_eq!(rewound.engine.delivery_publication("old").unwrap(), Some(row));
 }
 

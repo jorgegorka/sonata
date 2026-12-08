@@ -337,8 +337,8 @@ fn receipt_upgrade_backs_up_and_refuses_to_migrate_without_a_backup() {
         assert_eq!(Store::open(&path).is_err(), blocked);
         let db = rusqlite::Connection::open(&path).unwrap();
         assert_eq!(
-            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0)).unwrap(),
-            if blocked { 16 } else { 26 }
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(),
+            if blocked { 16 } else { LATEST }
         );
         if !blocked {
             let old = rusqlite::Connection::open(&backup).unwrap();

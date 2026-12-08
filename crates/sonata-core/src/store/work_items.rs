@@ -844,6 +844,8 @@ impl Store {
         })
     }
 
+    /// Starts the pending task `id`, with its bot or its workflow's first visit. `started_from` is the commit of the
+    /// project's branch a delivery starts from (`orch::Task::started_from`).
     pub fn start_pending_work_item(
         &self,
         id: &str,
@@ -851,6 +853,7 @@ impl Store {
         workflow: Option<(&NewRun, &VisitOpen)>,
         attachments: &[Attachment],
         code: Option<&str>,
+        started_from: Option<&str>,
     ) -> Result<Option<Routed>> {
         self.check_owner("work_items", id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -904,6 +907,7 @@ impl Store {
         task.state = TaskState::Running;
         task.session_id = Some(routed.session.id.clone());
         task.request_message_id = Some(routed.message.id.clone());
+        task.started_from = started_from.map(str::to_string);
         tx.execute("UPDATE work_items SET state='working',manual_start=0,primary_session_id=?2,workflow_run_id=?3,execution=?4 WHERE id=?1",params![id,routed.session.id,task.workflow_run_id,serde_json::to_string(&task)?])?;
         tx.commit()?;
         Ok(Some(routed))

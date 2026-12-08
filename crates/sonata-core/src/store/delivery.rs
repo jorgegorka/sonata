@@ -130,10 +130,11 @@ impl Store {
     pub fn delivery_copies_to_tidy(&self, now: &str, kept: &[String]) -> Result<Vec<(DeliveryWorkspace, String)>> {
         let conn = self.conn.lock().unwrap();
         let sql = format!(
-            "{BUSY_DELIVERIES} SELECT {COPY_COLUMNS}, \
+            "{} SELECT {COPY_COLUMNS}, \
              COALESCE((SELECT w.title FROM work_items w WHERE w.id = work_item_id), work_item_id) \
              FROM delivery_workspaces WHERE status = 'ready' AND (retry_at IS NULL OR retry_at <= ?1) \
-             AND work_item_id NOT IN (SELECT root FROM busy) ORDER BY created_at, work_item_id"
+             AND work_item_id NOT IN (SELECT root FROM busy) ORDER BY created_at, work_item_id",
+            busy_deliveries(READY_COPIES)
         );
         let mut statement = conn.prepare(&sql)?;
         let kept = serde_json::to_string(kept)?;
@@ -363,11 +364,17 @@ pub(super) fn part_running_conn(conn: &Connection, root: &str, session: &str) ->
     )
 }
 
-/// `busy(root)`: the tasks with a ready copy that still need it. Walks down `parent_id` from each: a task below it,
-/// or the task itself, is unfinished, has a session in `?2` (a JSON array of session ids), runs a workflow run that
-/// is still on, or has a chat that started a workflow run still on or coordinates an active plan.
-const BUSY_DELIVERIES: &str = "WITH RECURSIVE down(root, id) AS (\
-      SELECT work_item_id, work_item_id FROM delivery_workspaces WHERE status = 'ready' \
+/// The tasks with a ready copy, for `busy_deliveries`.
+const READY_COPIES: &str = "SELECT work_item_id FROM delivery_workspaces WHERE status = 'ready'";
+
+/// `busy(root)`: the root tasks `seed` selects, in one column, that still need their code. Walks down `parent_id`
+/// from each: a task below it, or the task itself, is unfinished, has a session in `?2` (a JSON array of session ids),
+/// runs a workflow run that is still on, or has a chat that started a workflow run still on or coordinates an active
+/// plan. A pending root is unfinished.
+pub(super) fn busy_deliveries(seed: &str) -> String {
+    format!(
+        "WITH RECURSIVE seed(root) AS ({seed}), down(root, id) AS (\
+      SELECT root, root FROM seed \
       UNION SELECT down.root, w.id FROM work_items w JOIN down ON w.parent_id = down.id), \
     busy(root) AS (\
       SELECT down.root FROM down JOIN work_items w ON w.id = down.id WHERE w.state != 'finished' \
@@ -378,7 +385,9 @@ const BUSY_DELIVERIES: &str = "WITH RECURSIVE down(root, id) AS (\
       UNION SELECT down.root FROM down JOIN work_item_sessions s ON s.work_item_id = down.id \
         JOIN workflow_runs r ON r.opener_session = s.session_id WHERE r.status IN ('running', 'paused') \
       UNION SELECT down.root FROM down JOIN work_item_sessions s ON s.work_item_id = down.id \
-        JOIN orchestrations o ON o.session_id = s.session_id WHERE o.status = 'active')";
+        JOIN orchestrations o ON o.session_id = s.session_id WHERE o.status = 'active')"
+    )
+}
 
 fn copy_conn(conn: &Connection, work_item: &str) -> rusqlite::Result<Option<DeliveryWorkspace>> {
     let sql = format!("SELECT {COPY_COLUMNS} FROM delivery_workspaces WHERE work_item_id = ?1");

@@ -1920,6 +1920,7 @@ fn brief(
         browser,
         already_failing: failing,
         part_start: None,
+        delivery_start: None,
         left_running: None,
     }
 }

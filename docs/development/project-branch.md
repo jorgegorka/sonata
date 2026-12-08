@@ -223,34 +223,48 @@ delivery with its own copy or with copies off.
 
 ### 2.4 Store functions (`store/branch.rs`)
 
-All are scoped to the project like the rest of the store. Each "one transaction" function
-takes the connection lock once.
+They are scoped as the rest of the store is:
+
+- The lists (`current_branch`, `project_branches`, `delivery_turns`) read the store's project.
+- The functions that take a turn's task or a branch's id call `check_owner` first, as
+  `start_pending_work_item` does. A store scoped to another project refuses the row, and an
+  unscoped store acts on any. `take_turn` works in the turn's own project.
+- The passes (`turns_to_end`, `forget_stale_waiting`, `branches_to_retire`,
+  `branches_creating`, `retry_turns_now`, `adopt_deliveries`) read every project's rows, as
+  `delivery_copies_to_tidy`, `delivery_copies_creating` and `retry_delivery_copies_now` do.
+
+Each "one transaction" function takes the connection lock once. The answer types
+(`BranchClaim`, `Taken`, `Wait`, `TurnEnd`, `TurnDecision`, `BranchRetire`, `TurnToEnd`) are in
+`store/branch.rs`, re-exported from `store`.
 
 | Function | What it does |
 |---|---|
 | `project_branch(id)`, `current_branch()` | a row; the project's `creating` or `ready` row |
 | `project_branches()` | the project's rows, newest first, for the Overview |
 | `delivery_turn(work_item)`, `delivery_turns()` | a turn; the project's turns in `asked_at` order |
-| `ask_turn(work_item, now)` | `INSERT OR IGNORE` a `waiting` row |
-| `take_turn(work_item, claim, now)` | one transaction, §3.2. Answers `Taken::Holding { branch, claimed }` or `Taken::Waits(Wait)` |
-| `give_back_turn(work_item)` | `holding` back to `waiting`, `asked_at` kept, branch_id cleared |
-| `turn_started(work_item, start_sha, now)` | sets `start_sha` and `started_at` on the holding row |
+| `ask_turn(work_item, now)` | `INSERT OR IGNORE` a `waiting` row, for a root task only |
+| `take_turn(work_item, claim, now)` | one transaction, §3.2. Answers `Taken::Holding { branch, claimed }` or `Taken::Waits(Wait)`, with `Wait::Holder(task)`, `Wait::Ahead` or `Wait::BranchUnusable`. It sets `started_at` when it gives the turn. A turn that is neither `waiting` nor `holding`, or no turn, is an internal error |
+| `give_back_turn(work_item)` | `holding` back to `waiting`, `asked_at` kept; `branch_id`, `start_sha` and `started_at` cleared |
+| `turn_started(work_item, start_sha, now)` | sets `start_sha` and `started_at` on the holding row, only while it has no `start_sha` |
 | `turn_failed(work_item, error)` | `holding` to `failed` |
+| `name_branch(id, branch, base_sha)` | records the name and base commit of a `creating` row before `worktree add`, as `name_delivery_copy` does, so recovery can undo a make a crash cut short (§3.3, §3.12) |
+| `branch_name_used(branch)` | whether any project's row ever had this name, for `free_branch` (§3.3) |
 | `branch_ready(id, branch, base_sha)`, `branch_failed(id, error)` | the end of making a branch |
 | `branch_unusable(id, error, retry_at)`, `branch_usable(id)` | a ready branch whose worktree can't be used now (§3.3), and back |
 | `turns_to_end(now, kept)` | holding and adopted turns whose root is not busy and whose `retry_at` has passed, with the root's title and outcome (§3.8) |
-| `turn_ended(work_item, end)`, `turn_end_error(work_item, error, retry_at)` | the turn end's result |
+| `turn_ended(work_item, end, now)`, `turn_end_error(work_item, error, retry_at)` | the turn end's result. `TurnEnd { hold, end_sha, commits, leftovers }` ends `held` when `hold` is set, else `done`; `now` is `ended_at` |
 | `forget_stale_waiting()` | deletes `waiting` rows whose root is no longer pending: it was cancelled or failed before it got the turn |
 | `decide_turn(work_item, decision, now)` | `held` to `kept` or `discarded` (with `discarded_ref`), `WHERE state='held'`; answers whether it changed a row |
-| `retire_branch(id, now)` | one transaction, §3.10: refuses while a turn holds or is held; `ready` to `retiring` |
+| `retire_branch(id)` | one transaction, §3.10: answers `BranchRetire::Busy(task)` while a turn of the project holds or is adopted, `Held(task)` while one is held, `NotCurrent` unless the row is `ready` or `creating`; otherwise the row becomes `retiring`, with its backoff cleared, and it answers `Retiring` |
 | `branches_to_retire(now)`, `branch_retired(id, leftovers, now)`, `branch_retire_error(id, error, retry_at)` | the retirement pass |
 | `branches_creating()`, `retry_turns_now()` | startup recovery (§3.12) |
-| `adopt_deliveries(roots, now)` | `INSERT OR IGNORE` `adopted` rows (§3.5) |
+| `adopt_deliveries(roots, now)` | `INSERT OR IGNORE` `adopted` rows (§3.5) for the given roots that have no turn, are not pending and are busy, by the CTE below seeded with `roots` |
 | `delivery_start_of_run(run)` | the part's `started_from`, else the root's (§2.6) |
 
 `turns_to_end` uses the `BUSY_DELIVERIES` CTE (`store/delivery.rs:369-381`) with its seed taken
 from `delivery_turns WHERE state IN ('holding','adopted')` instead of ready copies. The CTE
-becomes a function of its seed, so both passes share one definition. Its rules stay the same:
+becomes a function of its seed, `busy_deliveries(seed)` in `store/delivery.rs`, so both passes
+share one definition. Its rules stay the same:
 a root is busy while it or a task below it is unfinished, has a kept session (`?2`, the
 `keep_copies` list, `engine/delivery.rs:812`), runs a workflow run that is running or paused, or
 has a chat that opened such a run or coordinates an active plan. A root that is still pending
@@ -314,9 +328,10 @@ pattern of `tests/gates.rs:725-760`:
    `holding` one fails. Two `adopted` turns beside a `holding` one succeed.
 5. Rewind (`PRAGMA user_version=26` with the tables there). Relaunch. It opens at `LATEST`.
 
-`const LATEST` (`tests/delivery.rs:92`) becomes 27, then 28 with T6. The hard-coded 26s in
-`tests/gates.rs:652`, `:688`, `:714`, `:741`, `:756` and `tests/publication.rs:1347`, `:1351` move
-with it. The tests inside `store.rs` already use `MIGRATIONS.len()`.
+`const LATEST` moves from `tests/delivery.rs:92` to `tests/support/mod.rs` and becomes 27, then
+28 with T6. The hard-coded 26s in `tests/gates.rs:652`, `:688`, `:714`, `:741`, `:756`,
+`tests/publication.rs:1347`, `:1351` and `tests/receipts.rs:341` now read `LATEST`, so T6 bumps
+one line. The tests inside `store.rs` already use `MIGRATIONS.len()`.
 
 Migration 28 goes in `tests/publication.rs`, beside the test at `:1331`, as
 `a_database_from_before_branch_publications_opens_with_its_publications_unchanged`. It uses the
@@ -370,8 +385,10 @@ no delivery, such as a bot task in a project with no code workflow, never wait.
 7. **No current branch.** It inserts the claim as `creating` and sets the turn `holding` with
    it. It answers `claimed: true`.
 8. **A `creating` row** that this call didn't insert is one being made by another call for
-   this same turn. It answers `Holding { claimed: false }`, and `ensure_copy` answers
-   `Workspace::Creating`.
+   this same turn. Step 1 finds it, because that call set the turn `holding` with it. It
+   answers `Holding { claimed: false }`, and `ensure_copy` answers `Workspace::Creating`. A
+   `creating` row that no turn holds answers `Waits(BranchUnusable)`. The engine prevents that
+   row by calling `branch_failed` before `turn_failed` or `give_back_turn`.
 
 The turn is taken atomically. The partial unique index rejects a second `holding` row even if
 two engines raced. The insert into `project_branches` is guarded the same way. The plan said
@@ -421,8 +438,10 @@ a workflow.
 3. Choose the name with `free_branch` (`:1028`). Start from `sonata/<project slug>`, where the
    slug is the project's name folded as `branch_name` folds a title (`:1935-1943`), at most 40
    characters, else `project`. Skip any name that an existing `project_branches` row ever
-   used, as well as local refs. So `-2`, `-3` and so on are never reused. A forge's list of
-   pull requests for a name then never shows an earlier branch's pull request (§12 Q5).
+   used (`branch_name_used`), as well as local refs. So `-2`, `-3` and so on are never reused.
+   A forge's list of pull requests for a name then never shows an earlier branch's pull
+   request (§12 Q5). Record the name and base with `name_branch`, as `make_copy` calls
+   `name_delivery_copy` (`:1001`), so recovery knows which branch to undo.
 4. Run `worktree add -b <branch> <path> <base_sha>`, as `check_out_copy` does (`:993-1016`).
 5. Call `branch_ready`. On failure, run `undo_copy`'s steps for the branch (`:1043`). That
    means Git's record only if Git registered it, the folder only inside the deliveries root,

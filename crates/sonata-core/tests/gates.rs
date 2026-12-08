@@ -649,7 +649,7 @@ async fn a_version_18_database_migrates_without_a_backup() {
     drop(conn);
     let next = relaunch(&h);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 26);
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), LATEST);
     for table in ["workflow_approvals", "workflow_decisions"] {
         let exists: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| {
@@ -685,7 +685,7 @@ async fn a_version_24_database_gains_the_lessons_without_a_backup_and_a_rewound_
     drop(conn);
 
     let next = relaunch(&h);
-    assert_eq!(version(&next), 26);
+    assert_eq!(version(&next), LATEST);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
     conn.execute(
         "INSERT INTO lessons (id, project_id, text, author, state, created_at, decided_at) \
@@ -711,7 +711,7 @@ async fn a_version_24_database_gains_the_lessons_without_a_backup_and_a_rewound_
     assert!(backups.is_empty(), "an added table needs no backup: {backups:?}");
 
     let rewound = relaunch(&next);
-    assert_eq!(version(&rewound), 26);
+    assert_eq!(version(&rewound), LATEST);
     let texts: Vec<String> = rewound.engine.lessons().unwrap().into_iter().map(|l| l.text).collect();
     assert_eq!(texts, ["Check /legacy too."]);
 }
@@ -738,7 +738,7 @@ async fn a_version_25_database_gains_review_depths_that_read_as_one_reviewer() {
     drop(conn);
 
     let next = relaunch(&h);
-    assert_eq!(version(&next), 26);
+    assert_eq!(version(&next), LATEST);
     let items = next.engine.list_work_items().await.unwrap();
     assert_eq!(items.iter().find(|w| w.id == task.id).unwrap().review_depth, ReviewDepth::One);
     let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
@@ -753,7 +753,7 @@ async fn a_version_25_database_gains_review_depths_that_read_as_one_reviewer() {
     assert!(backups.is_empty(), "an added column needs no backup: {backups:?}");
 
     let rewound = relaunch(&next);
-    assert_eq!(version(&rewound), 26);
+    assert_eq!(version(&rewound), LATEST);
     let items = rewound.engine.list_work_items().await.unwrap();
     assert_eq!(items.iter().find(|w| w.id == task.id).unwrap().review_depth, ReviewDepth::None);
 }

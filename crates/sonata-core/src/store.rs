@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+mod branch;
 mod delivery;
 mod development;
 mod gates;
@@ -9,6 +10,7 @@ mod orchestration;
 mod projects;
 mod publication;
 mod work_items;
+pub use branch::{BranchClaim, BranchRetire, Taken, TurnDecision, TurnEnd, TurnToEnd, Wait};
 pub use delivery::RootTask;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
 pub use projects::DEFAULT_PROJECT;
@@ -207,6 +209,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Code(publication::behind),
     Migration::Code(lessons::migrate),
     Migration::Code(work_items::review_depth),
+    Migration::Sql(branch::SCHEMA),
 ];
 
 const GATES_SCHEMA: &str = "

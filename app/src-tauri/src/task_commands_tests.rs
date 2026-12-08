@@ -213,7 +213,8 @@ fn desktop_crash_queue_recovers_once_with_the_original_task_session_and_message(
     let h = Harness::new();
     let item = h.create(h.input(true));
     // This is the committed state immediately before the crashing tokio::spawn.
-    let routed = h.store().start_pending_work_item(&item.id, Some(&h.worker.id), None, &[], None).unwrap().unwrap();
+    let routed =
+        h.store().start_pending_work_item(&item.id, Some(&h.worker.id), None, &[], None, None).unwrap().unwrap();
     assert_eq!(routed.message.status, MessageStatus::Queued);
     let (restarted, runtime) = engine_at(&h.paths);
     tauri::async_runtime::block_on(restarted.recover()).unwrap();

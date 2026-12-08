@@ -758,7 +758,8 @@ async fn a_bot_task_that_is_a_delivery_gets_the_code_section_after_its_instructi
     let store = Store::open(&d.h.paths.db_path()).unwrap();
     let section = "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.";
 
-    let routed = store.start_pending_work_item(&waiting.id, Some(&d.reviewer.id), None, &[], Some(section)).unwrap();
+    let routed =
+        store.start_pending_work_item(&waiting.id, Some(&d.reviewer.id), None, &[], Some(section), None).unwrap();
     let message = routed.expect("the task started").message;
     assert_eq!(message.body, format!("Run the tests, please.\n\n{section}"));
 }

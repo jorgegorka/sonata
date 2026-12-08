@@ -88,9 +88,6 @@ fn second_project(s: &Setup) -> Engine {
     s.h.engine.for_project(&project.id).unwrap()
 }
 
-/// The database version this build migrates to.
-const LATEST: i64 = 26;
-
 fn user_version(conn: &rusqlite::Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
 }
@@ -878,6 +875,136 @@ fn a_rewound_database_that_already_has_the_copy_retry_columns_still_opens() {
         assert_eq!(columns.iter().filter(|c| *c == column).count(), 1, "{column} in {columns:?}");
     }
     assert!(backups(&next.paths.data_dir).is_empty());
+}
+
+/// Every row of `table`, each column as SQLite keeps it.
+fn rows(conn: &rusqlite::Connection, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut statement = conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
+    let count = statement.column_count();
+    let rows = statement.query_map([], |r| (0..count).map(|i| r.get(i)).collect()).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn bot_task(s: &Setup, title: &str) -> sonata_core::work_items::NewWorkItem {
+    sonata_core::work_items::NewWorkItem {
+        parent_id: None,
+        title: title.into(),
+        instructions: format!("{title}, please."),
+        executor: sonata_core::orchestration::Executor::Bot { handle: s.writer.handle.clone() },
+        manual_start: true,
+        depends_on: vec![],
+        files: vec![],
+        review_depth: Default::default(),
+    }
+}
+
+#[test]
+fn a_database_from_before_project_branches_opens_with_its_copies_unchanged() {
+    let s = setup();
+    let project = s.h.engine.current_project().unwrap().id;
+    let task = s.h.engine.create_work_item(bot_task(&s, "Add CSV export")).unwrap();
+    let store = Store::open(&s.h.paths.db_path()).unwrap();
+    let path = format!("/data/deliveries/{project}/{}/code", task.id);
+    let copy = DeliveryWorkspace {
+        work_item_id: task.id.clone(),
+        project_id: project.clone(),
+        repository: "/code/shop".into(),
+        path: path.clone(),
+        branch: String::new(),
+        base_branch: "main".into(),
+        base_sha: String::new(),
+        status: WorkspaceStatus::Creating,
+        leftovers: None,
+        error: None,
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        removed_at: None,
+        attempts: 0,
+        retry_at: None,
+    };
+    assert_eq!(store.claim_delivery_copy(&copy).unwrap(), None);
+    store.name_delivery_copy(&task.id, "sonata/add-csv-export", &"a".repeat(40)).unwrap();
+    store.delivery_copy_ready(&task.id, &path).unwrap();
+    drop(store);
+    let conn = rusqlite::Connection::open(s.h.paths.db_path()).unwrap();
+    let copies = rows(&conn, "delivery_workspaces");
+    assert_eq!(copies.len(), 1);
+    conn.execute_batch("DROP TABLE delivery_turns; DROP TABLE project_branches; PRAGMA user_version=26;").unwrap();
+    drop(conn);
+
+    let next = relaunch(&s.h);
+
+    let conn = rusqlite::Connection::open(next.paths.db_path()).unwrap();
+    assert_eq!(user_version(&conn), LATEST);
+    assert!(
+        backups(&next.paths.data_dir).is_empty(),
+        "added tables need no backup: {:?}",
+        backups(&next.paths.data_dir)
+    );
+    assert_eq!(rows(&conn, "delivery_workspaces"), copies, "the copy is as it was");
+    let branch = |id: &str, status: &str| {
+        conn.execute(
+            "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+             created_at) VALUES (?1, ?2, '/code/shop', ?3, ?4, 'main', ?5, ?6, '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![
+                id,
+                project,
+                format!("/data/deliveries/{project}/branch-{id}/code"),
+                format!("sonata/shop-{id}"),
+                "a".repeat(40),
+                status
+            ],
+        )
+    };
+    branch("b1", "ready").unwrap();
+    assert!(branch("b2", "ready").is_err(), "a second ready branch");
+    assert!(branch("b3", "creating").is_err(), "a branch being made beside the ready one");
+    branch("b4", "retiring").unwrap();
+    let turn = |id: &str, state: &str| {
+        conn.execute(
+            "INSERT INTO delivery_turns (work_item_id, project_id, branch_id, state, asked_at) \
+             VALUES (?1, ?2, 'b1', ?3, '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![id, project, state],
+        )
+    };
+    turn("t1", "holding").unwrap();
+    assert!(turn("t2", "holding").is_err(), "a second holding turn");
+    assert!(turn("t3", "held").is_err(), "a held turn beside a holding one");
+    turn("t4", "adopted").unwrap();
+    turn("t5", "adopted").unwrap();
+    turn("t6", "waiting").unwrap();
+    conn.execute_batch("PRAGMA user_version=26;").unwrap();
+    drop(conn);
+
+    let rewound = relaunch(&next);
+
+    let conn = rusqlite::Connection::open(rewound.paths.db_path()).unwrap();
+    assert_eq!(user_version(&conn), LATEST);
+    assert!(backups(&rewound.paths.data_dir).is_empty());
+    assert_eq!(rows(&conn, "delivery_workspaces"), copies);
+    assert_eq!(rows(&conn, "delivery_turns").len(), 4);
+}
+
+#[tokio::test]
+async fn a_root_records_the_commit_it_started_from() {
+    let s = setup();
+    let on_branch = s.h.engine.create_work_item(bot_task(&s, "Add CSV export")).unwrap();
+    let own_copy = s.h.engine.create_work_item(bot_task(&s, "Add PDF export")).unwrap();
+    let store = Store::open(&s.h.paths.db_path()).unwrap();
+    let start = "a".repeat(40);
+
+    let started = store.start_pending_work_item(&on_branch.id, Some(&s.writer.id), None, &[], None, Some(&start));
+    assert!(started.unwrap().is_some(), "it started");
+    let started = store.start_pending_work_item(&own_copy.id, Some(&s.writer.id), None, &[], None, None);
+    assert!(started.unwrap().is_some(), "it started");
+
+    let items = s.h.engine.list_work_items().await.unwrap();
+    let started_from = |id: &str| {
+        let item = items.iter().find(|w| w.id == id).expect("the task");
+        assert_eq!(item.state, "working");
+        item.execution.as_ref().expect("its execution").started_from.clone()
+    };
+    assert_eq!(started_from(&on_branch.id), Some(start));
+    assert_eq!(started_from(&own_copy.id), None);
 }
 
 #[test]

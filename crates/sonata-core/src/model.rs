@@ -1685,6 +1685,182 @@ pub struct DeliveryWorkspace {
     pub retry_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchStatus {
+    /// Claimed by a delivery that takes the turn; its worktree is being made.
+    Creating,
+    /// The project's branch.
+    Ready,
+    /// Being retired: a pass removes its worktree.
+    Retiring,
+    /// Its worktree is gone; the branch stays unless nothing is on it.
+    Retired,
+    /// It could not be made.
+    Failed,
+}
+
+impl BranchStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BranchStatus::Creating => "creating",
+            BranchStatus::Ready => "ready",
+            BranchStatus::Retiring => "retiring",
+            BranchStatus::Retired => "retired",
+            BranchStatus::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "creating" => Some(BranchStatus::Creating),
+            "ready" => Some(BranchStatus::Ready),
+            "retiring" => Some(BranchStatus::Retiring),
+            "retired" => Some(BranchStatus::Retired),
+            "failed" => Some(BranchStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// A project's branch of Sonata's: one worktree, under Sonata's data folder, that the project's deliveries take turns
+/// in. It keeps the repository and base it was made from; a delivery whose settings name others retires it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectBranch {
+    pub id: String,
+    pub project_id: String,
+    pub repository: String,
+    /// The canonical worktree path: `<data_dir>/deliveries/<project>/branch-<id>/code`.
+    pub path: String,
+    /// Empty until the name is chosen (`free_branch`).
+    pub branch: String,
+    pub base_branch: String,
+    /// Empty until the base commit is read.
+    pub base_sha: String,
+    pub status: BranchStatus,
+    /// `refs/sonata/leftovers/branch-<id>`, when uncommitted work was saved at retirement.
+    pub leftovers: Option<String>,
+    pub error: Option<String>,
+    /// Failures in a row: of using a ready branch's worktree, or of removing a retiring one's.
+    pub attempts: u32,
+    /// When a ready branch may be used again, or a retiring one's removal tried again, after a failure.
+    pub retry_at: Option<String>,
+    pub created_at: String,
+    pub retired_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnState {
+    /// Started by the PM; waits for the turn, in `asked_at` order.
+    Waiting,
+    /// Has the turn.
+    Holding,
+    /// Was running when the upgrade came: counts as holding, with no branch. A project may have several.
+    Adopted,
+    /// Ended failed or cancelled after changing the code, or left the branch rewritten or moved, and waits for Keep
+    /// or Discard. It still blocks the line.
+    Held,
+    /// Handed on.
+    Done,
+    /// The PM kept a held turn's changes.
+    Kept,
+    /// The PM discarded a held turn's changes.
+    Discarded,
+    /// The branch could not be made for it.
+    Failed,
+}
+
+impl TurnState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnState::Waiting => "waiting",
+            TurnState::Holding => "holding",
+            TurnState::Adopted => "adopted",
+            TurnState::Held => "held",
+            TurnState::Done => "done",
+            TurnState::Kept => "kept",
+            TurnState::Discarded => "discarded",
+            TurnState::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "waiting" => Some(TurnState::Waiting),
+            "holding" => Some(TurnState::Holding),
+            "adopted" => Some(TurnState::Adopted),
+            "held" => Some(TurnState::Held),
+            "done" => Some(TurnState::Done),
+            "kept" => Some(TurnState::Kept),
+            "discarded" => Some(TurnState::Discarded),
+            "failed" => Some(TurnState::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Why a turn is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnHold {
+    /// Failed or cancelled after committing.
+    Unfinished,
+    /// The branch no longer contains the commit the delivery started from.
+    Rewritten,
+    /// A bot left the worktree on another branch or commit.
+    Moved,
+}
+
+impl TurnHold {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TurnHold::Unfinished => "unfinished",
+            TurnHold::Rewritten => "rewritten",
+            TurnHold::Moved => "moved",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "unfinished" => Some(TurnHold::Unfinished),
+            "rewritten" => Some(TurnHold::Rewritten),
+            "moved" => Some(TurnHold::Moved),
+            _ => None,
+        }
+    }
+}
+
+/// A delivery's turn on its project's branch: one per root task that asked for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeliveryTurn {
+    /// The delivery: a root task.
+    pub work_item_id: String,
+    pub project_id: String,
+    /// None with copies off, and for an adopted turn.
+    pub branch_id: Option<String>,
+    pub state: TurnState,
+    pub hold: Option<TurnHold>,
+    /// The branch tip when the delivery took the turn.
+    pub start_sha: Option<String>,
+    /// The branch tip at the turn's end.
+    pub end_sha: Option<String>,
+    /// `rev-list --count start..end` at the turn's end.
+    pub commits: Option<u32>,
+    /// `refs/sonata/leftovers/<task>`, when uncommitted work was saved at the turn's end.
+    pub leftovers: Option<String>,
+    /// `refs/sonata/discarded/<task>`, once the PM discarded the changes.
+    pub discarded_ref: Option<String>,
+    pub error: Option<String>,
+    /// Turn ends that failed in a row; each makes the next pass wait longer.
+    pub attempts: u32,
+    pub retry_at: Option<String>,
+    pub asked_at: String,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub decided_at: Option<String>,
+}
+
 /// Where Sonata's attempt to open a delivery's draft pull request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

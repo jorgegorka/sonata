@@ -252,6 +252,9 @@ pub struct CodeBrief {
     /// For one part of a larger delivery that works in a copy: the commit of the delivery's branch the part started
     /// from. The earlier parts are below it on the branch, so the part's own change starts there.
     pub part_start: Option<String>,
+    /// For a delivery on the project's branch: the commit of the branch it started from. Earlier deliveries are below
+    /// it, so the delivery's own change starts there. None for a delivery with its own copy or with copies off.
+    pub delivery_start: Option<String>,
     /// The programs the bot of the step that just ended left running in the copy, for the next step's bot.
     pub left_running: Option<LeftRunning>,
 }
@@ -1302,6 +1305,7 @@ mod tests {
             browser: None,
             already_failing: None,
             part_start: None,
+            delivery_start: None,
             left_running: None,
         }
     }
