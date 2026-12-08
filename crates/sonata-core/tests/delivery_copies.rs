@@ -4035,6 +4035,130 @@ async fn discard_refuses_when_the_branch_moved_after_the_delivery_stopped() {
     assert_waits(&d, &second).await;
 }
 
+/// Makes the database refuse to record a Discard, as a crash or a failed write between moving the branch back and
+/// recording the PM's choice leaves it, until `record_discards`.
+fn refuse_to_record_discards(d: &Delivery) {
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_discard BEFORE UPDATE OF state ON delivery_turns WHEN NEW.state = 'discarded' \
+         BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
+    )
+    .unwrap();
+}
+
+fn record_discards(d: &Delivery) {
+    rusqlite::Connection::open(d.h.paths.db_path()).unwrap().execute_batch("DROP TRIGGER refuse_discard;").unwrap();
+}
+
+/// `held`, then a Discard that moves the branch back and stops before it records the PM's choice: the changes still
+/// wait for the PM. Returns what `held` does.
+async fn discard_stopped(d: &Delivery) -> (WorkItem, WorkItem, PathBuf, String, String) {
+    let (first, second, code, start, end) = held(d).await;
+    refuse_to_record_discards(d);
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err();
+    record_discards(d);
+    assert_eq!(turn_of(&d.h, &first.id).map(|turn| turn.state), Some(TurnState::Held));
+    assert_eq!(branch_tip(d), Some(start.clone()), "the branch moved back");
+    assert_eq!(tip(&d.repo, &format!("refs/sonata/discarded/{}", first.id)), Some(end.clone()));
+    assert_waits(d, &second).await;
+    (first, second, code, start, end)
+}
+
+#[tokio::test]
+async fn discard_again_finishes_a_discard_that_stopped_after_the_branch_moved_back() {
+    let d = delivery();
+    let (first, second, code, start, end) = discard_stopped(&d).await;
+
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+
+    let saved = format!("refs/sonata/discarded/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.discarded_ref.as_deref()), (TurnState::Discarded, Some(saved.as_str())));
+    assert_eq!(branch_tip(&d), Some(start.clone()));
+    assert_eq!(tip(&d.repo, &saved), Some(end), "the discarded commit is still kept");
+    assert!(!code.join("export.csv").exists());
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    let chat = task_chat(&d, &first).await;
+    assert_eq!(notices(&d.h, &chat, DELIVERY_DISCARDED), [json!({})], "the chat is told once");
+    assert_holds(&d, &second, "the second starts at once");
+    assert_eq!(code_start(&d, &second), start);
+}
+
+#[tokio::test]
+async fn keep_is_refused_once_a_discard_began_and_discard_finishes_it() {
+    let d = delivery();
+    let (first, second, _, start, _) = discard_stopped(&d).await;
+
+    let refused = refusal_of(d.h.engine.keep_delivery_changes(&first.id).unwrap_err());
+
+    assert_eq!(refused, Refusal::DeliveryDiscardUnfinished);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.decided_at), (TurnState::Held, None));
+    assert_eq!(branch_tip(&d), Some(start), "the delivery's commit stays off the branch");
+    let chat = task_chat(&d, &first).await;
+    assert_eq!(notices(&d.h, &chat, DELIVERY_KEPT), Vec::<serde_json::Value>::new());
+    assert_waits(&d, &second).await;
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+    assert_eq!(turn_of(&d.h, &first.id).map(|turn| turn.state), Some(TurnState::Discarded));
+}
+
+#[tokio::test]
+async fn discard_again_puts_back_the_files_a_discard_that_stopped_left() {
+    let d = delivery();
+    let (first, second, code, start, _) = held(&d).await;
+    refuse_to_record_discards(&d);
+    let no_reset = git_that_cannot(&d, "reset");
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err();
+    // The branch moved back, and its files did not follow.
+    assert_eq!(branch_tip(&d), Some(start.clone()));
+    assert!(code.join("export.csv").exists());
+    assert_eq!(turn_of(&d.h, &first.id).map(|turn| turn.state), Some(TurnState::Held));
+
+    drop(no_reset);
+    with_git(&d.h);
+    record_discards(&d);
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+
+    assert_eq!(turn_of(&d.h, &first.id).map(|turn| turn.state), Some(TurnState::Discarded));
+    assert!(!code.join("export.csv").exists(), "the files follow the branch");
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    assert_holds(&d, &second, "the second starts at once");
+    assert_eq!(code_start(&d, &second), start);
+}
+
+#[tokio::test]
+async fn a_discard_that_stopped_is_not_finished_once_the_branch_moved_again() {
+    let d = delivery();
+    let (first, second, code, _, end) = discard_stopped(&d).await;
+    // Someone commits on the branch after Sonata moved it back.
+    let later = commit_on(&code, "late.txt", "Late.\n");
+
+    let refused = refusal_of(d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err());
+
+    assert_eq!(refused, Refusal::DeliveryDiscardMoved);
+    assert_eq!(turn_of(&d.h, &first.id).map(|turn| turn.state), Some(TurnState::Held));
+    assert_eq!(branch_tip(&d), Some(later), "the branch is left as it is");
+    assert_eq!(tip(&d.repo, &format!("refs/sonata/discarded/{}", first.id)), Some(end));
+    assert_waits(&d, &second).await;
+}
+
+#[tokio::test]
+async fn a_branch_moved_back_outside_sonata_is_not_taken_for_an_earlier_discard() {
+    let d = delivery();
+    let (first, second, code, start, end) = held(&d).await;
+    // Someone moves the branch back, and keeps the delivery's commit as Discard would, though no Discard began.
+    git_in(&code, &["update-ref", &format!("refs/sonata/discarded/{}", first.id), &end]);
+    git_in(&code, &["reset", "-q", "--hard", &start]);
+
+    let refused = refusal_of(d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err());
+
+    assert_eq!(refused, Refusal::DeliveryDiscardMoved);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.discarded_ref), (TurnState::Held, None));
+    assert_eq!(branch_tip(&d), Some(start), "the branch is left as it is");
+    assert_waits(&d, &second).await;
+}
+
 /// The second of two deliveries `one_after_the_other` drops the first's commit, commits its own instead, and its
 /// review passes, while a third waits. Returns the second, the third, the worktree, the first's commit and the
 /// second's.
@@ -4229,9 +4353,16 @@ async fn a_turn_end_that_fails_keeps_the_line_waiting_and_says_why() {
 
 /// Makes the engine's Git one that refuses to clean a worktree, while the folder this returns lives.
 fn git_that_cannot_clean(d: &Delivery) -> tempfile::TempDir {
+    git_that_cannot(d, "clean")
+}
+
+/// Makes the engine's Git one that refuses the command `command`, while the folder this returns lives.
+fn git_that_cannot(d: &Delivery, command: &str) -> tempfile::TempDir {
     let bin = tempfile::tempdir().unwrap();
     let real = d.repo.git(&["--exec-path"]);
-    let refuse = "for arg in \"$@\"; do [ \"$arg\" = clean ] && { echo 'fatal: cannot clean' >&2; exit 1; }; done";
+    let refuse = format!(
+        "for arg in \"$@\"; do [ \"$arg\" = {command} ] && {{ echo 'fatal: cannot {command}' >&2; exit 1; }}; done"
+    );
     script(&bin.path().join("git"), &format!("{refuse}\nexec '{real}/git' \"$@\""));
     d.h.engine.set_command_path(bin.path().display().to_string());
     bin

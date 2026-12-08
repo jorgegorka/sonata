@@ -927,6 +927,7 @@
     "deliveryTurnNotHeld": "Ces modifications n'attendent plus que vous les gardiez ou les écartiez.",
     "deliveryDiscardMoved": "La branche du projet a changé après l'arrêt de cette livraison, donc Sonata n'a pas écarté ses modifications. Demandez à la personne qui a configuré ce projet de l'examiner.",
     "deliveryDiscardFailed": "Sonata n'a pas pu écarter les modifications de cette livraison : {{error}}",
+    "deliveryDiscardUnfinished": "Sonata a déjà commencé à écarter ces modifications sans terminer, donc Sonata ne peut pas les garder. Écartez-les à nouveau pour terminer.",
     "publicationBranchNotAllowed": "Sonata n'ouvre une pull request en brouillon pour la branche du projet que si la configuration de la livraison autorise les pull requests en brouillon et qu'une livraison de la branche a réussi.",
     "publicationBranchUnreviewed": "Aucune vérification n'a validé un commit de cette branche avec tout son travail commité, donc Sonata ne l'a pas publiée.",
     "publicationBranchUnderway": "Sonata publie déjà la pull request de cette branche.",

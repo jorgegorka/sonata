@@ -349,6 +349,13 @@ pub enum Refusal {
     DeliveryDiscardMoved,
     #[error("Sonata could not discard this delivery's changes: {error}")]
     DeliveryDiscardFailed { error: String },
+    /// Keep on a delivery whose Discard began and did not finish: it may have moved the branch back already, so only
+    /// Discard goes on.
+    #[error(
+        "Sonata already began to discard these changes and didn't finish, so it can't keep them. Discard them again \
+         to finish."
+    )]
+    DeliveryDiscardUnfinished,
     /// Delivery setup doesn't allow draft pull requests, the branch is not the project's ready branch in Delivery
     /// setup's repository, or no delivery on it succeeded.
     #[error(
@@ -547,6 +554,7 @@ impl Refusal {
             Refusal::DeliveryTurnNotHeld => "deliveryTurnNotHeld",
             Refusal::DeliveryDiscardMoved => "deliveryDiscardMoved",
             Refusal::DeliveryDiscardFailed { .. } => "deliveryDiscardFailed",
+            Refusal::DeliveryDiscardUnfinished => "deliveryDiscardUnfinished",
             Refusal::PublicationBranchNotAllowed => "publicationBranchNotAllowed",
             Refusal::PublicationBranchUnreviewed => "publicationBranchUnreviewed",
             Refusal::PublicationBranchUnderway => "publicationBranchUnderway",
@@ -853,6 +861,7 @@ impl Refusal {
             Refusal::DeliveryTurnNotHeld,
             Refusal::DeliveryDiscardMoved,
             Refusal::DeliveryDiscardFailed { error: "git update-ref failed: cannot lock ref".into() },
+            Refusal::DeliveryDiscardUnfinished,
             Refusal::PublicationBranchNotAllowed,
             Refusal::PublicationBranchUnreviewed,
             Refusal::PublicationBranchUnderway,
@@ -1003,6 +1012,7 @@ mod tests {
             (Refusal::DeliveryTurnNotHeld, "deliveryTurnNotHeld", json!({})),
             (Refusal::DeliveryDiscardMoved, "deliveryDiscardMoved", json!({})),
             (Refusal::DeliveryDiscardFailed { error: "x".into() }, "deliveryDiscardFailed", json!({ "error": "x" })),
+            (Refusal::DeliveryDiscardUnfinished, "deliveryDiscardUnfinished", json!({})),
         ];
         let examples = Refusal::examples();
         for (refusal, code, params) in cases {

@@ -412,16 +412,31 @@ impl Store {
         )?)
     }
 
-    /// The PM's `decision` on the held turn of `work_item`. Whether it was still held.
+    /// The PM's Discard of the held turn of `work_item` kept the commit its delivery stopped at under `reference`,
+    /// and is about to move the project's branch back. The turn stays held until `decide_turn`, so a Discard that
+    /// stopped after the branch moved back leaves this record: Keep no longer applies to the turn, and a Discard that
+    /// tries again goes on from there.
+    pub fn turn_discarding(&self, work_item: &str, reference: &str) -> Result<()> {
+        self.check_owner("work_items", work_item)?;
+        self.conn.lock().unwrap().execute(
+            "UPDATE delivery_turns SET discarded_ref = ?2 WHERE work_item_id = ?1 AND state = 'held'",
+            params![work_item, reference],
+        )?;
+        Ok(())
+    }
+
+    /// The PM's `decision` on the held turn of `work_item`. A turn whose Discard began (`turn_discarding`) is only
+    /// discarded. Whether it changed.
     pub fn decide_turn(&self, work_item: &str, decision: &TurnDecision, now: &str) -> Result<bool> {
         self.check_owner("work_items", work_item)?;
         let (state, reference) = match decision {
             TurnDecision::Kept => (TurnState::Kept, None),
             TurnDecision::Discarded { reference } => (TurnState::Discarded, Some(reference)),
         };
+        // Keep, with no ref, needs a turn no Discard began on.
         let changed = self.conn.lock().unwrap().execute(
             "UPDATE delivery_turns SET state = ?2, discarded_ref = ?3, decided_at = ?4 \
-             WHERE work_item_id = ?1 AND state = 'held'",
+             WHERE work_item_id = ?1 AND state = 'held' AND (?3 IS NOT NULL OR discarded_ref IS NULL)",
             params![work_item, state.as_str(), reference, now],
         )?;
         Ok(changed == 1)
@@ -970,6 +985,25 @@ mod tests {
             (turn.state, turn.hold, turn.discarded_ref.as_deref(), turn.decided_at),
             (TurnState::Discarded, Some(TurnHold::Unfinished), Some("refs/sonata/discarded/a"), Some(at(3)))
         );
+    }
+
+    #[test]
+    fn a_held_turn_whose_discard_began_is_not_kept() {
+        let store = Store::open_in_memory().unwrap();
+        let saved = "refs/sonata/discarded/a";
+        asked(&store, "a", 0);
+        store.take_turn("a", None, &at(1)).unwrap();
+        store.turn_discarding("a", saved).unwrap();
+        assert_eq!(store.delivery_turn("a").unwrap().unwrap().discarded_ref, None, "a holding turn");
+        store.turn_ended("a", &held(), &at(2)).unwrap();
+        store.turn_discarding("a", saved).unwrap();
+        let turn = store.delivery_turn("a").unwrap().unwrap();
+        assert_eq!((turn.state, turn.discarded_ref.as_deref()), (TurnState::Held, Some(saved)));
+        assert!(!store.decide_turn("a", &TurnDecision::Kept, &at(3)).unwrap(), "a Discard began");
+        let discard = TurnDecision::Discarded { reference: saved.into() };
+        assert!(store.decide_turn("a", &discard, &at(4)).unwrap());
+        let turn = store.delivery_turn("a").unwrap().unwrap();
+        assert_eq!((turn.state, turn.decided_at), (TurnState::Discarded, Some(at(4))));
     }
 
     #[test]

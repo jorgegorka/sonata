@@ -927,6 +927,7 @@
     "deliveryTurnNotHeld": "Estos cambios ya no esperan a que los conserves o los descartes.",
     "deliveryDiscardMoved": "La rama del proyecto cambió después de que esta entrega se detuviera, así que Sonata no descartó sus cambios. Pide a quien configuró este proyecto que la revise.",
     "deliveryDiscardFailed": "Sonata no pudo descartar los cambios de esta entrega: {{error}}",
+    "deliveryDiscardUnfinished": "Sonata ya empezó a descartar estos cambios y no terminó, así que no puede conservarlos. Descártalos de nuevo para terminar.",
     "publicationBranchNotAllowed": "Sonata solo abre una pull request en borrador para la rama del proyecto cuando la configuración de entrega permite pull requests en borrador y una entrega de la rama terminó bien.",
     "publicationBranchUnreviewed": "Ninguna comprobación aprobó un commit de esta rama con todo su trabajo confirmado, así que Sonata no la publicó.",
     "publicationBranchUnderway": "Sonata ya está publicando la pull request de esta rama.",

@@ -1855,7 +1855,8 @@ pub struct DeliveryTurn {
     pub commits: Option<u32>,
     /// `refs/sonata/leftovers/<task>`, when uncommitted work was saved at the turn's end.
     pub leftovers: Option<String>,
-    /// `refs/sonata/discarded/<task>`, once the PM discarded the changes.
+    /// `refs/sonata/discarded/<task>`, once the PM discarded the changes. A held turn has it once a Discard began and
+    /// did not finish: it may have moved the branch back.
     pub discarded_ref: Option<String>,
     pub error: Option<String>,
     /// Turn ends that failed in a row; each makes the next pass wait longer.

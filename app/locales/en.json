@@ -927,6 +927,7 @@
     "deliveryTurnNotHeld": "These changes no longer wait for you to keep or discard them.",
     "deliveryDiscardMoved": "The project's branch changed after this delivery stopped, so Sonata didn't discard its changes. Ask whoever set up this project to look at it.",
     "deliveryDiscardFailed": "Sonata could not discard this delivery's changes: {{error}}",
+    "deliveryDiscardUnfinished": "Sonata already began to discard these changes and didn't finish, so it can't keep them. Discard them again to finish.",
     "publicationBranchNotAllowed": "Sonata opens a draft pull request for the project's branch only when Delivery setup allows draft pull requests and a delivery on the branch succeeded.",
     "publicationBranchUnreviewed": "No check passed on a commit of this branch with all its work committed, so Sonata didn't publish it.",
     "publicationBranchUnderway": "Sonata is already publishing this branch's pull request.",

@@ -927,6 +927,7 @@
     "deliveryTurnNotHeld": "Diese Änderungen warten nicht mehr darauf, dass du sie behältst oder verwirfst.",
     "deliveryDiscardMoved": "Der Branch des Projekts hat sich geändert, nachdem diese Auslieferung angehalten wurde, daher hat Sonata ihre Änderungen nicht verworfen. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen.",
     "deliveryDiscardFailed": "Sonata konnte die Änderungen dieser Auslieferung nicht verwerfen: {{error}}",
+    "deliveryDiscardUnfinished": "Sonata hat bereits begonnen, diese Änderungen zu verwerfen, und ist nicht fertig geworden, daher kann Sonata sie nicht behalten. Verwirf sie erneut, um das abzuschließen.",
     "publicationBranchNotAllowed": "Sonata öffnet einen Pull Request als Entwurf für den Branch des Projekts nur, wenn die Auslieferungs-Einrichtung Pull Requests als Entwurf erlaubt und eine Auslieferung auf dem Branch erfolgreich war.",
     "publicationBranchUnreviewed": "Keine Prüfung hat einen Commit dieses Branches bestanden, in dem alle Arbeit committet war, daher hat Sonata ihn nicht veröffentlicht.",
     "publicationBranchUnderway": "Sonata veröffentlicht den Pull Request dieses Branches bereits.",

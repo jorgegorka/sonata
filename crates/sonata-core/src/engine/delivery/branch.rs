@@ -308,11 +308,16 @@ impl Engine {
     }
 
     /// Keeps the changes the held delivery `task` left on the project's branch: later deliveries build on them, and
-    /// the next one starts at once. Runs no Git. Refused when they no longer wait for the PM.
+    /// the next one starts at once. Runs no Git. Refused when they no longer wait for the PM, and once a Discard of
+    /// them began (`Store::turn_discarding`): it may have moved the branch back, and only Discard goes on from there.
     pub fn keep_delivery_changes(&self, task: &str) -> Result<()> {
         let kept = {
             // Not while a Discard of the same delivery runs.
             let _pass = self.inner.tidying.lock().unwrap();
+            let turn = self.store.delivery_turn(task)?.filter(|turn| turn.state == TurnState::Held);
+            if turn.is_some_and(|turn| turn.discarded_ref.is_some()) {
+                return Err(Refusal::DeliveryDiscardUnfinished.into());
+            }
             self.store.decide_turn(task, &TurnDecision::Kept, &stamp(self.now_utc()))?
         };
         if !kept {
@@ -343,9 +348,11 @@ impl Engine {
     /// Moves the project's branch back to the commit the held delivery `task` started from, once its folders are
     /// shown to be Sonata's own and its tip is still where the delivery stopped: someone may have moved it since, and
     /// Sonata won't guess. The commit it stopped at is kept first, as `refs/sonata/discarded/<task>`, which is never
-    /// overwritten, and the branch moves back only from that commit (compare-and-swap). The worktree's files then
-    /// follow the branch, its ignored files kept. Once the branch moved back, the changes count as discarded, and
-    /// the delivery's chat is told: Some error if the files could not follow.
+    /// overwritten, the turn records that ref (`Store::turn_discarding`), and the branch moves back only from that
+    /// commit (compare-and-swap). A Discard that stopped after the branch moved back is finished: a tip at the start
+    /// is left there when the turn records the ref, and only then. The worktree's files then follow the branch, its
+    /// ignored files kept. Once the branch moved back, the changes count as discarded, and the delivery's chat is
+    /// told: Some error if the files could not follow.
     fn discard(&self, task: &str) -> Result<Option<String>> {
         let _pass = self.inner.tidying.lock().unwrap();
         let turn = self.store.delivery_turn(task)?.filter(|turn| turn.state == TurnState::Held);
@@ -369,10 +376,12 @@ impl Engine {
         if missing(&folders.code) || on.trim() != reference {
             return Err(failed(format!("{} is no longer on the branch {}", branch.path, branch.branch)));
         }
-        if self.branch_tip(&branch.branch, &folders).map_err(failed)? != end {
+        let saved = format!("{DISCARDED}/{task}");
+        let tip = self.branch_tip(&branch.branch, &folders).map_err(failed)?;
+        let moved_back = tip != end && tip == start && turn.discarded_ref.as_deref() == Some(saved.as_str());
+        if tip != end && !moved_back {
             return Err(Refusal::DeliveryDiscardMoved.into());
         }
-        let saved = format!("{DISCARDED}/{task}");
         if let Err(error) = run(&["update-ref", &saved, end, &"0".repeat(end.len())], git::TIMEOUT) {
             // Only a ref an earlier Discard of this delivery wrote, at the same commit, is used again.
             let earlier = run(&["rev-parse", "--verify", "--quiet", &saved], git::TIMEOUT).unwrap_or_default();
@@ -380,8 +389,13 @@ impl Engine {
                 return Err(failed(error));
             }
         }
-        run(&["update-ref", &reference, start, end], git::TIMEOUT).map_err(failed)?;
-        tracing::info!(task, branch = %branch.branch, %start, discarded = %saved, "moved the project's branch back to where the delivery started");
+        if moved_back {
+            tracing::info!(task, branch = %branch.branch, %start, discarded = %saved, "an earlier Discard moved the project's branch back and stopped; this one finishes it");
+        } else {
+            self.store.turn_discarding(task, &saved)?;
+            run(&["update-ref", &reference, start, end], git::TIMEOUT).map_err(failed)?;
+            tracing::info!(task, branch = %branch.branch, %start, discarded = %saved, "moved the project's branch back to where the delivery started");
+        }
         let left = self.put_back(&folders, &branch.branch, false, ceiling).err();
         if let Some(error) = &left {
             tracing::warn!(task, %error, "could not bring the files of the project's branch back to where the delivery started");

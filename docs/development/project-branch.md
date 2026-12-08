@@ -162,7 +162,8 @@ Why these columns and states:
 - **`branch_id`** is NULL for a turn with copies off and for an adopted turn.
 - **`start_sha`**: the branch tip when the delivery took the turn.
 - **`end_sha`, `commits`**: the tip at the turn's end and `rev-list --count start..end`.
-- **`leftovers`, `discarded_ref`**: the refs Sonata wrote for the turn (§3.8, §3.9).
+- **`leftovers`, `discarded_ref`**: the refs Sonata wrote for the turn (§3.8, §3.9). A `held`
+  turn has `discarded_ref` once a Discard began and did not finish (§3.9).
 - **`error`, `attempts`, `retry_at`**: a turn end that failed, with backoff (§3.8).
 
 `work_item_id` has no foreign key, like `delivery_workspaces` (`store/delivery.rs:12-20`).
@@ -254,7 +255,8 @@ Each "one transaction" function takes the connection lock once. The answer types
 | `turns_to_end(now, kept)` | holding and adopted turns whose root is not busy and whose `retry_at` has passed, with the root's title and outcome (§3.8) |
 | `turn_ended(work_item, end, now)`, `turn_end_error(work_item, error, retry_at)` | the turn end's result. `TurnEnd { hold, end_sha, commits, leftovers }` ends `held` when `hold` is set, else `done`; `now` is `ended_at` |
 | `forget_stale_waiting()` | deletes `waiting` rows whose root is no longer pending: it was cancelled or failed before it got the turn |
-| `decide_turn(work_item, decision, now)` | `held` to `kept` or `discarded` (with `discarded_ref`), `WHERE state='held'`; answers whether it changed a row |
+| `decide_turn(work_item, decision, now)` | `held` to `kept` or `discarded` (with `discarded_ref`), `WHERE state='held'`, and for `kept` only while `discarded_ref` is NULL; answers whether it changed a row |
+| `turn_discarding(work_item, reference)` | sets `discarded_ref` on a `held` row, before Discard moves the branch back (§3.9) |
 | `retire_branch(id)` | one transaction, §3.10: answers `BranchRetire::Busy(task)` while a turn of the project holds or is adopted, `Held(task)` while one is held, `NotCurrent` unless the row is `ready` or `creating`; otherwise the row becomes `retiring`, with its backoff cleared, and it answers `Retiring` |
 | `branches_to_retire(now)`, `branch_retired(id, leftovers, now)`, `branch_retire_error(id, error, retry_at)` | the retirement pass |
 | `branches_creating()`, `retry_turns_now()` | startup recovery (§3.12) |
@@ -636,9 +638,11 @@ ends turns, and a Keep and a Discard of one delivery can't both go through.
 
 `Engine::keep_delivery_changes(task)`:
 
-1. `decide_turn(task, Kept)`. If no row changed, refuse `deliveryTurnNotHeld`.
-2. Send `delivery_kept` to the delivery's chat.
-3. `reconcile_work_items`, so that the next delivery starts.
+1. A `held` turn with `discarded_ref` is refused `deliveryDiscardUnfinished`: a Discard of it
+   began and may have moved the branch back, so only Discard goes on.
+2. `decide_turn(task, Kept)`. If no row changed, refuse `deliveryTurnNotHeld`.
+3. Send `delivery_kept` to the delivery's chat.
+4. `reconcile_work_items`, so that the next delivery starts.
 
 No Git runs. A kept delivery's commits stay where they are.
 
@@ -649,12 +653,15 @@ No Git runs. A kept delivery's commits stay where they are.
    `branch_folders` must pass, and the worktree must be there with HEAD on the branch.
    Otherwise refuse `deliveryDiscardFailed { error }`, with the reason, and the turn stays
    `held`.
-2. The tip must still be `end_sha`. Otherwise refuse `deliveryDiscardMoved`: someone moved the
-   branch, and Sonata won't guess.
+2. The tip must still be `end_sha`, or be `start_sha` on a turn whose `discarded_ref` is
+   `refs/sonata/discarded/<task>`: an earlier Discard moved the branch back and stopped before
+   step 6. Otherwise refuse `deliveryDiscardMoved`: someone moved the branch, and Sonata won't
+   guess. A tip at `start_sha` with no `discarded_ref` on the turn is refused too.
 3. `update-ref refs/sonata/discarded/<task> <end_sha> 0000000000000000000000000000000000000000`
    (as many zeros as `end_sha` has digits): create only, so an existing ref fails the step,
-   unless it already names `end_sha`, as an earlier Discard that failed at step 4 leaves it.
-4. `update-ref refs/heads/<branch> <start_sha> <end_sha>`: compare-and-swap.
+   unless it already names `end_sha`, as an earlier Discard that stopped after it leaves it.
+4. `turn_discarding(task, ref)`, then `update-ref refs/heads/<branch> <start_sha> <end_sha>`:
+   compare-and-swap. Skipped when step 2 found the branch already moved back.
 5. In the worktree (ceiling, hooks off, `-c submodule.recurse=false`): `reset --hard` and
    `clean -fd`. HEAD is the branch, so the files follow it to `start_sha`.
 6. `decide_turn(task, Discarded { ref })`, `delivery_discarded` to the chat, reconcile.
@@ -662,6 +669,13 @@ No Git runs. A kept delivery's commits stay where they are.
 A failure at steps 3 to 5 refuses `deliveryDiscardFailed { error }`. If step 4 already
 happened, the turn is still marked `discarded`, with the error logged, because the branch is
 back at the start. If not, it stays `held`.
+
+A crash, or a failed write at step 6, leaves the turn `held` with `discarded_ref` and the
+branch back at the start. The turn records the ref before the branch moves, so this is how
+Sonata knows the move was its own: pressing Discard again skips step 4, puts the files back and
+records the decision. Keep is refused from step 4 on, as the delivery's commits may already be
+off the branch. If step 4's compare-and-swap failed, the branch is still at `end_sha` and
+Discard runs as the first time.
 
 The plan said `git reset --hard <start_sha>` in the worktree. `update-ref` with the old value
 is a compare-and-swap, so a branch that moved after the check stays where it is. `reset --hard`
@@ -990,6 +1004,7 @@ Each fake's header comment lists the new files, as it lists the others now.
 | `DeliveryTurnNotHeld` | `deliveryTurnNotHeld` | These changes no longer wait for you to keep or discard them. |
 | `DeliveryDiscardMoved` | `deliveryDiscardMoved` | The project's branch changed after this delivery stopped, so Sonata didn't discard its changes. Ask whoever set up this project to look at it. |
 | `DeliveryDiscardFailed { error }` | `deliveryDiscardFailed` | Sonata could not discard this delivery's changes: {error} |
+| `DeliveryDiscardUnfinished` | `deliveryDiscardUnfinished` | Sonata already began to discard these changes and didn't finish, so it can't keep them. Discard them again to finish. |
 | `PublicationBranchNotAllowed` | `publicationBranchNotAllowed` | Sonata opens a draft pull request for the project's branch only when Delivery setup allows draft pull requests and a delivery on the branch succeeded. |
 | `PublicationBranchUnreviewed` | `publicationBranchUnreviewed` | No check passed on a commit of this branch with all its work committed, so Sonata didn't publish it. |
 | `PublicationBranchUnderway` | `publicationBranchUnderway` | Sonata is already publishing this branch's pull request. |
@@ -1570,6 +1585,10 @@ French apostrophes follow the neighbouring keys: typographic (’) in `overview.
   - es: "Sonata no pudo descartar los cambios de esta entrega: {{error}}"
   - de: "Sonata konnte die Änderungen dieser Auslieferung nicht verwerfen: {{error}}"
   - fr: "Sonata n'a pas pu écarter les modifications de cette livraison : {{error}}"
+- `errors.deliveryDiscardUnfinished`
+  - es: "Sonata ya empezó a descartar estos cambios y no terminó, así que no puede conservarlos. Descártalos de nuevo para terminar."
+  - de: "Sonata hat bereits begonnen, diese Änderungen zu verwerfen, und ist nicht fertig geworden, daher kann Sonata sie nicht behalten. Verwirf sie erneut, um das abzuschließen."
+  - fr: "Sonata a déjà commencé à écarter ces modifications sans terminer, donc Sonata ne peut pas les garder. Écartez-les à nouveau pour terminer."
 - `errors.publicationBranchNotAllowed`
   - es: "Sonata solo abre una pull request en borrador para la rama del proyecto cuando la configuración de entrega permite pull requests en borrador y una entrega de la rama terminó bien."
   - de: "Sonata öffnet einen Pull Request als Entwurf für den Branch des Projekts nur, wenn die Auslieferungs-Einrichtung Pull Requests als Entwurf erlaubt und eine Auslieferung auf dem Branch erfolgreich war."
@@ -1759,6 +1778,7 @@ before. New deliveries take turns on one branch for the project."
 | A bot rewrites history | Earlier deliveries' commits vanish from the branch | the writer's Code section line; `held` with `rewritten`; Discard brings them back; publishing refuses a pin off the branch | `a_delivery_that_rewrote_earlier_commits_is_held_as_rewritten`, `discard_puts_back_the_commits_a_rewrite_dropped` |
 | A bot switches branches | Work lands off the project branch | `held` with `moved`; leftovers keep the off-branch HEAD | `a_delivery_that_left_head_off_the_branch_is_held_and_its_work_saved` |
 | A turn end fails (a submodule with work, a locked file) | The whole line stops | backoff and retry; the card's `HandOnFailed` and the waiting cards' `Tidying` say so; startup retries at once | `a_turn_end_that_fails_keeps_the_line_waiting_and_says_why`, `a_turn_end_is_retried_at_startup` |
+| Discard stops after it moved the branch back (a crash, a failed write) | The turn stays held, a second Discard sees a moved branch, and Keep records kept commits that are off the branch | the turn records `discarded_ref` before the branch moves; Discard again finishes; Keep is refused `deliveryDiscardUnfinished` | `discard_again_finishes_a_discard_that_stopped_after_the_branch_moved_back`, `keep_is_refused_once_a_discard_began_and_discard_finishes_it`, `discard_again_puts_back_the_files_a_discard_that_stopped_left` |
 | The worktree folder is deleted outside Sonata | Every take fails | repair with `worktree add [--force]` at its own path; otherwise `Branch` wait and Start a new branch | `a_missing_branch_folder_is_put_back_at_the_next_take`, `a_branch_that_cannot_be_put_back_makes_the_line_wait` |
 | Two starts race for the turn | Two deliveries in one worktree | the atomic `take_turn` plus the unique index | `two_starts_at_once_give_the_turn_to_one` (two threads) |
 | A delivery created later jumps the line | Unfair order | `asked_at` order in `take_turn` | `deliveries_take_the_turn_in_the_order_they_were_started` |

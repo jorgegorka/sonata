@@ -90,7 +90,7 @@ const ERROR_CODES = [
   "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed", "publicationProgramFailed",
   "lessonNotFound", "lessonEmpty", "lessonTooLong", "reviewSkipNotAllowed",
   "projectBranchBusy", "projectBranchHeld", "projectBranchPublishing", "projectBranchNone", "deliveryTurnNotHeld",
-  "deliveryDiscardMoved", "deliveryDiscardFailed",
+  "deliveryDiscardMoved", "deliveryDiscardFailed", "deliveryDiscardUnfinished",
   "publicationBranchNotAllowed", "publicationBranchUnreviewed", "publicationBranchUnderway", "publicationBranchMerged",
   "publicationBranchClosed", "publicationNotFastForward", "publicationUpdateFailed", "publicationUpdateProgramFailed",
 ];
