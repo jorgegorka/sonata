@@ -1462,6 +1462,98 @@ async fn followup_in_a_workflows_last_conversation_finishes_the_same_task() {
     }
 }
 
+/// The first step's conversation is the task's primary one. When the user chats with it after its step, while a later
+/// step still works, its hand-in reaches the user but doesn't finish the task: the run finishes it.
+#[tokio::test]
+async fn a_hand_in_while_the_workflow_still_runs_does_not_finish_the_task() {
+    let h = harness();
+    let a = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let b = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let wf = workflow(&h, "Flow", &[&a, &b]);
+    let root = h.engine.start_workflow(&wf.id, "Work", &[]).unwrap();
+    h.engine.pump_session(&root.id).await;
+    let root_pane = pane(&h, &root);
+    assert!(h.engine.handle_bridge(result(&root_pane, "Layout drafted")).await.ok);
+    finish_turn(&h, &root_pane).await;
+    let last = h.engine.sessions_of(&b.id).unwrap().remove(0);
+    h.engine.pump_session(&last.id).await;
+    let task = |items: &[sonata_core::work_items::WorkItem]| {
+        items.iter().find(|w| w.primary_session_id.as_ref() == Some(&root.id)).unwrap().clone()
+    };
+    let id = task(&h.engine.list_work_items().await.unwrap()).id;
+
+    for change in ["Make Office a search field", "Make Customer a search field too"] {
+        h.engine.queue_user_message_to_session(&root.id, change, &[]).unwrap();
+        h.engine.pump_session(&root.id).await;
+        let response = h.engine.handle_bridge(result(&root_pane, &format!("Done: {change}"))).await;
+        assert!(response.ok, "{response:?}");
+        assert_eq!(response.output.as_deref(), Some(sonata_core::store::TASK_STAYS_OPEN));
+        let item = task(&h.engine.list_work_items().await.unwrap());
+        assert_ne!(item.state, "finished", "the run is still at its second step");
+        assert_eq!(item.outcome, None);
+        let run = h.engine.get_workflow_run(item.workflow_run_id.as_ref().unwrap()).unwrap().run;
+        assert_eq!(run.status, RunStatus::Running);
+        let said = h.engine.session_messages(&root.id).unwrap();
+        assert!(said.iter().any(|m| m.body == format!("Done: {change}") && m.recipient == USER));
+        finish_turn(&h, &root_pane).await;
+    }
+
+    assert!(h.engine.handle_bridge(result(&pane(&h, &last), "Reviewed")).await.ok);
+    let item = h.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == id).unwrap();
+    assert_eq!(item.state, "finished");
+    assert_eq!(item.outcome.as_deref(), Some("succeeded"));
+    let result = item.result_message_id.unwrap();
+    let messages =
+        [h.engine.session_messages(&root.id).unwrap(), h.engine.session_messages(&last.id).unwrap()].concat();
+    let finished = messages.iter().find(|m| m.id == result).unwrap();
+    assert_eq!(finished.system_code.as_deref(), Some("workflow_finished"), "the run's own result, not the side chat's");
+}
+
+/// Before Sonata checked the run, such a hand-in finished the task. Startup opens those tasks again while their run
+/// is running or paused, and leaves the others finished.
+#[tokio::test]
+async fn startup_reopens_a_task_finished_while_its_workflow_still_ran() {
+    for status in ["running", "paused", "finished"] {
+        let h = harness_after(|_| {});
+        let a = h.engine.create_bot(claude_bot("Writer")).unwrap();
+        let b = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+        let wf = workflow(&h, "Flow", &[&a, &b]);
+        let root = h.engine.start_workflow(&wf.id, "Work", &[]).unwrap();
+        h.engine.pump_session(&root.id).await;
+        assert!(h.engine.handle_bridge(result(&pane(&h, &root), "Layout drafted")).await.ok);
+        let item = h
+            .engine
+            .list_work_items()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|w| w.primary_session_id.as_ref() == Some(&root.id))
+            .unwrap();
+        let db = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+        db.execute(
+            "UPDATE work_items SET state='finished', outcome='succeeded', finished_at='2026-12-07T21:47:00Z' WHERE id=?1",
+            [&item.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE workflow_runs SET status=?2 WHERE id=?1",
+            [item.workflow_run_id.as_ref().unwrap(), &status.to_string()],
+        )
+        .unwrap();
+        drop(db);
+
+        let next = relaunch(&h);
+        next.engine.recover().await.unwrap();
+        let after = next.engine.list_work_items().await.unwrap().into_iter().find(|w| w.id == item.id).unwrap();
+        if status == "finished" {
+            assert_eq!((after.state.as_str(), after.outcome.as_deref()), ("finished", Some("succeeded")), "{status}");
+        } else {
+            assert_ne!(after.state, "finished", "{status}");
+            assert_eq!((after.outcome, after.finished_at), (None, None), "{status}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn work_item_attachments_reach_bots_and_workflows_after_restart_and_source_removal() {
     use sonata_core::work_items::NewWorkItem;

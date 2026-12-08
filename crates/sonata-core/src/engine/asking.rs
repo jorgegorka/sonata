@@ -336,13 +336,22 @@ impl Engine {
                 return refuse(ErrorCode::EmptyBody, "A final result is required.");
             }
             let result = self.store.finish_standalone_task(&session.id, &body, files, receipts);
+            let stays_open = match result.as_ref().map(|_| self.store.task_run_open(&session.id)) {
+                Ok(Err(e)) => return internal(e),
+                Ok(Ok(open)) => open,
+                Err(_) => false,
+            };
             return match result {
                 Ok(message) => {
                     if let Some(flight) = flight {
                         self.set_replied(&session.id, &flight.message_id, true).await;
                     }
                     self.emit_message(message.clone());
-                    let mut response = BridgeResponse::output("Task finished. End your turn.");
+                    let mut response = BridgeResponse::output(if stays_open {
+                        crate::store::TASK_STAYS_OPEN
+                    } else {
+                        "Task finished. End your turn."
+                    });
                     response.message_id = Some(message.id);
                     response
                 }

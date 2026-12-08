@@ -12,7 +12,7 @@ mod work_items;
 pub use delivery::RootTask;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
 pub use projects::DEFAULT_PROJECT;
-pub use work_items::{EVIDENCE_DOCUMENTS, RESULT_HELD};
+pub use work_items::{EVIDENCE_DOCUMENTS, RESULT_HELD, TASK_STAYS_OPEN};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 

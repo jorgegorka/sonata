@@ -116,6 +116,11 @@ pub(super) fn owner(conn: &Connection, session: &str) -> rusqlite::Result<Option
         .optional()
 }
 
+/// What a bot is told when its hand-in, outside any step, reaches the user while its task's workflow run is still
+/// running or paused: the run finishes the task, not a side conversation.
+pub const TASK_STAYS_OPEN: &str = "Your answer reached the user. The task stays open until its workflow finishes, so \
+                                   this doesn't finish it. End your turn.";
+
 /// What a bot is told when it hands in again while Sonata holds its step's result for the parts (`held_for_parts`).
 pub const RESULT_HELD: &str = "Sonata already has your result for this step and keeps it until every part is done. \
                                You don't need to do anything more: end your turn.";
@@ -329,35 +334,51 @@ pub(super) fn own_verdict(
         .map(|r| r.report.verdict))
 }
 
-/// Finishes the task `session` belongs to with `result`. Its outcome follows the verdict a workflow's
-/// last step `reported`, else the task's own latest receipt.
+/// Whether the task `item`'s workflow run is still running or paused. Such a run finishes its task when it ends
+/// (`RunThen::Finish`); until then no conversation's hand-in does (`complete`).
+fn run_open(conn: &Connection, item: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_items w JOIN workflow_runs r ON r.id=w.workflow_run_id \
+         WHERE w.id=?1 AND r.status IN ('running','paused'))",
+        [item],
+        |r| r.get(0),
+    )
+}
+
+/// Finishes the task `session` belongs to with `result`, unless its workflow run is still open (`run_open`): the user
+/// may chat with a step's conversation after its step, and its hand-in then reaches the user without finishing the
+/// task while later steps still work. Its outcome follows the verdict a workflow's last step `reported`, else the
+/// task's own latest receipt. Says whether it finished the task.
 pub(super) fn complete(
     conn: &Connection,
     session: &str,
     result: &Message,
     reported: Option<bridge_proto::receipt::Verdict>,
-) -> Result<()> {
+) -> Result<bool> {
     use bridge_proto::receipt::Verdict;
-    let Some(id) = owner(conn, session)? else { return Ok(()) };
+    let Some(id) = owner(conn, session)? else { return Ok(false) };
     let unresolved: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))", [&id], |r| r.get(0))?;
     if unresolved {
         return Err(invalid("This task still has unfinished children or reviews."));
     }
-    let verdict = match reported {
-        Some(verdict) => Some(verdict),
-        None => own_verdict(conn, session, &result.receipts)?,
-    };
-    let outcome = match verdict {
-        Some(Verdict::Blocked) => "blocked",
-        Some(Verdict::Failed) => "failed",
-        _ => "succeeded",
-    };
-    conn.execute(
-        "UPDATE work_items SET state='finished', outcome=?4, result_message_id=?2, finished_at=?3 WHERE id=?1",
-        params![id, result.id, now(), outcome],
-    )?;
+    let finished = !run_open(conn, &id)?;
+    if finished {
+        let verdict = match reported {
+            Some(verdict) => Some(verdict),
+            None => own_verdict(conn, session, &result.receipts)?,
+        };
+        let outcome = match verdict {
+            Some(Verdict::Blocked) => "blocked",
+            Some(Verdict::Failed) => "failed",
+            _ => "succeeded",
+        };
+        conn.execute(
+            "UPDATE work_items SET state='finished', outcome=?4, result_message_id=?2, finished_at=?3 WHERE id=?1",
+            params![id, result.id, now(), outcome],
+        )?;
+    }
     conn.execute("DELETE FROM work_item_pending_results WHERE session_id=?1", [session])?;
-    Ok(())
+    Ok(finished)
 }
 
 /// Every JSON column that can name a file in an engine snapshot folder, `result-evidence/<ulid>` or
@@ -1035,6 +1056,28 @@ impl Store {
         tx.execute("UPDATE messages SET answered_by=?2 WHERE recipient_session=?1 AND answered_by IS NULL AND status='delivered' AND kind='text'",params![session,m.id])?;
         tx.commit()?;
         Ok(m)
+    }
+
+    /// Whether the task of the conversation `session` has a workflow run that is still running or paused.
+    pub fn task_run_open(&self, session: &str) -> Result<bool> {
+        self.check_owner("sessions", session)?;
+        let conn = self.conn.lock().unwrap();
+        Ok(match owner(&conn, session)? {
+            Some(item) => run_open(&conn, &item)?,
+            None => false,
+        })
+    }
+
+    /// Sets back to working every task that a conversation's hand-in finished while its workflow run was still
+    /// running or paused, which Sonata allowed before `complete` checked the run. The run finishes it when it ends.
+    /// Parts of a plan follow their plan (`save_graph`). Returns how many tasks it reopened.
+    pub fn reopen_tasks_of_open_runs(&self) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "UPDATE work_items SET state='working', outcome=NULL, finished_at=NULL, result_message_id=NULL \
+             WHERE state='finished' AND archived_at IS NULL AND orchestration_id IS NULL AND (?1 IS NULL OR project_id=?1) \
+             AND EXISTS(SELECT 1 FROM workflow_runs r WHERE r.id=work_items.workflow_run_id AND r.status IN ('running','paused'))",
+            [self.project_id.as_deref()],
+        )?)
     }
 
     pub fn release_work_item(&self, id: &str) -> Result<String> {

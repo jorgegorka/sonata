@@ -448,6 +448,10 @@ impl Engine {
         }
         self.recover_copies()?;
         self.recover_publications()?;
+        let reopened = self.store.unscoped().reopen_tasks_of_open_runs()?;
+        if reopened > 0 {
+            tracing::info!(reopened, "tasks finished while their workflow ran are open again");
+        }
         self.reconcile_work_items()?;
         let pumps: Vec<_> = self
             .store
