@@ -1506,6 +1506,13 @@ fn check_out_module(copy: &Path) {
     git_in(copy, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
 }
 
+/// The error a copy is kept with when a submodule or another repository in it, at `places`, holds work.
+fn held_in(places: &str) -> String {
+    format!(
+        "the copy is kept because a submodule or a repository inside it holds work that Sonata can't save: {places}"
+    )
+}
+
 /// A task's title, and the work its bot leaves in the copy's submodule.
 type ModuleWork = (&'static str, fn(&Path));
 
@@ -1543,12 +1550,12 @@ async fn a_copy_whose_submodule_holds_work_sonata_cannot_save_is_kept_with_it() 
         d.h.engine.cancel_work_item(&started.id).await.unwrap();
     }
 
-    let error = "the copy is kept because a submodule holds uncommitted work that Sonata can't save: module";
+    let error = held_in("module");
     for (started, made, module_head, status, title) in kept {
         let row = copy_row(&d, &started.id).unwrap();
         assert_eq!(
             (row.status, row.error.as_deref(), &row.leftovers),
-            (WorkspaceStatus::Ready, Some(error), &None),
+            (WorkspaceStatus::Ready, Some(error.as_str()), &None),
             "{title}"
         );
         let copy = Path::new(&made.path);
@@ -1572,21 +1579,168 @@ async fn a_copy_whose_submodule_holds_work_sonata_cannot_save_is_kept_with_it() 
 async fn a_clean_or_unused_submodule_does_not_keep_the_copy() {
     let (d, _module) = with_submodule();
     let checked_out = task(&d, &d.code, "Read the module");
+    let offline = task(&d, &d.code, "Read the module offline");
     let unused = task(&d, &d.code, "Leave the module alone");
     settle().await;
     let made = copy_row(&d, &checked_out.id).unwrap();
     check_out_module(Path::new(&made.path));
     assert!(Path::new(&made.path).join("module/README.md").exists());
+    // A module with no remote: only the commit the base records for it says its commits are kept elsewhere.
+    let module = PathBuf::from(copy_row(&d, &offline.id).unwrap().path).join("module");
+    check_out_module(module.parent().unwrap());
+    git_in(&module, &["remote", "remove", "origin"]);
+    assert_eq!(git_in(&module, &["for-each-ref", "refs/remotes"]), "", "no remote-tracking ref");
 
-    for ended in [&checked_out, &unused] {
+    for ended in [&checked_out, &offline, &unused] {
         d.h.engine.cancel_work_item(&ended.id).await.unwrap();
     }
 
-    for ended in [&checked_out, &unused] {
+    for ended in [&checked_out, &offline, &unused] {
         assert_eq!(assert_removed(&d, ended).leftovers, None, "{}", ended.title);
     }
     assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
     assert_eq!(sonata_branches(&d.repo), Vec::<String>::new(), "their branches had nothing on them");
+}
+
+#[tokio::test]
+async fn a_copy_whose_submodule_holds_commits_no_remote_has_is_kept_with_them() {
+    let (d, _module) = with_submodule();
+    let recorded = task(&d, &d.code, "Record a change to the module");
+    let branched = task(&d, &d.code, "Try something in the module");
+    settle().await;
+    let copy_of = |task: &WorkItem| PathBuf::from(copy_row(&d, &task.id).unwrap().path);
+    // The bot commits in the module and commits that on the copy's branch: the module is clean at what it records.
+    let module = copy_of(&recorded).join("module");
+    check_out_module(module.parent().unwrap());
+    std::fs::write(module.join("README.md"), "# Module\n\nRecorded.\n").unwrap();
+    git_in(&module, &["commit", "-q", "-a", "-m", "Change the module"]);
+    let changed = git_in(&module, &["rev-parse", "HEAD"]);
+    git_in(module.parent().unwrap(), &["add", "module"]);
+    git_in(module.parent().unwrap(), &["commit", "-q", "-m", "Use the module's change"]);
+    // The other commits on a branch of the module's own, then checks out the commit the copy records again.
+    let tried = copy_of(&branched).join("module");
+    check_out_module(tried.parent().unwrap());
+    let base = git_in(&tried, &["rev-parse", "HEAD"]);
+    git_in(&tried, &["switch", "-q", "-c", "spike"]);
+    std::fs::write(tried.join("spike.md"), "A spike.\n").unwrap();
+    git_in(&tried, &["add", "spike.md"]);
+    git_in(&tried, &["commit", "-q", "-m", "Spike"]);
+    let spike = git_in(&tried, &["rev-parse", "HEAD"]);
+    git_in(&tried, &["switch", "-q", "--detach", &base]);
+    for module in [&module, &tried] {
+        let status = git_in(module.parent().unwrap(), &["status", "--porcelain=v2", "--ignore-submodules=none"]);
+        assert_eq!(status, "", "the copy's status shows nothing");
+    }
+    let table = processes::FakeProcesses::new();
+    d.h.engine.set_process_table(table.clone());
+
+    for ended in [&recorded, &branched] {
+        d.h.engine.cancel_work_item(&ended.id).await.unwrap();
+    }
+
+    for ended in [&recorded, &branched] {
+        let row = copy_row(&d, &ended.id).unwrap();
+        let title = &ended.title;
+        let state = (row.status, row.error, row.leftovers);
+        assert_eq!(state, (WorkspaceStatus::Ready, Some(held_in("module")), None), "{title}");
+        assert!(worktrees(&d.repo).contains(&row.path), "{title}: Git still lists the copy");
+        assert!(sonata_branches(&d.repo).contains(&format!("refs/heads/{}", row.branch)), "{title}");
+    }
+    assert_eq!(git_in(&module, &["cat-file", "-t", &changed]), "commit", "the module's commit is still there");
+    let branch = copy_row(&d, &recorded.id).unwrap().branch;
+    assert_eq!(d.repo.git(&["rev-parse", &format!("{branch}:module")]), changed, "the copy's branch records it");
+    assert_eq!(git_in(&tried, &["rev-parse", "spike"]), spike, "the module's branch is still there");
+    assert_eq!(table.scans(), 0, "no program was looked for or stopped: the copies stay as they are");
+
+    // Once the commit is on the module's remote, the next try removes the copy; its branch keeps what it recorded.
+    git_in(&module, &["push", "-q", "origin", "HEAD:refs/heads/recorded"]);
+    at(&d.h, Utc::now() + Duration::hours(1));
+    d.h.engine.tidy_copies().unwrap();
+    assert_eq!(assert_removed(&d, &recorded).leftovers, None);
+    assert_eq!(d.repo.git(&["rev-parse", &format!("{branch}:module")]), changed);
+    assert_eq!(copy_row(&d, &branched.id).unwrap().error, Some(held_in("module")), "the other is still kept");
+}
+
+/// Makes a repository of its own at `place` in the copy, with one commit, as a bot that runs `git init` there does.
+fn repository_in(copy: &Path, place: &str) -> PathBuf {
+    let inner = copy.join(place);
+    std::fs::create_dir_all(&inner).unwrap();
+    git_in(&inner, &["init", "-q"]);
+    std::fs::write(inner.join("tool.sh"), "echo tool\n").unwrap();
+    git_in(&inner, &["add", "tool.sh"]);
+    git_in(&inner, &["commit", "-q", "-m", "Start the tool"]);
+    inner
+}
+
+/// Clones `from` to `place` in the copy, as a bot that reads or patches a library there does.
+fn clone_in(copy: &Path, from: &GitRepo, place: &str) -> PathBuf {
+    git_in(copy, &["clone", "-q", &from.path().display().to_string(), place]);
+    copy.join(place)
+}
+
+#[tokio::test]
+async fn a_copy_holding_a_repository_with_work_of_its_own_is_kept_with_it() {
+    let d = delivery();
+    let library = git_repo();
+    let committed = task(&d, &d.code, "Start a tool");
+    let patched = task(&d, &d.code, "Patch a library");
+    let drafted = task(&d, &d.code, "Draft a tool");
+    settle().await;
+    let copy_of = |task: &WorkItem| PathBuf::from(copy_row(&d, &task.id).unwrap().path);
+    // Commits no remote has; a clone with a changed file; and a new repository with a file not committed yet.
+    let tool = repository_in(&copy_of(&committed), "tools/gen");
+    let commit = git_in(&tool, &["rev-parse", "HEAD"]);
+    let lib = clone_in(&copy_of(&patched), &library, "vendor/lib");
+    std::fs::write(lib.join("README.md"), "# Shop\n\nPatched.\n").unwrap();
+    let draft = copy_of(&drafted).join("drafts/tool");
+    std::fs::create_dir_all(&draft).unwrap();
+    git_in(&draft, &["init", "-q"]);
+    std::fs::write(draft.join("plan.md"), "A plan.\n").unwrap();
+    let table = processes::FakeProcesses::new();
+    d.h.engine.set_process_table(table.clone());
+
+    for ended in [&committed, &patched, &drafted] {
+        d.h.engine.cancel_work_item(&ended.id).await.unwrap();
+    }
+
+    for (ended, place) in [(&committed, "tools/gen"), (&patched, "vendor/lib"), (&drafted, "drafts/tool")] {
+        let row = copy_row(&d, &ended.id).unwrap();
+        let title = &ended.title;
+        let state = (row.status, row.error, row.leftovers);
+        assert_eq!(state, (WorkspaceStatus::Ready, Some(held_in(place)), None), "{title}");
+        assert!(worktrees(&d.repo).contains(&row.path), "{title}: Git still lists the copy");
+        assert_eq!(tip(&d.repo, &format!("refs/sonata/leftovers/{}", ended.id)), None, "{title}: nothing saved");
+    }
+    assert_eq!(git_in(&tool, &["rev-parse", "HEAD"]), commit, "the tool's commit is still there");
+    assert_eq!(std::fs::read_to_string(lib.join("README.md")).unwrap(), "# Shop\n\nPatched.\n");
+    assert_eq!(std::fs::read_to_string(draft.join("plan.md")).unwrap(), "A plan.\n");
+    assert_eq!(table.scans(), 0, "no program was looked for or stopped: the copies stay as they are");
+}
+
+#[tokio::test]
+async fn a_clean_clone_or_a_repository_in_an_ignored_folder_does_not_keep_the_copy() {
+    let d = delivery();
+    std::fs::write(d.repo.path().join(".gitignore"), "scratch/\n").unwrap();
+    d.repo.git(&["add", ".gitignore"]);
+    d.repo.git(&["commit", "-q", "-m", "Ignore scratch work"]);
+    let library = git_repo();
+    let cloned = task(&d, &d.code, "Read a library");
+    let ignored = task(&d, &d.code, "Try a tool");
+    settle().await;
+    let copy_of = |task: &WorkItem| PathBuf::from(copy_row(&d, &task.id).unwrap().path);
+    // A fresh clone: every commit is on its remote. And a repository with work in a folder the copy ignores.
+    clone_in(&copy_of(&cloned), &library, "vendor/lib");
+    let tool = repository_in(&copy_of(&ignored), "scratch/tool");
+    std::fs::write(tool.join("notes.md"), "Notes.\n").unwrap();
+
+    for ended in [&cloned, &ignored] {
+        d.h.engine.cancel_work_item(&ended.id).await.unwrap();
+    }
+
+    for ended in [&cloned, &ignored] {
+        assert_removed(&d, ended);
+    }
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
 }
 
 /// A time as the store writes times.

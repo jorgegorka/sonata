@@ -65,6 +65,20 @@ const ITEMS: [&str; 7] = [REPOSITORY, COPY, ROLES, PUBLICATION, FORGE, TESTS, BR
 const ALREADY_FAILING_MAX: usize = 300;
 /// The state of a task that is over: Done, failed or cancelled.
 const FINISHED: &str = "finished";
+/// `git rev-list` of a commit a repository holds that no remote-tracking ref leads to, nor the commits given after
+/// it: on HEAD, a branch or any other ref but a tag, a stash among them. Tags don't count: a fresh clone may have tags
+/// on commits no branch has. A commit given that the repository doesn't have is let go, so nothing is looked past for
+/// it.
+const UNPUSHED: [&str; 8] = [
+    "rev-list",
+    "--max-count=1",
+    "--ignore-missing",
+    "--exclude=refs/remotes/*",
+    "--exclude=refs/tags/*",
+    "--all",
+    "--not",
+    "--remotes",
+];
 /// After the first failed removal of a copy, the next pass waits this many minutes; each failure in a row doubles
 /// the wait, up to `RETRY_MAX_MINUTES`.
 const RETRY_FIRST_MINUTES: i64 = 1;
@@ -757,9 +771,9 @@ impl Engine {
     /// Removes the copies of deliveries that are over: the task is finished or gone, nothing below it still works,
     /// and no session of theirs is kept (`keep_copies`). A copy's uncommitted work, staged work included, is saved
     /// first, under `refs/sonata/leftovers/<task>`, and a branch with nothing on it goes too. A copy that can't be
-    /// removed, such as one whose submodule holds work Sonata can't save, stays ready, with the error, and no pass
-    /// tries it again before a wait that doubles with each failure in a row (`retry_delay`). Runs no Git when no copy
-    /// is due, and one pass at a time.
+    /// removed, such as one in which a submodule or another repository holds work Sonata can't save, stays ready, with
+    /// the error, and no pass tries it again before a wait that doubles with each failure in a row (`retry_delay`).
+    /// Runs no Git when no copy is due, and one pass at a time.
     pub fn tidy_copies(&self) -> Result<()> {
         let _pass = self.inner.tidying.lock().unwrap();
         let kept = self.inner.kept_copies.lock().unwrap().clone();
@@ -1053,7 +1067,8 @@ impl Engine {
     /// Stops the programs the bots left running in the copy, saves the copy's uncommitted work, removes the copy and
     /// its task's folder, and deletes its branch if nothing is on it. Nothing runs before the row is shown to name
     /// Sonata's own copy. A copy whose work Sonata can't save stays, with nothing stopped or removed: Git no longer
-    /// knows it, or one of its submodules holds work (`submodules_with_work`). So does a copy whose work fails to save.
+    /// knows it, or a submodule or another repository in it holds work (`repositories_with_work`). So does a copy
+    /// whose work fails to save.
     fn remove_copy(&self, row: &DeliveryWorkspace, title: &str) -> std::result::Result<(), String> {
         let folders = self.copy_folders(row)?;
         let repository = Path::new(&row.repository);
@@ -1067,10 +1082,11 @@ impl Engine {
             return Err(format!("Git no longer lists {} as a worktree of {}", row.path, row.repository));
         }
         if listed && !gone {
-            let held = self.submodules_with_work(&folders)?;
+            let held = self.repositories_with_work(row, &folders)?;
             if !held.is_empty() {
                 return Err(format!(
-                    "the copy is kept because a submodule holds uncommitted work that Sonata can't save: {}",
+                    "the copy is kept because a submodule or a repository inside it holds work that Sonata can't \
+                     save: {}",
                     held.join(", ")
                 ));
             }
@@ -1173,25 +1189,95 @@ impl Engine {
         Ok(CopyFolders { task, code })
     }
 
-    /// The submodules of the copy, by their place in it, whose work removing the copy would delete: Git keeps a
-    /// copy's submodules inside its record of the copy, and Sonata can't save their work under the repository's refs.
-    /// A submodule that is checked out holds such work when it has changed, staged or untracked files, or a commit
-    /// other than the one the copy's HEAD records, in it or in a submodule of its own. One that is not checked out
-    /// holds none. Reads the status only, so the copy and its index stay as they are, and reaches no remote.
-    fn submodules_with_work(&self, folders: &CopyFolders) -> std::result::Result<Vec<String>, String> {
-        // Git looks for the repository in the copy only, never in a folder around Sonata's.
-        let ceiling = [("GIT_CEILING_DIRECTORIES", text(&folders.task)?)];
-        // The copy's own untracked files don't matter here; a submodule's still count with `none`.
-        let args = [
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--ignore-submodules=none",
-            "--untracked-files=no",
-        ];
-        let status = self.git_with(&folders.code, &args, &ceiling, git::TIMEOUT).map_err(|e| e.to_string())?;
-        Ok(held_submodules(&status, &folders.code))
+    /// The submodules and other repositories in the copy, by their place in it, whose work removing the copy would
+    /// delete, as Sonata can't save it under the repository's refs: Git keeps a copy's submodules inside its record of
+    /// the copy, and `git add -A` saves another repository as the commit it has checked out, without its files or
+    /// history. A submodule that is checked out holds such work when it has changed, staged or untracked files, or a
+    /// commit other than the one the copy's HEAD records, in it or in a submodule of its own (`held_submodules`), or
+    /// commits no remote has (`submodules_with_commits`). One that is not checked out holds none. Another repository
+    /// holds such work when it has changed, staged or untracked files, or commits no remote has; one in a folder the
+    /// copy ignores holds none, as Sonata saves no ignored file. Reads only, so the copy, its index and the
+    /// repositories in it stay as they are, and reaches no remote.
+    fn repositories_with_work(
+        &self,
+        row: &DeliveryWorkspace,
+        folders: &CopyFolders,
+    ) -> std::result::Result<Vec<String>, String> {
+        // Every untracked file, so that a repository in an untracked folder shows too, as its own folder.
+        let status = ["status", "--porcelain=v2", "-z", "--ignore-submodules=none", "--untracked-files=all"];
+        let status = self.git_in_copy(folders, "", &status)?;
+        let mut held = held_submodules(&status, &folders.code);
+        let base = commit_id(&row.base_sha).then_some(row.base_sha.as_str());
+        self.submodules_with_commits(folders, "", base, &mut held)?;
+        for place in inner_repositories(&status, &folders.code) {
+            let status = ["status", "--porcelain", "--ignore-submodules=none", "--untracked-files=all"];
+            let changed = !self.git_in_copy(folders, &place, &status)?.trim().is_empty();
+            if changed || !self.git_in_copy(folders, &place, &UNPUSHED)?.trim().is_empty() {
+                held.push(place);
+            }
+        }
+        held.sort();
+        held.dedup();
+        Ok(held)
+    }
+
+    /// Adds to `held` each submodule checked out in the repository at `place` in the copy, the copy itself when it is
+    /// empty, with commits that no remote-tracking ref of its own leads to, nor the commit that `base`, a commit of
+    /// that repository, records for it, such as a commit made in the submodule and then committed on the copy's
+    /// branch, or one on a branch of the submodule's own. It looks in the submodules of each one it does not add the
+    /// same way. Without `base`, or for a submodule `base` does not have, nothing is looked past but the remotes, so
+    /// more counts, never less.
+    fn submodules_with_commits(
+        &self,
+        folders: &CopyFolders,
+        place: &str,
+        base: Option<&str>,
+        held: &mut Vec<String>,
+    ) -> std::result::Result<(), String> {
+        let folder = if place.is_empty() { folders.code.clone() } else { folders.code.join(place) };
+        let modules =
+            checked_out_submodules(&self.git_in_copy(folders, place, &["ls-files", "--stage", "-z"])?, &folder);
+        if modules.is_empty() {
+            return Ok(());
+        }
+        let recorded = match base {
+            Some(base) => {
+                let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", base, "--"];
+                args.extend(modules.iter().map(String::as_str));
+                // A base this repository can't read is no base: nothing is looked past for it.
+                self.git_in_copy(folders, place, &args).map(|listed| recorded_commits(&listed)).unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        for module in &modules {
+            let path = if place.is_empty() { module.clone() } else { format!("{place}/{module}") };
+            if held.contains(&path) {
+                continue;
+            }
+            let at_base = recorded.iter().find(|(at, _)| at == module).map(|(_, commit)| commit.as_str());
+            let mut args = UNPUSHED.to_vec();
+            args.extend(at_base);
+            if !self.git_in_copy(folders, &path, &args)?.trim().is_empty() {
+                held.push(path);
+                continue;
+            }
+            self.submodules_with_commits(folders, &path, at_base, held)?;
+        }
+        Ok(())
+    }
+
+    /// Git, reading only, in the repository at `place` in the copy, the copy itself when it is empty. Git looks for
+    /// that repository in its own folder only: for the copy, never in a folder around Sonata's, and for a repository
+    /// in the copy, never in the copy around it.
+    fn git_in_copy(&self, folders: &CopyFolders, place: &str, args: &[&str]) -> std::result::Result<String, String> {
+        let (folder, ceiling) = match place {
+            "" => (folders.code.clone(), &folders.task),
+            _ => (folders.code.join(place), &folders.code),
+        };
+        let mut read = vec!["--no-optional-locks"];
+        read.extend_from_slice(args);
+        let ceiling = [("GIT_CEILING_DIRECTORIES", text(ceiling)?)];
+        self.git_with(&folder, &read, &ceiling, git::TIMEOUT).map_err(|e| e.to_string())
     }
 
     /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named
@@ -1270,8 +1356,7 @@ impl Engine {
         row: &DeliveryWorkspace,
         code: &Path,
     ) -> std::result::Result<(), String> {
-        let commit_id = !row.base_sha.is_empty() && row.base_sha.bytes().all(|b| b.is_ascii_hexdigit());
-        if !row.branch.starts_with(BRANCHES) || !commit_id {
+        if !row.branch.starts_with(BRANCHES) || !commit_id(&row.base_sha) {
             return Ok(());
         }
         let reference = format!("refs/heads/{}", row.branch);
@@ -1618,6 +1703,46 @@ fn held_submodules(status: &str, code: &Path) -> Vec<String> {
         }
     }
     held
+}
+
+/// The submodules in `listed`, the `git ls-files --stage -z` of the repository at `folder`, that are checked out
+/// (`checked_out`): by their place in it, once each, as an unmerged one is listed once for each side.
+fn checked_out_submodules(listed: &str, folder: &Path) -> Vec<String> {
+    let mut modules: Vec<String> = listed
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once('\t'))
+        .map(|(_, path)| path.to_string())
+        .filter(|path| checked_out(&folder.join(path)))
+        .collect();
+    modules.dedup();
+    modules
+}
+
+/// The commit each submodule in `listed`, the `git ls-tree -z` of a commit, records, by the submodule's place.
+fn recorded_commits(listed: &str) -> Vec<(String, String)> {
+    let recorded = listed.split('\0').filter_map(|entry| {
+        let (about, path) = entry.split_once('\t')?;
+        Some((path.to_string(), about.strip_prefix("160000 commit ")?.to_string()))
+    });
+    recorded.collect()
+}
+
+/// The repositories in `status`, the `git status --porcelain=v2 -z --untracked-files=all` of the copy at `code`,
+/// that are not among its submodules, by their place in the copy: Git lists each as an untracked folder, ending in
+/// `/`, and does not look inside it. One in a folder the copy ignores is not listed.
+fn inner_repositories(status: &str, code: &Path) -> Vec<String> {
+    let listed = status.split('\0').filter_map(|entry| entry.strip_prefix("? ")?.strip_suffix('/'));
+    listed.filter(|place| checked_out(&code.join(place))).map(str::to_string).collect()
+}
+
+/// `folder` is a repository's own: a folder, with no link on the way to it, that has a `.git`.
+fn checked_out(folder: &Path) -> bool {
+    real(folder) && !missing(&folder.join(".git"))
+}
+
+/// `text` can be a commit's id: hexadecimal digits, at least one, so Git never reads it as an option.
+fn commit_id(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Removes a task's folder that `copy_folders` checked, if it is still there.

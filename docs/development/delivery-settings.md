@@ -459,20 +459,55 @@ Ok and changes nothing. For each row:
    that fails this gets `error` and stays: it could name one of the user's
    worktrees. A repository that is no longer there is an error too, and so is a
    copy whose folder is there but that Git no longer lists (step 3). Then, before
-   anything is stopped, the engine reads
-   `git --no-optional-locks status --porcelain=v2 -z --ignore-submodules=none --untracked-files=no`
-   in the copy (with the `GIT_CEILING_DIRECTORIES` of step 2; local, no remote).
-   Git keeps a copy's submodules inside its record of the copy
-   (`.git/worktrees/<id>/modules/`), so `worktree remove --force` deletes their
-   work, and Sonata can't save it under the repository's refs. A checked-out
-   submodule holds work when its `S<c><m><u>` flags show another commit than the
-   copy's index records (`C`), changed or staged files (`M`) or untracked files
-   (`U`), its own submodules included, or when the copy's index records another
-   commit for it than HEAD does (`X` not `.`) while it has a `.git`. Any such
-   submodule is an error: "the copy is kept because a submodule holds uncommitted
-   work that Sonata can't save: <paths>". Nothing is stopped, saved or removed.
-   A clean submodule at the recorded commit, and one that is not checked out, do
-   not keep the copy.
+   anything is stopped, the engine looks for work in the repositories inside the
+   copy that removing it would delete and Sonata can't save under the
+   repository's refs (`repositories_with_work`). Git keeps a copy's submodules
+   inside its record of the copy (`.git/worktrees/<id>/modules/`), so
+   `worktree remove --force` deletes their work and their commits; and
+   `git add -A` (step 2) saves another repository in the copy as the commit it
+   has checked out, a gitlink, without its files or history. All of it is read
+   only and local, with no remote, and every command takes `--no-optional-locks`.
+   In the copy Git runs with the `GIT_CEILING_DIRECTORIES` of step 2; in a
+   repository inside it, with the copy as the ceiling, so Git never falls back to
+   the copy's own repository.
+   - `git status --porcelain=v2 -z --ignore-submodules=none --untracked-files=all`
+     in the copy. A checked-out submodule holds work when its `S<c><m><u>` flags
+     show another commit than the copy's index records (`C`), changed or staged
+     files (`M`) or untracked files (`U`), its own submodules included, or when
+     the copy's index records another commit for it than HEAD does (`X` not `.`)
+     while it has a `.git`.
+   - `git ls-files --stage -z` lists the gitlinks (mode `160000`); each whose
+     folder has a `.git`, with no link on the way to it, is checked out. For each
+     one the status did not already name, `git ls-tree -z <base_sha> -- <paths>`
+     (with `--literal-pathspecs`) gives the commit the copy's base records for
+     it, and in the submodule
+     `git rev-list --max-count=1 --ignore-missing --exclude=refs/remotes/* --exclude=refs/tags/* --all --not --remotes [<recorded commit>]`
+     names a commit on its HEAD, a branch or any other ref but a tag (a stash
+     among them) that neither a remote-tracking ref nor the recorded commit leads
+     to: a commit made in the submodule and committed on the copy's branch, or
+     one on a branch of the submodule's own. Such a submodule holds work. Tags
+     don't count, as a fresh clone may have tags on commits no branch has. The
+     engine looks in the submodules of each submodule that holds none the same
+     way, with the commit the outer one's recorded commit records for them. A
+     submodule the base doesn't have, or a base the submodule can't read, gives
+     no recorded commit: only the remotes are looked past, so more counts, never
+     less.
+   - Any other repository in the copy shows in the status above as an untracked
+     folder ending in `/` that has a `.git` (Git does not look inside it). One in
+     a folder the copy ignores is not listed, and does not count: Sonata saves no
+     ignored file. It holds work when
+     `git status --porcelain --ignore-submodules=none --untracked-files=all` in
+     it shows anything, or the `rev-list` above, without a recorded commit, names
+     a commit.
+
+   Any such place is an error: "the copy is kept because a submodule or a
+   repository inside it holds work that Sonata can't save: <paths>", the paths
+   sorted and joined by `, `. Nothing is stopped, saved or removed. A clean
+   submodule at the base's recorded commit, with or without a remote, one whose
+   commits are all on its remote, one that is not checked out, and a clean clone
+   whose commits are all on its remote do not keep the copy. With no submodule
+   and no other repository in the copy, the check costs the status and
+   `ls-files`.
 1. The engine stops the programs the bots left running in the task folder, the
    copy and its evidence (`engine/processes.rs`, `stop_bot_programs`). It lists
    the processes whose working folder is inside it (`lsof -n -P -w -d cwd -F pcn`
@@ -524,7 +559,8 @@ Ok and changes nothing. For each row:
    `<data_dir>/deliveries/<project>/<id>`. A copy whose folder is gone while Git
    still lists it is logged and let go; Git's own clean-up drops the record. A copy
    whose folder is there but that Git no longer lists is an error: its work can't
-   be saved, so it stays. So does a copy whose submodule holds work (step 0).
+   be saved, so it stays. So does a copy in which a submodule or another
+   repository holds work (step 0).
 4. If no leftovers were saved and the branch (under `sonata/`) still points at
    `base_sha`, so nothing was committed on it, it is deleted with
    `git update-ref -d refs/heads/<branch> <base_sha>`, unless another worktree
@@ -1047,7 +1083,7 @@ any finished run. Phase 2 deals with no other E7 item (§7).
 | Risk | Mitigation | Test |
 |---|---|---|
 | Engine Git writes to the user's repository | the writes in §3.3 only; compare-and-delete; no prune | real temp repos: main checkout's `HEAD`, `git status --porcelain=v2`, index hash and file hashes are identical before and after a full delivery |
-| Lost uncommitted work | leftovers ref before `remove --force`, staged work as its second parent; a copy whose submodule holds work is kept | dirty copy → `git show refs/sonata/leftovers/<id>:file` has the bytes; staged and changed again → `<ref>^2:file` has the staged bytes; dirty submodule → copy kept |
+| Lost uncommitted work | leftovers ref before `remove --force`, staged work as its second parent; a copy is kept when a submodule in it holds changes or commits no remote has, or another repository in it, not in an ignored folder, holds changes or such commits | dirty copy → `git show refs/sonata/leftovers/<id>:file` has the bytes; staged and changed again → `<ref>^2:file` has the staged bytes; dirty submodule, a submodule commit committed on the copy's branch or on a branch of the submodule's own → copy kept; a `git init` repository with a commit, a clone with a changed file → copy kept; a clean submodule at the base's commit, a clean clone, a repository in an ignored folder → copy removed |
 | Deleting outside our folders | `folder_inside` + registered rows | a tampered row path → refused, folder intact |
 | Blocking a tokio worker on a big checkout | 120 s cap; it only happens once per delivery start | measured in the manual run; switch to an async prepare if trials show it is slow |
 | macOS GUI PATH; Git missing; Xcode's `/usr/bin/git` stub opening an install dialog | `set_command_path`; Git runs only for projects with saved settings; the check reports `deliveryGitMissing` | unit test of path handling; manual run with an empty PATH |

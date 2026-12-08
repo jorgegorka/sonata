@@ -443,7 +443,8 @@ async fn a_cancelled_delivery_marks_where_it_stopped_and_says_why_sonata_kept_it
     let cancelled = card(&p, &task).await;
     assert_eq!(cancelled.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
     assert_eq!(marks(&cancelled), [Done, Stopped], "no step is current once the delivery has ended");
-    let error = "the copy is kept because a submodule holds uncommitted work that Sonata can't save: module";
+    let error =
+        "the copy is kept because a submodule or a repository inside it holds work that Sonata can't save: module";
     let path = copy.display().to_string();
     assert_eq!(cancelled.copy, CopyState::Kept { error: error.into(), path }, "not removing it: Sonata kept it");
 
