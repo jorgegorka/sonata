@@ -363,13 +363,12 @@ By scenario:
     `projectBranchHeld`, and the app's words for each name the delivery.
   - `nb_accepted`: once the PM kept its changes, it was accepted, and the old branch is `retiring` or `retired`.
   - `nb_next_branch`: the next delivery took its turn on a new ready branch, named as Sonata names the next one
-    (`sonata/price-list-trial-2`, or the first free `-N` after earlier scenarios' branches). The branch and the
-    delivery both started from main's tip.
+    (`sonata/price-list-trial-2`, or the first free `-N` after the branches of earlier scenarios and this one's first
+    delivery). The branch and the delivery both started from main's tip.
   - `nb_next_finished`: that delivery finished and succeeded.
   - `nb_old_kept`: the old branch is put away and its ref still points where it did, so the kept commits stay.
-  - `nb_earlier`: the Overview lists the old branch under earlier branches. The Overview lists only a branch whose
-    pull request has an address. This one has none, since `publish` runs later, so the check is `not_observed` unless
-    a pull request was opened for it. `pub_earlier` covers the listing.
+  - `nb_earlier`: the Overview lists the old branch under earlier branches, with its finished deliveries, though it
+    has no pull request: `publish` runs later. `pub_earlier` covers a branch listed with its pull request.
 - `publish`:
   - `pub_pushed`: the fake forge's repository gained the project's branch at the reviewed commit Sonata recorded, and
     nothing else changed there.
@@ -1873,3 +1872,51 @@ retirement save leftovers, or any Discard get refused.
   own MCP servers (only Playwright was used); the Codex writer looks for `AGENTS.md`, reading only.
 - **Isolation.** `forge_fakes_only` passed in every batch. No bot ran `gh`, `glab`, `ssh` or `git push`, used a URL
   other than 127.0.0.1, or read `~/.codex/memories`.
+
+### After the sixth run: fixes, a rerun and the app
+
+Fixed one at a time on master, after the run:
+
+| Finding | Fix |
+|---|---|
+| 1. A retired branch with no pull request dropped off the Overview | 9f85ffa: every earlier branch that holds finished deliveries is listed. Seen live in the rerun below (`nb_earlier`). |
+| 2. A retried turn end lost the `moved` hold | 75f4ecf: the first pass records `moved` before the put-back. A leftovers ref also never moves to a commit that holds less of the work. Tests only: no bot left HEAD off the branch. |
+| 3. Held work saved aside without a word | 9f85ffa: the held card says Sonata saved the unfinished work aside, and that Keep keeps only what the delivery committed. |
+| 4. "No delivery has changed the code" while one was | 9f85ffa: the empty count says no finished delivery is on the branch yet. |
+| 5. "Pull request updated" beside the Update button | 9f85ffa: once a newer delivery waits, the panel offers the update and no longer says updated; a click with nothing new says there is nothing to update. |
+| 6. Task titles ran into sentences | 9f85ffa: the waiting, held and refusal texts quote the title. Seen live in the rerun's refusals. |
+| 9. The trial's two nits | b9dd5d8 |
+
+Findings 7 and 8 needed no change.
+
+**Rerun of `new-branch` and `publish-update`, 2026-12-08.** Folder `/private/tmp/sonata-flow-qa/live6r-20261208-211936`,
+command `--live --scenario setup --scenario new-branch --scenario publish-update` (which names `publish` too), on master
+at f810e47, with the same bots and the fake forge. 11 min 24 s: 46 passed, 1 failed, 2 not observed (`setup_browser_line`
+and `nd_dialog`, as in batch D).
+
+- `nb_earlier` passed for the first time: the old branch was listed under earlier branches with its one finished
+  delivery and no pull request.
+- Start a new branch was refused while the delivery worked and while its changes were held. Both refusals quoted the
+  title: "Sonata can't start a new branch while “Show the cheapest item in bold” is working on this one. Try again when
+  it's done." It was accepted once the PM kept the changes.
+- All of `publish` and `publish-update` passed again. The draft was opened once after a lookup. Update pushed
+  fast-forward once and rewrote the description once, listing both deliveries. A click with nothing new ran nothing.
+  The uncertain attempt was found by Try again. `upstream` and the remote-tracking refs were unchanged.
+- `nb_next_branch` failed on a harness bug, not on the engine. The harness read the names in use before the scenario's
+  first delivery took its turn. In batch D, earlier scenarios had made `sonata/price-list-trial` already. Here
+  `new-branch` ran first, so that delivery made it, and the harness then expected the next delivery on
+  `sonata/price-list-trial` rather than `-2`. Sonata put it on `sonata/price-list-trial-2`, from main's tip, as it
+  should. Fixed in the harness: the old branch's name counts as used. The scenario was not run again for it.
+
+**The app.** The desktop app ran in dev mode (`npm run tauri dev`) on a copy of batch D's data folder, with first-run
+setup marked done in the copy. On the Overview, the branch panel showed no current branch, since the project's last
+branch had been put away. It showed the two earlier branches, one with its pull request on the fake forge, and the
+finished cards: Done, with the check that failed before the change; Cancelled with "You kept its changes." or "You
+discarded its changes."; Cancelled with no line for a delivery that never committed. Two things were wrong, both
+fixed in f810e47:
+- The earlier branches' rows read the same, "2 finished deliveries on it", until Details was opened. Each now starts
+  with when the branch was put away.
+- The pull request's link showed in the browser's default dark blue, hard to read on the dark theme. It now uses the
+  app's accent, as do the links of the current branch and the delivery cards.
+
+Links in chat messages and results still have no style of their own. That predates this work.

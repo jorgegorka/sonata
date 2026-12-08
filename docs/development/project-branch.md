@@ -1,6 +1,6 @@
 # One project branch: design
 
-Status: implemented (T2–T8); the live trial (T9) is still pending. This design is T1 of
+Status: implemented (T2–T8) and tried live with real bots (T9: [live-trial.md](live-trial.md), sixth run). This design is T1 of
 the plan `~/.claude/plans/we-are-following-this-twinkling-sonnet.md`. It replaces "a copy
 of the code per delivery" ([delivery-settings.md](delivery-settings.md) §3.3) with "one
 Sonata branch per project; deliveries take turns and add commits to it". It builds on the

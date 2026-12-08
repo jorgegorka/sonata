@@ -6723,7 +6723,7 @@ impl Ctx<'_> {
         ];
         self.clear_line(scenario, scenario.fresh()).await?;
         let w = &self.t.words;
-        let names: BTreeSet<String> =
+        let mut names: BTreeSet<String> =
             self.store().project_branches().map_err(why)?.into_iter().map(|b| b.branch).collect();
         let item =
             self.create(scenario, task_input(NB_HELD_TITLE, NB_HELD_REQUEST, QUICK_FIX, false), "the task form")?;
@@ -6734,6 +6734,8 @@ impl Ctx<'_> {
             return Err("the delivery never took its turn".into());
         };
         let old = on.branch.clone().ok_or("the delivery's turn has no branch")?;
+        // When no earlier scenario made a branch, this delivery's turn made the old one, so its name is taken too.
+        names.insert(old.branch.clone());
         let answer = self.start_new(scenario, &old, "a delivery works on the branch");
         let (status, detail) = refused_status(&answer, "projectBranchBusy", NB_HELD_TITLE, w);
         let busy = self.branch_panel().await.1["busy"].clone();
