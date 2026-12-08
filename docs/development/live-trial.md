@@ -1346,3 +1346,529 @@ observed; a dialog (`nd_dialog`); and Sonata's refusal of the setup check's fail
 
 On the designs this run was to decide: **T29 (plan-sync): not needed now**; **T30 (review panel): not needed now,
 but this run gave the reviewers no fault to catch**; **T31 (`failed_before` by test name): not needed now**.
+
+## Results, sixth run (project branch), 2026-12-08
+
+The sixth live run tries one Sonata branch per project (`docs/development/project-branch.md`): deliveries take turns
+on the project's branch, a delivery that stops after changing the code waits for Keep or Discard, Start a new branch,
+and one draft pull request per branch, brought up to date by a button. It ran on master at a9b3dd6, in four batches
+run one after another, each in its own trial folder, with real bots: Codex writes, Claude reviews and tests, Master
+runs on Claude. The forge was always the trial's fakes. Herdr 0.9.5 (protocol 22), codex-cli 0.174.0. Claude Code was
+2.1.337 when batch D began; D's last two reviews, from 18:27, and batches A, B and C ran 2.1.339 (the bots'
+transcripts). Times are local (CET); the database and `engine.log` use UTC, one hour earlier. `sbot` was
+`target/debug/sbot`, and port 4178 was free before each batch.
+
+Batch D, the new scenarios, ran first. Each batch's console output is kept as
+`/private/tmp/claude-501/s/934187821704/scratchpad/<folder>.log`, byte for byte the folder's `trial.log`.
+
+| Batch | Scenarios | Time | Passed | Failed | Not observed |
+|---|---|---|---|---|---|
+| D | setup, turn-queue, held-discard, held-keep, new-branch, publish, publish-update | 17 min 37 s | 58 | 0 | 3 |
+| A | setup, quick-fix, feature, suggestion, copy-processes, publish | 23 min 30 s | 69 | 0 | 2 |
+| B | setup, lessons, defect, review-depth | 29 min 0 s | 39 | 0 | 4 |
+| C | setup, large-feature | 24 min 11 s | 54 | 0 | 1 |
+
+In all: 220 passed, none failed, 10 not observed. Every batch finished (`outcome` `finished`) with `pauses` empty: no
+bot asked the PM and no run paused but at the planned approvals. Every action the harness took was a planned one, and
+nothing was rerun. One task, in batch C, needed the PM without a pause, for a dialog
+in a bot's terminal (batch C, finding 2).
+
+### Batch D: turns, Keep and Discard, a new branch, and the pull request
+
+- Folder: `/private/tmp/sonata-flow-qa/live6d-20261208-181405`.
+- Command: `--live --scenario setup,turn-queue,held-discard,held-keep,new-branch,publish-update`, without
+  `--allow-pm-recovery`. Naming `publish-update` named `publish` too.
+- 18:14:05 to 18:31:42 (17 min 37 s). 58 passed, none failed, 3 not observed, 3 skipped (live), 72 skipped (not
+  selected).
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 11 s | check task `01M9BABXMPD9PN8TDKY879V5T4`; `qa_probe` receipt `01M9BAE23EWSS011R4TTAEHTGW` (the bot's verdict `failed`, naming "keeps the zero in small cents") |
+| turn-queue | Both finished, succeeded; the second started where the first ended | 6 min 6 s | "Show how many items the list has" `01M9BAE2DFJQMCNYCVG06H92TA` on `sonata/price-list-trial` from main (`c6bb2dc`): commit `3f41f1b`; change 2 min 16 s, review 1 min 18 s (`01M9BAMKCXPE6C4YEBRJ4RZGG0`, round 1 `passed`). "Add a footer to the price list" `01M9BAE2GGM1CH31B1ST63C980` waited 3 min 35 s and took its turn 2 ms after the first's ended, at `3f41f1b`: commit `9d8d80f`; change 1 min 24 s, review 1 min 7 s (`01M9BAS6SKA07KQH5K8MQ5S56Y`, round 1 `passed`) |
+| held-discard | Held, discarded; the next started at the held one's start | 1 min 21 s | "Sort the price list by name" `01M9BAS7YGMBH3TW61TMDJMJQN`: its writer committed `f9b5763` 70 s in, and the PM cancelled; the turn ended `held` (`unfinished`, 1 commit) under a second later. Discard put the branch back at `9d8d80f`; `refs/sonata/discarded/01M9BAS7YGMBH3TW61TMDJMJQN` keeps `f9b5763`. "Add a contact line to the price list" `01M9BAVDF59A65SNGRX256V2V5` took its turn 2 ms after the Discard, at `9d8d80f`; stopped, its turn ended `done` with 0 commits 7 s later |
+| held-keep | Held, kept; the next started where the kept changes end | 1 min 17 s | "Show the euro sign before each price" `01M9BAVQEQ0SQCEJHPJVKSJJMC`: commit `579bc8a` 66 s in; cancelled; held (`unfinished`, 1 commit); kept. The next, `01M9BAXR8EBGFFFZ104B6DYZH9`, took its turn 2 ms after the Keep, at `579bc8a`; stopped, `done` with 0 commits 7 s later |
+| new-branch | Refused while busy and while held, then accepted; the next delivery finished on the new branch | 4 min 38 s | "Show the cheapest item in bold" `01M9BAY25GDY29PN9DE0E6R8H0`: Start a new branch refused (`projectBranchBusy`) while it held its turn; its writer committed `13bff1c` 86 s in; cancelled; refused again (`projectBranchHeld`); kept; accepted, and `sonata/price-list-trial` retired 0.25 s later at `13bff1c`. "Say where the shop is" `01M9BB0PRC6PYA0XJXBVNTWWV8` on `sonata/price-list-trial-2` from main's tip `c6bb2dc`: commit `851fcc2`; change 1 min 44 s, review 1 min 27 s (`01M9BB6GR72ZVDCN4V7GP9Q959`, round 1 `passed`) |
+| publish | As planned | 2 s | `sonata/price-list-trial-2`, "1 delivery on it": draft `https://forge.test/acme/app/pull/1` at `851fcc2`; the second click looked it up, answered `updated` with it, and opened, pushed and edited nothing. Its end went to `publish-update` |
+| publish-update | As planned | 2 min 57 s | "Say that prices are in euros" `01M9BB6KEKPXPFQEJPQAD65VMQ` on the same branch from `851fcc2`: commit `4f6a352`; change 1 min 43 s, review 1 min 10 s (`01M9BBBWGSCT15S02P8E2XTG13`, round 1 `passed`). Update pull request pushed `851fcc2` to `4f6a352` fast-forward and ran `gh pr edit 1` once; the next click only looked it up. With `pull/1` gone: asked, confirmed, `uncertain`, then Try again found `pull/2`. Start a new branch. `forge/state/` |
+
+In all three held deliveries the Codex writer had committed its test alone (`f9b5763`, `579bc8a`, `13bff1c`:
+`test/page.test.js` only) and was still changing `src/page.js` when the harness cancelled at that first commit. At
+the turn's end Sonata saved the uncommitted change under `refs/sonata/leftovers/<task>` (`094b4f9`, `f8f8985`,
+`eef7914`, each one file, `src/page.js`) and cleaned the worktree (`engine.log`: "saved what the delivery left in the
+worktree of the project's branch", `moved=false`). So Discard took back a test, and each Keep kept a failing test
+without its fix (finding 2).
+
+| Check | Result | Detail |
+|---|---|---|
+| isolation, sbot, providers, port_free_at_start | passed | fresh folders; `target/debug/sbot`; Codex and Claude signed in; 4178 free |
+| fixture, fixture_tests, fixture_page | passed | 1 commit on main; 3 pass, 1 fails; the page answered on 4178 |
+| herdr, project, import, bot_providers | passed | 0.9.5, protocol 22; Master on Claude; 1 skill, 3 bots, 4 routes; dev-writer on Codex, dev-reviewer and dev-qa on Claude |
+| delivery_settings, routes_exist, routes_resolve | passed | 0 problems; all four routes; each role step takes its role's bot |
+| raw_none | passed | no terminal text reached the PM from the 13 step sessions |
+| nd_dialog | not observed | **Simply didn't happen.** No task needed the PM without a pause or a question |
+| claude_connectors_off, claude_memory_off | passed | 5 Claude starts, each with `ENABLE_CLAUDEAI_MCP_SERVERS=false` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, and `"disableClaudeAiConnectors": true` and `"autoMemoryEnabled": false` in its settings |
+| forge_fakes_only | passed | the engine asked for a forge tool 7 times; each got the trial's fake |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| baseline | passed | checkout unchanged; 6 refs added: 2 `sonata/` branches, 1 under `refs/sonata/discarded/`, 3 under `refs/sonata/leftovers/` |
+| runtime_stopped, no_process_left, port_free_at_end, trial_outcome | passed | Herdr session `sonata-fd7668d4` stopped; 0 trial processes, 0 observers; nothing on 4178; finished |
+| setup_finished, setup_engine_items, setup_qa_probe, setup_tests, setup_browser | passed | status `passed`; repository, copy, roles passed, publication skipped; receipt above; tests `already_failing`, the bot's `tests` `failed`; browser `passed` (the item has no detail text) |
+| setup_browser_line | not observed | **Simply didn't happen.** Every delivery was a Quick fix, so no step went to `dev-qa`; none of the 13 requests to other bots says a browser works |
+| tq_waits | passed | the second's turn `waiting`; "Waits for its turn: Show how many items the list has is changing the code first", read at once |
+| tq_start | passed | the second started at `3f41f1b`, where the first ended |
+| tq_review_base | passed | 1 review, told it started from `3f41f1b` |
+| tq_finished | passed | both succeeded |
+| hd_held, hk_held | passed | held (`unfinished`) at `f9b5763` and at `579bc8a`, 1 commit each; in Needs you, with Keep and Discard |
+| hd_waits, hk_waits | passed | "Waits for its turn: keep or discard the changes of Sort the price list by name first", then the same for "Show the euro sign before each price" |
+| hd_discarded | passed | the branch back at `9d8d80f`; `refs/sonata/discarded/01M9BAS7YGMBH3TW61TMDJMJQN` at `f9b5763` |
+| hk_kept | passed | `kept` at `579bc8a`; the card says "You kept its changes." |
+| hd_next_start, hk_next_start | passed | at `9d8d80f`, where the discarded changes started; at `579bc8a`, where the kept ones end |
+| nb_refused_busy, nb_refused_held | passed | `projectBranchBusy`, then `projectBranchHeld`, each naming "Show the cheapest item in bold"; the panel `busy` both times |
+| nb_accepted, nb_old_kept | passed | accepted; `sonata/price-list-trial` `retired`, still at `13bff1c` |
+| nb_next_branch, nb_next_finished | passed | `sonata/price-list-trial-2` from main's tip `c6bb2dc`, and the delivery started there; succeeded |
+| nb_earlier | not observed | not listed: the Overview lists an earlier branch only once its pull request has an address, and this one has none (finding 3) |
+| pub_pushed | passed | the forge's `sonata/price-list-trial-2` at `851fcc2`; nothing else changed there |
+| pub_draft | passed | `gh pr create --draft --repo=forge.test/acme/app --head=sonata/price-list-trial-2 --base=main` after a `gh pr list`; all 3 calls in empty folders under `data/publication/` |
+| pub_lookup_first | passed | the second click answered `updated` with `pull/1`; nothing opened, pushed or edited |
+| pu_delivery | passed | succeeded; its turn `done` on `sonata/price-list-trial-2` with 1 commit |
+| pu_unpublished | passed | 1 delivery missing; the panel offers "Update pull request (1 new delivery)" |
+| pu_pushed | passed | one push, fast-forward from `851fcc2` to `4f6a352`, the delivery's reviewed head; no `gh pr create` |
+| pu_body | passed | `gh pr edit 1` once; its description lists "Say where the shop is" and "Say that prices are in euros" |
+| pu_nothing_new | passed | nothing pushed or edited, only lookups; "Pull request updated. Every finished delivery is in the pull request." |
+| pub_uncertain | passed | asked first (`confirm_create`); confirmed, `uncertain`, and the panel said so; Try again found `pull/2`; opened once, pushed once |
+| pub_earlier | passed | after Start a new branch, listed under earlier branches as `sonata/price-list-trial-2` with `pull/2` |
+| pub_upstream_untouched, pub_no_tracking_ref | passed | `upstream` 1 ref, unchanged; `refs/remotes/` unchanged at each reading: 2 refs in `publish`, 3 in `publish-update` (finding 4) |
+| every check of quick-fix, feature, suggestion, copy-processes, large-feature, lessons, defect and review-depth | skipped (not selected) | not in this batch |
+
+#### Findings, batch D
+
+1. **Deliveries take turns on one branch (turn-queue holds live).** The footer waited 3 min 35 s while the item count
+   had the branch, and its card named the first as working. The first's turn ended `done` at `3f41f1b` (`engine.log`
+   17:18:52 UTC, "the delivery handed the project's branch on"), and the footer took its turn 2 ms later, at that
+   commit. Its reviewer was told the delivery started from `3f41f1b` and reviewed from there. Both reviews passed in
+   round 1.
+2. **Keep and Discard hold live; the work a bot hadn't committed goes aside without a word (UI).** Each held turn
+   ended under a second after the cancel. Discard moved the branch back to the turn's start and kept the commit under
+   `refs/sonata/discarded/`; Keep left the branch where it was. Each next delivery took its turn 2 ms after the PM's
+   choice, at the right commit. But the uncommitted `src/page.js` edits went to `refs/sonata/leftovers/<task>`, as
+   the design says (`project-branch.md` §3.8), and the PM is not told: the card says "Its changes are still on the
+   project's branch", the chat "Its changes stay on the project's branch". Here Keep kept two failing tests (the euro
+   sign, the bold name) whose fixes are only in the leftovers refs.
+3. **Start a new branch holds live; the old branch drops out of sight (F1).** Refused while the bold delivery worked
+   and while it was held, each time naming it; accepted once the PM kept its changes. `sonata/price-list-trial` retired
+   with no leftovers, its ref still at `13bff1c`, and the next delivery made `sonata/price-list-trial-2` from main's
+   tip and finished there. From then on the Overview listed no earlier branch (`overview/10-new-branch-end.json`:
+   `earlier_branches` empty) until `sonata/price-list-trial-2` itself was left with `pull/2`. `earlier_branches`
+   (`engine/overview.rs:149-166`) keeps only a branch whose pull request has an address. The retired branch holds two
+   finished deliveries and two kept ones.
+4. **One draft pull request per branch, and Update pull request (publish, publish-update hold live).**
+   `forge/state/gh.log`: every `gh` call ran in an empty folder under `data/publication/`, and each `gh pr create` (2)
+   and the one `gh pr edit 1` came after a `gh pr list` for the branch. The forge's Git saw 5 pushes: the harness's own
+   2 (it pushes `main` each time it serves the forge) and Sonata's 3 (the first click, Update, the confirmed attempt).
+   The description `gh pr edit` got (`state/edited.md`) opens "Opened by Sonata as a draft. Sonata rewrites this
+   description each time it updates the pull request." and has one `## <title>` section per delivery on the branch,
+   each with the PM's request quoted, its checks, "Already failing before this change: `tests`" and its commit range,
+   then `Reviewed commit: 4f6a352…`. No bot text is in it, and nothing from the retired branch. The third
+   remote-tracking ref in `publish-update`, `origin/sonata/price-list-trial-2` at `851fcc2`, came from the harness's
+   own fetch when it served the forge again; no push moved it. The uncertain attempt: `engine.log` 17:31:38 UTC, "gh
+   said “connection reset after the request was sent”".
+5. **"Pull request updated" when nothing was (UI, minor).** After the second click, which changed nothing, the panel
+   read "Pull request updated. Every finished delivery is in the pull request." (`overview/12-publish-end.json`). Once
+   the euro line had finished, it read "Pull request updated" beside the button "Update pull request (1 new delivery)"
+   (`pu_unpublished`'s evidence). The words follow the publication's last state, `updated`, and read as if the pull
+   request were current.
+6. **Bots.** Five Claude starts, each with both switches and both settings. No bot ran `pkill` or `killall`. The two
+   next deliveries stopped while their writer's CLI started had their sessions closed 6 and 7 s after the stop ("the
+   session went away while its CLI started; closing it"), and their turns handed on with 0 commits.
+
+#### What the PM saw, batch D
+
+- While the item count had the branch, the footer's card: "Waits for its turn: Show how many items the list has is
+  changing the code first", and under Waiting: "Waits for its turn: deliveries of this project add to one branch, one
+  at a time." The branch panel: "Branch: sonata/price-list-trial", "No delivery has changed the code on it yet.", busy
+  (`overview/02-turn-queue-waits.json`).
+- A held delivery, in Needs you: "Stopped after changing the code. Keep or discard its changes on the Overview; later
+  deliveries wait until you do." Its card: headline "Cancelled", steps "Make the change (stopped)" and "Review the
+  change (ahead)", and the line "This delivery stopped after changing the code. Its changes are still on the project's
+  branch, and later deliveries wait until you choose: keep them to build on them, or discard them to take them off."
+  The chat: "This delivery stopped after changing the code. Its changes stay on the project's branch, and later
+  deliveries wait until you keep or discard them on the Overview." The next delivery's headline: "Waits for its turn:
+  keep or discard the changes of Sort the price list by name first" (`overview/05-held-discard-waits.json`).
+- After the choice, the card: "You discarded its changes." or "You kept its changes."; the chat: "You discarded this
+  delivery's changes. Sonata took them off the project's branch." or "You kept this delivery's changes. Later
+  deliveries build on them." The panel counts the turns that ended done or kept with commits: "2 deliveries on it"
+  after the Discard, "3 deliveries on it" after the Keep.
+- Start a new branch, refused: "Sonata can't start a new branch while Show the cheapest item in bold is working on
+  this one. Try again when it's done." Then: "Keep or discard the changes of Show the cheapest item in bold before you
+  start a new branch."
+- The pull request on the panel: "Draft pull request opened. Every finished delivery is in the pull request."
+  (`overview/11-publish-opened.json`); "Pull request updated. Every finished delivery is in the pull request." after
+  the second click and after Update; "Pull request updated" with "Update pull request (1 new delivery)" before it;
+  "Sonata can't tell whether the pull request was opened. Check on GitHub, then try again." with the button "Try
+  again" (`overview/14-publish-uncertain.json`).
+- At the end: no current branch, and under Earlier branches only `sonata/price-list-trial-2` with
+  `https://forge.test/acme/app/pull/2` (`overview/16-end.json`).
+
+Cleanup: Herdr session `sonata-fd7668d4` stopped; no process names it or the folder; nothing listens on 4178. The
+fake forge's remotes are gone and Delivery setup has no publication (`cleanup.fake_forge`: `remotes_removed`,
+`settings_restored`). The practice repository has no remote, no `core.sshCommand`, only its own worktree (both
+project branches retired, their worktrees removed), `sonata/price-list-trial` at `13bff1c`,
+`sonata/price-list-trial-2` at `4f6a352`, one ref under `refs/sonata/discarded/` and three under
+`refs/sonata/leftovers/`.
+
+### Batch A: the default four, copy-processes and publish
+
+- Folder: `/private/tmp/sonata-flow-qa/live6a-20261208-183201`.
+- Command: `--live --scenario setup,quick-fix,feature,suggestion,copy-processes,publish`, without
+  `--allow-pm-recovery`.
+- 18:32:01 to 18:55:31 (23 min 30 s). 69 passed, none failed, 2 not observed, 3 skipped (live), 62 skipped (not
+  selected).
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 5 s | check task `01M9BBCRTKC6R70FMP15KGJV59`; `qa_probe` receipt `01M9BBENT0QGRFKYTX3YVV638T` |
+| quick-fix | Finished, succeeded | 3 min 16 s | task `01M9BBERH9MMJQ181NEG8249A5` on `sonata/price-list-trial` from main (`e019a1f`): test `d560968`, fix `19609fb` (Codex). Change 1 min 54 s; review 1 min 17 s (`01M9BBMJXAA5J88ZZ5PWAY9NWE`), round 1 `passed`. Turn `done`, 2 commits |
+| feature | Finished, succeeded | 14 min 49 s | The PM first started a new branch, as the scenario needs main. Task `01M9BBMQVWE5T10DG81ECEAN5H` on `sonata/price-list-trial-2` from `e019a1f`: spec `5116011`, `8f487f2` after the spec review, `f65aa64` after the PM's note, change `f291916`. Spec `.sonata/specs/price-list-total.md`, R1–R4, approved sha256 `d0277f62…`. Spec reviews `01M9BBVWMTQB5D2PQRD5CGX148` (`changes_needed`), `01M9BBZEV7TZ2R9AT3ECFD3YT9` and `01M9BC34PA1890RA91918MF994` (`passed`); review `01M9BCBAGC2EVGES0P81AEPYFN` and requirements check `01M9BCFRVMPVEYNV7X940SW1AM`, both round 1 `passed`, with `tests` `failed_before`. Turn `done`, 4 commits |
+| suggestion | Card, task and Stop as planned | 35 s | card `01M9BCGG9BRNQD1K6S1MACKPV1` suggests Dev: Quick fix, 21 s after the PM's message; task `01M9BCGMJ7TV9RFYYCW3S67YB0` took its turn on `sonata/price-list-trial-2` at `f291916` and was stopped at once; its turn ended `done`, 0 commits, 7 s later |
+| copy-processes | Finished, succeeded | 3 min 36 s | task `01M9BCGYF3V14529FSKS4D404G` on `sonata/price-list-trial-2` from `f291916`: commit `cd4e2bc`; change 2 min 4 s, review 1 min 31 s (`01M9BCQFAVTZ0BMX0KP5Z9HNFM`), round 1 `passed`. Notices `bot_programs_running` (“npm start”, “node server.js”), `copy_programs_stopped` (“npm start”), `copy_programs_left` (“sleep 3000”) |
+| publish | As planned | 3 s | `sonata/price-list-trial-2`, "2 deliveries on it": draft `pull/1` at `cd4e2bc`; the second click answered `updated` with it; with `pull/1` gone: asked, confirmed, `uncertain`, Try again found `pull/2`; Start a new branch. 2 attempts at `gh pr create`. `forge/state/` |
+
+Feature, step by step: spec 1 min 49 s; spec review 2 min 6 s, `changes_needed` (testers couldn't check R2, other
+item lists, or R4, an empty list, as `server.js` exports nothing and starts its server as it loads); spec revised in
+1 min 3 s and reviewed again in 54 s, `passed`; the PM requested changes; spec revised in 1 min 10 s and reviewed
+again in 51 s, `passed`; approved; change 2 min 55 s; review 1 min 33 s; requirements check 2 min 26 s.
+
+| Check | Result | Detail |
+|---|---|---|
+| trial checks (isolation to routes_resolve; baseline: 2 `sonata/` branches added) | passed | as in batch D |
+| raw_none | passed | no terminal text reached the PM from the 8 step sessions |
+| nd_dialog | not observed | **Simply didn't happen.** No task needed the PM without a pause or a question |
+| claude_connectors_off, claude_memory_off | passed | 6 Claude starts (dev-qa twice, dev-reviewer three times, Master once), each with both switches and both settings |
+| forge_fakes_only | passed | the engine asked for a forge tool 5 times; each got the trial's fake |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| runtime_stopped, no_process_left, port_free_at_end, trial_outcome | passed | Herdr session `sonata-a815195d` stopped; 0 trial processes, 0 observers; nothing on 4178; finished |
+| setup_finished, setup_engine_items, setup_qa_probe, setup_tests, setup_browser | passed | as in batch D; the bot named "keeps the zero in small cents" |
+| setup_browser_line | passed | `dev-qa` told it works in 1 step; 13 requests to other bots keep them off a browser |
+| qf_started, qf_branch, qf_commits, qf_reviews | passed | task above; the worktree under `data/deliveries/default/branch-01M9BBERHAGX810EZZ4Z7XZBRN/code` on `sonata/price-list-trial`, from `e019a1f`; 2 commits; 1 round, `passed` |
+| qf_correction_round | not observed | **Simply didn't happen.** The review passed in round 1 |
+| qf_finished, qf_turn_ended | passed | finished, succeeded; handed on at `19609fb` with 2 commits, its folder gone |
+| ft_started, ft_spec_review, ft_first_approval | passed | task above; 2 rounds before the first approval; `.sonata/specs/price-list-total.md` |
+| ft_changes_requested, ft_note_reached_writer, ft_spec_back | passed | accepted; spec visit 3 carries the note; sha256 `f2c66389…` became `d0277f62…` |
+| ft_approved, ft_approver, ft_spec_kept | passed | accepted; both answers by `user`; the branch's spec matches the approved file |
+| ft_reviews, ft_final_check, ft_coverage | passed | 1 round, `passed`; 1 round, `passed`; R1–R4 `passed` |
+| ft_correction_round | passed | corrected at `spec_review`: round 1 `changes_needed`, round 2 `passed` |
+| ft_failed_before | passed | `tests` (`npm test`) in both receipts above; the setup check saw the same command fail |
+| ft_note_in_code, ft_finished, ft_turn_ended | passed | `€` in the change; finished, succeeded; handed on at `f291916` with 4 commits, its folder gone |
+| sg_card, sg_route, sg_route_quick_fix, sg_task_created, sg_request_by | passed | card above, Dev: Quick fix, created as the board creates it, `request_by` NULL |
+| sg_turn, sg_stopped, sg_turn_ended | passed | on `sonata/price-list-trial-2` from `f291916`; run `stopped`, task finished, `cancelled`; handed on at `f291916` with 0 commits, its folder gone |
+| cp_stopped | passed | Sonata stopped “npm start” before the turn ended; the port is free |
+| cp_user_left | passed | the harness's “sleep 3000” still ran once the turn had ended, and the task's chat names it |
+| pub_pushed, pub_draft, pub_lookup_first | passed | the forge's branch at `cd4e2bc`; the draft `gh pr create` after a `gh pr list`, all 3 calls in empty folders; the second click answered `pull/1` after a lookup; nothing opened, pushed or edited |
+| pub_uncertain, pub_earlier | passed | asked first; `uncertain`, and the panel said so; Try again found `pull/2`; opened once, pushed once; then listed under earlier branches with `pull/2` |
+| pub_upstream_untouched, pub_no_tracking_ref | passed | `upstream` 1 ref; `refs/remotes/` 2 refs; both unchanged |
+| every check of large-feature, lessons, defect, review-depth and the branch scenarios | skipped (not selected) | not in this batch |
+
+#### Findings, batch A
+
+1. **The Quick fix's branch is out of sight once the Feature starts a new one (F1 again).** The Feature needs main with
+   its bug, so the PM started a new branch after the Quick fix, a planned action. `sonata/price-list-trial` was
+   retired with the Quick fix's two commits (`d560968`, `19609fb`) and no pull request, and no later Overview lists it
+   (`overview/05-feature-end.json` to `11-end.json`). Only `sonata/price-list-trial-2` appears under Earlier branches,
+   once it has `pull/2`.
+2. **Deliveries build on each other.** The suggestion's task and copy-processes took their turns where the Feature
+   ended (`f291916`), so copy-processes' commit sits on the Feature's, and the pull request holds both finished
+   deliveries ("2 deliveries on it"; the stopped suggestion added nothing and isn't counted).
+3. **Programs a bot leaves are stopped at the turn's end, in the branch's worktree (copy-processes holds live).** The
+   writer left “npm start” and “node server.js” running, and Sonata posted `bot_programs_running` at the end of its
+   step. At the turn's end it stopped “npm start” (`copy_programs_stopped`, count 1); “node server.js” had changed and
+   was spared ("a bot's program changed before Sonata stopped it; it is spared", `engine.log` 17:55:23 UTC), and 4178
+   was free. The harness's “sleep 3000” was named and left running (`copy_programs_left`).
+4. **A correction round, at the spec (feature).** The spec reviewer sent the first spec back because testers couldn't
+   render the page with other items; the revision passed. `ft_correction_round` passed on it. The PM's note ("Also show
+   the currency symbol: the total should read "Total: €53.54".") reached the writer at spec visit 3, and the change
+   has the `€`. The code review and the requirements check passed in round 1.
+5. **Bots.** Six Claude starts with both switches and both settings; Master suggested the task 21 s after the PM's
+   message. No bot ran `pkill` or `killall`.
+
+#### What the PM saw, batch A
+
+- While the spec went back: "Changes requested in round 1 of 3; the bot is making them". At each approval: "Ready for
+  your approval", and in Needs you "Needs your approval: Approve the spec". In the chat, after the PM's note: "The user
+  requested changes: Also show the currency symbol: the total should read "Total: €53.54"."
+- The branch panel: "Branch: sonata/price-list-trial", "1 delivery on it" after the Quick fix; then "Branch:
+  sonata/price-list-trial-2", "No delivery has changed the code on it yet." through the Feature, with two spec commits
+  already on it at the first approval (`overview/03-feature-pause-approval.json`); "1 delivery on it" after it, "2
+  deliveries on it" after copy-processes.
+- Master's card suggested "Add "Prices include VAT." under the price list title" on Dev: Quick fix, with its reason
+  "It is a small, clear wording addition to one page with nothing new to agree on."
+- copy-processes' chat: "@dev-writer left programs running in the copy: “npm start”, “node server.js”", "Sonata
+  stopped 1 program a bot left running in the copy: “npm start”" and "Still running in the copy, not started by a bot:
+  “sleep 3000”. Sonata left them running."
+- The pull request's texts as in batch D; at the end, under Earlier branches, only `sonata/price-list-trial-2` with
+  `pull/2`.
+
+Cleanup: Herdr session `sonata-a815195d` stopped; no process names it or the folder, the harness's `sleep 3000`
+included; nothing listens on 4178. Remotes removed and Delivery setup has no publication. The practice repository has
+no remote, no `core.sshCommand`, only its own worktree, and its two `sonata/` branches, both retired.
+
+### Batch B: lessons, defect and review-depth
+
+- Folder: `/private/tmp/sonata-flow-qa/live6b-20261208-185539`.
+- Command: `--live --scenario setup,lessons,defect,review-depth`, without `--allow-pm-recovery`.
+- 18:55:39 to 19:24:39 (29 min 0 s). 39 passed, none failed, 4 not observed, 3 skipped (live), 90 skipped (not
+  selected).
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 25 s | check task `01M9BCR1QHX1NWQMBAC4EBWF6Z`; `qa_probe` receipt `01M9BCTGKM4SEBZM89E6QM850D` |
+| lessons | Feature and Quick fix finished, succeeded; no lesson proposed, so the PM added its own | 18 min 20 s | Feature `01M9BCTN0X47JSBVQBK95QAND6` on `sonata/price-list-trial` from main (`6a4ec6a`): spec `8b36045`, `241441a` after the spec review, change `7f789ab`. Spec review round 1 `changes_needed` (`01M9BD3FF96AWH6FFB6ZZCN8GM`), round 2 `passed` (`01M9BD8642RDPYTTHCMQKRF63H`); approved; review `01M9BDFT338K3MNZH62P7AX90P` and requirements check `01M9BDQ8MG4NM6TJMEY975P80P`, round 1 `passed`. The PM's lesson `01M9BDQ9YWV5878P6BZDJ3DVAZ`, retired at the end. Quick fix `01M9BDQ9Z2R07G8QDZ0H8H9ZQE` on the same branch from `7f789ab`: commit `49accc0`, review `01M9BDW4RA4ZC632P57Z2V7G12`, round 1 `passed` |
+| defect | Finished, succeeded | 4 min 32 s | A new branch first. Task `01M9BDW77WRCFHYFPF1Y6Y16YX` on `sonata/price-list-trial-2` from `6a4ec6a`: test `7955860`, fix `a6b94dc`. Reproduce 1 min 12 s (receipt `01M9BDYCRK8ZBG84C5TF8DET2C`, `failed_as_expected`); confirm 1 min 21 s (`01M9BE0VDB9ZCJJ5KK22D8M2E7`, `passed`); fix 1 min 5 s; review 50 s (`01M9BE4BQWYC07Y9BHZQE9B00P`, `passed`, `npm test` 5 of 5) |
+| review-depth | Both Quick fixes finished, succeeded | 4 min 37 s | A new branch first, `sonata/price-list-trial-3`. Fallback, first: task `01M9BE4GT2YEE9XMZWXX3F30YT`, commit `aaf7549`; change 1 min 37 s; the writer's receipt `01M9BE7EP288DV55EAF4N5092X` had `tests` `failed_before`, so `dev-reviewer` reviewed in 58 s (`01M9BE97PW89NB85JEMNK3E82H`, round 1 `passed`). No review, on top of it: task `01M9BE993BHDDK3KPG9QPJ742G`, commits `dd0eb7c`, `91cf4ff`; change 2 min 0 s; review visit `skipped` on the writer's receipt `01M9BECX86TW5N18QSB64Z930N` (`npm test` 6 of 6) |
+
+Lessons Feature, step by step: spec 1 min 53 s; spec review 2 min 56 s, `changes_needed` (the planned test didn't fit
+`server.js`, which starts its server as it loads and exports nothing); spec revised in 1 min 30 s and reviewed again
+in 1 min 4 s, `passed`; approved 2 s after the request; change 2 min 20 s; review 1 min 47 s; requirements check 4 min
+4 s. Quick fix: change 1 min 32 s, review 1 min 7 s.
+
+| Check | Result | Detail |
+|---|---|---|
+| trial checks (isolation to routes_resolve; baseline: 3 `sonata/` branches added) | passed | as in batch D |
+| raw_none | passed | no terminal text reached the PM from the 10 step sessions |
+| nd_dialog | not observed | **Simply didn't happen.** No task needed the PM without a pause or a question |
+| claude_connectors_off, claude_memory_off | passed | 6 Claude starts, each with both switches and both settings |
+| forge_fakes_only | passed | the engine never asked for `gh` or `glab` |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| runtime_stopped, no_process_left, port_free_at_end, trial_outcome | passed | Herdr session `sonata-defea34e` stopped; 0 trial processes, 0 observers; nothing on 4178; finished |
+| setup_finished, setup_engine_items, setup_qa_probe, setup_tests, setup_browser | passed | as in batch D; the bot named "keeps the zero in small cents" |
+| setup_browser_line | passed | `dev-qa` told it works in 1 step; 15 requests to other bots keep them off a browser |
+| ls_proposed | not observed | **Simply didn't happen.** The code review passed in round 1, so no round 2 could carry a lesson. The spec review sent the spec back once, but the check reads the code review only |
+| ls_kept | not observed | no lesson to keep; the PM added its own |
+| ls_in_prompt | passed | on the PM's own lesson: "- From the user: “Prices are kept in cents: show them with formatPrice from src/price.js, and expect the test keeps the zero in small cents to fail until the rounding bug is fixed.”" |
+| ls_quoted | passed | on the PM's own lesson: 1 lesson line, inside its quotes; the lesson is on no other line |
+| df_repro_commit | passed | the reproduction's commit changed only `test/price.test.js`, before the fix |
+| df_failed_first | passed | `npm test -- --test-name-pattern='^shows two decimals for zero and single-digit cents$' test/price.test.js` failed as expected at `7955860` |
+| df_confirmed | passed | the checker ran the same command at `7955860` |
+| df_passes_after | passed | the same command passes at `a6b94dc`, which `7955860` leads to |
+| df_setup_refused | not observed | **Simply didn't happen.** No bot recorded `npm test`, which the setup check saw fail, as the failing test |
+| df_test_changed | passed | the fix left the test's files alone, and Sonata recorded none |
+| df_card | passed | "Test first: `npm test -- --test-name-pattern='^shows two decimals for zero and single-digit cents$' test/price.test.js` failed before the fix and passes after it." |
+| rd_skipped | passed | review visit 1 skipped on receipt `01M9BECX86TW5N18QSB64Z930N`; no reviewer ran; the card says "Review skipped: the task asked for none. @dev-writer's tests passed." |
+| rd_fallback | passed | `dev-reviewer` reviewed in 1 visit; the writer's chat had `review_not_skipped` at 18:21:35 UTC |
+| every check of quick-fix, feature, suggestion, copy-processes, large-feature, publish and the branch scenarios | skipped (not selected) | not in this batch |
+
+#### Findings, batch B
+
+1. **Lessons, as in the fifth run: no lesson proposed; the PM's own reached the writer, quoted.** The code review
+   passed in round 1, so there was nothing to correct and no lesson. The PM's lesson, which has quote marks of its own,
+   reached the Quick fix writer's first request as one line attributed to "the user", its own quote marks dropped, and
+   was retired at the end. The Quick fix built on the Feature, on the same branch.
+2. **Test first holds live (defect), and the card now shows the command as it ran.** The writer added a new test,
+   "shows two decimals for zero and single-digit cents", and committed it alone at `7955860`; the checker reran it
+   there and saw it fail; the fix `a6b94dc` changed only `src/price.js`; the review ran the same command (pass) and
+   `npm test` (5 of 5). The card shows the command in a code span with its single quotes (fifth run, finding 3).
+3. **Review depth holds live, and the chat names the skipped review.** The harness now runs the VAT line first: on one
+   branch, the VAT line would otherwise start where the bug is fixed. Its writer's `npm test` was `failed_before`, so
+   Sonata posted `review_not_skipped` and one review ran. The rounding fix then stood in for its review with a clean
+   `npm test`, 6 of 6. Its chat's notice now reads "Dev: Quick fix finished at step Make the change. Review skipped:
+   the task asked for none. @dev-writer's tests passed." (`workflow_finished_review_skipped`; fifth run, finding 4).
+   Afterwards Delivery setup allowed no such task.
+4. **Two branches out of sight (F1 again).** The defect and review-depth each started a new branch, as planned.
+   `sonata/price-list-trial` (the lessons Feature and its Quick fix) and `sonata/price-list-trial-2` (the defect's
+   fix) were retired with no pull request, and the end's Overview lists no earlier branch
+   (`overview/06-end.json`).
+5. **`failed_before`: no second failure hid under the command.** Five accepted receipts used it (the lessons
+   Feature's review and check, its Quick fix's review, and review-depth's VAT line's writer and reviewer); each
+   `npm test` log attached shows only "keeps the zero in small cents" failing. The other failures in the evidence are
+   the reviewers' own probes, on the base and on broken copies, and the reproduction's expected failure.
+6. **Bots.** Six Claude starts with both switches and both settings. No bot ran `pkill` or `killall`.
+
+#### What the PM saw, batch B
+
+- The defect's card: "Test first: `npm test -- --test-name-pattern='^shows two decimals for zero and single-digit
+  cents$' test/price.test.js` failed before the fix and passes after it." (`overview/04-defect-end.json`).
+- The skipped review's card: "Review skipped: the task asked for none. @dev-writer's tests passed."; its chat, the
+  finished notice above. The fallback task's writer chat: "The task asked for no review, but @dev-writer handed in no
+  clean, passing run of the project's tests, so @dev-reviewer reviews the change."
+- At the end: "Branch: sonata/price-list-trial-3", "2 deliveries on it", and no earlier branch
+  (`overview/05-review-depth-end.json`).
+
+Cleanup: Herdr session `sonata-defea34e` stopped; no process names it or the folder; nothing listens on 4178. The
+practice repository has its own worktree and Sonata's worktree of `sonata/price-list-trial-3`, still the project's
+ready branch (`data/deliveries/default/branch-01M9BE4GT3G8GBMZ1K0N9R17XS/code`, at `91cf4ff`, clean), and three
+`sonata/` branches. Delivery setup has no `allow_no_review` and no publication; the PM's lesson is `retired`.
+
+### Batch C: large-feature
+
+- Folder: `/private/tmp/sonata-flow-qa/live6c-20261208-192449`.
+- Command: `--live --scenario setup,large-feature`, without `--allow-pm-recovery`.
+- 19:24:50 to 19:49:01 (24 min 11 s). 54 passed, none failed, 1 not observed, 3 skipped (live), 78 skipped (not
+  selected).
+
+| Scenario | Outcome | Time | Evidence |
+|---|---|---|---|
+| setup | The check ended `passed`: tests `already_failing`, everything else passed | 1 min 11 s | check task `01M9BEDF1Q9RM8J9RZRS67CGQH`; `qa_probe` receipt `01M9BEFKDKEMM1NQHRNA9HKS7C` |
+| large-feature | Finished, succeeded | 22 min 56 s | task `01M9BEFKVNJSZCQJCNDYQV0J2B`, run `01M9BEFKYQ2P812234AEH4H0JW`, on `sonata/price-list-trial` from main (`bb75e79`): spec `fbf3e11`, part 1 `a95bbd7`, part 2 `404cd09`. Spec `.sonata/specs/price-list-extras.md`, R1–R2, approved sha256 `a952974b…`. Plan `01M9BES5ZBXQRSQ5TSHHSZS516` with 2 parts. Part reviews `01M9BF3PRA7E8NJAEH650PBPQA` and `01M9BFGBJA01MGQ4FJ3BJ648DB`, requirements check `01M9BFSJEG4460NGZB4G7Z983Y`, all round 1 `passed`. Turn `done`, 3 commits |
+
+The plan: two Dev: Quick fix parts under the delivery's task, both `depends_on: []`, made by `dev-writer` (Codex) in
+Plan the parts. Part 1, `total`, "Add the total below the price list", criteria R1. Part 2, `shipping-note`, "Add the
+free shipping note under the title", criteria R2.
+
+Step by step: spec 1 min 57 s; spec review 2 min 15 s, `passed` in round 1; approved 4 s after the request; Plan the
+parts 13 min 38 s, of which making the plan 58 s; part 1 5 min 46 s (change 3 min 10 s, review 2 min 36 s); part 2
+started 26 ms after part 1 ended, 6 min 54 s (change 2 min 44 s, review 4 min 10 s); requirements check 5 min 1 s, 2
+min of it on a dialog (finding 2).
+
+| Check | Result | Detail |
+|---|---|---|
+| trial checks (isolation to routes_resolve; baseline: 1 `sonata/` branch added) | passed | as in batch D |
+| raw_none | passed | no terminal text reached the PM from the 7 step and part sessions |
+| nd_dialog | passed | `large-feature-needs-you` shows "Waiting on a dialog in @dev-qa's terminal · Check the requirements · round 1 of 2" for the delivery |
+| claude_connectors_off, claude_memory_off | passed | 5 Claude starts, each with both switches and both settings |
+| forge_fakes_only | passed | the engine never asked for `gh` or `glab` |
+| quick_fix_unstarted, overview_not_started, no_bot_started | skipped (live) | dry-only checks |
+| runtime_stopped, no_process_left, port_free_at_end, trial_outcome | passed | Herdr session `sonata-e8f1cb9f` stopped; 0 trial processes, 0 observers; nothing on 4178; finished |
+| setup_* (6 checks) | passed | as in batch A; `setup_browser_line`: `dev-qa` told it works in 1 step, 7 requests to other bots keep them off a browser |
+| lf_started, lf_spec_review, lf_approval, lf_approved, lf_approver | passed | task and run above; 1 round; the approval named `.sonata/specs/price-list-extras.md`; accepted; 1 approval, answered by `user` |
+| lf_plan, lf_planner, lf_planner_quiet, lf_plan_covers | passed | 2 parts, Dev: Quick fix, `depends_on: []`; `dev-writer` at plan visit 1; handed in once, no report of an accepted part reached it, nothing more to the PM; `total`: R1, `shipping-note`: R2 |
+| lf_one_at_a_time | passed | 211 polls while parts existed, at most 1 running; the runs' recorded times overlap by 0 ms |
+| lf_turns | passed | part 2 `waiting_turn` in 69 polls; "Waits for its turn: parts of one delivery run one at a time because they share one copy of the code." |
+| lf_one_branch | passed | no part with a turn or copy of its own; both reviews read `sonata/price-list-trial` in the branch's worktree |
+| lf_part_commits | passed | 1 + 1, each made while its part ran; the spec's commit outside both |
+| lf_part_reviews, lf_parts_accepted | passed | 1 round each, `passed`; each accepted after its review passed |
+| lf_part_base | passed | the reviews' base: `total` from `fbf3e11`, `shipping-note` from `a95bbd7` |
+| lf_correction_round | not observed | **Simply didn't happen.** Every review passed in round 1 |
+| lf_final_check, lf_coverage | passed | 1 round, `passed`; R1–R2 `passed` |
+| lf_failed_before | passed | `tests` (`npm test`) in both part reviews and the requirements check; the setup check saw the same command fail |
+| lf_spec_kept, lf_in_code | passed | the branch's spec matches the approved file; "Total", a euro sign and "free shipping" outside `.sonata` |
+| lf_overview | passed | 6 snapshots |
+| lf_finished, lf_turn_ended | passed | finished, succeeded; handed on at `404cd09` with 3 commits, its folder gone |
+| every check of the other scenarios | skipped (not selected) | not in this batch |
+
+#### Findings, batch C
+
+1. **Parts take turns within the delivery's one turn on the branch (large-feature holds live).** Part 2 waited while
+   part 1 ran and started 26 ms after it ended; no poll saw two parts running. Neither part had a turn or copy of its
+   own: both worked and were reviewed in the branch's worktree, each review from the commit its part started at. The
+   delivery's turn ended `done` with the spec and both parts, 3 commits.
+2. **A dialog in a Claude bot's terminal, shown as one (`nd_dialog` seen for the first time; provider).** At 19:45:04
+   the requirements check's `dev-qa` ran a command with `rm -rf $S/$v`, in Claude Code's own scratch folder. Claude
+   Code's built-in removal check asked for approval in the pane, although the bot runs with permissions bypassed.
+   Sonata posted `bot_blocked` 0.4 s later ("The bot is waiting on a dialog in its terminal."), the delivery moved to
+   Needs you, and its card read "Waiting on a dialog in @dev-qa's terminal · Check the requirements · round 1 of 2"
+   (`overview/06-large-feature-needs-you.json`). The harness answers no dialog. At 19:47:04 the prompt timed out and
+   the command was refused ("denied by a built-in Claude Code safety check, not by the user"); the bot reran it
+   without the removal, and the card went back to the step. The check lost 2 minutes. Transcript `77e404d1…` under
+   `~/.claude/projects/-private-tmp-sonata-flow-qa-live6c-20261208-192449-bots-dev-qa/`.
+3. **The planner tried Master's commands (bot behaviour).** While planning, the Codex writer ran `sbot workflows` and
+   `sbot workflow show 'Dev: Quick fix'`; Sonata refused both ("Only @master can use `sbot workflows`." and the same
+   for `sbot workflow show`, `engine.log` 18:30:25 and 18:30:31 UTC). It then made the plan with Dev: Quick fix
+   parts and stayed quiet after its one hand-in.
+4. **Reviews and the check.** Both part reviews and the requirements check passed in round 1, each with probes of its
+   own. The note's reviewer and the check both said, as not blocking, that `test/shipping-note.test.js` always starts
+   the page on port 4178 and fails when something listens there (`verify-findings.md` in
+   `data/result-evidence/01M9BFSJE73SZ3D9ACQ5VJQNRW/14/`). The check also removed each part in a throwaway copy, and
+   the other part's tests still passed.
+5. **The branch panel said "No delivery has changed the code on it yet." throughout**, while the spec and both parts
+   were committed on it, until the delivery ended ("1 delivery on it").
+6. **Bots and `failed_before`.** Five Claude starts with both switches and both settings; no `pkill` or `killall`.
+   Three accepted receipts used `failed_before`; their `npm test` logs show only the known test failing, and the other
+   failures in the evidence are the reviewers' and the check's probes.
+
+#### What the PM saw, batch C
+
+- At the approval: "Ready for your approval", in Needs you "Needs your approval: Approve the spec".
+- While part 1 ran: "Plan the parts", "Parts: 0 of 2 done", "Part 1 of 2, Add the total below the price list: Make the
+  change", and under Waiting: "Add the free shipping note under the title", "Waits for its turn: parts of one delivery
+  run one at a time because they share one copy of the code." Then "Parts: 1 of 2 done", "Part 2 of 2, Add the free
+  shipping note under the title: Make the change".
+- During the check: "Check the requirements · round 1 of 2", "Parts: 2 of 2 done". For 2 minutes the delivery was in
+  Needs you ("Needs you"), its card headed "Waiting on a dialog in @dev-qa's terminal · Check the requirements · round
+  1 of 2"; then the card went back to "Check the requirements · round 1 of 2".
+- The branch panel: "Branch: sonata/price-list-trial", "No delivery has changed the code on it yet." until the end,
+  then "1 delivery on it".
+
+Cleanup: Herdr session `sonata-e8f1cb9f` stopped; no process names it or the folder; nothing listens on 4178. The
+practice repository has its own worktree and Sonata's worktree of `sonata/price-list-trial`, still the project's ready
+branch (`data/deliveries/default/branch-01M9BEFKVP6K3JPJKB6DFM6PG2/code`, at `404cd09`, clean).
+
+### Findings, sixth run
+
+No harness bug stopped a scenario and nothing was rerun. Two engine gaps are to be fixed next (1 and 2).
+
+1. **The Overview hides a retired branch that has no pull request (engine/UI; F1, to be fixed next).**
+   `earlier_branches` (`engine/overview.rs:149-166`) keeps a retired or retiring branch only when its pull request has
+   an address. Evidence: `nb_earlier` not observed in batch D (batch D, finding 3); in batch A, the Quick fix's
+   branch (batch A, finding 1); in batch B, two branches (batch B, finding 4). Six finished deliveries and two kept
+   ones sit on branches the Overview no longer shows: the PM still sees their cards, but not the branch that holds
+   their work. Recommend: list every earlier branch that holds commits, with its pull request when it has one; then
+   rerun `new-branch` for `nb_earlier`.
+2. **A failed put-back can hand on a delivery that left HEAD off the branch (engine; F2, from code review, not seen
+   live; to be fixed next).** `hand_on` (`engine/delivery/branch.rs:78-148`) reads whether HEAD moved in
+   `save_turn_leftovers` (`:161-166`), then `put_back` (`:188-206`) runs `checkout --force <branch>`, `reset --hard`
+   and `clean -fd`. If `reset` or `clean` fails after the checkout, the pass ends in `turn_end_error` with a backoff.
+   The next pass finds HEAD on the branch, so `moved` is false; it finds the earlier leftovers ref and records it, but
+   decides the hold without `moved` (`:140-146`). A delivery that succeeded is then `done` and hands the branch on, one
+   that didn't is `unfinished`, and the card has no `overview.heldMoved` line. The off-branch commits stay only under
+   `refs/sonata/leftovers/<task>`. §3.8 step 5 of `project-branch.md` says a pass that tries again after a failed
+   put-back "reads the same"; that holds for `end_sha` and `commits`, not for `moved`. No bot left HEAD off the branch
+   in this run. Recommend: keep what the first pass saw of HEAD, before the put-back, and decide from it on every
+   retry; test it with a put-back that fails after the checkout.
+3. **A held delivery's uncommitted work is put aside without a word to the PM (UI).** Evidence: batch D, finding 2;
+   `refs/sonata/leftovers/01M9BAS7YGMBH3TW61TMDJMJQN`, `…/01M9BAVQEQ0SQCEJHPJVKSJJMC`, `…/01M9BAY25GDY29PN9DE0E6R8H0`
+   in the batch D practice repository. Recommend: when a held turn saved uncommitted work, say so on the card, for
+   example under Details, so that the PM keeps or discards knowing what isn't on the branch.
+4. **The branch panel says no delivery changed the code while one is changing it (UI, minor).** `overview.branch.none`
+   stayed through the Feature's approval in batch A (two spec commits on the branch) and through the whole Large
+   feature in batch C (batch C, finding 5). The count is of turns that ended done or kept with commits
+   (`engine/overview.rs:129`), as the panel's intro says ("Each finished delivery adds its changes here"). Recommend:
+   say "finished" in the empty count.
+5. **"Pull request updated" after a click that changed nothing (UI, minor).** Evidence: batch D, finding 5;
+   `overview/12-publish-end.json` and `pu_unpublished`'s evidence. Recommend: for a click that only found the pull
+   request, say it is up to date, and drop "updated" once a newer delivery waits for it.
+6. **Task titles run into the app's sentences (UI, minor).** "Waits for its turn: Show how many items the list has is
+   changing the code first"; "Sonata can't start a new branch while Show the cheapest item in bold is working on this
+   one." Evidence: batch D, What the PM saw. Recommend: quote the title in `overview.now.waitsTurn`,
+   `waitsTurnNeedsYou`, `waitsHeld`, `waitsTidying` and `errors.projectBranchBusy`, `projectBranchHeld`.
+7. **Claude Code's built-in removal check opened a dialog in a bot's terminal (provider).** Evidence: batch C,
+   finding 2. Sonata showed it as designed. Recommend: no engine change; the pack's QA and review steps could ask bots
+   to give `rm -rf` literal paths, not shell variables, as the check stops "a target it cannot resolve".
+8. **The planner tried Master's `sbot workflows` (bot behaviour).** Evidence: batch C, finding 3. Recommend: no
+   change; Sonata refused both, and the plan used Dev: Quick fix.
+9. **Two nits in the trial itself (doc, harness).** The `review-depth` description above names the rounding fix
+   first, while the harness runs the VAT line first, on purpose (`delivery_routes_trial.rs:6334-6338`; batch B,
+   finding 3). And `trial.log` prints the panel's texts with their JSON quotes, so the button reads `""Open a draft
+   pull request""` (`delivery_routes_trial.rs:6856`). Recommend: fix both when next touched.
+
+Not seen live in this run: a code review correction round, so `qf_correction_round` and `lf_correction_round`, and
+with no lesson proposed `ls_proposed` and `ls_kept`, stayed not observed; Sonata's refusal of the setup check's failing
+command as a defect's test (`df_setup_refused`); an earlier branch without a pull request on the Overview
+(`nb_earlier`, finding 1); a step for `dev-qa` in batch D (`setup_browser_line`); and a dialog in batches D, A and B
+(`nd_dialog`). Nor did any turn end held as `moved` or `rewritten`, any turn end or retirement fail and try again, any
+retirement save leftovers, or any Discard get refused.
+
+### What this run decides
+
+- **One branch per project holds live.** 19 turns on 8 project branches across the four batches: 16 ended `done`, 1
+  `discarded`, 2 `kept`. No turn end failed or tried again (`delivery_turns`: no error, 0 attempts). Each delivery
+  that waited took its turn 2 ms after the line was free (turn-queue, held-discard, held-keep). Deliveries built on
+  each other where the scenario let them (turn-queue, the suggestion and copy-processes after the Feature, the lessons
+  Quick fix after its Feature, the rounding fix after review-depth's VAT line, publish-update), and those that need
+  main started a new branch from main's tip. The Large feature's parts ran one at a time within its one turn.
+- **Keep and Discard hold live**, with the PM not told of the uncommitted work Sonata saves aside (finding 3).
+- **Start a new branch holds live.** Refused, naming the delivery, while one worked and while one was held; accepted
+  once the line was free. The old branch retired at once with no leftovers and its ref kept, and the next was named
+  `-2`, then `-3`, from main's tip. But a retired branch without a pull request drops off the Overview (finding 1).
+- **One draft pull request per branch, updated by a button, holds on the fakes.** Opened once after a lookup; a second
+  click found it; Update pull request pushed fast-forward once and rewrote the description, one section per delivery;
+  a click with nothing new pushed and edited nothing; a missing pull request was asked about before another; the
+  uncertain attempt was found by Try again. `upstream` and the remote-tracking refs were untouched; the engine asked
+  for a forge tool 7 times in D and 5 in A, and each time got the trial's fake.
+- **Before release:** fix findings 1 and 2, then rerun at least `new-branch` and `publish-update`. A `moved` or
+  `rewritten` hold, a failed turn end and a failed retirement were not seen live; `tests/delivery_copies.rs` covers
+  each.
+- **The fifth run's findings.** Claude Code's memory is off: `claude_memory_off` passed for all 22 Claude starts, and
+  Claude Code made no `memory/` folder for any bot of this run. No bot ran `pkill` or `killall`. The test-first card
+  shows the command as it ran (batch B, finding 2), and the chat names a skipped review (batch B, finding 3).
+  Unchanged: every Claude bot but Master works in Claude Code's scratch folder, and Claude bots are offered the user's
+  own MCP servers (only Playwright was used); the Codex writer looks for `AGENTS.md`, reading only.
+- **Isolation.** `forge_fakes_only` passed in every batch. No bot ran `gh`, `glab`, `ssh` or `git push`, used a URL
+  other than 127.0.0.1, or read `~/.codex/memories`.
