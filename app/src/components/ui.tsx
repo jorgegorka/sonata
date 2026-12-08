@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useRef, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import type { Translate } from "../state";
 
 const paths = {
   task: "M5 3h10v14H5z M8 7h4 M8 10h4 M8 13h2",
@@ -32,6 +33,23 @@ const paths = {
 export type IconName = keyof typeof paths;
 export function Icon({ name }: { name: IconName }) {
   return <svg className="ui-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
+}
+
+/** Stands in for what is not the app's own text in a translated sentence while the sentence is split; no translation
+ * holds it. */
+const SLOT = "\u0000";
+
+/** The sentence `key` with `node` in place of its `{{name}}`. The sentence around it is the app's own, split at the slot,
+ * so nothing in `node` can add to it or read as part of it. */
+export function withNode(t: Translate, key: string, name: string, node: ReactNode, params: Record<string, string | number> = {}) {
+  const [before, after = ""] = t(key, { ...params, [name]: SLOT }).split(SLOT);
+  return <>{before}{node}{after}</>;
+}
+
+/** The sentence `key` with the bot's `texts` in place of its `{{name}}`, each in a code element, which marks it as the
+ * bot's and keeps its characters as they are (`withNode`). */
+export function withCode(t: Translate, key: string, name: string, texts: string[]) {
+  return withNode(t, key, name, texts.map((text, i) => <Fragment key={i}>{i > 0 && ", "}<code>{text}</code></Fragment>));
 }
 
 export function Button({ variant = "secondary", className = "", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "ghost" | "danger" }) {

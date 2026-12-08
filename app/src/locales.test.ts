@@ -145,7 +145,7 @@ describe("en.json", () => {
       "owes", "moreNeeding", "memberNeedsYou", "answerPlaceholder", "send", "open", "markDone", "markDoneConfirm", "older",
       "markAllDone", "markAllDoneConfirm_one", "markAllDoneConfirm_other", "recurring", "unread", "more", "now",
       "minutes", "hours", "days", "back", "openFull", "close", "handoffs", "noHandoffs", "pickBot",
-      "doneColumn", "showDone", "hideDone",
+      "doneColumn", "showDone", "hideDone", "waitingTurn", "waitingLine", "turnHeld",
     ]) {
       expect(en).toHaveProperty(["board", key]);
     }
@@ -267,7 +267,10 @@ describe("en.json", () => {
     expect(en.deliverySetup.saveFirst).toBe("Save your changes to check them.");
     expect(en.deliverySetup.mcpServers).toBe("Bots can also use these tools from your own setup: {{names}}");
     expect(en.deliverySetup.item_forge).toBe("Sign-in to {{forge}}");
-    expect(en.deliverySetup.publicationLater).toBe("The person running a delivery opens its draft pull request when it is done.");
+    expect(en.deliverySetup.publicationLater).toBe(
+      "The person running deliveries opens one draft pull request for the project's branch, and updates it when new deliveries are done.",
+    );
+    expect(en.deliverySetup.separateCopies).toBe("Work in a separate copy of the code");
     expect(en.deliverySetup.result_warning).toBe("Passed, with advice");
     expect(en.deliverySetup).not.toHaveProperty("companyOf");
   });
@@ -291,7 +294,49 @@ describe("en.json", () => {
       uncertain: "Sonata can't tell whether the pull request was opened. Check on {{forge}}, then try again.",
       tryAgain: "Try again",
       confirmCreate: "Sonata found no pull request for this branch. Open one now?",
+      update_one: "Update pull request ({{count}} new delivery)",
+      update_other: "Update pull request ({{count}} new deliveries)",
+      updating: "Updating the pull request…",
+      updated: "Pull request updated",
+      upToDate: "Every finished delivery is in the pull request.",
+      merged: "The pull request was merged. Start a new branch for the next deliveries.",
+      closed: "The pull request was closed. Reopen it on {{forge}}, or start a new branch.",
     });
+  });
+
+  it("has the strings of the project's branch and of a delivery's turn on it", () => {
+    for (const key of ["waitsTurn", "waitsTurnNeedsYou", "waitsHeld", "waitsTidying", "waitsBranch", "waitsQueue", "ahead_one", "ahead_other"]) {
+      expect(en).toHaveProperty(["overview", "now", key]);
+    }
+    for (const key of [
+      "held", "heldRewritten", "heldMoved", "keep", "discard", "discardConfirm", "keepConfirmRewritten", "kept", "discarded",
+      "copyHandingOn", "copyHandOnFailed",
+    ]) {
+      expect(en).toHaveProperty(["overview", key]);
+    }
+    for (const key of [
+      "title", "intro", "deliveries_one", "deliveries_other", "none", "name", "startNew", "startNewConfirm", "startNewUnpublished_one",
+      "startNewUnpublished_other", "retiring", "problem", "earlier",
+    ]) {
+      expect(en).toHaveProperty(["overview", "branch", key]);
+    }
+    expect(en.overview.keep).toBe("Keep changes");
+    expect(en.overview.discard).toBe("Discard changes");
+    expect(en.overview.branch.startNew).toBe("Start a new branch");
+  });
+
+  it("counts the deliveries of the project's branch in the singular and the plural", async () => {
+    const t = await i18next.createInstance().init({
+      lng: "en",
+      resources: { en: { translation: en }, de: { translation: de } },
+      interpolation: { escapeValue: false },
+    });
+    expect(t("publication.update", { count: 1 })).toBe("Update pull request (1 new delivery)");
+    expect(t("publication.update", { count: 2 })).toBe("Update pull request (2 new deliveries)");
+    expect(t("overview.now.ahead", { count: 1 })).toBe("1 delivery waits before it");
+    expect(t("overview.branch.deliveries", { count: 3 })).toBe("3 deliveries on it");
+    expect(t("overview.branch.startNewUnpublished", { count: 1 })).toBe("1 finished delivery on this branch isn't in its pull request yet.");
+    expect(t("overview.branch.startNewUnpublished", { count: 2, lng: "de" })).toContain("2 fertige Lieferungen");
   });
 
   it("has the strings of the Lessons list and a delivery's suggested lessons", () => {
@@ -456,6 +501,16 @@ describe("the Delivery setup's name", () => {
         file.workflowEditor.roleUnset,
       ]) {
         expect(text.toLocaleLowerCase(code)).toContain(name);
+      }
+    });
+  }
+});
+
+describe("the refusals of a workflow that proves a defect", () => {
+  for (const [code, file] of [["en", en], ["es", es], ["fr", fr], ["de", de]] as const) {
+    it(`${code}.json quote the Delivery setup's label for the separate copy of the code`, () => {
+      for (const text of [file.errors.deliveryProofNeedsCopies, file.errors.deliveryProofStartedWithoutCopy]) {
+        expect(text).toContain(file.deliverySetup.separateCopies);
       }
     });
   }

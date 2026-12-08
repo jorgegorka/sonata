@@ -7756,6 +7756,7 @@ mod tests {
             depends_on: vec![],
             waiting: None,
             waiting_turn: false,
+            turn_held: false,
             review_depth: Default::default(),
         }
     }

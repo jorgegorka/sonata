@@ -78,6 +78,9 @@ export default function WorkBoard(props: Props) {
       </>}
       {item.execution?.state === "awaiting_review" && <p className="muted">{t("work.awaitingReview")}</p>}
       {item.outcome && ["failed", "blocked", "cancelled"].includes(item.outcome) && <p className="task-state blocked">{t(`orchestration.state.${item.outcome}`)}</p>}
+      {/* A delivery that stopped after changing the code holds up the project's later ones until the PM keeps or discards
+          its changes, on the Overview. */}
+      {item.turn_held && <p className="task-state blocked">{t("board.turnHeld")}</p>}
       {item.execution?.review && <p className="muted">{item.execution.review}</p>}
       {detailed && item.execution && <details><summary>{t("orchestration.details")}</summary>
         <p className="work-instructions">{item.instructions}</p>
@@ -94,7 +97,7 @@ export default function WorkBoard(props: Props) {
     if (execution) return <TaskCard key={item.id} task={execution} bots={bots} sessions={sessions} activity={boardData.activity} glances={boardData.glances} now={now} onOpen={() => open(item)} onMarkDone={() => act(() => api.archiveWorkItem(item.id, true))} onError={onError}>{context(item)}</TaskCard>;
     return <article className={`task-card ${status(item)}`} key={item.id}>
       <div className="task-card-head"><button className="task-title" title={taskTitleTooltip(item.title, item.instructions)} onClick={() => open(item)}>{item.title}</button></div>
-      <span className="task-state">{item.state !== "pending" ? t(columnLabels[status(item)]) : item.waiting_turn ? t("board.waitingTurn") : t(`work.${pendingReason(item, items)}`)}</span>
+      <span className="task-state">{item.state !== "pending" ? t(columnLabels[status(item)]) : item.waiting_turn ? t(item.orchestration_id ? "board.waitingTurn" : "board.waitingLine") : t(`work.${pendingReason(item, items)}`)}</span>
       {context(item)}
       {item.state === "finished" && <button disabled={busy} onClick={() => act(() => api.archiveWorkItem(item.id, true))}>{t("board.markDone")}</button>}
       {item.archived_at && <button disabled={busy} onClick={() => act(() => api.archiveWorkItem(item.id, false))}>{t("archive.restore")}</button>}

@@ -186,12 +186,18 @@ impl Engine {
         let activity = self.session_activity(&ids).await?;
         let live = self.inner.live.lock().await;
         for item in &mut items {
+            let turn = match item.parent_id {
+                None => self.store.delivery_turn(&item.id)?,
+                Some(_) => None,
+            };
+            // A held delivery holds up the later ones even once it is archived, so it still asks for Keep or Discard.
+            item.turn_held = turn.as_ref().is_some_and(|turn| turn.state == TurnState::Held);
             if item.archived_at.is_some() {
                 item.state = "done".into();
                 continue;
             }
             item.waiting = self.waiting_of(item)?;
-            item.waiting_turn = self.waiting_turn(item)?;
+            item.waiting_turn = self.waiting_turn(item, turn.as_ref())?;
             if item.state == "working" && item.waiting.is_some() {
                 item.state = "needs_you".into();
             }
@@ -237,12 +243,12 @@ impl Engine {
     }
 
     /// Whether the pending part `item` is ready but waits while another part of its delivery runs, or the pending
-    /// delivery `item` waits for its turn on the project's branch.
-    fn waiting_turn(&self, item: &WorkItem) -> Result<bool> {
+    /// delivery `item`, whose turn is `turn`, waits for its turn on the project's branch.
+    fn waiting_turn(&self, item: &WorkItem, turn: Option<&DeliveryTurn>) -> Result<bool> {
         match (&item.orchestration_id, &item.execution) {
             (Some(run), Some(task)) if item.state == "pending" => self.task_waits_turn(run, task),
             (None, _) if item.state == "pending" && item.parent_id.is_none() => {
-                Ok(self.store.delivery_turn(&item.id)?.is_some_and(|turn| turn.state == TurnState::Waiting))
+                Ok(turn.is_some_and(|turn| turn.state == TurnState::Waiting))
             }
             _ => Ok(false),
         }

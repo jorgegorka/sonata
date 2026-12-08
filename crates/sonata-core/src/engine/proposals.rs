@@ -88,7 +88,7 @@ impl Engine {
                     format!(
                         "A task that runs \"{}\" proves the defect with commits in its own copy of the code, and \
                          Delivery setup gives tasks no copy of their own here. Suggest another workflow, or tell the \
-                         user that it needs “Give each task its own copy of the code” turned on in Delivery setup.",
+                         user that it needs “Work in a separate copy of the code” turned on in Delivery setup.",
                         workflow.name
                     ),
                 );

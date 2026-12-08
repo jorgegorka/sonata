@@ -1017,8 +1017,9 @@ unchanged.
 ```rust
 /// The delivery was started and waits for its turn on the project's branch.
 WaitsTurn {
-    /// The delivery that holds the turn, or whose changes wait for Keep or Discard.
-    holder: Option<WorkItem>,
+    /// The delivery that holds the turn, or whose changes wait for Keep or Discard. Boxed, as
+    /// `PartNeedsYou`'s part is, to keep the enum small.
+    holder: Option<Box<WorkItem>>,
     waits_for: TurnWaitsFor,
     /// Waiting deliveries of the project that asked before this one.
     ahead: u32,
@@ -1049,6 +1050,7 @@ opens its task, as a part's state does today.
 | Turn | `CopyState` |
 |---|---|
 | waiting | `NoCopy` |
+| holding, no branch (separate copies off) | `NoCopy` |
 | holding, branch creating | `Preparing` |
 | holding, branch ready, root busy | `Ready` |
 | holding, root over, no error | `HandingOn` |
@@ -1098,8 +1100,10 @@ pub struct ProjectBranchView {
 }
 ```
 
-`earlier_branches: Vec<EarlierBranch { id, branch, retired_at, publication }>`: retired rows
-that have a publication with a url.
+`earlier_branches: Vec<EarlierBranch { id, branch, retired_at, publication }>`: the `retiring`
+and `retired` rows other than the one `branch` shows, that have a publication with a url, newest
+first. A branch being put away while a newer one is ready is earlier too; its `retired_at` is
+None until the pass removes its worktree.
 
 The panel goes above the delivery list, in a new `ProjectBranchPanel.tsx`. Its parts:
 
@@ -1110,17 +1114,24 @@ The panel goes above the delivery list, in a new `ProjectBranchPanel.tsx`. Its p
   - **Open a draft pull request** (`publication.open`) when `publishable` and there is no
     publication;
   - **Update pull request (N new deliveries)** (`publication.update`) when `unpublished > 0`
-    or `behind`;
+    or `behind`, N being `unpublished`, or 1 when only `behind`;
   - `publication.upToDate` otherwise;
   - the link `publication.view`;
-  - `publication.merged` or `publication.closed`;
+  - `publication.merged`, with no button: Start a new branch is the way on;
+  - `publication.closed` with **Try again**, which looks again and finds a pull request the PM
+    reopened;
   - `publication.failed` or `publication.uncertain` with **Try again**;
-  - `publication.updating` while it runs;
-- **Start a new branch** (`overview.branch.startNew`), disabled while `busy`:
+  - `publication.updating` while it runs, and while a record is `editing`, or `pushing` with a
+    pull request number; `publication.opening` while it opens one;
+- **Start a new branch** (`overview.branch.startNew`), on a `ready` branch only, disabled while
+  `busy`:
   - it asks `overview.branch.startNewConfirm`;
-  - it adds `overview.branch.startNewUnpublished` when `unpublished > 0`;
-- **Details** (`overview.copyKeptDetails`) with `overview.branch.name` and
-  `overview.copyKeptFolder`;
+  - it adds `overview.branch.startNewUnpublished` when `unpublished > 0`. With no publication
+    yet, the count is `deliveries` when `publishable`, else nothing is added;
+  - a refusal shows under the button;
+- **Details** (`overview.copyKeptDetails`) with `problem`'s own words when set, then
+  `overview.branch.name` and `overview.copyKeptFolder`, as `copyKept`'s Details show the error
+  first;
 - **Earlier branches** (`overview.branch.earlier`), collapsed, each with its `publication.view`
   link.
 
@@ -1137,7 +1148,8 @@ no publication.
 - `waiting_turn` (`engine/work_items.rs:238-243`) is also true for a pending root whose turn is
   `waiting`.
 - `project_overview` puts held roots in `needs_you` (`w.state == "needs_you" || w.turn_held`),
-  so the summary's count and the side column include them.
+  so the summary's count and the side column include them. `turn_held` is set on an archived
+  root too, since a held turn still blocks the line.
 - `taskStatus` (`ProjectOverview.tsx:123-128`) shows:
   - `board.turnHeld` for `turn_held`;
   - `board.waitingLine` for a root (`orchestration_id` empty) with `waiting_turn`;
@@ -1192,11 +1204,16 @@ Placeholders are identical in every language. The forms of address follow each f
 
 - Spanish: tú.
 - French: vous.
-- German: Sie in `overview.*`; du in `deliverySetup.*`, `publication.*`, `errors.*` and
-  `system.*`. The German `overview` texts that ask someone else to look ("Bitte die Person …")
+- German: Sie in `overview.*`; du in `board.*`, `deliverySetup.*`, `publication.*`, `errors.*`
+  and `system.*`. The German `overview` texts that ask someone else to look ("Bitte die Person …")
   keep `copyKept`'s wording.
+- German names a delivery "Lieferung" in `overview.*` and `publication.*`, as the Overview's
+  other texts do ("Neue Lieferung", "Lieferungen"), and "Auslieferung" in `board.*`,
+  `deliverySetup.*`, `errors.*` and `system.*`, as theirs do.
 
-French apostrophes follow the neighbouring keys.
+French apostrophes follow the neighbouring keys: typographic (’) in `overview.*`, as its
+`copy*` texts have, and straight (') in `board.*`, `publication.*`, `deliverySetup.*` and
+`errors.*`. `board.turnHeld` keeps "vue d’ensemble", the page's own name.
 
 **Board**
 
@@ -1223,12 +1240,12 @@ French apostrophes follow the neighbouring keys.
   - en: "Waits for its turn: {{title}} needs you first"
   - es: "Espera su turno: antes, {{title}} te necesita"
   - de: "Wartet, bis sie an der Reihe ist: Zuerst braucht {{title}} Sie"
-  - fr: "Attend son tour : {{title}} a d'abord besoin de vous"
+  - fr: "Attend son tour : {{title}} a d’abord besoin de vous"
 - `overview.now.waitsHeld` (`{{title}}`)
   - en: "Waits for its turn: keep or discard the changes of {{title}} first"
   - es: "Espera su turno: antes, conserva o descarta los cambios de {{title}}"
   - de: "Wartet, bis sie an der Reihe ist: Behalten oder verwerfen Sie zuerst die Änderungen von {{title}}"
-  - fr: "Attend son tour : gardez ou écartez d'abord les modifications de {{title}}"
+  - fr: "Attend son tour : gardez ou écartez d’abord les modifications de {{title}}"
 - `overview.now.waitsTidying` (`{{title}}`)
   - en: "Waits for its turn: Sonata is tidying up after {{title}}"
   - es: "Espera su turno: Sonata está ordenando lo que dejó {{title}}"
@@ -1238,7 +1255,7 @@ French apostrophes follow the neighbouring keys.
   - en: "Waits: Sonata can't use the project's branch right now. Ask whoever set up this project to look at it."
   - es: "Espera: Sonata no puede usar la rama del proyecto ahora mismo. Pide a quien configuró este proyecto que la revise."
   - de: "Wartet: Sonata kann den Branch des Projekts gerade nicht verwenden. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen."
-  - fr: "En attente : Sonata ne peut pas utiliser la branche du projet pour l'instant. Demandez à la personne qui a configuré ce projet de l’examiner."
+  - fr: "En attente : Sonata ne peut pas utiliser la branche du projet pour l’instant. Demandez à la personne qui a configuré ce projet de l’examiner."
 - `overview.now.waitsQueue`
   - en: "Waits for its turn"
   - es: "Espera su turno"
@@ -1247,7 +1264,7 @@ French apostrophes follow the neighbouring keys.
 - `overview.now.ahead_one` / `overview.now.ahead_other` (`{{count}}`, shown after the line as ` · …`)
   - en: "{{count}} delivery waits before it" / "{{count}} deliveries wait before it"
   - es: "{{count}} entrega espera antes" / "{{count}} entregas esperan antes"
-  - de: "{{count}} Auslieferung wartet davor" / "{{count}} Auslieferungen warten davor"
+  - de: "{{count}} Lieferung wartet davor" / "{{count}} Lieferungen warten davor"
   - fr: "{{count}} livraison attend avant elle" / "{{count}} livraisons attendent avant elle"
 
 **Overview: held, kept, discarded, handing on**
@@ -1255,12 +1272,12 @@ French apostrophes follow the neighbouring keys.
 - `overview.held`
   - en: "This delivery stopped after changing the code. Its changes are still on the project's branch, and later deliveries wait until you choose: keep them to build on them, or discard them to take them off."
   - es: "Esta entrega se detuvo después de cambiar el código. Sus cambios siguen en la rama del proyecto, y las entregas siguientes esperan a que elijas: consérvalos para construir sobre ellos o descártalos para quitarlos."
-  - de: "Diese Auslieferung wurde angehalten, nachdem sie den Code geändert hatte. Ihre Änderungen sind noch auf dem Branch des Projekts, und spätere Auslieferungen warten, bis Sie entscheiden: Behalten Sie sie, um darauf aufzubauen, oder verwerfen Sie sie, um sie zu entfernen."
-  - fr: "Cette livraison s'est arrêtée après avoir modifié le code. Ses modifications sont toujours sur la branche du projet, et les livraisons suivantes attendent votre choix : gardez-les pour construire dessus, ou écartez-les pour les retirer."
+  - de: "Diese Lieferung wurde angehalten, nachdem sie den Code geändert hatte. Ihre Änderungen sind noch auf dem Branch des Projekts, und spätere Lieferungen warten, bis Sie entscheiden: Behalten Sie sie, um darauf aufzubauen, oder verwerfen Sie sie, um sie zu entfernen."
+  - fr: "Cette livraison s’est arrêtée après avoir modifié le code. Ses modifications sont toujours sur la branche du projet, et les livraisons suivantes attendent votre choix : gardez-les pour construire dessus, ou écartez-les pour les retirer."
 - `overview.heldRewritten`
   - en: "A bot also rewrote changes that earlier deliveries made. Discard puts the branch back as it was before this delivery. If you keep them, Sonata may not be able to update the pull request."
   - es: "Un bot también reescribió cambios que hicieron entregas anteriores. Descartar deja la rama como estaba antes de esta entrega. Si los conservas, puede que Sonata no pueda actualizar la pull request."
-  - de: "Ein Bot hat außerdem Änderungen früherer Auslieferungen umgeschrieben. Verwerfen setzt den Branch auf den Stand vor dieser Auslieferung zurück. Wenn Sie sie behalten, kann Sonata den Pull Request womöglich nicht aktualisieren."
+  - de: "Ein Bot hat außerdem Änderungen früherer Lieferungen umgeschrieben. Verwerfen setzt den Branch auf den Stand vor dieser Lieferung zurück. Wenn Sie sie behalten, kann Sonata den Pull Request womöglich nicht aktualisieren."
   - fr: "Un bot a aussi réécrit des modifications faites par des livraisons précédentes. Écarter remet la branche comme elle était avant cette livraison. Si vous les gardez, Sonata ne pourra peut-être pas mettre à jour la pull request."
 - `overview.heldMoved`
   - en: "A bot also left the code on another branch. Sonata saved that work and put the code back on the project's branch. Ask whoever set up this project before you choose."
@@ -1280,12 +1297,12 @@ French apostrophes follow the neighbouring keys.
 - `overview.discardConfirm` (`{{title}}`)
   - en: "Discard the changes of {{title}}? Sonata takes them off the project's branch, and the next delivery starts without them. Whoever set up the project can still get them back."
   - es: "¿Descartar los cambios de {{title}}? Sonata los quita de la rama del proyecto y la siguiente entrega empieza sin ellos. Quien configuró el proyecto todavía puede recuperarlos."
-  - de: "Die Änderungen von {{title}} verwerfen? Sonata entfernt sie vom Branch des Projekts, und die nächste Auslieferung beginnt ohne sie. Die Person, die das Projekt eingerichtet hat, kann sie noch zurückholen."
+  - de: "Die Änderungen von {{title}} verwerfen? Sonata entfernt sie vom Branch des Projekts, und die nächste Lieferung beginnt ohne sie. Die Person, die das Projekt eingerichtet hat, kann sie noch zurückholen."
   - fr: "Écarter les modifications de {{title}} ? Sonata les retire de la branche du projet, et la livraison suivante commence sans elles. La personne qui a configuré le projet peut encore les récupérer."
 - `overview.keepConfirmRewritten` (`{{title}}`)
   - en: "Keep the changes of {{title}}? They rewrote changes of earlier deliveries, so Sonata may not be able to update the pull request."
   - es: "¿Conservar los cambios de {{title}}? Reescribieron cambios de entregas anteriores, así que puede que Sonata no pueda actualizar la pull request."
-  - de: "Die Änderungen von {{title}} behalten? Sie haben Änderungen früherer Auslieferungen umgeschrieben, daher kann Sonata den Pull Request womöglich nicht aktualisieren."
+  - de: "Die Änderungen von {{title}} behalten? Sie haben Änderungen früherer Lieferungen umgeschrieben, daher kann Sonata den Pull Request womöglich nicht aktualisieren."
   - fr: "Garder les modifications de {{title}} ? Elles ont réécrit des modifications de livraisons précédentes, donc Sonata ne pourra peut-être pas mettre à jour la pull request."
 - `overview.kept`
   - en: "You kept its changes."
@@ -1300,12 +1317,12 @@ French apostrophes follow the neighbouring keys.
 - `overview.copyHandingOn`
   - en: "Tidying up the code for the next delivery"
   - es: "Ordenando el código para la siguiente entrega"
-  - de: "Der Code wird für die nächste Auslieferung aufgeräumt"
+  - de: "Der Code wird für die nächste Lieferung aufgeräumt"
   - fr: "Rangement du code pour la livraison suivante"
 - `overview.copyHandOnFailed`
   - en: "Sonata couldn't tidy up the code after this delivery, so later deliveries wait. It will try again later. Ask whoever set up this project to look at it."
   - es: "Sonata no pudo ordenar el código después de esta entrega, así que las entregas siguientes esperan. Lo volverá a intentar más tarde. Pide a quien configuró este proyecto que lo revise."
-  - de: "Sonata konnte den Code nach dieser Auslieferung nicht aufräumen, daher warten spätere Auslieferungen. Sonata versucht es später erneut. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen."
+  - de: "Sonata konnte den Code nach dieser Lieferung nicht aufräumen, daher warten spätere Lieferungen. Sonata versucht es später erneut. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen."
   - fr: "Sonata n’a pas pu ranger le code après cette livraison : les livraisons suivantes attendent. Sonata réessaiera plus tard. Demandez à la personne qui a configuré ce projet de l’examiner."
 
 **Overview: the project's branch**
@@ -1318,18 +1335,18 @@ French apostrophes follow the neighbouring keys.
 - `overview.branch.intro`
   - en: "Each finished delivery adds its changes here, one after another. Your own folder stays as you left it."
   - es: "Cada entrega terminada añade aquí sus cambios, una tras otra. Tu carpeta se queda como la dejaste."
-  - de: "Jede fertige Auslieferung fügt hier ihre Änderungen hinzu, eine nach der anderen. Ihr eigener Ordner bleibt, wie Sie ihn verlassen haben."
-  - fr: "Chaque livraison terminée ajoute ici ses modifications, l'une après l'autre. Votre propre dossier reste tel que vous l'avez laissé."
+  - de: "Jede fertige Lieferung fügt hier ihre Änderungen hinzu, eine nach der anderen. Ihr eigener Ordner bleibt, wie Sie ihn verlassen haben."
+  - fr: "Chaque livraison terminée ajoute ici ses modifications, l’une après l’autre. Votre propre dossier reste tel que vous l’avez laissé."
 - `overview.branch.deliveries_one` / `_other` (`{{count}}`)
   - en: "{{count}} delivery on it" / "{{count}} deliveries on it"
   - es: "{{count}} entrega en ella" / "{{count}} entregas en ella"
-  - de: "{{count}} Auslieferung darauf" / "{{count}} Auslieferungen darauf"
+  - de: "{{count}} Lieferung darauf" / "{{count}} Lieferungen darauf"
   - fr: "{{count}} livraison dessus" / "{{count}} livraisons dessus"
 - `overview.branch.none`
   - en: "No delivery has changed the code on it yet."
   - es: "Ninguna entrega ha cambiado todavía el código en ella."
-  - de: "Noch keine Auslieferung hat darauf den Code geändert."
-  - fr: "Aucune livraison n'y a encore modifié le code."
+  - de: "Noch keine Lieferung hat darauf den Code geändert."
+  - fr: "Aucune livraison n’y a encore modifié le code."
 - `overview.branch.name` (`{{branch}}`, shown as code with `withCode`)
   - en: "Branch: {{branch}}"
   - es: "Rama: {{branch}}"
@@ -1343,23 +1360,23 @@ French apostrophes follow the neighbouring keys.
 - `overview.branch.startNewConfirm` (`{{base}}`)
   - en: "Start a new branch from {{base}}? The next delivery starts from {{base}} as it is then. This branch and its pull request stay as they are."
   - es: "¿Empezar una rama nueva desde {{base}}? La siguiente entrega empieza desde {{base}} tal como esté entonces. Esta rama y su pull request se quedan como están."
-  - de: "Einen neuen Branch von {{base}} beginnen? Die nächste Auslieferung beginnt bei {{base}}, so wie er dann ist. Dieser Branch und sein Pull Request bleiben, wie sie sind."
-  - fr: "Commencer une nouvelle branche à partir de {{base}} ? La livraison suivante part de {{base}} tel qu'il sera alors. Cette branche et sa pull request restent telles quelles."
+  - de: "Einen neuen Branch von {{base}} beginnen? Die nächste Lieferung beginnt bei {{base}}, so wie er dann ist. Dieser Branch und sein Pull Request bleiben, wie sie sind."
+  - fr: "Commencer une nouvelle branche à partir de {{base}} ? La livraison suivante part de {{base}} tel qu’il sera alors. Cette branche et sa pull request restent telles quelles."
 - `overview.branch.startNewUnpublished_one` / `_other` (`{{count}}`)
   - en: "{{count}} finished delivery on this branch isn't in its pull request yet." / "{{count}} finished deliveries on this branch aren't in its pull request yet."
   - es: "{{count}} entrega terminada de esta rama aún no está en su pull request." / "{{count}} entregas terminadas de esta rama aún no están en su pull request."
-  - de: "{{count}} fertige Auslieferung auf diesem Branch ist noch nicht in seinem Pull Request." / "{{count}} fertige Auslieferungen auf diesem Branch sind noch nicht in seinem Pull Request."
-  - fr: "{{count}} livraison terminée sur cette branche n'est pas encore dans sa pull request." / "{{count}} livraisons terminées sur cette branche ne sont pas encore dans sa pull request."
+  - de: "{{count}} fertige Lieferung auf diesem Branch ist noch nicht in seinem Pull Request." / "{{count}} fertige Lieferungen auf diesem Branch sind noch nicht in seinem Pull Request."
+  - fr: "{{count}} livraison terminée sur cette branche n’est pas encore dans sa pull request." / "{{count}} livraisons terminées sur cette branche ne sont pas encore dans sa pull request."
 - `overview.branch.retiring`
   - en: "Sonata is putting the old branch away. The next delivery starts a new one."
   - es: "Sonata está guardando la rama anterior. La siguiente entrega empieza una nueva."
-  - de: "Sonata legt den alten Branch beiseite. Die nächste Auslieferung beginnt einen neuen."
-  - fr: "Sonata range l'ancienne branche. La livraison suivante en commence une nouvelle."
+  - de: "Sonata legt den alten Branch beiseite. Die nächste Lieferung beginnt einen neuen."
+  - fr: "Sonata range l’ancienne branche. La livraison suivante en commence une nouvelle."
 - `overview.branch.problem`
   - en: "Sonata can't use this branch right now and will try again later. Ask whoever set up this project to look at it."
   - es: "Sonata no puede usar esta rama ahora mismo y lo volverá a intentar más tarde. Pide a quien configuró este proyecto que la revise."
   - de: "Sonata kann diesen Branch gerade nicht verwenden und versucht es später erneut. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen."
-  - fr: "Sonata ne peut pas utiliser cette branche pour l'instant et réessaiera plus tard. Demandez à la personne qui a configuré ce projet de l’examiner."
+  - fr: "Sonata ne peut pas utiliser cette branche pour l’instant et réessaiera plus tard. Demandez à la personne qui a configuré ce projet de l’examiner."
 - `overview.branch.earlier`
   - en: "Earlier branches"
   - es: "Ramas anteriores"
@@ -1371,7 +1388,7 @@ French apostrophes follow the neighbouring keys.
 - `publication.update_one` / `_other` (`{{count}}`)
   - en: "Update pull request ({{count}} new delivery)" / "Update pull request ({{count}} new deliveries)"
   - es: "Actualizar la pull request ({{count}} entrega nueva)" / "Actualizar la pull request ({{count}} entregas nuevas)"
-  - de: "Pull Request aktualisieren ({{count}} neue Auslieferung)" / "Pull Request aktualisieren ({{count}} neue Auslieferungen)"
+  - de: "Pull Request aktualisieren ({{count}} neue Lieferung)" / "Pull Request aktualisieren ({{count}} neue Lieferungen)"
   - fr: "Mettre à jour la pull request ({{count}} nouvelle livraison)" / "Mettre à jour la pull request ({{count}} nouvelles livraisons)"
 - `publication.updating`
   - en: "Updating the pull request…"
@@ -1386,12 +1403,12 @@ French apostrophes follow the neighbouring keys.
 - `publication.upToDate`
   - en: "Every finished delivery is in the pull request."
   - es: "Todas las entregas terminadas están en la pull request."
-  - de: "Alle fertigen Auslieferungen sind im Pull Request."
+  - de: "Alle fertigen Lieferungen sind im Pull Request."
   - fr: "Toutes les livraisons terminées sont dans la pull request."
 - `publication.merged`
   - en: "The pull request was merged. Start a new branch for the next deliveries."
   - es: "La pull request se fusionó. Empieza una rama nueva para las siguientes entregas."
-  - de: "Der Pull Request wurde zusammengeführt. Beginne einen neuen Branch für die nächsten Auslieferungen."
+  - de: "Der Pull Request wurde zusammengeführt. Beginne einen neuen Branch für die nächsten Lieferungen."
   - fr: "La pull request a été fusionnée. Commencez une nouvelle branche pour les livraisons suivantes."
 - `publication.closed` (`{{forge}}`)
   - en: "The pull request was closed. Reopen it on {{forge}}, or start a new branch."
@@ -1960,6 +1977,21 @@ Implementation goes ahead on each recommendation until the product owner answers
 - **The evidence folder** moves to the delivery's own folder. `CopyFolders` gains `ceiling`.
 - **`WaitsTurn`.** It is `{ holder, waits_for, ahead }`, not `{ holder, holder_needs_you }`.
   Held roots count in Needs you through a computed `WorkItem.turn_held`.
+- **The UI (T7).**
+  - `holder` is boxed (`Option<Box<WorkItem>>`), as `PartNeedsYou`'s part is.
+  - `earlier_branches` also lists a `retiring` branch other than the shown one, since Start a
+    new branch makes the newer one while the old one is still being put away.
+  - The branch panel's Start a new branch shows on a `ready` branch only, and its warning counts
+    `deliveries` while the branch has no publication. A closed pull request offers Try again,
+    which finds one the PM reopened; a merged one offers no button.
+  - `PublicationPanel` takes a `publish` prop in place of `taskId`, and renders the branch's
+    states too (`editing`, `updated`, `closed`, `merged`, the update count). `withCode` moved to
+    `ui.tsx` beside a `withNode`, which names the holder as a link in the waiting line.
+  - The two `deliveryProof*` refusals of §5.2 change their English in `refusal.rs` as well, with
+    their test, the constants of `tests/development_routes.rs` and the quoted label in
+    `engine/proposals.rs`.
+  - German says "Lieferung" in the Overview's and the publication panel's new texts, and the
+    French Overview texts use the typographic apostrophe (§7).
 - **Publishing.**
   - glab uses `--description-file`, not `--description`, and edits are by number.
   - Merged and closed get separate codes.

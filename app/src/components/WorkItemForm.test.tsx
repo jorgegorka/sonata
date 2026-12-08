@@ -201,8 +201,8 @@ describe("a workflow that proves a defect", () => {
     const set = view(roles);
     return { ...set, settings: { ...set.settings!, separate_copies: on } };
   };
-  const NEEDS_COPIES = "Dev: Fix a defect proves the defect with commits in its own copy of the code. "
-    + "Turn on “Give each task its own copy of the code” in Delivery setup to run it.";
+  const NEEDS_COPIES = "Dev: Fix a defect proves the defect with commits in Sonata's copy of the code. "
+    + "Turn on “Work in a separate copy of the code” in Delivery setup to run it.";
 
   it("says why it can't run where Delivery setup gives tasks no copy of the code, and creates nothing", async () => {
     await mount([defect, feature], "defect", copies(false));

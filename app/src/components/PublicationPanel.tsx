@@ -2,39 +2,50 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ofOtherProject, type DeliveryPublication, type PublicationView, type WorkItem } from "../api";
+import { ofOtherProject, type BranchPublication, type DeliveryPublication, type PublicationView, type WorkItem } from "../api";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
 import { forgeLink, newest } from "../publication";
 import { Button } from "./ui";
 
-interface Props {
-  taskId: string;
-  /** The delivery may offer to open its draft pull request (`DeliveryGlance.publishable`). */
+/** A draft pull request's record: a finished delivery's own, or the one of the project's branch. */
+type PullRequestRecord = DeliveryPublication | BranchPublication;
+
+interface Props<T extends PullRequestRecord> {
+  /** It may offer to open or update its draft pull request (`DeliveryGlance.publishable`, `ProjectBranchView.publishable`). */
   publishable: boolean;
   /** What Sonata's last attempt did, as the view last read it. */
-  publication: DeliveryPublication | null;
+  publication: T | null;
+  /** Asks the engine to open or update it; `confirmCreate` once the PM confirmed opening one after an uncertain attempt
+   * found none. */
+  publish: (confirmCreate: boolean) => Promise<T>;
   onError: (e: unknown) => void;
 }
 
 /** What the PM's last attempt from here answered: the record it gave back, or the engine's refusal, with when the record
  * the PM saw was written. A refusal stands until Sonata writes a newer record. */
-interface Answer { publication: DeliveryPublication | null; refused: { error: unknown } | null; since: string | null }
+interface Answer<T extends PullRequestRecord> { publication: T | null; refused: { error: unknown } | null; since: string | null }
 
-/** A finished delivery's draft pull request: the PM's button to open it, and what became of it. Opening it is never
- * automatic. Its link opens in the user's browser only on the forge's own host (`forgeLink`). Every text is Sonata's: the
- * engine builds the pull request from its own facts and the request, and no bot's words are shown here. */
-export default function PublicationPanel({ taskId, publishable, publication, onError }: Props) {
+/** A draft pull request: the PM's button to open it, or to bring the project branch's up to date, and what became of it.
+ * Opening and updating are never automatic. Its link opens in the user's browser only on the forge's own host
+ * (`forgeLink`). Every text is Sonata's: the engine builds the pull request from its own facts and the requests, and no
+ * bot's words are shown here. */
+export default function PublicationPanel<T extends PullRequestRecord>({ publishable, publication, publish: request, onError }: Props<T>) {
   const { t } = useTranslation();
-  const api = useProjectApi();
-  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [answer, setAnswer] = useState<Answer<T> | null>(null);
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const record = newest(publication, answer?.publication ?? null);
+  const record: PullRequestRecord | null = newest(publication, answer?.publication ?? null);
   const refused = answer?.refused && (record?.updated_at ?? null) === answer.since ? answer.refused : null;
-  const opening = busy || record?.state === "pushing" || record?.state === "creating";
-  const open = !refused && (record?.state === "created" || record?.state === "found");
+  const state = record?.state;
+  const opening = busy || state === "pushing" || state === "creating" || state === "editing";
+  const open = !refused && (state === "created" || state === "found" || state === "updated");
+  // A pull request is there: an attempt brings it up to date rather than opening one.
+  const updating = record != null && "number" in record && record.number != null && state !== "merged" && state !== "closed";
+  // The finished deliveries on the branch that its open pull request lacks: one at least while it lacks the newest
+  // reviewed commit. A delivery's own pull request is never updated.
+  const lacks = record && open && "unpublished" in record ? Math.max(record.unpublished, record.behind ? 1 : 0) : 0;
 
   /** Asks the engine to open it. After an uncertain attempt Sonata looks first, and when the forge lists no pull request for
    * the branch it opens one only once the PM confirms. */
@@ -44,7 +55,7 @@ export default function PublicationPanel({ taskId, publishable, publication, onE
     const since = record?.updated_at ?? null;
     try {
       for (let confirmed = false; ;) {
-        const got = await api.publishDelivery(taskId, confirmed);
+        const got = await request(confirmed);
         if (!mounted.current) return;
         setAnswer({ publication: { ...got, confirm_create: false }, refused: null, since });
         if (!got.confirm_create || confirmed) return;
@@ -67,21 +78,29 @@ export default function PublicationPanel({ taskId, publishable, publication, onE
     {/* While an attempt runs, the button says so, in place of what the last one did. */}
     {opening ? null : refused ? <p className="delivery-publication-state failed" role="alert">{reason(refused.error)}</p>
       : record && <>
-        {record.state === "created" && <p className="delivery-publication-state created">{t("publication.opened")}</p>}
-        {record.state === "found" && <p className="delivery-publication-state found">{t("publication.found")}</p>}
-        {record.state === "found" && record.behind && <p className="delivery-publication-behind">{t("publication.behind")}</p>}
-        {record.state === "failed" && <p className="delivery-publication-state failed">{reason(record.error)}</p>}
-        {record.state === "uncertain" && <p className="delivery-publication-state uncertain">{t("publication.uncertain", { forge })}</p>}
+        {state === "created" && <p className="delivery-publication-state created">{t("publication.opened")}</p>}
+        {state === "found" && <p className="delivery-publication-state found">{t("publication.found")}</p>}
+        {state === "updated" && <p className="delivery-publication-state updated">{t("publication.updated")}</p>}
+        {state === "found" && record.behind && <p className="delivery-publication-behind">{t("publication.behind")}</p>}
+        {/* A branch's open pull request that has every finished delivery says so. */}
+        {open && "unpublished" in record && lacks === 0 && <p className="muted">{t("publication.upToDate")}</p>}
+        {state === "failed" && <p className="delivery-publication-state failed">{reason(record.error)}</p>}
+        {state === "uncertain" && <p className="delivery-publication-state uncertain">{t("publication.uncertain", { forge })}</p>}
+        {/* The branch's pull request is over: the next deliveries go on a new branch, which the PM starts. */}
+        {state === "merged" && <p className="delivery-publication-state merged">{t("publication.merged")}</p>}
+        {state === "closed" && <p className="delivery-publication-state closed">{t("publication.closed", { forge })}</p>}
         {record.url && <ForgeLink url={record.url} repository={record.repository} label={t("publication.view", { forge })} onError={onError} />}
       </>}
-    {opening ? <Button disabled aria-busy="true">{t("publication.opening")}</Button>
-      : publishable && !open && <Button onClick={() => void publish()}>{t(record || refused ? "publication.tryAgain" : "publication.open")}</Button>}
+    {opening ? <Button disabled aria-busy="true">{t(updating || (busy && open) ? "publication.updating" : "publication.opening")}</Button>
+      : !publishable ? null
+      : open ? lacks > 0 && <Button onClick={() => void publish()}>{t("publication.update", { count: lacks })}</Button>
+      : state !== "merged" && <Button onClick={() => void publish()}>{t(record || refused ? "publication.tryAgain" : "publication.open")}</Button>}
   </div>;
 }
 
 /** The pull request's address: a link that opens in the user's browser when it is an https address on the forge's own
  * host, else the address as plain text. */
-function ForgeLink({ url, repository, label, onError }: { url: string; repository: string; label: string; onError: (e: unknown) => void }) {
+export function ForgeLink({ url, repository, label, onError }: { url: string; repository: string; label: string; onError: (e: unknown) => void }) {
   const href = forgeLink(url, repository);
   if (!href) return <p className="delivery-publication-url muted">{url}</p>;
   return <p className="delivery-publication-url">
@@ -111,7 +130,8 @@ export function TaskPublication({ item, onError }: { item: WorkItem; onError: (e
     return () => { live = false; stop?.(); };
   }, [api, item.id]);
   if (!view || (!view.publishable && !view.publication)) return null;
-  return <PublicationPanel key={item.id} taskId={item.id} publishable={view.publishable} publication={view.publication} onError={onError} />;
+  return <PublicationPanel key={item.id} publishable={view.publishable} publication={view.publication}
+    publish={confirmCreate => api.publishDelivery(item.id, confirmCreate)} onError={onError} />;
 }
 
 /** Whether a task may have a draft pull request: a delivery's root task, finished, that a workflow ran. */

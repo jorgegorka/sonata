@@ -282,16 +282,15 @@ pub enum Refusal {
     /// of its own, where Sonata reads the commits that prove it: Delivery setup gives new tasks none, and its delivery
     /// has none. A task that can't start for it fails with this text, so it is the whole sentence.
     #[error(
-        "{workflow} proves the defect with commits in its own copy of the code. Turn on “Give each task its own copy \
-         of the code” in Delivery setup to run it."
+        "{workflow} proves the defect with commits in Sonata's copy of the code. Turn on “Work in a separate copy of \
+         the code” in Delivery setup to run it."
     )]
     DeliveryProofNeedsCopies { workflow: String },
     /// A run of such a workflow inside a delivery that started without a copy of the code of its own. Separate copies
     /// decide only when a delivery starts, so turning them on gives it none: only a new task can run the workflow.
     #[error(
-        "{workflow} proves the defect with commits in its delivery's own copy of the code, and this delivery started \
-         without one. Start it as a new task on the board, with “Give each task its own copy of the code” on in \
-         Delivery setup."
+        "{workflow} proves the defect with commits in Sonata's copy of the code, and this delivery started without \
+         it. Start it as a new task on the board, with “Work in a separate copy of the code” on in Delivery setup."
     )]
     DeliveryProofStartedWithoutCopy { workflow: String },
     #[error("the delivery settings are not saved yet")]
@@ -981,8 +980,8 @@ mod tests {
         );
         assert_eq!(
             refusal.to_string(),
-            "Dev: Fix a defect proves the defect with commits in its own copy of the code. Turn on “Give each task its \
-             own copy of the code” in Delivery setup to run it."
+            "Dev: Fix a defect proves the defect with commits in Sonata's copy of the code. Turn on “Work in a \
+             separate copy of the code” in Delivery setup to run it."
         );
         assert!(Refusal::examples().iter().any(|e| e.code() == "deliveryProofNeedsCopies"));
         let started = Refusal::DeliveryProofStartedWithoutCopy { workflow: "Dev: Fix a defect".into() };

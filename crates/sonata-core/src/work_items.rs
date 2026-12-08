@@ -38,6 +38,11 @@ pub struct WorkItem {
     /// of a delivery share it, so they run one at a time. Filled for the UI by `Engine::list_work_items`, never stored.
     #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_turn: bool,
+    /// A delivery that stopped after changing the code on the project's branch, whose changes wait for the user to
+    /// keep or discard them: later deliveries of the project wait until the user does. Filled for the UI by
+    /// `Engine::list_work_items`, never stored.
+    #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_held: bool,
     /// How many bots review the change at its workflow's scaled review loops; set when the task is created, fixed
     /// once it starts. A part a bot planned has one reviewer.
     #[serde(default)]

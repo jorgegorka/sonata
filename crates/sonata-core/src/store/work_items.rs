@@ -840,6 +840,7 @@ impl Store {
             depends_on: dependencies.to_vec(),
             waiting: None,
             waiting_turn: false,
+            turn_held: false,
             review_depth,
         })
     }
@@ -967,6 +968,7 @@ impl Store {
                     depends_on: vec![],
                     waiting: None,
                     waiting_turn: false,
+                    turn_held: false,
                     review_depth: ReviewDepth::of(r.get::<_, Option<String>>(16)?.as_deref()),
                 })
             })?

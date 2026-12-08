@@ -125,6 +125,16 @@ describe("unified tasks", () => {
     expect(cards.find((text) => text.startsWith("queued"))).toContain("Ready · queued for execution");
     expect(cards.find((text) => text.startsWith("queued"))).not.toContain("Waits for its turn");
   });
+  it("says a delivery that waits for its turn on the project's branch waits for the line, and a held one for the PM", async () => {
+    await mount([item("waiting", { state: "pending", primary_session_id: null, session_ids: [], workflow_run_id: "r-waiting", waiting_turn: true }),
+      item("held", { state: "finished", outcome: "cancelled", finished_at: "2026-11-27T10:30:00Z", turn_held: true })]);
+    await act(async () => button("Show Pending (1)").click());
+    const waiting = host.querySelector('[data-column="pending"] article')?.textContent ?? "";
+    expect(waiting).toContain("Waits for its turn: deliveries of this project add to one branch, one at a time.");
+    expect(waiting).not.toContain("parts of one delivery");
+    expect(host.querySelector('[data-column="finished"] article')?.textContent).toContain(
+      "Stopped after changing the code. Keep or discard its changes on the Overview; later deliveries wait until you do.");
+  });
   it("renders parents and children as separate cards with the same status behavior", async () => {
     await mount([item("parent"),item("child",{parent_id:"parent",state:"finished",finished_at:"2026-11-27T10:30:00Z"})]);
     expect(host.querySelectorAll('[data-column="running"] article')).toHaveLength(1);

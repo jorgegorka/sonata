@@ -1,8 +1,11 @@
-//! What a project's Overview shows: its deliveries as Sonata recorded them, the deliveries made with an earlier
-//! Development pack, and the tasks that wait for the user. Built from the database alone (`Engine::project_overview`).
+//! What a project's Overview shows: its deliveries as Sonata recorded them, the project's branch they take turns on,
+//! the deliveries made with an earlier Development pack, and the tasks that wait for the user. Built from the database
+//! alone (`Engine::project_overview`).
 use serde::Serialize;
 
-use crate::model::{DeliveryPublication, Lesson, RoundView, RunGlance, Verified};
+use crate::model::{
+    BranchPublication, BranchStatus, DeliveryPublication, Lesson, RoundView, RunGlance, TurnHold, TurnState, Verified,
+};
 use crate::work_items::WorkItem;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -16,6 +19,48 @@ pub struct ProjectOverview {
     pub needs_you: Vec<WorkItem>,
     /// The tasks not started yet.
     pub waiting: Vec<WorkItem>,
+    /// The project's branch that its deliveries take turns on (`docs/development/project-branch.md` §6.2): the one
+    /// being made or ready, else the newest one Sonata is putting away. None when the project has none, as with copies
+    /// off from the start.
+    pub branch: Option<ProjectBranchView>,
+    /// The project's earlier branches whose pull request has an address, newest first.
+    pub earlier_branches: Vec<EarlierBranch>,
+}
+
+/// The project's branch, as the Overview's branch panel shows it. Its name and folder are for whoever set up the
+/// project, under Details.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProjectBranchView {
+    pub id: String,
+    /// Empty until the name is chosen, while the branch is being made.
+    pub branch: String,
+    /// The branch it started from, which Start a new branch starts from again.
+    pub base_branch: String,
+    pub path: String,
+    pub status: BranchStatus,
+    /// The last error while its worktree can't be used, or while putting it away fails. Sonata's words, which name
+    /// folders and Git.
+    pub problem: Option<String>,
+    /// The finished deliveries on it, done or kept, that added commits.
+    pub deliveries: u32,
+    /// A delivery of the project holds the turn, was running when the project's branch came, or waits for Keep or
+    /// Discard: Start a new branch is refused (§3.10).
+    pub busy: bool,
+    /// It may offer to open or update its draft pull request (`Engine::branch_publication_view`).
+    pub publishable: bool,
+    /// What Sonata's last attempt to open or update its pull request did, with the deliveries it lacks counted; None
+    /// when it never tried.
+    pub publication: Option<BranchPublication>,
+}
+
+/// A branch the project left for a new one, with its pull request.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EarlierBranch {
+    pub id: String,
+    pub branch: String,
+    /// When Sonata put it away; None while it still does.
+    pub retired_at: Option<String>,
+    pub publication: BranchPublication,
 }
 
 /// A delivery: a root task that runs a workflow that changes code.
@@ -50,6 +95,16 @@ pub struct DeliveryGlance {
     /// The defect its route proved test first (compounding.md §2.4): the test that failed before the fix and passes
     /// after it, as Sonata recorded it when a step whose test passes after the fix passed. None until then.
     pub proof: Option<ProofView>,
+    /// Its turn on the project's branch; None for a delivery that never asked for one.
+    pub turn: Option<TurnGlance>,
+}
+
+/// A delivery's turn on the project's branch, as its card reads it: `held` asks the PM to keep or discard the changes
+/// it left there, and `kept` and `discarded` say what the PM chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TurnGlance {
+    pub state: TurnState,
+    pub hold: Option<TurnHold>,
 }
 
 /// A defect proved test first, as the Overview shows it: the command that runs the test, on one line and cut short,
@@ -122,6 +177,28 @@ pub enum DeliveryNow {
     /// waits on a dialog or can't go on (`part.now` is `Question`, `Dialog` or `Stuck`), or its run waits (`Approval`
     /// or `Paused`). The user answers on the part's task.
     PartNeedsYou { part: Box<PartNow> },
+    /// The delivery was started and waits for its turn on the project's branch. `holder` is the delivery that holds
+    /// the turn, or whose changes wait for Keep or Discard; `ahead` counts the deliveries of the project that wait and
+    /// asked before it.
+    WaitsTurn { holder: Option<Box<WorkItem>>, waits_for: TurnWaitsFor, ahead: u32 },
+}
+
+/// Why a delivery waits for its turn (`DeliveryNow::WaitsTurn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnWaitsFor {
+    /// The holder works on the code.
+    Working,
+    /// The holder waits for the user, as the board says: a question, an approval, a pause, or a part that does.
+    NeedsYou,
+    /// The holder stopped after changing the code, and its changes wait for the user to keep or discard them.
+    KeepOrDiscard,
+    /// The holder is over, and Sonata hands the branch on: it tidies the code, or tries again after it failed to.
+    Tidying,
+    /// No delivery holds the turn, and Sonata can't use the project's branch now: it tries again later.
+    Branch,
+    /// No delivery holds the turn; older deliveries of the project wait first, or this one is about to start.
+    Queue,
 }
 
 /// The parts of a delivery: how many succeeded, how many there are, the part that runs, and a part whose run waits
@@ -170,6 +247,14 @@ pub enum CopyState {
     /// The delivery has no copy: it hasn't started, or the project's bots work in the repository itself.
     #[serde(rename = "none")]
     NoCopy,
+    /// The delivery on the project's branch is over, and Sonata hands the branch on to the next one.
+    HandingOn,
+    /// Sonata could not hand the project's branch on after the delivery, so later deliveries wait, and a later pass
+    /// tries again. `error` is why the last try failed; `path` is the branch's folder.
+    HandOnFailed {
+        error: String,
+        path: String,
+    },
 }
 
 /// A result message and the chat that holds it.

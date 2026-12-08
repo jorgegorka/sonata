@@ -182,7 +182,7 @@ describe("the Delivery setup screen", () => {
     expect(calls("get_delivery_settings")).toEqual([{ projectId: "shop" }]);
     expect(folder()).toBe("/code/shop");
     expect(control("Start new work from branch").value).toBe("main");
-    expect(control("Give each task its own copy of the code").checked).toBe(true);
+    expect(control("Work in a separate copy of the code").checked).toBe(true);
     expect(control("Build a feature").checked).toBe(true);
     expect(control("Fix a bug").checked).toBe(false);
     expect(control("Test command").value).toBe("npm test");
@@ -198,7 +198,7 @@ describe("the Delivery setup screen", () => {
     await click(control("Fix a bug"));
     await click(control("Tasks may need browser testing"));
     await click(control("Tasks may skip the review of small changes"));
-    await click(control("Give each task its own copy of the code"));
+    await click(control("Work in a separate copy of the code"));
     await choose(select("Tests the result"), "critic");
     await click(button("Save"));
 
@@ -208,15 +208,16 @@ describe("the Delivery setup screen", () => {
       allow_no_review: true, roles: { writer: "coder", reviewer: "critic", qa: "critic" }, publication: null,
     } }]);
     expect(host.textContent).toContain("Saved");
-    expect(host.textContent).toContain("Tasks already running keep their current copy.");
+    expect(host.textContent).toContain("A delivery already running keeps working where it started. If you change the folder or the branch new work "
+      + "starts from, the next delivery starts a new branch.");
   });
 
-  it("starts a new setup at the project folder, with a copy of the code per task", async () => {
+  it("starts a new setup at the project folder, with bots working in a separate copy of the code", async () => {
     current = view(null);
     bridge.open.mockResolvedValue("/code/shop-app");
     await render();
     expect(folder()).toBe("No folder chosen");
-    expect(control("Give each task its own copy of the code").checked).toBe(true);
+    expect(control("Work in a separate copy of the code").checked).toBe(true);
     expect(button("Save").disabled).toBe(true);
     await click(button("Choose folder…"));
     expect(bridge.open).toHaveBeenCalledWith({ directory: true, multiple: false, defaultPath: "/code/shop" });
@@ -592,7 +593,8 @@ describe("the Delivery setup screen", () => {
     current = view({ ...saved, base_branch: "develop" });
     await render();
     expect(host.textContent).toContain("Sonata only ever opens drafts. It never merges.");
-    expect(host.textContent).toContain("The person running a delivery opens its draft pull request when it is done.");
+    expect(host.textContent).toContain("The person running deliveries opens one draft pull request for the project's branch, and updates it when "
+      + "new deliveries are done.");
     expect([maybeControl("Service"), maybeControl("Remote"), maybeControl("Into branch")]).toEqual([undefined, undefined, undefined]);
     await click(control("Allow Sonata to open draft pull requests"));
     expect(select("Service").value).toBe("github");

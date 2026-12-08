@@ -1,12 +1,14 @@
 //! The project's Overview, from what Sonata recorded: tasks, workflow runs, their visits, approvals and receipts, the
-//! delivery copies' rows and what became of each delivery's draft pull request. It runs no Git and reads no state file; the only files it reads are the engine's
-//! snapshots of approved files, to count the requirements a check covered (`Engine::verified`).
+//! delivery copies' rows, the project's branches and its deliveries' turns on them, and what became of each draft pull
+//! request. It runs no Git and reads no state file; the only files it reads are the engine's snapshots of approved
+//! files, to count the requirements a check covered (`Engine::verified`).
 use std::cmp::Reverse;
 
 use bridge_proto::receipt::{CheckStatus, Verdict};
 
 use super::board::{preview, PREVIEW_MAX};
 use super::publication::publishable;
+use super::tasks::stamp;
 use super::*;
 use crate::development::workflow_stage;
 use crate::envelope::flat;
@@ -56,9 +58,10 @@ struct Route {
 }
 
 impl Engine {
-    /// The project's deliveries, the earlier Development pack's, and the tasks that wait for the user or to start.
-    /// A delivery is a root task that runs a workflow with a step that takes its bot from a Delivery role, or a
-    /// workflow ticked in Delivery setup, or that has a copy of the code.
+    /// The project's deliveries, its branch, the earlier Development pack's deliveries, and the tasks that wait for
+    /// the user or to start. A delivery is a root task that runs a workflow with a step that takes its bot from a
+    /// Delivery role, or a workflow ticked in Delivery setup, or that has a copy of the code or a turn on the
+    /// project's branch, which keeps a delivery listed after the settings change.
     pub async fn project_overview(&self) -> Result<ProjectOverview> {
         let items = self.list_work_items().await?;
         let attention = self.attention().await;
@@ -69,16 +72,24 @@ impl Engine {
         let mut publications: HashMap<String, DeliveryPublication> =
             self.store.delivery_publications()?.into_iter().map(|p| (p.work_item_id.clone(), p)).collect();
         let mut suggested = suggested_lessons(self.store.lessons()?, &items);
+        let line = Line {
+            turns: self.store.delivery_turns()?,
+            branches: self.store.project_branches()?,
+            items: &items,
+            settings: settings.as_ref(),
+            now: stamp(self.now_utc()),
+        };
         let mut deliveries = Vec::new();
         let mut old = Vec::new();
         for (at, root) in items.iter().enumerate().filter(|(_, w)| w.parent_id.is_none()) {
             let Some(route) = self.route_of(root)? else { continue };
             let roles = route.def.steps.iter().any(|s| s.role.is_some());
             let is_ticked = route.workflow_id.as_ref().is_some_and(|id| ticked.contains(id));
-            if roles || is_ticked || copies.contains_key(&root.id) {
+            let turn = line.turn_of(&root.id);
+            if roles || is_ticked || copies.contains_key(&root.id) || turn.is_some() {
                 let copy = copies.get(&root.id);
                 let publishable = settings.as_ref().is_some_and(|s| publishable(s, root, route.run.as_ref(), copy));
-                let mut delivery = self.delivery(root, route, &items, copy, &attention)?;
+                let mut delivery = self.delivery(root, route, &items, copy, &line, &attention)?;
                 delivery.publishable = publishable;
                 delivery.publication = publications.remove(&root.id);
                 delivery.lessons = suggested.remove(&root.id).unwrap_or_default();
@@ -90,14 +101,68 @@ impl Engine {
         deliveries.sort_by_key(|(at, d)| (finished(&d.now), Reverse(*at)));
         let delivered: HashSet<&str> = deliveries.iter().map(|(_, d)| d.task.id.as_str()).collect();
         let earlier = self.earlier(&items, &delivered, &old)?;
-        // A delivery that waits for the user only through its part is listed by that part, whose row says why.
+        // A delivery that waits for the user only through its part is listed by that part, whose row says why. A
+        // delivery whose changes wait for Keep or Discard holds up the later ones, so it waits for the user too.
         let through_part: HashSet<&str> =
             deliveries.iter().filter(|(_, d)| waits_through_part(d)).map(|(_, d)| d.task.id.as_str()).collect();
-        let needs_you =
-            items.iter().filter(|w| w.state == "needs_you" && !through_part.contains(w.id.as_str())).cloned().collect();
+        let needs_you = items
+            .iter()
+            .filter(|w| (w.state == "needs_you" && !through_part.contains(w.id.as_str())) || w.turn_held)
+            .cloned()
+            .collect();
         let waiting = items.iter().filter(|w| w.state == "pending").cloned().collect();
         let deliveries = deliveries.into_iter().map(|(_, d)| d).collect();
-        Ok(ProjectOverview { deliveries, earlier, needs_you, waiting })
+        let branch = self.branch_view(&line)?;
+        let earlier_branches = self.earlier_branches(&line, branch.as_ref())?;
+        Ok(ProjectOverview { deliveries, earlier, needs_you, waiting, branch, earlier_branches })
+    }
+
+    /// The project's branch the panel shows: the one being made or ready, else the newest Sonata is putting away. Its
+    /// publication is read as the panel's button needs it (`branch_publication_view`), which runs no Git.
+    fn branch_view(&self, line: &Line) -> Result<Option<ProjectBranchView>> {
+        let current = line.branches.iter().find(|b| matches!(b.status, BranchStatus::Creating | BranchStatus::Ready));
+        let retiring = || line.branches.iter().find(|b| b.status == BranchStatus::Retiring);
+        let Some(branch) = current.or_else(retiring) else { return Ok(None) };
+        let view = self.branch_publication_view(&branch.id)?;
+        let on_it = line.turns.iter().filter(|turn| turn.branch_id.as_deref() == Some(branch.id.as_str()));
+        let added = |turn: &&DeliveryTurn| {
+            matches!(turn.state, TurnState::Done | TurnState::Kept) && turn.commits.is_some_and(|commits| commits > 0)
+        };
+        let problem = match branch.status {
+            BranchStatus::Ready | BranchStatus::Retiring => branch.error.clone(),
+            _ => None,
+        };
+        Ok(Some(ProjectBranchView {
+            id: branch.id.clone(),
+            branch: branch.branch.clone(),
+            base_branch: branch.base_branch.clone(),
+            path: branch.path.clone(),
+            status: branch.status,
+            problem,
+            deliveries: u32::try_from(on_it.filter(added).count()).unwrap_or(u32::MAX),
+            busy: line.holder().is_some(),
+            publishable: view.publishable,
+            publication: view.publication,
+        }))
+    }
+
+    /// The project's branches it left for a new one, the shown one aside, whose pull request has an address: retired,
+    /// or still being put away. Newest first.
+    fn earlier_branches(&self, line: &Line, shown: Option<&ProjectBranchView>) -> Result<Vec<EarlierBranch>> {
+        let mut publications: HashMap<String, BranchPublication> =
+            self.store.branch_publications()?.into_iter().map(|p| (p.branch_id.clone(), p)).collect();
+        let left = line.branches.iter().filter(|b| matches!(b.status, BranchStatus::Retiring | BranchStatus::Retired));
+        let mut earlier = Vec::new();
+        for branch in left.filter(|b| shown.is_none_or(|shown| shown.id != b.id)) {
+            let Some(publication) = publications.remove(&branch.id).filter(|p| p.url.is_some()) else { continue };
+            earlier.push(EarlierBranch {
+                id: branch.id.clone(),
+                branch: branch.branch.clone(),
+                retired_at: branch.retired_at.clone(),
+                publication,
+            });
+        }
+        Ok(earlier)
     }
 
     /// The sessions that need the user's attention, read once, so that every card reads the same moment.
@@ -140,6 +205,7 @@ impl Engine {
         route: Route,
         items: &[WorkItem],
         copy: Option<&DeliveryWorkspace>,
+        line: &Line,
         attention: &Attention,
     ) -> Result<DeliveryGlance> {
         let visits = match &route.run {
@@ -147,18 +213,23 @@ impl Engine {
             None => Vec::new(),
         };
         let parts = self.parts_of(root, &route.def, &visits, items, attention)?;
-        let own = self.now_of(root, route.run.as_ref(), &visits, attention)?;
+        let turn = line.turn_of(&root.id);
+        let own = match (self.now_of(root, route.run.as_ref(), &visits, attention)?, turn) {
+            (DeliveryNow::NotStarted, Some(turn)) if turn.state == TurnState::Waiting => line.waits(turn),
+            (own, _) => own,
+        };
         let now = with_parts(own, route.run.as_ref(), &visits, &parts);
         let ended = finished(&now);
         let result = if ended { last_result(&visits) } else { None };
         let failed_before = self.failed_before_of(&route.def, &visits)?;
         let review_skipped = self.review_skipped_of(&visits)?;
         let proof = self.proof_of(&route.def, &visits)?;
+        let on = turn.and_then(|turn| line.branch(turn.branch_id.as_deref()?));
         Ok(DeliveryGlance {
             task: root.clone(),
             steps: marks(&route.def, route.run.as_ref(), &visits, ended),
             parts,
-            copy: copy_state(copy, ended),
+            copy: copy_state(copy, turn, on, ended),
             route: route.name,
             now,
             result,
@@ -168,6 +239,7 @@ impl Engine {
             lessons: Vec::new(),
             review_skipped,
             proof,
+            turn: turn.map(|turn| TurnGlance { state: turn.state, hold: turn.hold }),
         })
     }
 
@@ -415,6 +487,82 @@ impl Engine {
     }
 }
 
+/// The project's line of deliveries on its branch, read once: every turn, in the order they were asked for, the
+/// project's branches, newest first, its tasks as the board sees them, Delivery setup, and the moment it was read.
+struct Line<'a> {
+    turns: Vec<DeliveryTurn>,
+    branches: Vec<ProjectBranch>,
+    items: &'a [WorkItem],
+    settings: Option<&'a DeliverySettings>,
+    now: String,
+}
+
+impl Line<'_> {
+    fn turn_of(&self, task: &str) -> Option<&DeliveryTurn> {
+        self.turns.iter().find(|turn| turn.work_item_id == task)
+    }
+
+    fn branch(&self, id: &str) -> Option<&ProjectBranch> {
+        self.branches.iter().find(|branch| branch.id == id)
+    }
+
+    fn item(&self, id: &str) -> Option<&WorkItem> {
+        self.items.iter().find(|item| item.id == id)
+    }
+
+    /// The delivery the line waits for, as `take_turn` finds it: one that holds the turn or is held, the oldest
+    /// first, else one that was running when the project's branch came.
+    fn holder(&self) -> Option<&DeliveryTurn> {
+        let holds =
+            |turn: &&DeliveryTurn| matches!(turn.state, TurnState::Holding | TurnState::Held | TurnState::Adopted);
+        self.turns
+            .iter()
+            .filter(holds)
+            .min_by_key(|turn| (turn.state == TurnState::Adopted, &turn.asked_at, &turn.work_item_id))
+    }
+
+    /// Where the delivery whose turn `turn` waits stands in the line: whom it waits for and why, and how many
+    /// deliveries that still wait to start asked before it (`take_turn`).
+    fn waits(&self, turn: &DeliveryTurn) -> DeliveryNow {
+        let before = |other: &&DeliveryTurn| {
+            other.state == TurnState::Waiting
+                && (&other.asked_at, &other.work_item_id) < (&turn.asked_at, &turn.work_item_id)
+                && self.item(&other.work_item_id).is_some_and(|item| item.state == "pending")
+        };
+        let ahead = u32::try_from(self.turns.iter().filter(before).count()).unwrap_or(u32::MAX);
+        let Some(holder) = self.holder() else {
+            let waits_for = if self.branch_unusable() { TurnWaitsFor::Branch } else { TurnWaitsFor::Queue };
+            return DeliveryNow::WaitsTurn { holder: None, waits_for, ahead };
+        };
+        let task = self.item(&holder.work_item_id);
+        // The board's states: an archived task reads `done`, and a task whose run, bot or part waits for the user
+        // reads `needs_you`.
+        let over = task.is_none_or(|task| matches!(task.state.as_str(), "finished" | "done"));
+        let waits_for = match holder.state {
+            TurnState::Held => TurnWaitsFor::KeepOrDiscard,
+            _ if holder.error.is_some() || over => TurnWaitsFor::Tidying,
+            _ if task.is_some_and(|task| task.state == "needs_you") => TurnWaitsFor::NeedsYou,
+            _ => TurnWaitsFor::Working,
+        };
+        DeliveryNow::WaitsTurn { holder: task.cloned().map(Box::new), waits_for, ahead }
+    }
+
+    /// With copies on, no delivery takes the turn now on the project's branch: it is being made with no turn on it,
+    /// or its worktree can't be used before its `retry_at` (`take_turn`).
+    fn branch_unusable(&self) -> bool {
+        let Some(settings) = self.settings.filter(|settings| settings.separate_copies) else { return false };
+        let current = self.branches.iter().find(|b| matches!(b.status, BranchStatus::Creating | BranchStatus::Ready));
+        current.is_some_and(|branch| match branch.status {
+            BranchStatus::Creating => true,
+            _ => {
+                branch.repository == settings.repository
+                    && branch.base_branch == settings.base_branch
+                    && branch.retry_at.as_deref().is_some_and(|at| at > self.now.as_str())
+            }
+        })
+    }
+}
+
 /// The sessions that need the user's attention (`BotStatus::NeedsAttention`): `dialogs`, whose terminal runs and
 /// shows a dialog, as `answer_dialog` takes them; and `stuck`, whose terminal isn't running, as when it failed to
 /// start: the chat says so and restarts it.
@@ -510,9 +658,17 @@ fn last_result(visits: &[Visit]) -> Option<ResultRef> {
 /// The delivery's copy as its row says. Sonata removes the copy of a delivery that has `ended` (`tidy_copies`), but
 /// not while a bot of it is still starting: until then the copy reads as being removed, not as ready for work. A
 /// ready row's error is the last removal's, which failed or kept the copy on purpose, so once one is recorded the copy
-/// reads as kept, with that error and its folder, while later passes try again.
-fn copy_state(copy: Option<&DeliveryWorkspace>, ended: bool) -> CopyState {
-    let Some(copy) = copy else { return CopyState::NoCopy };
+/// reads as kept, with that error and its folder, while later passes try again. A delivery with no copy of its own
+/// reads its `turn` on the project's branch `on` (`turn_copy`).
+fn copy_state(
+    copy: Option<&DeliveryWorkspace>,
+    turn: Option<&DeliveryTurn>,
+    on: Option<&ProjectBranch>,
+    ended: bool,
+) -> CopyState {
+    let Some(copy) = copy else {
+        return turn.map_or(CopyState::NoCopy, |turn| turn_copy(turn, on, ended));
+    };
     match copy.status {
         WorkspaceStatus::Creating => CopyState::Preparing,
         WorkspaceStatus::Ready if ended => match &copy.error {
@@ -522,6 +678,33 @@ fn copy_state(copy: Option<&DeliveryWorkspace>, ended: bool) -> CopyState {
         WorkspaceStatus::Ready => CopyState::Ready,
         WorkspaceStatus::Removed => CopyState::Removed,
         WorkspaceStatus::Failed => CopyState::Failed { error: copy.error.clone().unwrap_or_default() },
+    }
+}
+
+/// The project's branch as a delivery's card reads it from the delivery's `turn` on it, `on` (§6.1): being made, then
+/// ready while the delivery works, then handed on once it has `ended`, or failing to be with the last error and the
+/// branch's folder, while a later pass tries again. A turn that waits, works in the repository with copies off, or is
+/// over shows nothing, and a branch that could not be made for it says so.
+fn turn_copy(turn: &DeliveryTurn, on: Option<&ProjectBranch>, ended: bool) -> CopyState {
+    match turn.state {
+        TurnState::Holding => match (on, &turn.error) {
+            (_, Some(error)) => CopyState::HandOnFailed {
+                error: error.clone(),
+                path: on.map(|branch| branch.path.clone()).unwrap_or_default(),
+            },
+            (Some(_), None) if ended => CopyState::HandingOn,
+            (Some(branch), None) => match branch.status {
+                BranchStatus::Creating => CopyState::Preparing,
+                BranchStatus::Ready => CopyState::Ready,
+                _ => CopyState::NoCopy,
+            },
+            (None, None) => CopyState::NoCopy,
+        },
+        TurnState::Failed => CopyState::Failed { error: turn.error.clone().unwrap_or_default() },
+        TurnState::Waiting => CopyState::NoCopy,
+        TurnState::Adopted | TurnState::Held | TurnState::Done | TurnState::Kept | TurnState::Discarded => {
+            CopyState::Removed
+        }
     }
 }
 

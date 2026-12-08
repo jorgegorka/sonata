@@ -733,11 +733,28 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-card > .error, .delivery-copy { margin: 12px 0 0; font-size: 12px; }
 .delivery-publication { margin-top: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .delivery-publication p { margin: 0; }
-.delivery-publication-state.created, .delivery-publication-state.found { color: var(--ok); }
+.delivery-publication-state.created, .delivery-publication-state.found, .delivery-publication-state.updated { color: var(--ok); }
 .delivery-publication-state.failed { color: var(--error); }
-.delivery-publication-state.uncertain, .delivery-publication-behind { color: var(--waits); }
+.delivery-publication-state.uncertain, .delivery-publication-state.merged, .delivery-publication-state.closed,
+.delivery-publication-behind { color: var(--waits); }
 .delivery-publication-url { font-size: 12px; }
 .delivery-card > .actions { margin-top: 16px; }
+.delivery-now .link-button { font-size: inherit; text-align: left; overflow-wrap: anywhere; }
+.delivery-held { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.delivery-held p { margin: 0 0 6px; }
+.delivery-held .actions { margin-top: 8px; }
+.delivery-held .error-text { margin: 6px 0 0; font-size: 12px; }
+/* The project's branch, above its deliveries, read as a delivery's card is. */
+.overview-branch { border: 1px solid var(--border); border-radius: 12px; padding: 20px; background: var(--bg); margin-bottom: 24px; font-size: 13px; overflow-wrap: anywhere; }
+.overview-branch .overview-section-heading { margin-bottom: 4px; }
+.overview-branch > p { margin: 8px 0 0; }
+.overview-branch > p.muted:first-of-type { font-size: 12px; margin-top: 0; max-width: 65ch; }
+.overview-branch > .actions { margin-top: 12px; }
+.overview-branch > .error-text { font-size: 12px; }
+.overview-branch details { margin-top: 12px; font-size: 12px; }
+.overview-branch details > summary { cursor: pointer; }
+.overview-branch details p { margin: 6px 0 0; }
+.overview-branch-earlier .overview-task-list { margin-bottom: 0; }
 .overview-earlier { margin-top: 24px; }
 .overview-earlier > summary { cursor: pointer; font-size: 13px; font-weight: 550; }
 .overview-earlier > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }

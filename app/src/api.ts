@@ -233,8 +233,12 @@ export interface WorkItem {
   result_message_id: string | null; depends_on: string[];
   /** What the task's workflow run waits for, while it is paused. */
   waiting?: RunGlance;
-  /** A part of a delivery, ready to start, that waits while another part of the delivery runs. */
+  /** A part of a delivery, ready to start, that waits while another part of the delivery runs; or a delivery, started,
+   * that waits for its turn on the project's branch. */
   waiting_turn?: boolean;
+  /** A delivery that stopped after changing the code: its changes wait for the user to keep or discard them, and the
+   * project's later deliveries wait until then. */
+  turn_held?: boolean;
   /** The review the task asked for when it was created; it can't change once it starts. */
   review_depth: ReviewDepth;
 }
@@ -270,7 +274,12 @@ export type DeliveryNow =
   | { kind: "paused"; glance: RunGlance }
   | { kind: "done"; verified: Verified | null }
   | { kind: "stopped"; outcome: string }
-  | { kind: "part_needs_you"; part: PartNow };
+  | { kind: "part_needs_you"; part: PartNow }
+  | { kind: "waits_turn"; holder: WorkItem | null; waits_for: TurnWaitsFor; ahead: number };
+/** Why a delivery waits for its turn on the project's branch: the delivery that holds the turn works on the code, waits
+ * for the user, waits for the user to keep or discard its changes, or is over while Sonata tidies up after it; or no
+ * delivery holds it, and Sonata can't use the branch now (`branch`) or older deliveries go first (`queue`). */
+export type TurnWaitsFor = "working" | "needs_you" | "keep_or_discard" | "tidying" | "branch" | "queue";
 /** A part of a delivery: its place among the delivery's parts in plan order, of how many, its board task, and where its
  * run stands, read as a delivery's own `now` is. */
 export interface PartNow { number: number; total: number; task: WorkItem; now: DeliveryNow }
@@ -278,9 +287,20 @@ export interface PartNow { number: number; total: number; task: WorkItem; now: D
  * waits for the user. */
 export interface Parts { done: number; total: number; running: PartNow | null; waiting: RunGlance | null }
 /** `removing`: the delivery ended and its copy is still there, until Sonata removes it. `kept`: the delivery ended and
- * Sonata couldn't, or wouldn't, remove its copy, which stays at `path`; `error` says why, and later passes try again. */
+ * Sonata couldn't, or wouldn't, remove its copy, which stays at `path`; `error` says why, and later passes try again.
+ * `handing_on`: the delivery on the project's branch is over, and Sonata tidies the branch up for the next one;
+ * `hand_on_failed`: it couldn't, so later deliveries wait, `error` says why, `path` is the branch's folder, and a later
+ * pass tries again. */
 export type CopyState = { kind: "preparing" } | { kind: "ready" } | { kind: "failed"; error: string } | { kind: "removing" }
-  | { kind: "kept"; error: string; path: string } | { kind: "removed" } | { kind: "none" };
+  | { kind: "kept"; error: string; path: string } | { kind: "removed" } | { kind: "none" } | { kind: "handing_on" }
+  | { kind: "hand_on_failed"; error: string; path: string };
+/** Where a delivery's turn on the project's branch stands. `held`: it stopped after changing the code, and its changes
+ * wait for the user to keep or discard them; `kept` and `discarded` say which the user chose. */
+export type TurnState = "waiting" | "holding" | "adopted" | "held" | "done" | "kept" | "discarded" | "failed";
+/** Why a delivery's changes are held: it stopped after committing (`unfinished`), a bot also rewrote earlier deliveries'
+ * changes (`rewritten`), or left the code on another branch (`moved`). */
+export type TurnHold = "unfinished" | "rewritten" | "moved";
+export interface TurnGlance { state: TurnState; hold: TurnHold | null }
 /** A delivery: its root task, its route's steps and where it stands. `result` names the chat and message of the last
  * result of a finished delivery, loaded only when the user asks. */
 export interface DeliveryGlance {
@@ -300,6 +320,8 @@ export interface DeliveryGlance {
   /** The test that showed the defect failing before the fix and passing after it, as Sonata recorded it; null until a
    * step proved it passes. */
   proof: ProofView | null;
+  /** Its turn on the project's branch; null for a delivery that never asked for one. */
+  turn: TurnGlance | null;
 }
 /** A defect fixed test first: the test's command, without quote marks; the commits where it failed and where it
  * passes; and the test's files the fix changed again, if any. */
@@ -320,6 +342,10 @@ export const LESSONS_SENT = 10;
  * way. `created`: Sonata opened it. `found`: an open one was there already, and Sonata pushed nothing. `uncertain`: Sonata
  * can't tell whether it was opened. `failed`: the attempt stopped before it opened anything. */
 export type PublicationState = "pushing" | "creating" | "created" | "found" | "uncertain" | "failed";
+/** Where Sonata's attempt to open or update the draft pull request of a project's branch stands: a delivery's states, and
+ * `editing` while it rewrites the description after a push, `updated` once it brought the pull request up to date, and
+ * `closed` or `merged` when the forge lists the branch's pull request so and none open. */
+export type BranchPublicationState = PublicationState | "editing" | "updated" | "closed" | "merged";
 /** A delivery's draft pull request, as Sonata's last attempt left it. The engine writes every field; no bot's words are in
  * it. `repository` is the forge's `host/owner/repo`; `url` is the pull request opened or found, or the closed one that
  * stopped the attempt; `error` is why it stopped, an `errors.<code>` text. `behind`: the open pull request Sonata found
@@ -332,13 +358,38 @@ export interface DeliveryPublication {
   state: PublicationState; url: string | null; error: DeliveryProblem | null; behind: boolean;
   created_at: string; updated_at: string; confirm_create?: boolean;
 }
+/** The draft pull request of a project's branch, as Sonata's last attempt to open or update it left it. The engine writes
+ * every field; no bot's words are in it. `unpublished` counts the finished deliveries on the branch that the pull request
+ * lacks. `confirm_create`, only in `publishProjectBranch`'s answer, is read as a delivery's. */
+export interface BranchPublication {
+  branch_id: string; project_id: string; forge: Forge; repository: string; remote: string; remote_url: string;
+  branch: string; target: string; number: string | null; opened: boolean; head_sha: string | null; head_turn: string | null;
+  title: string | null; body_sha256: string | null; state: BranchPublicationState; url: string | null;
+  error: DeliveryProblem | null; behind: boolean; created_at: string; updated_at: string; unpublished: number;
+  confirm_create?: boolean;
+}
+/** The branch a project's deliveries take turns on, as the Overview's branch panel shows it. `branch` and `path` are for
+ * whoever set up the project, under Details; `problem` is Sonata's own error, which names folders and Git. `deliveries`
+ * counts the finished ones that changed the code on it. `busy`: a delivery holds the turn or waits for Keep or Discard,
+ * so Start a new branch is refused. */
+export interface ProjectBranchView {
+  id: string; branch: string; base_branch: string; path: string;
+  status: "creating" | "ready" | "retiring" | "retired" | "failed"; problem: string | null; deliveries: number;
+  busy: boolean; publishable: boolean; publication: BranchPublication | null;
+}
+/** A branch the project left for a new one, with its pull request. `retired_at` is null while Sonata still puts it away. */
+export interface EarlierBranch { id: string; branch: string; retired_at: string | null; publication: BranchPublication }
 /** A delivery's draft pull request as its task shows it, read as the Overview's card reads it. */
 export interface PublicationView { publishable: boolean; publication: DeliveryPublication | null }
 /** A delivery made with an earlier Development pack, to read only: its tasks, the root first. */
 export interface EarlierDelivery { title: string; root_task_id: string; tasks: WorkItem[] }
 /** `needs_you`: the tasks that wait for the user, as the board shows them, but a delivery that waits only through the part
- * that runs is listed by that part alone. */
-export interface ProjectOverview { deliveries: DeliveryGlance[]; earlier: EarlierDelivery[]; needs_you: WorkItem[]; waiting: WorkItem[] }
+ * that runs is listed by that part alone; and the deliveries whose changes wait for the user to keep or discard them.
+ * `branch` is the project's branch its deliveries take turns on, null when it has none. */
+export interface ProjectOverview {
+  deliveries: DeliveryGlance[]; earlier: EarlierDelivery[]; needs_you: WorkItem[]; waiting: WorkItem[];
+  branch: ProjectBranchView | null; earlier_branches: EarlierBranch[];
+}
 
 /** A Delivery role: the bot that writes the code, the one that reviews it, or the one that tests the result. */
 export type DeliveryRole = "writer" | "reviewer" | "qa";
@@ -966,6 +1017,16 @@ export function projectApi(projectId?: string) {
   publishDelivery: (taskId: string, confirmCreate: boolean) =>
     invoke<DeliveryPublication>("publish_delivery", { taskId, confirmCreate }),
   getDeliveryPublication: (taskId: string) => invoke<PublicationView>("get_delivery_publication", { taskId }),
+  /** Keeps the changes of the held delivery `taskId`: later deliveries build on them. */
+  keepDeliveryChanges: (taskId: string) => invoke<void>("keep_delivery_changes", { taskId }),
+  /** Takes the changes of the held delivery `taskId` off the project's branch. */
+  discardDeliveryChanges: (taskId: string) => invoke<void>("discard_delivery_changes", { taskId }),
+  /** Puts the project's branch `branchId` away: the next delivery starts a new one from the base branch. */
+  startNewProjectBranch: (branchId: string) => invoke<void>("start_new_project_branch", { branchId }),
+  /** Opens or updates the draft pull request of the project's branch `branchId`, from the PM's button; `confirmCreate`
+   * as `publishDelivery`'s. */
+  publishProjectBranch: (branchId: string, confirmCreate: boolean) =>
+    invoke<BranchPublication>("publish_project_branch", { branchId, confirmCreate }),
   /** The project's lessons in the Lessons list's order. Each change answers with the whole list again. */
   lessons: () => invoke<Lesson[]>("list_lessons"),
   /** Adds a lesson the user wrote; it is kept at once. */

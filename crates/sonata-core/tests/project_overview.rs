@@ -12,7 +12,9 @@ use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportPro
 use sonata_core::envelope::LINE_BREAKS;
 use sonata_core::model::*;
 use sonata_core::orchestration::Executor;
-use sonata_core::overview::{CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview, ProofView};
+use sonata_core::overview::{
+    CopyState, DeliveryGlance, DeliveryNow, MarkState, Parts, ProjectOverview, ProofView, TurnGlance, TurnWaitsFor,
+};
 use sonata_core::runtime::{AgentState, RuntimeError, RuntimeEvent};
 use sonata_core::store::Store;
 use sonata_core::work_items::{NewWorkItem, WorkItem};
@@ -248,8 +250,9 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     let writing = card(&p, &task).await;
     assert_eq!(writing.now, DeliveryNow::Working { step: "Write the spec".into(), round: None });
     assert_eq!(marks(&writing), [Current, Ahead, Ahead, Ahead, Ahead, Ahead]);
-    // The card says nothing yet of the project's branch the delivery works on (project-branch.md §6.1).
-    assert_eq!(writing.copy, CopyState::NoCopy);
+    // The project's branch the delivery works on is ready, which the card shows as nothing (project-branch.md §6.1).
+    assert_eq!(writing.copy, CopyState::Ready);
+    assert_eq!(writing.turn, Some(TurnGlance { state: TurnState::Holding, hold: None }));
 
     let spec_writer = at(&p, &run, "spec").await;
     let spec = commit(&copy, SPEC_PLACE, "# Export notes as CSV\n\nA first try.\n");
@@ -312,6 +315,8 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     let done = card(&p, &task).await;
     assert_eq!(done.now, DeliveryNow::Done { verified: Some(Verified { passed: 5, total: 5 }) });
     assert_eq!(marks(&done), [Done; 6]);
+    assert_eq!(done.copy, CopyState::Removed, "its turn ended and handed the branch on");
+    assert_eq!(done.turn, Some(TurnGlance { state: TurnState::Done, hold: None }));
     let shown = done.result.expect("a finished delivery has a result to view");
     let messages = p.h.engine.session_messages(&shown.session_id).unwrap();
     let message = messages.into_iter().find(|m| m.id == shown.message_id).expect("the chat holds the result");
@@ -1095,4 +1100,202 @@ async fn an_old_coordinator_asking_to_track_its_batch_is_refused_and_nothing_is_
     let rows: i64 = db.query_row("SELECT COUNT(*) FROM project_deliveries", [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 0, "no delivery recorded");
     assert!(h.engine.project_overview().await.unwrap().earlier.is_empty());
+}
+
+// One branch per project: the Overview says which delivery a waiting one waits for and why, asks for Keep or Discard,
+// and shows the project's branch (project-branch.md §6).
+
+/// Whom the delivery of `card` waits for on the project's branch, why, and how many deliveries wait before it.
+fn waits_for(card: &DeliveryGlance) -> (Option<&str>, TurnWaitsFor, u32) {
+    let DeliveryNow::WaitsTurn { holder, waits_for, ahead } = &card.now else { panic!("{:?}", card.now) };
+    (holder.as_ref().map(|holder| holder.title.as_str()), *waits_for, *ahead)
+}
+
+const FIRST: &str = "Fix the export button label";
+const SECOND: &str = "Fix the import button label";
+const THIRD: &str = "Fix the print button label";
+
+/// Three Quick fixes started one after the other: the first takes the turn on the project's branch, and the others
+/// wait for it, in the order they were started. Gives them, and the first's run and copy of the code.
+async fn three_in_line(p: &Project) -> ([WorkItem; 3], String, PathBuf) {
+    let first = task(p, "Dev: Quick fix", FIRST, false).await;
+    let second = task(p, "Dev: Quick fix", SECOND, false).await;
+    let third = task(p, "Dev: Quick fix", THIRD, false).await;
+    let run = run_of(p, &first).await;
+    let copy = copy_of(p, &first);
+    ([first, second, third], run, copy)
+}
+
+#[tokio::test]
+async fn overview_waits_turn_names_the_holder_and_why() {
+    let p = project().await;
+    let ([first, second, third], run, copy) = three_in_line(&p).await;
+    let waiting = card(&p, &second).await;
+    assert_eq!(waits_for(&waiting), (Some(FIRST), TurnWaitsFor::Working, 0));
+    assert_eq!(waiting.turn, Some(TurnGlance { state: TurnState::Waiting, hold: None }));
+    assert_eq!((&waiting.copy, marks(&waiting)), (&CopyState::NoCopy, vec![Ahead, Ahead]));
+    assert_eq!(waits_for(&card(&p, &third).await), (Some(FIRST), TurnWaitsFor::Working, 1), "the second asked first");
+    let view = overview(&p).await;
+    let titles = |items: &[WorkItem]| items.iter().map(|w| w.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&view.waiting), [SECOND, THIRD], "both wait to start");
+    assert!(view.waiting.iter().all(|w| w.waiting_turn), "the board says why");
+    assert!(view.needs_you.is_empty());
+    let unfinished = view.deliveries.iter().filter(|d| !matches!(d.now, DeliveryNow::Done { .. })).count();
+    assert_eq!(unfinished, 3, "a delivery that waits for its turn is under way");
+
+    // The first's bot asks the PM: the line waits for the PM's answer.
+    let change = at(&p, &run, "change").await;
+    ask_pm(&p, &change, "Which label?").await;
+    assert_eq!(waits_for(&card(&p, &second).await), (Some(FIRST), TurnWaitsFor::NeedsYou, 0));
+    answer_pm(&p, &change, "Export CSV.").await;
+    assert_eq!(waits_for(&card(&p, &second).await), (Some(FIRST), TurnWaitsFor::Working, 0));
+
+    // With no delivery on it, the line waits while Sonata can't use the project's branch.
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    db.execute(
+        "UPDATE project_branches SET error = 'its folder is gone', retry_at = '2999-01-01T00:00:00.000Z' \
+         WHERE status = 'ready'",
+        [],
+    )
+    .unwrap();
+    p.h.engine.cancel_work_item(&first.id).await.unwrap();
+    settle().await;
+    assert_eq!(turn_of(&p.h, &first.id).map(|turn| turn.state), Some(TurnState::Done), "it changed nothing");
+    assert_eq!(waits_for(&card(&p, &second).await), (None, TurnWaitsFor::Branch, 0));
+    assert_eq!(waits_for(&card(&p, &third).await), (None, TurnWaitsFor::Branch, 1));
+    let branch = overview(&p).await.branch.expect("the project's branch");
+    assert_eq!((branch.problem.as_deref(), branch.busy), (Some("its folder is gone"), false));
+
+    // Once it can be used again, the second takes the turn and the third waits for it.
+    db.execute("UPDATE project_branches SET error = NULL, retry_at = NULL WHERE status = 'ready'", []).unwrap();
+    p.h.engine.set_paused(false).await.unwrap();
+    settle().await;
+    let started = card(&p, &second).await;
+    assert!(matches!(started.now, DeliveryNow::Working { .. }), "{:?}", started.now);
+    assert_eq!(waits_for(&card(&p, &third).await), (Some(SECOND), TurnWaitsFor::Working, 0));
+    assert_eq!(copy, PathBuf::from(&branch.path), "the first worked on the project's branch");
+}
+
+#[tokio::test]
+async fn a_held_delivery_is_in_needs_you() {
+    let p = project().await;
+    let ([first, second, third], run, copy) = three_in_line(&p).await;
+    at(&p, &run, "change").await;
+    commit(&copy, "src/export.js", "label = 'Export';\n");
+    p.h.engine.cancel_work_item(&first.id).await.unwrap();
+    settle().await;
+
+    let view = overview(&p).await;
+    let needs: Vec<&str> = view.needs_you.iter().map(|w| w.title.as_str()).collect();
+    assert_eq!(needs, [FIRST], "its changes wait for the PM, and hold up the others");
+    assert!(view.needs_you[0].turn_held);
+    assert!(item(&p, &first.id).await.turn_held, "the board says so too");
+    let held = card(&p, &first).await;
+    assert_eq!(held.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
+    assert_eq!(held.turn, Some(TurnGlance { state: TurnState::Held, hold: Some(TurnHold::Unfinished) }));
+    assert_eq!(held.copy, CopyState::Removed, "nothing to say of the branch beyond Keep or Discard");
+    assert_eq!(waits_for(&card(&p, &second).await), (Some(FIRST), TurnWaitsFor::KeepOrDiscard, 0));
+    assert_eq!(waits_for(&card(&p, &third).await), (Some(FIRST), TurnWaitsFor::KeepOrDiscard, 1));
+    let branch = view.branch.expect("the project's branch");
+    assert_eq!((branch.deliveries, branch.busy), (0, true), "Start a new branch waits for Keep or Discard");
+
+    p.h.engine.keep_delivery_changes(&first.id).unwrap();
+    settle().await;
+    let view = overview(&p).await;
+    assert!(view.needs_you.is_empty(), "{:?}", view.needs_you);
+    assert!(!item(&p, &first.id).await.turn_held);
+    assert_eq!(
+        card(&p, &first).await.turn,
+        Some(TurnGlance { state: TurnState::Kept, hold: Some(TurnHold::Unfinished) })
+    );
+    assert!(matches!(card(&p, &second).await.now, DeliveryNow::Working { .. }), "the second starts at once");
+    assert_eq!(waits_for(&card(&p, &third).await), (Some(SECOND), TurnWaitsFor::Working, 0));
+    let branch = view.branch.expect("the project's branch");
+    assert_eq!((branch.deliveries, branch.busy), (1, true), "the kept changes are on the branch");
+}
+
+#[tokio::test]
+async fn a_turn_end_that_fails_says_so_and_the_next_delivery_waits_for_sonata_to_tidy_up() {
+    let p = project().await;
+    let _module = with_submodule(&p);
+    let ([first, second, _], run, copy) = three_in_line(&p).await;
+    at(&p, &run, "change").await;
+    git_in(&copy, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+    std::fs::write(copy.join("module/README.md"), "# Module\n\nEdited.\n").unwrap();
+    p.h.engine.cancel_work_item(&first.id).await.unwrap();
+    settle().await;
+
+    let stuck = card(&p, &first).await;
+    let CopyState::HandOnFailed { error, path } = &stuck.copy else { panic!("{:?}", stuck.copy) };
+    assert!(error.ends_with("holds work that Sonata can't save: module"), "{error}");
+    assert_eq!(PathBuf::from(path), copy, "the branch's folder, for whoever set up the project");
+    assert_eq!(waits_for(&card(&p, &second).await), (Some(FIRST), TurnWaitsFor::Tidying, 0));
+
+    git_in(&copy.join("module"), &["checkout", "-q", "--", "README.md"]);
+    p.h.engine.set_clock(std::sync::Arc::new(|| chrono::Utc::now() + chrono::Duration::hours(1)));
+    p.h.engine.tidy_copies().unwrap();
+    assert_eq!(card(&p, &first).await.copy, CopyState::Removed, "the next try hands the branch on");
+    p.h.engine.set_paused(false).await.unwrap();
+    settle().await;
+    assert!(matches!(card(&p, &second).await.now, DeliveryNow::Working { .. }));
+}
+
+#[tokio::test]
+async fn the_overview_shows_the_projects_branch_and_earlier_ones_with_a_pull_request() {
+    let p = project().await;
+    assert_eq!((overview(&p).await.branch, overview(&p).await.earlier_branches), (None, vec![]), "none yet");
+    let task = task(&p, "Dev: Quick fix", FIRST, false).await;
+    let run = run_of(&p, &task).await;
+    let copy = copy_of(&p, &task);
+    let working = overview(&p).await.branch.expect("the project's branch");
+    assert_eq!((working.deliveries, working.busy, working.publishable), (0, true, false));
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, &run, &copy, "passed").await;
+
+    let made = project_branches(&p.h).remove(0);
+    let branch = overview(&p).await.branch.expect("the project's branch");
+    assert_eq!(
+        (branch.id.as_str(), branch.branch.as_str(), branch.base_branch.as_str(), branch.path.as_str()),
+        (made.id.as_str(), made.branch.as_str(), "main", made.path.as_str())
+    );
+    assert_eq!((branch.status, branch.problem, branch.deliveries, branch.busy), (BranchStatus::Ready, None, 1, false));
+    assert_eq!((branch.publishable, branch.publication), (false, None), "Delivery setup allows no pull request");
+
+    let url = "https://github.com/acme/shop/pull/7";
+    let publication = BranchPublication {
+        branch_id: made.id.clone(),
+        project_id: made.project_id.clone(),
+        forge: Forge::Github,
+        repository: "github.com/acme/shop".into(),
+        remote: "origin".into(),
+        remote_url: "git@github.com:acme/shop.git".into(),
+        branch: made.branch.clone(),
+        target: "main".into(),
+        number: Some("7".into()),
+        opened: true,
+        head_sha: None,
+        head_turn: Some(task.id.clone()),
+        title: None,
+        body_sha256: None,
+        state: PublicationState::Merged,
+        url: Some(url.into()),
+        error: None,
+        behind: false,
+        created_at: "2026-12-08T10:00:00.000Z".into(),
+        updated_at: "2026-12-08T10:00:00.000Z".into(),
+        unpublished: 0,
+        confirm_create: false,
+    };
+    Store::open(&p.h.paths.db_path()).unwrap().save_branch_publication(&publication).unwrap();
+    let shown = overview(&p).await.branch.and_then(|branch| branch.publication).expect("its pull request");
+    assert_eq!((shown.state, shown.url.as_deref()), (PublicationState::Merged, Some(url)));
+
+    p.h.engine.start_new_branch(&made.id).unwrap();
+    settle().await;
+    let view = overview(&p).await;
+    assert_eq!(view.branch, None, "the next delivery starts a new one");
+    let earlier: Vec<(&str, Option<&str>)> =
+        view.earlier_branches.iter().map(|e| (e.id.as_str(), e.publication.url.as_deref())).collect();
+    assert_eq!(earlier, [(made.id.as_str(), Some(url))]);
+    assert!(view.earlier_branches[0].retired_at.is_some());
 }

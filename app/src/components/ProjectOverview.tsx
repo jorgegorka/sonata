@@ -1,8 +1,12 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, WorkItem, Workflow } from "../api";
+import { ask } from "@tauri-apps/plugin-dialog";
+import type {
+  BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, TurnHold, TurnWaitsFor,
+  WorkItem, Workflow,
+} from "../api";
 import { hasRoutes } from "../delivery";
 import { errorMessage } from "../errors";
 import { opensPrograms } from "../files";
@@ -11,9 +15,10 @@ import type { Translate } from "../state";
 import { pauseText } from "../workflows";
 import { useLessons } from "./useLessons";
 import { useProjectOverview } from "./useProjectOverview";
-import { Button, Icon, PageHeader } from "./ui";
+import { Button, Icon, PageHeader, withCode, withNode } from "./ui";
 import { MessageLink } from "./MessageLink";
 import LessonsPanel, { SuggestedLessons } from "./LessonsPanel";
+import ProjectBranchPanel from "./ProjectBranchPanel";
 import PublicationPanel from "./PublicationPanel";
 import ReceiptDetails from "./ReceiptDetails";
 import WorkflowPause from "./WorkflowPause";
@@ -89,7 +94,31 @@ function nowText(now: DeliveryNow, t: Translate): string {
       if (own.kind === "stuck") return t("overview.now.partStuck", { ...partWords(now.part, stepText(own.step, own.round, t)), bot: own.handle });
       return t("overview.now.partWaits", partWords(now.part, nowText(own, t)));
     }
+    case "waits_turn": {
+      const { key, holder } = waits(now);
+      return t(key, { title: holder?.title ?? "" }) + aheadText(now.ahead, t);
+    }
   }
+}
+
+type WaitsTurn = Extract<DeliveryNow, { kind: "waits_turn" }>;
+/** Why a delivery waits for its turn: the sentences that name the delivery that holds it, by its title, and the two that
+ * name none. */
+const WAITS: Record<TurnWaitsFor, string> = {
+  working: "overview.now.waitsTurn", needs_you: "overview.now.waitsTurnNeedsYou", keep_or_discard: "overview.now.waitsHeld",
+  tidying: "overview.now.waitsTidying", branch: "overview.now.waitsBranch", queue: "overview.now.waitsQueue",
+};
+
+/** The sentence a delivery that waits for its turn reads, and the holder it names, if it names one. */
+function waits(now: WaitsTurn): { key: string; holder: WorkItem | null } {
+  const names = now.waits_for !== "branch" && now.waits_for !== "queue";
+  return names && now.holder ? { key: WAITS[now.waits_for], holder: now.holder }
+    : { key: WAITS[names ? "queue" : now.waits_for], holder: null };
+}
+
+/** How many of the project's deliveries wait before this one, after its line. */
+function aheadText(ahead: number, t: Translate): string {
+  return ahead > 0 ? ` · ${t("overview.now.ahead", { count: ahead })}` : "";
 }
 
 function partWords(part: PartNow, now: string) {
@@ -101,17 +130,6 @@ function partText(part: PartNow, t: Translate): string {
   return t("overview.part", partWords(part, nowText(part.now, t)));
 }
 
-/** Stands in for a bot's text in a translated sentence while the sentence is split; no translation holds it. */
-const SLOT = "\u0000";
-
-/** The sentence `key` with the bot's `texts` in place of its `{{name}}`, each in a code element, which marks it as the
- * bot's and keeps its characters as they are. The sentence around them is the app's own, split at the slot, so nothing
- * in a bot's text can add to it or read as part of it. */
-function withCode(t: Translate, key: string, name: string, texts: string[]) {
-  const [before, after = ""] = t(key, { [name]: SLOT }).split(SLOT);
-  return <>{before}{texts.map((text, i) => <Fragment key={i}>{i > 0 && ", "}<code>{text}</code></Fragment>)}{after}</>;
-}
-
 /** What a delivery's card answers: its own state, or that of its part that waits for the PM; the task the PM answers
  * it on; and the run pause the card shows. */
 function answered(delivery: DeliveryGlance): { shown: DeliveryNow; on: WorkItem; pause: RunGlance | null } {
@@ -120,10 +138,12 @@ function answered(delivery: DeliveryGlance): { shown: DeliveryNow; on: WorkItem;
   return { shown, on, pause: (shown.kind === "approval" ? on.waiting : shown.kind === "paused" ? shown.glance : null) ?? null };
 }
 
-/** What a task in a list is doing, in the board's words. */
+/** What a task in a list is doing, in the board's words. A delivery waits for its turn on the project's branch; a part, for
+ * the other parts of its delivery. */
 function taskStatus(item: WorkItem, t: Translate): string {
+  if (item.turn_held) return t("board.turnHeld");
   if (item.waiting?.pause) return pauseText(item.waiting, t);
-  if (item.waiting_turn) return t("board.waitingTurn");
+  if (item.waiting_turn) return t(item.orchestration_id ? "board.waitingTurn" : "board.waitingLine");
   if (item.outcome && STOPPED.includes(item.outcome)) return t(`orchestration.state.${item.outcome}`);
   return t(`overview.taskStatus.${item.state}`);
 }
@@ -172,12 +192,13 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
       </div>
       <div className="overview-layout">
         <div className="overview-deliveries">
+          <ProjectBranchPanel branch={data.branch ?? null} earlier={data.earlier_branches ?? []} onChanged={reload} onError={onError} />
           <div className="overview-section-heading"><h2>{t("overview.deliveries")}</h2></div>
           {data.deliveries.length === 0
             ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p>{primary}</div>
             : <ul className="delivery-list">{data.deliveries.map(d =>
               <DeliveryCard key={d.task.id} delivery={d} lessons={lessons} onLessons={lessonsAnswered} onOpenTask={onOpenTask}
-                onResult={openResult} onError={onError} />)}</ul>}
+                onResult={openResult} onChanged={reload} onError={onError} />)}</ul>}
           {data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
             <p className="muted">{t("overview.earlierHint")}</p>
             <ul className="overview-task-list">{data.earlier.map(earlier => {
@@ -216,12 +237,14 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
 
 /** A delivery: its route's steps, where it stands, and what it waits for the user to answer. `lessons` is the project's
  * Lessons list, which says which of the lessons its reviews suggested still wait for the user. */
-function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onError }: {
+function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onChanged, onError }: {
   delivery: DeliveryGlance; lessons: Lesson[] | null; onLessons: (lessons: Lesson[]) => void; onOpenTask: (item: WorkItem) => void;
-  onResult: (d: DeliveryGlance) => void; onError: (e: unknown) => void;
+  onResult: (d: DeliveryGlance) => void; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const { t } = useTranslation();
+  const api = useProjectApi();
   const { task, now, parts, copy } = delivery;
+  const turn = delivery.turn ?? null;
   // A part that waits for the PM stands for its delivery: the card shows the part's state and answers it on its task.
   const { shown, on, pause: asks } = answered(delivery);
   const running = now.kind === "part_needs_you" ? null : parts?.running;
@@ -232,7 +255,7 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onEr
         <span aria-hidden="true">{MARKS[step.state]}</span>{step.name}
       </li>)}
     </ol>
-    <p className={`delivery-now ${shown.kind}`}>{nowText(now, t)}
+    <p className={`delivery-now ${shown.kind}`}>{now.kind === "waits_turn" ? <WaitsLine now={now} onOpenTask={onOpenTask} /> : nowText(now, t)}
       {now.kind === "done" && now.verified && <span> · {t("overview.now.verified", { passed: now.verified.passed, total: now.verified.total })}</span>}
     </p>
     {/* A pass that Sonata accepted while checks fail as they did before the change: said plainly, never hidden. */}
@@ -266,18 +289,26 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onEr
       {copy.error && <details><summary>{t("overview.copyFailedDetails")}</summary><p className="muted">{copy.error}</p></details>}
     </>}
     {copy.kind === "removing" && <p className="delivery-copy muted">{t("overview.copyRemoving")}</p>}
-    {copy.kind === "kept" && <>
-      <p className="delivery-copy warning-text">{t("overview.copyKept")}</p>
-      {/* Why Sonata kept it names Git and folders, and where it is helps whoever set up the project find it. */}
+    {copy.kind === "handing_on" && <p className="delivery-copy muted">{t("overview.copyHandingOn")}</p>}
+    {(copy.kind === "kept" || copy.kind === "hand_on_failed") && <>
+      <p className="delivery-copy warning-text">{t(copy.kind === "kept" ? "overview.copyKept" : "overview.copyHandOnFailed")}</p>
+      {/* Why Sonata kept it, or couldn't tidy up after it, names Git and folders, and where it is helps whoever set up the
+        project find it. */}
       <details><summary>{t("overview.copyKeptDetails")}</summary>
         {copy.error && <p className="muted">{copy.error}</p>}
-        <p className="muted">{withCode(t, "overview.copyKeptFolder", "folder", [copy.path])}</p>
+        {copy.path && <p className="muted">{withCode(t, "overview.copyKeptFolder", "folder", [copy.path])}</p>}
       </details>
     </>}
+    {/* Changes a delivery left on the project's branch when it stopped: only the PM keeps or discards them. */}
+    {turn?.state === "held" && <HeldChanges task={task} hold={turn.hold} onChanged={onChanged} />}
+    {turn?.state === "kept" && <p className="delivery-copy muted">{t("overview.kept")}</p>}
+    {turn?.state === "discarded" && <p className="delivery-copy muted">{t("overview.discarded")}</p>}
     {/* A lesson a review suggested is a bot's words: quoted under its handle, and sent to bots only once the PM keeps it. */}
     <SuggestedLessons suggested={delivery.lessons} listed={lessons} onAnswer={onLessons} onError={onError} />
     {/* The PM opens a finished delivery's draft pull request, never Sonata on its own. */}
-    <PublicationPanel key={task.id} taskId={task.id} publishable={delivery.publishable} publication={delivery.publication} onError={onError} />
+    {/* A delivery on the project's branch has none of its own: the branch's pull request is above the deliveries. */}
+    <PublicationPanel key={task.id} publishable={delivery.publishable} publication={delivery.publication}
+      publish={confirmCreate => api.publishDelivery(task.id, confirmCreate)} onError={onError} />
     <div className="actions start">
       {/* The task's board card and chat already answer a bot's question, and the dialog in a bot's terminal, so the
           Overview takes the PM there; and to the task whose chat restarts a bot that can't go on. */}
@@ -287,4 +318,52 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onEr
       {delivery.result && finished(delivery) && <Button variant="ghost" onClick={() => onResult(delivery)}>{t("overview.viewResult")}</Button>}
     </div>
   </li>;
+}
+
+/** Why a delivery waits for its turn on the project's branch. The delivery it waits for is named by its title, which opens
+ * its task, as a part's state names the part. */
+function WaitsLine({ now, onOpenTask }: { now: WaitsTurn; onOpenTask: (item: WorkItem) => void }) {
+  const { t } = useTranslation();
+  const { key, holder } = waits(now);
+  const line = holder ? withNode(t, key, "title", <button className="link-button" onClick={() => onOpenTask(holder)}>{holder.title}</button>)
+    : t(key);
+  return <>{line}{aheadText(now.ahead, t)}</>;
+}
+
+/** A delivery that stopped after changing the code: its changes wait on the project's branch, and later deliveries wait,
+ * until the PM keeps or discards them here. Discarding asks first; keeping asks too when a bot rewrote earlier
+ * deliveries' changes. A refusal shows under the buttons. */
+function HeldChanges({ task, hold, onChanged }: { task: WorkItem; hold: TurnHold | null; onChanged: () => void }) {
+  const { t } = useTranslation();
+  const api = useProjectApi();
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<unknown>(null);
+  const run = async (question: string | null, label: string, change: () => Promise<void>) => {
+    if (busy) return;
+    if (question && !await ask(question, { title: label, kind: "warning", okLabel: label, cancelLabel: t("createBot.cancel") })) return;
+    setBusy(true);
+    setRefused(null);
+    try {
+      await change();
+      onChanged();
+    } catch (error) {
+      setRefused(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const keep = () => run(hold === "rewritten" ? t("overview.keepConfirmRewritten", { title: task.title }) : null, t("overview.keep"),
+    () => api.keepDeliveryChanges(task.id));
+  const discard = () => run(t("overview.discardConfirm", { title: task.title }), t("overview.discard"),
+    () => api.discardDeliveryChanges(task.id));
+  return <div className="delivery-held">
+    <p className="warning-text">{t("overview.held")}</p>
+    {hold === "rewritten" && <p className="warning-text">{t("overview.heldRewritten")}</p>}
+    {hold === "moved" && <p className="warning-text">{t("overview.heldMoved")}</p>}
+    <div className="actions start">
+      <Button disabled={busy} onClick={() => void keep()}>{t("overview.keep")}</Button>
+      <Button disabled={busy} onClick={() => void discard()}>{t("overview.discard")}</Button>
+    </div>
+    {refused != null && <p className="error-text" role="alert">{errorMessage(t, refused)}</p>}
+  </div>;
 }

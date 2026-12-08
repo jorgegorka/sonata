@@ -1588,14 +1588,14 @@ async fn master_sees_the_defect_route_with_when_to_use_it() {
 // needs a copy, and Sonata says so before any bot works.
 
 /// The refusal of Dev: Fix a defect where its run would have no copy of the code of its own.
-const NEEDS_COPIES: &str = "Dev: Fix a defect proves the defect with commits in its own copy of the code. Turn on \
-                            “Give each task its own copy of the code” in Delivery setup to run it.";
+const NEEDS_COPIES: &str = "Dev: Fix a defect proves the defect with commits in Sonata's copy of the code. Turn \
+                            on “Work in a separate copy of the code” in Delivery setup to run it.";
 
 /// The refusal of Dev: Fix a defect inside a delivery that started without a copy of its own: turning copies on
 /// gives it none, so only a new task can run it.
-const STARTED_WITHOUT_COPY: &str = "Dev: Fix a defect proves the defect with commits in its delivery's own copy of \
-                                    the code, and this delivery started without one. Start it as a new task on the \
-                                    board, with “Give each task its own copy of the code” on in Delivery setup.";
+const STARTED_WITHOUT_COPY: &str = "Dev: Fix a defect proves the defect with commits in Sonata's copy of the code, \
+                                    and this delivery started without it. Start it as a new task on the board, with \
+                                    “Work in a separate copy of the code” on in Delivery setup.";
 
 /// Saves the project's Delivery setup with separate copies of the code `on` or off.
 fn separate_copies(p: &Project, on: bool) {
@@ -1794,7 +1794,7 @@ async fn a_bot_suggests_dev_fix_a_defect_only_where_tasks_get_their_own_copy() {
         Some(
             "A task that runs \"Dev: Fix a defect\" proves the defect with commits in its own copy of the code, and \
              Delivery setup gives tasks no copy of their own here. Suggest another workflow, or tell the user that \
-             it needs “Give each task its own copy of the code” turned on in Delivery setup."
+             it needs “Work in a separate copy of the code” turned on in Delivery setup."
         )
     );
     let cards =
