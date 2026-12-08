@@ -2062,8 +2062,9 @@ pub struct BranchPublication {
     pub branch: String,
     /// The branch the pull request goes into.
     pub target: String,
-    /// The forge's number for the pull request, gh's `number` or glab's `iid`, as text, once Sonata saw it listed.
-    /// Sonata edits a pull request by this number, so an edit never lands on another one of the same branch.
+    /// The forge's number for the pull request, gh's `number` or glab's `iid`, as text, once Sonata saw it listed in
+    /// `repository`. Sonata edits a pull request by this number, so an edit never lands on another one of the same
+    /// branch. An attempt for another forge repository starts without it, and without what else Sonata knew of it.
     pub number: Option<String>,
     /// Sonata opened the pull request, so it rewrites its description on each update. Never true for one Sonata
     /// only found.

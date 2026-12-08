@@ -1810,6 +1810,28 @@ impl Project {
         self.lists("created.json", &[self.request("OPEN", head)]);
     }
 
+    /// From now on Delivery setup's draft pull requests go through the remote `remote`, which the user's repository
+    /// gains, pushing to `address`. The project's branch stays: the repository on disk is the same.
+    fn publish_through(&self, remote: &str, address: &str) {
+        self.repo.git(&["remote", "add", remote, address]);
+        let settings = self.h.engine.delivery_settings().unwrap().settings.expect("Delivery setup");
+        self.h
+            .engine
+            .save_delivery_settings(DeliverySettingsInput {
+                repository: settings.repository,
+                base_branch: settings.base_branch,
+                separate_copies: settings.separate_copies,
+                workflows: settings.workflows,
+                test_command: settings.test_command,
+                test_environment: settings.test_environment,
+                browser_qa: settings.browser_qa,
+                roles: settings.roles,
+                publication: Some(PublicationInput { forge: self.forge, remote: remote.into(), target: "main".into() }),
+                allow_no_review: settings.allow_no_review,
+            })
+            .unwrap();
+    }
+
     /// The forge's branch is at `sha`, as a push from someone else's checkout leaves it.
     fn push_by_hand(&self, sha: &str) {
         in_fixture(
@@ -2372,6 +2394,109 @@ async fn a_found_pull_request_keeps_its_description_on_update() {
     assert_eq!(p.fixture.remote_branch(BRANCH), Some(later), "the update is pushed");
     assert_eq!(p.asked(), ["pr list", "pr list", "pr list"], "its description is never rewritten");
     assert!(!p.fixture.state("edited.md").exists());
+}
+
+/// Another forge repository, `someone/app` on the same forge, which the fake `ssh` serves from
+/// `remotes/someone/app.git`.
+const FORK: &str = "ssh://forge.test/someone/app.git";
+
+/// `request`, as the forge lists it at `url` with the number `number`.
+fn numbered(mut request: Value, url: &str, number: u64) -> Value {
+    request["url"] = json!(url);
+    request["number"] = json!(number);
+    request
+}
+
+#[tokio::test]
+async fn a_pull_request_of_the_same_number_in_another_repository_is_found_and_keeps_its_description() {
+    let p = Project::new(Forge::Github);
+    let (_, head) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&head);
+    let opened = p.publish(false).await.unwrap();
+    assert_eq!((opened.number.as_deref(), opened.opened), (Some("7"), true));
+    // Delivery setup now publishes to another repository, where someone else opened a pull request for the same
+    // branch, which has the same number.
+    bare(&p.fixture.root().join("remotes/someone/app.git"));
+    p.publish_through("fork", FORK);
+    in_fixture(p.repo.path(), &p.fixture.bin(), &["push", "-q", "fork", &format!("{head}:refs/heads/{BRANCH}")]);
+    let theirs = "https://forge.test/someone/app/pull/7";
+    p.lists("list.json", &[numbered(p.request("OPEN", &head), theirs, 7)]);
+    // A later delivery, so that an update would push it and rewrite the description.
+    p.deliver("Add totals", TOTALS, "totals.csv").await;
+
+    let found = p.publish(false).await.unwrap();
+
+    assert_eq!(p.asked(), ["pr list", "pr create", "pr list", "pr list"], "its description is never rewritten");
+    assert!(!p.fixture.state("edited.md").exists());
+    assert_eq!(p.fixture.calls("gh")[3].args[2], "--repo=forge.test/someone/app", "it looked in the new repository");
+    assert_eq!(p.fixture.pushes().len(), 1, "nothing is pushed to it");
+    assert_eq!(git_in(&p.fixture.root().join("remotes/someone/app.git"), &["rev-parse", BRANCH]), head);
+    assert_eq!(
+        (found.state, found.url.as_deref(), found.number.as_deref(), found.opened, found.behind),
+        (PublicationState::Found, Some(theirs), Some("7"), false, true)
+    );
+    assert_eq!(
+        (found.repository.as_str(), found.remote.as_str(), found.remote_url.as_str()),
+        ("forge.test/someone/app", "fork", FORK)
+    );
+    assert_eq!(
+        (found.head_sha.as_deref(), found.head_turn.as_ref(), found.title.as_ref(), found.body_sha256.as_ref()),
+        (Some(head.as_str()), None, None, None),
+        "nothing Sonata knew of the first repository's pull request"
+    );
+    assert_eq!(found.unpublished, 2, "it has neither delivery from Sonata");
+    assert_eq!(found.created_at, opened.created_at);
+    assert_eq!(p.row().unwrap(), BranchPublication { unpublished: 0, ..found });
+}
+
+#[tokio::test]
+async fn a_pull_request_sonata_knew_in_another_repository_needs_no_confirmation_to_open_one() {
+    let p = Project::new(Forge::Github);
+    let (_, head) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&head);
+    p.publish(false).await.unwrap();
+    bare(&p.fixture.root().join("remotes/someone/app.git"));
+    p.publish_through("fork", FORK);
+    let theirs = "https://forge.test/someone/app/pull/3";
+    p.fixture.answer("list.json", "[]");
+    p.fixture.answer("created.url", theirs);
+    p.lists("created.json", &[numbered(p.request("OPEN", &head), theirs, 3)]);
+
+    let published = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (published.confirm_create, published.state, published.url.as_deref(), published.number.as_deref()),
+        (false, PublicationState::Created, Some(theirs), Some("3"))
+    );
+    assert!(published.opened);
+    assert_eq!(p.asked(), ["pr list", "pr create", "pr list", "pr list", "pr create", "pr list"]);
+    assert_eq!(p.fixture.calls("gh")[4].args[2], "--repo=forge.test/someone/app");
+    assert_eq!(git_in(&p.fixture.root().join("remotes/someone/app.git"), &["rev-parse", BRANCH]), head);
+}
+
+#[tokio::test]
+async fn another_remote_for_the_same_repository_keeps_the_pull_request_sonata_opened() {
+    let p = Project::new(Forge::Github);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    p.publish(false).await.unwrap();
+    // The same forge repository, through another remote and another address.
+    p.publish_through("mirror", "git@forge.test:acme/app.git");
+    let (second, head) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+    p.lists(p.edit_files().1, &[p.request("OPEN", &head)]);
+
+    let updated = p.publish(false).await.unwrap();
+
+    assert_eq!(
+        (updated.state, updated.number.as_deref(), updated.opened, updated.head_turn.as_deref()),
+        (PublicationState::Updated, Some("7"), true, Some(second.id.as_str()))
+    );
+    assert_eq!(
+        (updated.repository.as_str(), updated.remote.as_str(), updated.remote_url.as_str()),
+        ("forge.test/acme/app", "mirror", "git@forge.test:acme/app.git")
+    );
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "edit", "list"]), "it rewrote its description");
+    assert_eq!(p.fixture.remote_branch(BRANCH), Some(head));
 }
 
 #[tokio::test]

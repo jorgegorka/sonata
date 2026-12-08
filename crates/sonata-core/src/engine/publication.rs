@@ -276,7 +276,9 @@ impl Engine {
     /// description only of a pull request it opened itself. A pull request the forge lists as merged or closed gets
     /// nothing: the attempt records it and refuses, pointing to Start a new branch. After an `uncertain` attempt, or
     /// once it knew a pull request the forge no longer lists, Sonata opens one only with `confirm_create`: without
-    /// it, the answer is the record as it was, with `confirm_create` set.
+    /// it, the answer is the record as it was, with `confirm_create` set. What Sonata knew of a pull request holds
+    /// only in the forge repository it learned it in: once Delivery setup names another, the attempt starts there as
+    /// if Sonata knew none.
     pub async fn publish_branch(&self, branch_id: &str, confirm_create: bool) -> Result<BranchPublication> {
         let engine = self.clone();
         let branch = branch_id.to_string();
@@ -497,11 +499,12 @@ impl Engine {
         let uncertain = before.as_ref().filter(|p| p.state == PublicationState::Uncertain);
         let target = BranchTarget { branch, settings, publication };
         let mut row = first_branch_row(&target, before.as_ref());
+        let known = known(&target.publication, before.as_ref());
         let mut looked = false;
         let ended = match &pin {
             Some(pin) => {
                 let sections = self.branch_sections(&turns, &items, pin)?;
-                self.branch_steps(&target, pin, &sections, &mut row, before.as_ref(), confirm_create, &mut looked)
+                self.branch_steps(&target, pin, &sections, &mut row, known, confirm_create, &mut looked)
             }
             None => Err(Refusal::PublicationBranchUnreviewed.into()),
         };
@@ -536,7 +539,8 @@ impl Engine {
         }
     }
 
-    /// §4.3 for the project's branch, once the pin is known. `looked` turns true once the forge was asked.
+    /// §4.3 for the project's branch, once the pin is known. `known` is the last attempt, when it was for the forge
+    /// repository Delivery setup names now (`known`). `looked` turns true once the forge was asked.
     #[allow(clippy::too_many_arguments)]
     fn branch_steps(
         &self,
@@ -544,7 +548,7 @@ impl Engine {
         pin: &BranchPin,
         sections: &[Section],
         row: &mut BranchPublication,
-        before: Option<&BranchPublication>,
+        known: Option<&BranchPublication>,
         confirm_create: bool,
         looked: &mut bool,
     ) -> std::result::Result<Ended, Stop> {
@@ -580,7 +584,7 @@ impl Engine {
             }
             // (5) Nothing: open one, unless the PM must confirm first.
             Look::Nothing => {
-                let knew = before.is_some_and(|b| b.state == PublicationState::Uncertain || b.number.is_some());
+                let knew = known.is_some_and(|b| b.state == PublicationState::Uncertain || b.number.is_some());
                 if knew && !confirm_create {
                     return Ok(Ended::AskFirst);
                 }
@@ -1373,11 +1377,21 @@ fn branch_allowed(settings: &DeliverySettings, branch: &ProjectBranch) -> bool {
         && !branch.branch.is_empty()
 }
 
-/// The row a branch's attempt starts from: what the last attempt knew of the pull request is kept, and so is its start.
+/// The last attempt `before`, when it was for the forge repository Delivery setup's `publication` names now: the same
+/// forge and `host/owner/repo`, which is where the forge's tool looks, opens and edits. What Sonata knew of a pull
+/// request holds only there: another repository may list a pull request of the same number for the same branch that
+/// someone else opened. Another remote, or another address of the same repository, changes neither.
+fn known<'a>(publication: &Publication, before: Option<&'a BranchPublication>) -> Option<&'a BranchPublication> {
+    before.filter(|before| before.forge == publication.forge && before.repository == publication.repository)
+}
+
+/// The row a branch's attempt starts from: what the last attempt knew of the pull request is kept when it was for the
+/// same forge repository (`known`), else the attempt starts as if Sonata knew none there. The start is kept either way.
 fn first_branch_row(target: &BranchTarget, before: Option<&BranchPublication>) -> BranchPublication {
     let at = now();
     let publication = &target.publication;
-    let kept = |field: fn(&BranchPublication) -> Option<String>| before.and_then(field);
+    let known = known(publication, before);
+    let kept = |field: fn(&BranchPublication) -> Option<String>| known.and_then(field);
     BranchPublication {
         branch_id: target.branch.id.clone(),
         project_id: target.branch.project_id.clone(),
@@ -1388,15 +1402,15 @@ fn first_branch_row(target: &BranchTarget, before: Option<&BranchPublication>) -
         branch: target.branch.branch.clone(),
         target: publication.target.clone(),
         number: kept(|b| b.number.clone()),
-        opened: before.is_some_and(|b| b.opened),
+        opened: known.is_some_and(|b| b.opened),
         head_sha: kept(|b| b.head_sha.clone()),
         head_turn: kept(|b| b.head_turn.clone()),
         title: kept(|b| b.title.clone()),
         body_sha256: kept(|b| b.body_sha256.clone()),
-        state: before.map_or(PublicationState::Failed, |b| b.state),
+        state: known.map_or(PublicationState::Failed, |b| b.state),
         url: kept(|b| b.url.clone()),
         error: None,
-        behind: before.is_some_and(|b| b.behind),
+        behind: known.is_some_and(|b| b.behind),
         created_at: before.map_or_else(|| at.clone(), |before| before.created_at.clone()),
         updated_at: at,
         unpublished: 0,

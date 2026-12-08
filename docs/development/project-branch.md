@@ -879,6 +879,15 @@ turns with `commits > 0` that ended after `head_turn` (§4.6) and no later than 
       `confirm_create`), and the panel says `publication.unchanged` (§6.2). The sixth live
       trial saw "Pull request updated" after such a click.
 
+What the row knows of a pull request (its number, `opened`, `body_sha256`, its head, title,
+state and url) holds only for the forge repository it was learned in: the same forge and
+`repository` (`host/owner/repo`), which is where the forge's tool looks, opens and edits. When
+Delivery setup now names another, the attempt starts as if there were no row there, keeping
+only `created_at`. An open pull request of the same number in the new repository is step 6's
+`found`, and its description is never rewritten. With nothing listed there, step 5 opens one
+without asking for `confirmCreate`. Another remote, or another address of the same repository,
+keeps what the row knows.
+
 The flags were checked against the forge tools' own manuals.
 
 - **gh.** `gh pr edit [<number> | <url> | <branch>]` takes `-F/--body-file <file>` and
@@ -2128,6 +2137,9 @@ Implementation goes ahead on each recommendation until the product owner answers
   - An update needs the open pull request's number to be the recorded one. Any other open
     one, including one an `uncertain` attempt may have opened, is `found`: nothing is pushed
     and its description is never rewritten.
+  - The recorded number, `opened` and the rest hold only in the forge and `repository` they
+    were recorded in (§4.3). A Delivery setup that moved to another forge repository starts
+    there as if Sonata knew no pull request.
   - After an update's push, `behind` is false rather than read from the look: the forge may
     list the old head for a moment, and `pushed` already read the pin on its branch.
   - A branch with no succeeded delivery refuses `publicationBranchNotAllowed` and records
