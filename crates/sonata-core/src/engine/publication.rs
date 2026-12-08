@@ -86,10 +86,29 @@ enum Look {
     Many,
 }
 
-/// The remote's settings a push to its address drops, which it gets back.
+/// The remote's settings that Git uses when it is given the remote's name but drops when it is given its address,
+/// which the push and the check after it get back. No `Debug`: the proxy's address may carry a password.
+#[derive(Default)]
 struct RemoteExtras {
+    /// `remote.<name>.proxy`, kept when it is set to nothing: then the remote goes through no proxy, whatever
+    /// `http.proxy` says.
     proxy: Option<String>,
+    /// `remote.<name>.proxyAuthMethod`.
+    proxy_auth_method: Option<String>,
+    /// `remote.<name>.receivepack`, for the push.
     receive_pack: Option<String>,
+    /// `remote.<name>.uploadpack`, for the check.
+    upload_pack: Option<String>,
+}
+
+impl RemoteExtras {
+    /// The settings every Git command that reaches the address is given, each as `-c <key>=<value>`: the remote's
+    /// proxy as `http.proxy`, an empty one as `http.proxy=`, which turns the proxy off, and how to sign in to it.
+    fn config(&self) -> Vec<(&'static str, &str)> {
+        let proxy = self.proxy.as_deref().map(|proxy| ("http.proxy", proxy));
+        let method = self.proxy_auth_method.as_deref().map(|method| ("http.proxyAuthMethod", method));
+        proxy.into_iter().chain(method).collect()
+    }
 }
 
 /// What the forge's tool says about its sign-in to the forge's host.
@@ -319,7 +338,7 @@ impl Engine {
         self.record(row)?;
         self.push(repository, publication, &extras, &head, branch)?;
         // (6) The forge has it.
-        self.pushed(repository, publication, &head, branch)?;
+        self.pushed(repository, publication, &extras, &head, branch)?;
         // (7) Open the draft.
         row.state = PublicationState::Creating;
         self.record(row)?;
@@ -430,7 +449,7 @@ impl Engine {
 
     /// (3) The remote pushes to exactly the address Delivery setup recorded, which names the recorded repository, it
     /// goes through no remote helper, and no `insteadOf` or `pushInsteadOf` rule rewrites the address again. Gives the
-    /// remote's settings a push to the address would drop.
+    /// remote's settings a Git command given the address would drop.
     fn checked_remote(&self, repository: &Path, publication: &Publication) -> std::result::Result<RemoteExtras, Stop> {
         let remote = publication.remote.as_str();
         let url = publication.remote_url.as_str();
@@ -440,7 +459,9 @@ impl Engine {
         if pushes.lines().collect::<Vec<_>>() != [url] || !named {
             return Err(changed());
         }
-        if let Some(helper) = self.config_value(repository, &format!("remote.{remote}.vcs"))? {
+        // A `vcs` set to nothing names no helper, so there is none the push to the address would skip.
+        let helper = self.config_value(repository, &format!("remote.{remote}.vcs"))?;
+        if let Some(helper) = helper.filter(|helper| !helper.is_empty()) {
             let error =
                 format!("remote {remote} goes through the remote helper “{helper}”, which Sonata doesn't push through");
             return Err(failed(error));
@@ -449,16 +470,27 @@ impl Engine {
         if read.trim_end_matches('\n') != url || self.push_rewritten(repository, url)? {
             return Err(changed());
         }
+        self.remote_extras(repository, remote)
+    }
+
+    /// The remote's settings that Git drops when it is given the remote's address. A proxy set to nothing is kept, as
+    /// it turns the proxy off; a `receivepack` or `uploadpack` set to nothing, with which Git would run no program at
+    /// all, counts as unset, so Git runs its own.
+    fn remote_extras(&self, repository: &Path, remote: &str) -> std::result::Result<RemoteExtras, Stop> {
+        let value = |key: &str| self.config_value(repository, &format!("remote.{remote}.{key}"));
+        let program = |key: &str| value(key).map(|program| program.filter(|program| !program.is_empty()));
         Ok(RemoteExtras {
-            proxy: self.config_value(repository, &format!("remote.{remote}.proxy"))?,
-            receive_pack: self.config_value(repository, &format!("remote.{remote}.receivepack"))?,
+            proxy: value("proxy")?,
+            proxy_auth_method: value("proxyAuthMethod")?,
+            receive_pack: program("receivepack")?,
+            upload_pack: program("uploadpack")?,
         })
     }
 
-    /// The last value of the repository's setting `key`, if it has one.
+    /// The last value of the repository's setting `key`, if it is set: empty when it is set to nothing.
     fn config_value(&self, repository: &Path, key: &str) -> std::result::Result<Option<String>, Stop> {
         match self.git(repository, &["config", "--get", key]) {
-            Ok(value) => Ok(Some(value.trim_end_matches('\n').to_string()).filter(|value| !value.is_empty())),
+            Ok(value) => Ok(Some(value.trim_end_matches('\n').to_string())),
             Err(GitError::Failed { code: Some(1), .. }) => Ok(None),
             Err(error) => Err(git_failed(&error)),
         }
@@ -485,28 +517,32 @@ impl Engine {
         head: &str,
         branch: &str,
     ) -> std::result::Result<(), Stop> {
-        let config: Vec<(&str, &str)> = extras.proxy.iter().map(|proxy| ("http.proxy", proxy.as_str())).collect();
         let receive_pack = extras.receive_pack.as_ref().map(|program| format!("--receive-pack={program}"));
         let refspec = format!("{head}:refs/heads/{branch}");
         let mut args = vec!["--porcelain", "--no-follow-tags", "--no-recurse-submodules"];
         args.extend(receive_pack.as_deref());
         args.extend(["--", publication.remote_url.as_str(), refspec.as_str()]);
-        let command = git::push(self.command_path().as_deref(), repository, &config, &args);
+        let command = git::push(self.command_path().as_deref(), repository, &extras.config(), &args);
         git::run_push(command, git::PUSH_TIMEOUT).map(drop).map_err(|error| git_failed(&error))
     }
 
     /// (6) The forge's `branch`, read at the address as a fetch reads it, is at `head`: a rule that sent the push
-    /// elsewhere fails here.
+    /// elsewhere fails here. It is read through the remote's own proxy, as the push went, and its own `upload-pack`.
     fn pushed(
         &self,
         repository: &Path,
         publication: &Publication,
+        extras: &RemoteExtras,
         head: &str,
         branch: &str,
     ) -> std::result::Result<(), Stop> {
         let reference = format!("refs/heads/{branch}");
-        let args = ["ls-remote", "--heads", "--", publication.remote_url.as_str(), reference.as_str()];
-        let listed = self.git_with(repository, &args, &[], git::NETWORK_TIMEOUT).map_err(|e| git_failed(&e))?;
+        let upload_pack = extras.upload_pack.as_ref().map(|program| format!("--upload-pack={program}"));
+        let mut args = vec!["ls-remote", "--heads"];
+        args.extend(upload_pack.as_deref());
+        args.extend(["--", publication.remote_url.as_str(), reference.as_str()]);
+        let command = git::configured(self.command_path().as_deref(), repository, &extras.config(), &args);
+        let listed = git::run(command, git::NETWORK_TIMEOUT).map_err(|e| git_failed(&e))?;
         if listed.lines().any(|line| line.split_once('\t') == Some((head, reference.as_str()))) {
             return Ok(());
         }
@@ -895,6 +931,21 @@ mod tests {
         assert_eq!(cut.chars().count(), SAID_MAX + 1);
         assert!(cut.ends_with('…'));
         assert_eq!(clip("short"), "short");
+    }
+
+    #[test]
+    fn the_remotes_proxy_is_given_back_as_a_setting_and_an_empty_one_stays_empty() {
+        assert_eq!(RemoteExtras::default().config(), [], "no proxy of the remote's own, no setting");
+        let none = RemoteExtras { proxy: Some(String::new()), ..RemoteExtras::default() };
+        assert_eq!(none.config(), [("http.proxy", "")], "set to nothing: no proxy at all");
+        let proxy = format!("http://{}@proxy.test:3128", "proxy-user:pw-proxy-0c9e");
+        let own = RemoteExtras {
+            proxy: Some(proxy.clone()),
+            proxy_auth_method: Some("basic".into()),
+            receive_pack: Some("/opt/git/bin/git-receive-pack".into()),
+            upload_pack: Some("/opt/git/bin/git-upload-pack".into()),
+        };
+        assert_eq!(own.config(), [("http.proxy", proxy.as_str()), ("http.proxyAuthMethod", "basic")]);
     }
 
     #[test]

@@ -51,15 +51,34 @@ pub fn command_with(search_path: Option<&OsStr>, dir: Option<&Path>, args: &[&st
     git(&SAFE, search_path, dir, args, env)
 }
 
+/// `git args` in `dir`, as `command`, with `config`, settings for this command alone, each given as
+/// `-c <key>=<value>`.
+pub fn configured(search_path: Option<&OsStr>, dir: &Path, config: &[(&str, &str)], args: &[&str]) -> Command {
+    with_settings(&SAFE, search_path, dir, config, args)
+}
+
 /// `git push args` in `dir`, as `command` but with the repository's hooks on, so that its `pre-push` hook checks the
 /// push as it checks the user's own. `config` are settings for this push alone, each given as `-c <key>=<value>`.
 /// Run it with `run_push`.
 pub fn push(search_path: Option<&OsStr>, dir: &Path, config: &[(&str, &str)], args: &[&str]) -> Command {
+    let mut all = vec!["push"];
+    all.extend_from_slice(args);
+    with_settings(&PUSH, search_path, dir, config, &all)
+}
+
+/// `git args` with `config` before them, each as `-c <key>=<value>`. An empty value stays: `-c http.proxy=` sets the
+/// setting to nothing, which Git doesn't read as unset.
+fn with_settings(
+    own: &[&str],
+    search_path: Option<&OsStr>,
+    dir: &Path,
+    config: &[(&str, &str)],
+    args: &[&str],
+) -> Command {
     let settings: Vec<String> = config.iter().map(|(key, value)| format!("{key}={value}")).collect();
     let mut all: Vec<&str> = settings.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-    all.push("push");
     all.extend_from_slice(args);
-    git(&PUSH, search_path, Some(dir), &all, &[])
+    git(own, search_path, Some(dir), &all, &[])
 }
 
 fn git(own: &[&str], search_path: Option<&OsStr>, dir: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Command {
@@ -202,8 +221,8 @@ pub(crate) fn bounded(mut command: Command, timeout: Duration, group: bool) -> R
     })
 }
 
-/// The arguments a caller gave `command`, without the engine's own: the leading `-c` settings, the engine's and a
-/// push's alike (a proxy's address among them), and the folder.
+/// The arguments a caller gave `command`, without the engine's own: the leading `-c` settings, the engine's and those
+/// a caller gave for the one command alike (a proxy's address among them, which may carry a password), and the folder.
 fn label(command: &Command) -> String {
     let mut args = command.get_args().peekable();
     while args.peek().is_some_and(|arg| *arg == "-c" || *arg == "-C") {
@@ -265,6 +284,23 @@ mod tests {
         git(repo.path(), &["checkout", "-q", "-b", "other", &base]);
         let other = commit(repo.path(), &[("src/other.js", "3\n")], "Other");
         (repo, [base, tested, fixed, other])
+    }
+
+    #[test]
+    fn a_commands_label_leaves_out_the_settings_given_for_it_alone() {
+        let proxy = format!("http://{}@proxy.test:3128", "proxy-user:pw-proxy-51a0");
+        let config = [("http.proxy", proxy.as_str()), ("http.proxyAuthMethod", "basic")];
+        let dir = Path::new("/repository");
+        let check = configured(None, dir, &config, &["ls-remote", "--heads", "--", "https://forge.test/a.git"]);
+        let given: Vec<_> = check.get_args().map(OsStr::to_string_lossy).collect();
+        let setting = format!("http.proxy={proxy}");
+        assert!(given.windows(2).any(|pair| pair == ["-c", setting.as_str()]), "{given:?}");
+        assert_eq!(label(&check), "ls-remote --heads -- https://forge.test/a.git");
+        let push = push(None, dir, &config, &["--porcelain", "--", "https://forge.test/a.git", "HEAD:refs/heads/x"]);
+        assert_eq!(label(&push), "push --porcelain -- https://forge.test/a.git HEAD:refs/heads/x");
+        let empty = configured(None, dir, &[("http.proxy", "")], &["ls-remote"]);
+        let given: Vec<_> = empty.get_args().map(OsStr::to_string_lossy).collect();
+        assert!(given.windows(3).any(|three| three == ["-c", "http.proxy=", "ls-remote"]), "kept, empty: {given:?}");
     }
 
     #[test]

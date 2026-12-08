@@ -213,13 +213,19 @@ The route proves from receipts and commits that a test failed before the fix and
   ref (`refs/remotes/<remote>/…`) in the user's checkout, where Sonata writes only worktree records and `sonata/*`
   branches (§8, Q15). What still applies to a URL: `url.*.insteadOf` and `pushInsteadOf`, `core.sshCommand`, `http.*`
   (`http.proxy` and `http.<url>.*` included), credential helpers and the user's SSH configuration. What a URL drops,
-  from `remote.<remote>.*`: `proxy` is passed as `-c http.proxy=<value>`, `receivepack` as `--receive-pack`, and a
-  `vcs` (a remote helper) stops with a plain reason; `push` and `mirror` don't matter with an explicit refspec. (6)
-  `git ls-remote --heads <remote_url> refs/heads/<branch>` must show the pinned head; a `pushInsteadOf` rule that sent
-  the push elsewhere fails here. (7) Record `creating`, then `gh pr create --repo <repository> --head <branch> --base
-  <target> --draft --title <title> --body-file <file>` (or `glab mr create --repo https://<repository> --source-branch
-  … --target-branch … --draft --yes`), run from an empty folder of Sonata's so that the forge CLI reads no repository
-  of the user's. (8) Look again: `created` with the link, or `uncertain`.
+  from `remote.<remote>.*`, Sonata gives back to the push and to step (6)'s check alike: `proxy` as `-c
+  http.proxy=<value>` and `proxyAuthMethod` as `-c http.proxyAuthMethod=<value>`. A `proxy` set to nothing is passed
+  as `-c http.proxy=`, which turns the proxy off as the empty remote setting does, whatever `http.proxy` says; an
+  unset one passes nothing, so Git reads `http.proxy` itself. `receivepack` goes to the push as `--receive-pack`,
+  `uploadpack` to the check as `--upload-pack`; set to nothing, with which Git would run no program, either counts as
+  unset. A `vcs` (a remote helper) stops with a plain reason, an empty one names none; `push` and `mirror` don't
+  matter with an explicit refspec. The proxy's address may carry a password: Git's words about a command leave out the
+  `-c` settings it was given (`git.rs`, `label`). (6) `git ls-remote --heads <remote_url> refs/heads/<branch>` must
+  show the pinned head; a `pushInsteadOf` rule that sent the push elsewhere fails here. (7) Record `creating`, then
+  `gh pr create --repo <repository> --head <branch> --base <target> --draft --title <title> --body-file <file>` (or
+  `glab mr create --repo https://<repository> --source-branch … --target-branch … --draft --yes`), run from an empty
+  folder of Sonata's so that the forge CLI reads no repository of the user's. (8) Look again: `created` with the link,
+  or `uncertain`.
 - **Title and body.** The task's title, flattened. The body is the engine's: "Opened by Sonata as a draft.", the
   request quoted line by line (`prompts::quote`), each verdict step's last outcome and round, "Verified: 5/5
   requirements", the `failed_before` list, the test-first line, and "Reviewed commit: <sha>". No bot result text.

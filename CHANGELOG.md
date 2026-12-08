@@ -32,6 +32,10 @@
   **Give each task its own copy of the code** off in Delivery setup, Sonata now
   says so before the delivery starts, instead of the bot finding out after doing
   the work.
+- Publishing a delivery through a remote that has its own proxy no longer fails
+  after the push, and a remote set to use no proxy is respected. Sonata now
+  checks the pushed branch through the same proxy as the push, and through the
+  remote's own upload program when it names one.
 
 ### Workflows
 

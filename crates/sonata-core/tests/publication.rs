@@ -37,8 +37,8 @@ const REVIEWER_SAID: &str = "The export looks right to me.";
 
 /// The forge's side of a test, in a folder of its own. `bin` holds the engine's Git (the system's, kept off the
 /// user's and the system's configuration, logging each call to `state/git.log`), the fake `ssh`, `gh` and `glab`, and
-/// a `receive-pack` a remote can name; `remotes/acme/app.git` is what `origin` serves; `upstream.git` is a second
-/// remote; `state` holds what the fakes answer and log.
+/// a `receive-pack` and an `upload-pack` a remote can name; `remotes/acme/app.git` is what `origin` serves;
+/// `upstream.git` is a second remote; `state` holds what the fakes answer and log.
 struct Fixture {
     dir: tempfile::TempDir,
     /// The forge tools outside the fixture's folder the engine would have run, which the resolver held back.
@@ -73,10 +73,13 @@ impl Fixture {
                 fixture.state("git.log").display()
             ),
         );
-        script(
-            &fixture.bin().join("receive-pack"),
-            &format!("echo \"$*\" >> '{}'\nexec git receive-pack \"$@\"", fixture.state("receive-pack.log").display()),
-        );
+        for program in ["receive-pack", "upload-pack"] {
+            let log = fixture.state(&format!("{program}.log"));
+            script(
+                &fixture.bin().join(program),
+                &format!("echo \"$*\" >> '{}'\nexec git {program} \"$@\"", log.display()),
+            );
+        }
         bare(&fixture.remote());
         bare(&fixture.upstream());
         fixture
@@ -164,12 +167,23 @@ impl Fixture {
         self.calls(cli).iter().map(|call| call.args[..2].join(" ")).collect()
     }
 
-    /// The engine's Git commands that pushed, as the logging Git saw their arguments. The engine's start with its own
-    /// settings, `-c core.fsmonitor=false`; the fixture's own pushes, which set up the remotes, don't.
+    /// The engine's Git commands that pushed, as the logging Git saw their arguments.
     fn pushes(&self) -> Vec<String> {
+        self.engine_ran("push")
+    }
+
+    /// The engine's Git commands that read the remote's branches, as the logging Git saw their arguments: not `git
+    /// ls-remote --get-url`, which reads only the repository's settings.
+    fn listings(&self) -> Vec<String> {
+        self.engine_ran("ls-remote").into_iter().filter(|line| !line.contains(" --get-url ")).collect()
+    }
+
+    /// The engine's Git commands that ran Git's `command`, as the logging Git saw their arguments. The engine's start
+    /// with its own settings, `-c core.fsmonitor=false`; the fixture's own, which set up the remotes, don't.
+    fn engine_ran(&self, command: &str) -> Vec<String> {
         let log = std::fs::read_to_string(self.state("git.log")).unwrap_or_default();
         let engine = log.lines().filter(|line| line.starts_with("-c core.fsmonitor=false "));
-        engine.filter(|line| line.split(' ').any(|word| word == "push")).map(str::to_string).collect()
+        engine.filter(|line| line.split(' ').any(|word| word == command)).map(str::to_string).collect()
     }
 
     /// The commit the forge's `branch` is at, if it has one.
@@ -570,6 +584,87 @@ async fn the_remotes_proxy_and_receive_pack_go_with_the_push() {
     let used = std::fs::read_to_string(d.fixture.state("receive-pack.log")).unwrap();
     assert!(used.contains("/acme/app.git"), "the remote's own receive-pack took the push: {used}");
     assert_eq!(d.fixture.remote_branch(&d.branch), Some(d.head.clone()));
+}
+
+#[tokio::test]
+async fn the_check_after_the_push_goes_through_the_remotes_own_proxy_as_the_push_does() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    d.repo.git(&["config", "remote.origin.proxy", "http://proxy.test:3128"]);
+    d.repo.git(&["config", "remote.origin.proxyAuthMethod", "basic"]);
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(published.state, PublicationState::Created);
+    let proxy = "-c http.proxy=http://proxy.test:3128 -c http.proxyAuthMethod=basic";
+    let [check] = &d.fixture.listings()[..] else { panic!("one check: {:?}", d.fixture.listings()) };
+    let reference = format!("refs/heads/{}", d.branch);
+    assert!(check.ends_with(&format!("{proxy} ls-remote --heads -- {ORIGIN} {reference}")), "{check}");
+    let [push] = &d.fixture.pushes()[..] else { panic!("one push: {:?}", d.fixture.pushes()) };
+    assert!(push.contains(&format!("{proxy} push ")), "{push}");
+}
+
+#[tokio::test]
+async fn a_remote_set_to_no_proxy_turns_off_the_repositorys_proxy_for_the_push_and_the_check_after_it() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    d.repo.git(&["config", "http.proxy", "http://proxy.test:3128"]);
+    d.repo.git(&["config", "remote.origin.proxy", ""]);
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(published.state, PublicationState::Created);
+    let [push] = &d.fixture.pushes()[..] else { panic!("one push: {:?}", d.fixture.pushes()) };
+    assert!(push.contains(" -c http.proxy= push "), "an empty proxy, which turns it off: {push}");
+    let [check] = &d.fixture.listings()[..] else { panic!("one check: {:?}", d.fixture.listings()) };
+    assert!(check.contains(" -c http.proxy= ls-remote --heads "), "{check}");
+}
+
+#[tokio::test]
+async fn a_remote_without_a_proxy_of_its_own_adds_none_to_the_push_or_the_check_after_it() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    d.repo.git(&["config", "http.proxy", "http://proxy.test:3128"]);
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(published.state, PublicationState::Created);
+    let [push] = &d.fixture.pushes()[..] else { panic!("one push: {:?}", d.fixture.pushes()) };
+    let [check] = &d.fixture.listings()[..] else { panic!("one check: {:?}", d.fixture.listings()) };
+    for command in [push, check] {
+        assert!(!command.contains("http."), "Git reads the repository's own proxy itself: {command}");
+    }
+}
+
+#[tokio::test]
+async fn the_check_after_the_push_reads_the_branch_through_the_remotes_own_upload_pack() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    let upload_pack = d.fixture.bin().join("upload-pack").display().to_string();
+    d.repo.git(&["config", "remote.origin.uploadpack", &upload_pack]);
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(published.state, PublicationState::Created);
+    let [check] = &d.fixture.listings()[..] else { panic!("one check: {:?}", d.fixture.listings()) };
+    assert!(check.contains(&format!(" ls-remote --heads --upload-pack={upload_pack} -- {ORIGIN} ")), "{check}");
+    let used = std::fs::read_to_string(d.fixture.state("upload-pack.log")).unwrap_or_default();
+    assert!(used.contains("/acme/app.git"), "the remote's own upload-pack listed the branch: {used}");
+}
+
+#[tokio::test]
+async fn a_remote_set_to_no_receive_pack_or_upload_pack_gets_gits_own() {
+    let d = delivered().await;
+    d.forge_opens_it();
+    d.repo.git(&["config", "remote.origin.receivepack", ""]);
+    d.repo.git(&["config", "remote.origin.uploadpack", ""]);
+
+    let published = d.publish(false).await.unwrap();
+
+    assert_eq!(published.state, PublicationState::Created);
+    let [push] = &d.fixture.pushes()[..] else { panic!("one push: {:?}", d.fixture.pushes()) };
+    let [check] = &d.fixture.listings()[..] else { panic!("one check: {:?}", d.fixture.listings()) };
+    assert!(!push.contains("--receive-pack") && !check.contains("--upload-pack"), "{push}\n{check}");
 }
 
 #[tokio::test]
@@ -1308,6 +1403,38 @@ fn a_push_that_runs_too_long_is_stopped_with_its_hook_and_what_the_hook_started(
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(Fixture::refs(remote.path()), "", "nothing was pushed");
+}
+
+/// Three ports on this machine that nothing listens on: a connection to one is refused at once, and Git names the
+/// port it tried.
+fn closed_ports() -> [u16; 3] {
+    let bound = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    bound.map(|listener| listener.local_addr().unwrap().port())
+}
+
+#[test]
+fn a_proxy_given_to_the_check_wins_over_the_repositorys_and_an_empty_one_turns_the_proxy_off() {
+    let repo = git_repo();
+    let [forge, theirs, ours] = closed_ports();
+    repo.git(&["config", "http.proxy", &format!("http://127.0.0.1:{theirs}")]);
+    let address = format!("http://127.0.0.1:{forge}/acme/app.git");
+    let check = |config: &[(&str, &str)]| {
+        let mut command = git::configured(None, repo.path(), config, &["ls-remote", "--heads", "--", &address]);
+        isolated_git(&mut command);
+        match git::run(command, git::NETWORK_TIMEOUT) {
+            Err(error @ GitError::Failed { .. }) => error.to_string(),
+            other => panic!("nothing listens there: {other:?}"),
+        }
+    };
+    let port = |port: u16| format!("127.0.0.1 port {port}");
+
+    assert!(check(&[]).contains(&port(theirs)), "the repository's proxy: {}", check(&[]));
+    let proxy = format!("http://{}@127.0.0.1:{ours}", "proxy-user:pw-proxy-4d2b");
+    let said = check(&[("http.proxy", &proxy)]);
+    assert!(said.contains(&port(ours)), "the proxy given wins: {said}");
+    assert!(!said.contains("pw-proxy-4d2b") && !said.contains("proxy-user"), "no password in the words: {said}");
+    let said = check(&[("http.proxy", "")]);
+    assert!(said.contains(&port(forge)), "an empty proxy turns the proxy off: {said}");
 }
 
 // The setup check's `forge` item.

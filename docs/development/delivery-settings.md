@@ -571,7 +571,9 @@ an unplugged drive. It deletes folders only if they are registered in
 with a timeout: it polls `try_wait` and kills on timeout. The timeout is 120 s for
 `worktree add`, `worktree remove` and the leftovers' `add -A`, which read or delete
 the whole tree, and 30 s for anything else. A caller may add environment variables
-(`command_with`), set before the helper's own. Every call passes
+(`command_with`), set before the helper's own, or settings for one command alone
+(`configured`, and the push's own), each as `-c <key>=<value>`, an empty value
+kept as empty; an error names the command without them. Every call passes
 `-c core.fsmonitor=false -c core.hooksPath=/dev/null` and sets
 `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`, and the PATH from §2.5. Hooks are off so the
 engine never runs repository scripts. The bots' own commits still run hooks. One
@@ -579,7 +581,8 @@ exception since Phase 4: the push that publishes a delivery (`git::push`, run by
 `run_push`) keeps hooks on, so the repository's `pre-push` hook checks it as it
 checks the user's own push; it may take 600 s, and on timeout its whole process
 group is killed, the hook and what it started too ([compounding.md](compounding.md)
-§2.5, §8 Q9). `ls-remote` reaches the remote and may take 60 s. The
+§2.5, §8 Q9). `ls-remote` reaches the remote and may take 60 s; like the push,
+it gets back the remote's own proxy settings, which Git drops for an address. The
 existing async read-only helper for the Overview (`engine/development.rs:63-71`)
 stays as it is. The helper is synchronous because `start_work_item` and
 `reconcile_work_items` are synchronous. Callers run inside tokio
