@@ -6,6 +6,10 @@
 //! it. Its runtime refuses every bot start, so no Herdr pane opens. `--live` runs the scenarios with real Codex and
 //! Claude sessions, which costs real tokens; the Large feature costs the most. See docs/development/live-trial.md.
 //!
+//! The project's deliveries take turns on one branch of Sonata's (docs/development/project-branch.md): each starts
+//! where the last one ended. A scenario that needs the practice repository's known bug starts a new branch from main
+//! first, as the PM would.
+//!
 //! It refuses to run unless SONATA_DATA_DIR and SONATA_BOTS_ROOT are fresh folders of one trial folder under
 //! /private/tmp/sonata-flow-qa/, so the user's own Sonata data and projects are never touched. The harness acts
 //! only as the PM and as the admin who sets the project up, through the engine methods the app's commands call; it
@@ -23,10 +27,10 @@ use sonata_core::{
     },
     envelope::code_span,
     model::{
-        ApprovalAnswer, BotStatus, DeliveryRole, DeliveryRoles, DeliverySettings, DeliverySettingsInput, DeliveryView,
-        DeliveryWorkspace, Forge, Lesson, LessonState, Message, MessageKind, ProjectInput, Provider, PublicationInput,
-        ReviewDepth, RunGlance, RunStatus, RunView, Session, SetupStatus, Visit, WorkspaceStatus, BOT_PROGRAMS_RUNNING,
-        COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED, REVIEW_NOT_SKIPPED, USER,
+        ApprovalAnswer, BotStatus, BranchStatus, DeliveryRole, DeliveryRoles, DeliverySettings, DeliverySettingsInput,
+        DeliveryTurn, DeliveryView, Forge, Lesson, LessonState, Message, MessageKind, ProjectBranch, ProjectInput,
+        Provider, PublicationInput, ReviewDepth, RunGlance, RunStatus, RunView, Session, SetupStatus, TurnState, Visit,
+        BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED, REVIEW_NOT_SKIPPED, USER,
     },
     orchestration::{Executor, Orchestration, TaskState},
     paths::AppPaths,
@@ -36,6 +40,7 @@ use sonata_core::{
     },
     store::Store,
     work_items::{NewWorkItem, WorkItem},
+    CoreError,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -76,8 +81,9 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 /// As the app: `main.rs` WATCHDOG_EVERY and LOGIN_SHELL_LIMIT.
 const WATCHDOG_EVERY: Duration = Duration::from_secs(15);
 const LOGIN_SHELL_LIMIT: Duration = Duration::from_secs(10);
-/// How long a finished or stopped delivery may take to remove its copy before the check fails.
-const COPY_REMOVAL_WAIT: Duration = Duration::from_secs(180);
+/// How long a finished or stopped delivery's turn on the project's branch may take to end before the check fails, and
+/// how long a delivery may wait to take its turn once the line is free.
+const TURN_END_WAIT: Duration = Duration::from_secs(180);
 /// How long Master may stay idle after its last reply before the suggestion counts as not made.
 const REPLY_GRACE: Duration = Duration::from_secs(60);
 /// Unplanned PM actions per scenario, with --allow-pm-recovery.
@@ -88,6 +94,8 @@ const WAITING_FOR_ANSWER: &str = "waiting for the PM's answer";
 const QUESTION_SHOWN: usize = 280;
 
 const PROJECT_NAME: &str = "Price list trial";
+/// The project's first branch, as Sonata names it after `PROJECT_NAME`; the next ones are `-2`, `-3`…
+const PROJECT_BRANCH: &str = "sonata/price-list-trial";
 const QUICK_FIX_TITLE: &str = "Fix prices that lose a zero";
 const QUICK_FIX_REQUEST: &str = "Some prices on the price list lose a zero: the Pencil costs 1.05 but the page shows \
 1.5. Please fix it so every price shows two decimals. The failing test in test/price.test.js shows the problem.";
@@ -169,23 +177,72 @@ already fails because of it.";
 const RD_SKIP_TITLE: &str = "Fix prices that lose a zero, no review";
 const RD_FALLBACK_TITLE: &str = "Say that prices include VAT, no review";
 
+/// The two Quick fixes of `turn-queue`, started back to back: the second waits for the first's turn on the project's
+/// branch, then starts where it ended.
+const TQ_FIRST_TITLE: &str = "Show how many items the list has";
+const TQ_FIRST_REQUEST: &str = "Under the title of the price list page, add a line that says how many items the list \
+has, like \"3 items\".
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+const TQ_SECOND_TITLE: &str = "Add a footer to the price list";
+const TQ_SECOND_REQUEST: &str = "At the bottom of the price list page, add a footer that says \"Prices in euros.\".
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+/// The Quick fixes of `held-discard` and `held-keep` that the PM cancels once their writer committed, and of
+/// `new-branch` that the PM cancels and keeps.
+const HD_TITLE: &str = "Sort the price list by name";
+const HD_REQUEST: &str = "Sort the items on the price list page by name, from A to Z, and add a test for the order.
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+const HK_TITLE: &str = "Show the euro sign before each price";
+const HK_REQUEST: &str = "On the price list page, show each price with the euro sign before it, like \"€12.50\".
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+const NB_HELD_TITLE: &str = "Show the cheapest item in bold";
+const NB_HELD_REQUEST: &str = "On the price list page, show the name of the cheapest item in bold.
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+/// The delivery that waits behind a held one in `held-discard` and `held-keep`: the PM stops it once it took its turn.
+const HELD_NEXT_TITLE: &str = "Add a contact line to the price list";
+const HELD_NEXT_REQUEST: &str = "At the bottom of the price list page, add the line \"Questions? Ask in the shop.\".
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+/// The delivery of `new-branch` on the new branch, run to its end so that `publish` has a reviewed delivery on it.
+const NB_NEXT_TITLE: &str = "Say where the shop is";
+const NB_NEXT_REQUEST: &str = "At the bottom of the price list page, add a footer that says \"Shop in Valencia.\".
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+/// The delivery `publish-update` adds to the branch whose pull request `publish` opened.
+const PU_TITLE: &str = "Say that prices are in euros";
+const PU_REQUEST: &str = "Under the price list, add the line \"All prices are in euros.\".
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+
 const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name>]... \
 [--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery [--answer <text>]] [--port <n>]
 
   scenarios: setup, quick-fix, feature, suggestion (default: these four, in this order; --dry runs none of them)
              These run only when named, after the four, in this order:
-             copy-processes: a Quick fix whose writer leaves the page's server running in the copy, which Sonata
-             stops before it removes the copy
+             copy-processes: a Quick fix whose writer leaves the page's server running on the project's branch,
+             which Sonata stops before the next delivery starts
              large-feature: it takes the longest and costs the most
              lessons: a Feature whose review may propose a lesson, kept by the PM, then a Quick fix that gets it
              defect: Dev: Fix a defect on the known rounding bug, test first
              review-depth: two Quick fixes that ask for no review, which Delivery setup allows meanwhile
-             publish: last; opens the trial's finished deliveries as draft pull requests on a fake forge, with no
-             network and no real gh (name at least two delivery scenarios before it)
+             turn-queue: two Quick fixes started back to back; the second waits, then starts where the first ended
+             held-discard: a Quick fix cancelled after it committed; the PM discards its changes
+             held-keep: the same, and the PM keeps them
+             new-branch: Start a new branch, refused while a delivery works or waits for Keep or Discard
+             publish: opens the project branch's draft pull request on a fake forge, with no network and no real gh
+             (name a delivery scenario before it)
+             publish-update: last; one more delivery, then Update pull request (it runs publish first)
+             quick-fix, feature, large-feature, lessons, defect and review-depth start a new branch from main
+             first when the project's branch has changes: they need the known bug.
              Name setup with any of them: Sonata accepts the known failing test as failed before a change, and
              refuses it as a defect's test, only on the setup check's record.
   timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, copy-processes 40, large-feature 90, lessons 90,
-             defect 45, review-depth 40, publish 10 minutes unless given
+             defect 45, review-depth 40, turn-queue 60, held-discard 20, held-keep 20, new-branch 45, publish 10,
+             publish-update 40 minutes unless given
   answer:    the PM's answer to one bot question per scenario; without it a question stops the scenario
 
 SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
@@ -200,7 +257,7 @@ enum Scenario {
     QuickFix,
     Feature,
     Suggestion,
-    /// Runs only when named: a Quick fix whose writer leaves the page's server running in the copy.
+    /// Runs only when named: a Quick fix whose writer leaves the page's server running on the project's branch.
     CopyProcesses,
     /// Runs only when named: it takes the longest and costs the most.
     LargeFeature,
@@ -211,12 +268,22 @@ enum Scenario {
     Defect,
     /// Runs only when named: two Quick fixes that ask for no review, which Delivery setup allows meanwhile.
     ReviewDepth,
-    /// Runs only when named, last: the trial's finished deliveries opened as draft pull requests on a fake forge.
+    /// Runs only when named: two Quick fixes started back to back take turns on the project's branch.
+    TurnQueue,
+    /// Runs only when named: a Quick fix cancelled after it committed is held, and the PM discards its changes.
+    HeldDiscard,
+    /// Runs only when named: the same, and the PM keeps them.
+    HeldKeep,
+    /// Runs only when named: Start a new branch, refused while the line is busy, then accepted.
+    NewBranch,
+    /// Runs only when named, after the deliveries: the project branch's draft pull request on a fake forge.
     Publish,
+    /// Runs only when named, last: one more delivery, then Update pull request. Naming it names `publish` too.
+    PublishUpdate,
 }
 
 impl Scenario {
-    const ALL: [Scenario; 10] = [
+    const ALL: [Scenario; 15] = [
         Scenario::Setup,
         Scenario::QuickFix,
         Scenario::Feature,
@@ -226,7 +293,12 @@ impl Scenario {
         Scenario::Lessons,
         Scenario::Defect,
         Scenario::ReviewDepth,
+        Scenario::TurnQueue,
+        Scenario::HeldDiscard,
+        Scenario::HeldKeep,
+        Scenario::NewBranch,
         Scenario::Publish,
+        Scenario::PublishUpdate,
     ];
     /// What a trial runs when no scenario is named.
     const DEFAULT: [Scenario; 4] = [Scenario::Setup, Scenario::QuickFix, Scenario::Feature, Scenario::Suggestion];
@@ -242,7 +314,12 @@ impl Scenario {
             Scenario::Lessons => "lessons",
             Scenario::Defect => "defect",
             Scenario::ReviewDepth => "review-depth",
+            Scenario::TurnQueue => "turn-queue",
+            Scenario::HeldDiscard => "held-discard",
+            Scenario::HeldKeep => "held-keep",
+            Scenario::NewBranch => "new-branch",
             Scenario::Publish => "publish",
+            Scenario::PublishUpdate => "publish-update",
         }
     }
 
@@ -261,8 +338,27 @@ impl Scenario {
             Scenario::Lessons => 90,
             Scenario::Defect => 45,
             Scenario::ReviewDepth => 40,
+            Scenario::TurnQueue => 60,
+            Scenario::HeldDiscard => 20,
+            Scenario::HeldKeep => 20,
+            Scenario::NewBranch => 45,
             Scenario::Publish => 10,
+            Scenario::PublishUpdate => 40,
         }
+    }
+
+    /// Whether the scenario needs the practice repository as main has it, with its known bug and failing test: its
+    /// delivery then starts on a new branch from main when the project's branch has changes on it (`clear_line`).
+    fn fresh(self) -> bool {
+        matches!(
+            self,
+            Scenario::QuickFix
+                | Scenario::Feature
+                | Scenario::LargeFeature
+                | Scenario::Lessons
+                | Scenario::Defect
+                | Scenario::ReviewDepth
+        )
     }
 }
 
@@ -349,7 +445,11 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Res<Args> {
     if scenarios.is_empty() {
         scenarios = Scenario::DEFAULT.to_vec();
     }
-    // Always in the planned order: later scenarios read the Overview the earlier ones leave.
+    // Update pull request needs the pull request publish opens.
+    if scenarios.contains(&Scenario::PublishUpdate) {
+        scenarios.push(Scenario::Publish);
+    }
+    // Always in the planned order: later scenarios read the Overview and the branch the earlier ones leave.
     scenarios.sort();
     scenarios.dedup();
     let minutes = Scenario::ALL
@@ -489,7 +589,7 @@ const CHECKS: &[CheckDef] = &[
         "Dev: Quick fix, Dev: Fix a defect, Dev: Feature and Dev: Large feature exist",
     ),
     check(Runs::Both, TRIAL, "routes_resolve", "Each role step resolves to its role's bot, as the task form checks"),
-    check(Runs::Dry, TRIAL, "quick_fix_unstarted", "A Quick fix task is created without starting: no run, no copy"),
+    check(Runs::Dry, TRIAL, "quick_fix_unstarted", "A Quick fix task is created without starting: no run, no turn"),
     check(Runs::Dry, TRIAL, "overview_not_started", "The Overview shows that task as \"Waiting for you to start it\""),
     check(Runs::Dry, TRIAL, "no_bot_started", "No bot was started"),
     check(
@@ -522,7 +622,12 @@ const CHECKS: &[CheckDef] = &[
         "forge_fakes_only",
         "The engine got only the trial's fake gh and glab; it would have run no other",
     ),
-    check(Runs::Both, TRIAL, "baseline", "The practice checkout is as it was; only sonata/ refs added; no stash"),
+    check(
+        Runs::Both,
+        TRIAL,
+        "baseline",
+        "The practice checkout is as it was; only sonata/ branches, leftovers and discarded refs added; no stash",
+    ),
     check(Runs::Both, TRIAL, "runtime_stopped", "The runtime stopped cleanly"),
     check(Runs::Both, TRIAL, "no_process_left", "No trial process is left; observers are only listed"),
     check(Runs::Both, TRIAL, "port_free_at_end", "Nothing listens on the page's port after the trial"),
@@ -544,12 +649,22 @@ const CHECKS: &[CheckDef] = &[
         "The delivery steps tell only the QA bot that browser testing works; the others keep off a browser",
     ),
     check(Runs::Live, "quick-fix", "qf_started", "The Quick fix task was created and started"),
-    check(Runs::Live, "quick-fix", "qf_copy", "Its copy is under the data folder, on a sonata/* branch"),
-    check(Runs::Live, "quick-fix", "qf_commits", "The writer committed on the copy's branch"),
+    check(
+        Runs::Live,
+        "quick-fix",
+        "qf_branch",
+        "Its turn is on the project's branch: a worktree under the data folder, on a sonata/* branch",
+    ),
+    check(Runs::Live, "quick-fix", "qf_commits", "The writer committed on the project's branch after its turn's start"),
     check(Runs::Live, "quick-fix", "qf_reviews", "Every review round handed in a verdict; the last one passed"),
     check(Runs::Live, "quick-fix", "qf_correction_round", "A review asked for changes and a later round passed"),
     check(Runs::Live, "quick-fix", "qf_finished", "The task finished and succeeded"),
-    check(Runs::Live, "quick-fix", "qf_copy_removed", "The copy was removed after the task finished or was stopped"),
+    check(
+        Runs::Live,
+        "quick-fix",
+        "qf_turn_ended",
+        "Its turn ended after the task finished or was stopped: handed on, its folder removed",
+    ),
     check(Runs::Live, "feature", "ft_started", "The Feature task was created and started"),
     check(Runs::Live, "feature", "ft_spec_review", "The spec review passed before the approval"),
     check(Runs::Live, "feature", "ft_first_approval", "The run asked the PM to approve the spec file"),
@@ -571,26 +686,31 @@ const CHECKS: &[CheckDef] = &[
     ),
     check(Runs::Live, "feature", "ft_note_in_code", "The currency symbol the note asked for is in the change"),
     check(Runs::Live, "feature", "ft_finished", "The task finished and succeeded"),
-    check(Runs::Live, "feature", "ft_copy_removed", "The copy was removed after the task finished or was stopped"),
+    check(
+        Runs::Live,
+        "feature",
+        "ft_turn_ended",
+        "Its turn ended after the task finished or was stopped: handed on, its folder removed",
+    ),
     check(Runs::Live, "suggestion", "sg_card", "Master answered with a task suggestion card"),
     check(Runs::Live, "suggestion", "sg_route", "The card suggests an existing Development route"),
     check(Runs::Live, "suggestion", "sg_route_quick_fix", "The card suggests Dev: Quick fix for a one-line change"),
     check(Runs::Live, "suggestion", "sg_task_created", "The task was created from the card as the board creates it"),
     check(Runs::Live, "suggestion", "sg_request_by", "The run records no bot as its requester (request_by NULL)"),
-    check(Runs::Live, "suggestion", "sg_copy", "The task got its copy of the code"),
+    check(Runs::Live, "suggestion", "sg_turn", "The task took its turn on the project's branch"),
     check(Runs::Live, "suggestion", "sg_stopped", "Stop ended the run and the task"),
-    check(Runs::Live, "suggestion", "sg_copy_removed", "The copy was removed after the stop"),
+    check(Runs::Live, "suggestion", "sg_turn_ended", "Its turn ended after the stop: handed on, its folder removed"),
     check(
         Runs::Live,
         "copy-processes",
         "cp_stopped",
-        "Before the copy went, Sonata stopped the server its writer left running, and the port is free",
+        "Before its turn ended, Sonata stopped the server its writer left running, and the port is free",
     ),
     check(
         Runs::Live,
         "copy-processes",
         "cp_user_left",
-        "A program the harness started in the copy without SBOT_SOCKET still runs, and the task's chat names it",
+        "A program the harness started on the project's branch without SBOT_SOCKET still runs; the chat names it",
     ),
     check(Runs::Live, "large-feature", "lf_started", "The Large feature task was created and started"),
     check(Runs::Live, "large-feature", "lf_spec_review", "The spec review passed before the approval"),
@@ -632,10 +752,10 @@ const CHECKS: &[CheckDef] = &[
     check(
         Runs::Live,
         "large-feature",
-        "lf_one_copy",
-        "Every part worked in the delivery's one copy: no copy of its own, its reviews read the delivery's branch",
+        "lf_one_branch",
+        "Every part worked on the delivery's turn: no turn or copy of its own, its reviews read the project's branch",
     ),
-    check(Runs::Live, "large-feature", "lf_part_commits", "Each part committed its change on the delivery's branch"),
+    check(Runs::Live, "large-feature", "lf_part_commits", "Each part committed its change on the project's branch"),
     check(
         Runs::Live,
         "large-feature",
@@ -675,8 +795,8 @@ const CHECKS: &[CheckDef] = &[
     check(
         Runs::Live,
         "large-feature",
-        "lf_copy_removed",
-        "The copy was removed after the task finished or was stopped",
+        "lf_turn_ended",
+        "Its turn ended after the task finished or was stopped: handed on, its folder removed",
     ),
     check(
         Runs::Live,
@@ -738,9 +858,83 @@ const CHECKS: &[CheckDef] = &[
     ),
     check(
         Runs::Live,
+        "turn-queue",
+        "tq_waits",
+        "The second Quick fix waited for its turn, and the Overview named the first as the one it waits for",
+    ),
+    check(Runs::Live, "turn-queue", "tq_start", "The second took its turn at the commit where the first one's turn ended"),
+    check(
+        Runs::Live,
+        "turn-queue",
+        "tq_review_base",
+        "The second's reviewer was told it started from that commit, in its request's Code section",
+    ),
+    check(Runs::Live, "turn-queue", "tq_finished", "Both tasks finished and succeeded"),
+    check(
+        Runs::Live,
+        "held-discard",
+        "hd_held",
+        "Cancelled after its writer committed, the delivery is held: listed in Needs you, Keep or Discard on its card",
+    ),
+    check(
+        Runs::Live,
+        "held-discard",
+        "hd_waits",
+        "The next delivery waits, and the Overview says it waits for Keep or Discard of the held one",
+    ),
+    check(
+        Runs::Live,
+        "held-discard",
+        "hd_discarded",
+        "Discard moved the branch back to the turn's start and kept its end as refs/sonata/discarded/<task>",
+    ),
+    check(Runs::Live, "held-discard", "hd_next_start", "The next delivery took its turn at the held one's start"),
+    check(
+        Runs::Live,
+        "held-keep",
+        "hk_held",
+        "Cancelled after its writer committed, the delivery is held: listed in Needs you, Keep or Discard on its card",
+    ),
+    check(
+        Runs::Live,
+        "held-keep",
+        "hk_waits",
+        "The next delivery waits, and the Overview says it waits for Keep or Discard of the held one",
+    ),
+    check(Runs::Live, "held-keep", "hk_kept", "Keep left the branch at the held delivery's end, and the card says so"),
+    check(Runs::Live, "held-keep", "hk_next_start", "The next delivery took its turn at the held one's end"),
+    check(
+        Runs::Live,
+        "new-branch",
+        "nb_refused_busy",
+        "Start a new branch is refused while a delivery works on the branch (projectBranchBusy), naming it",
+    ),
+    check(
+        Runs::Live,
+        "new-branch",
+        "nb_refused_held",
+        "Start a new branch is refused while a delivery waits for Keep or Discard (projectBranchHeld), naming it",
+    ),
+    check(Runs::Live, "new-branch", "nb_accepted", "Once the PM kept the changes, Start a new branch is accepted"),
+    check(
+        Runs::Live,
+        "new-branch",
+        "nb_next_branch",
+        "The next delivery is on a new sonata/<project>-<n> branch, started from main's tip",
+    ),
+    check(Runs::Live, "new-branch", "nb_next_finished", "That delivery finished and succeeded"),
+    check(Runs::Live, "new-branch", "nb_old_kept", "The old branch is put away, and its commits stay on its ref"),
+    check(
+        Runs::Live,
+        "new-branch",
+        "nb_earlier",
+        "The Overview lists the old branch under earlier branches once it has a pull request",
+    ),
+    check(
+        Runs::Live,
         "publish",
         "pub_pushed",
-        "The fake forge's repository got the delivery's branch at the pinned commit, and nothing else",
+        "The fake forge's repository got the project's branch at the pinned commit, and nothing else",
     ),
     check(
         Runs::Live,
@@ -752,7 +946,7 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "publish",
         "pub_lookup_first",
-        "A second click answers with the pull request, and opens and pushes nothing",
+        "A second click with nothing new answers with the pull request, and opens, pushes and edits nothing",
     ),
     check(Runs::Live, "publish", "pub_upstream_untouched", "The upstream remote's repository is unchanged"),
     check(Runs::Live, "publish", "pub_no_tracking_ref", "The practice repository's refs/remotes/ are unchanged"),
@@ -760,7 +954,44 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "publish",
         "pub_uncertain",
-        "With gh failing after it opened the request, the card says uncertain and Try again finds the request",
+        "With the pull request gone Sonata asks first; with gh failing after it opened one, the panel says uncertain \
+         and Try again finds it",
+    ),
+    check(
+        Runs::Live,
+        "publish",
+        "pub_earlier",
+        "After Start a new branch, the Overview lists the published branch under earlier branches with its address",
+    ),
+    check(
+        Runs::Live,
+        "publish-update",
+        "pu_delivery",
+        "One more delivery finished on the branch whose pull request is open",
+    ),
+    check(
+        Runs::Live,
+        "publish-update",
+        "pu_unpublished",
+        "The branch panel's button says Update pull request with the deliveries the pull request lacks",
+    ),
+    check(
+        Runs::Live,
+        "publish-update",
+        "pu_pushed",
+        "Update pushed the branch fast-forward to the new reviewed commit, and opened nothing",
+    ),
+    check(
+        Runs::Live,
+        "publish-update",
+        "pu_body",
+        "Update rewrote the description by its number, listing every delivery on the branch up to the new commit",
+    ),
+    check(
+        Runs::Live,
+        "publish-update",
+        "pu_nothing_new",
+        "A second Update with nothing new pushes, opens and edits nothing, and the panel says it is up to date",
     ),
 ];
 
@@ -1069,7 +1300,8 @@ fn read_baseline(dir: &Path) -> Res<Baseline> {
     })
 }
 
-/// Where the repository's checkout moved since `before`: Sonata may only add `sonata/*` branches and leftovers.
+/// Where the repository's checkout moved since `before`: Sonata may only add `sonata/*` branches, leftovers and the
+/// commits of discarded changes.
 fn compare_baseline(before: &Baseline, after: &Baseline) -> Vec<String> {
     let mut problems = Vec::new();
     if after.head != before.head {
@@ -1089,7 +1321,8 @@ fn compare_baseline(before: &Baseline, after: &Baseline) -> Vec<String> {
         }
     }
     for name in after.refs.keys().filter(|name| !before.refs.contains_key(*name)) {
-        if !(name.starts_with("refs/heads/sonata/") || name.starts_with("refs/sonata/leftovers/")) {
+        let sonatas = ["refs/heads/sonata/", "refs/sonata/leftovers/", "refs/sonata/discarded/"];
+        if !sonatas.iter().any(|prefix| name.starts_with(prefix)) {
             problems.push(format!("{name} was added"));
         }
     }
@@ -1117,7 +1350,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// The PM's words: a port of the app's `nowText`, `taskStatus` (ProjectOverview.tsx) and `pauseText` (workflows.ts)
+// The PM's words: a port of the app's `nowText`, `taskStatus` (ProjectOverview.tsx), `pauseText` (workflows.ts), and of
+// what the project's branch panel and the publication panel say (ProjectBranchPanel.tsx, PublicationPanel.tsx)
 
 struct Words(Value);
 
@@ -1134,6 +1368,15 @@ impl Words {
             text = text.replace(&format!("{{{{{name}}}}}"), value);
         }
         text
+    }
+
+    /// The plural form of `key` for `count`, as i18next picks it in English: `<key>_one` for one, else `<key>_other`,
+    /// with `{{count}}` and each of `vars` filled in.
+    fn count(&self, key: &str, count: u64, vars: &[(&str, String)]) -> String {
+        let form = if count == 1 { "one" } else { "other" };
+        let mut all = vec![("count", count.to_string())];
+        all.extend(vars.iter().cloned());
+        self.t(&format!("{key}_{form}"), &all)
     }
 }
 
@@ -1224,16 +1467,45 @@ fn now_text(now: &Value, w: &Words) -> String {
                 _ => part_text("overview.now.partWaits", part, now_text(own, w), &[], w),
             }
         }
+        "waits_turn" => waits_text(now, w),
         other => format!("({other})"),
     }
 }
 
+/// Why a delivery waits for its turn on the project's branch (`waits`, `aheadText`): the delivery it waits for, by its
+/// title, unless the line itself or the branch holds it up; then how many deliveries wait before it.
+fn waits_text(now: &Value, w: &Words) -> String {
+    let key = |waits_for: &str| match waits_for {
+        "working" => "overview.now.waitsTurn",
+        "needs_you" => "overview.now.waitsTurnNeedsYou",
+        "keep_or_discard" => "overview.now.waitsHeld",
+        "tidying" => "overview.now.waitsTidying",
+        "branch" => "overview.now.waitsBranch",
+        _ => "overview.now.waitsQueue",
+    };
+    let waits_for = now["waits_for"].as_str().unwrap_or("queue");
+    let names = waits_for != "branch" && waits_for != "queue";
+    let line = match present(&now["holder"]).filter(|_| names) {
+        Some(holder) => w.t(key(waits_for), &[("title", text(&holder["title"]))]),
+        None => w.t(key(if names { "queue" } else { waits_for }), &[]),
+    };
+    match now["ahead"].as_u64().unwrap_or(0) {
+        0 => line,
+        ahead => format!("{line} · {}", w.count("overview.now.ahead", ahead, &[])),
+    }
+}
+
 fn task_status(item: &Value, w: &Words) -> String {
+    if item["turn_held"].as_bool() == Some(true) {
+        return w.t("board.turnHeld", &[]);
+    }
     if let Some(waiting) = present(&item["waiting"]).filter(|g| present(&g["pause"]).is_some()) {
         return pause_text(waiting, w);
     }
+    // A delivery waits for its turn on the project's branch; a part, for the other parts of its delivery.
     if item["waiting_turn"].as_bool() == Some(true) {
-        return w.t("board.waitingTurn", &[]);
+        let key = if present(&item["orchestration_id"]).is_some() { "board.waitingTurn" } else { "board.waitingLine" };
+        return w.t(key, &[]);
     }
     match item["outcome"].as_str().filter(|o| STOPPED.contains(o)) {
         Some(outcome) => w.t(&format!("orchestration.state.{outcome}"), &[]),
@@ -1358,14 +1630,71 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
                 "task": d["task"]["title"], "route": d["route"], "now": now_text(&d["now"], w), "verified": verified,
                 "now_kind": d["now"]["kind"], "part_kind": d["now"]["part"]["now"]["kind"],
                 "steps": steps, "parts": parts, "running_part": running_part, "part_waits": part_waits,
-                "copy": d["copy"]["kind"], "task_status": task_status(&d["task"], w),
+                "copy": d["copy"]["kind"], "turn": d["turn"]["state"], "code": code_text(&d["copy"], &d["turn"], w),
+                "task_status": task_status(&d["task"], w),
                 "review_skipped": review_skipped, "test_first": test_first, "test_changed": test_changed,
                 "publication": publication_text(&d["publication"], w), "publishable": d["publishable"],
             })
         })
         .collect();
     let earlier: Vec<Value> = list("earlier").iter().map(|e| e["title"].clone()).collect();
-    json!({"deliveries": deliveries, "needs_you": tasks("needs_you"), "waiting": tasks("waiting"), "earlier": earlier})
+    let earlier_branches: Vec<Value> = list("earlier_branches")
+        .iter()
+        .map(|e| json!({"id": e["id"], "branch": e["branch"], "url": e["publication"]["url"]}))
+        .collect();
+    json!({
+        "deliveries": deliveries, "needs_you": tasks("needs_you"), "waiting": tasks("waiting"), "earlier": earlier,
+        "branch": branch_text(&view["branch"], w), "earlier_branches": earlier_branches,
+    })
+}
+
+/// What a delivery's card says of the code under its headline (`copy`, and its `turn` on the project's branch): the
+/// branch being tidied for the next delivery or failing to be, a held delivery's changes, and what the PM decided.
+fn code_text(copy: &Value, turn: &Value, w: &Words) -> Option<String> {
+    let mut lines = Vec::new();
+    match copy["kind"].as_str() {
+        Some("failed") => lines.push(w.t("overview.copyFailed", &[])),
+        Some("removing") => lines.push(w.t("overview.copyRemoving", &[])),
+        Some("handing_on") => lines.push(w.t("overview.copyHandingOn", &[])),
+        Some("kept") => lines.push(w.t("overview.copyKept", &[])),
+        Some("hand_on_failed") => lines.push(w.t("overview.copyHandOnFailed", &[])),
+        _ => {}
+    }
+    match turn["state"].as_str() {
+        Some("held") => {
+            lines.push(w.t("overview.held", &[]));
+            match turn["hold"].as_str() {
+                Some("rewritten") => lines.push(w.t("overview.heldRewritten", &[])),
+                Some("moved") => lines.push(w.t("overview.heldMoved", &[])),
+                _ => {}
+            }
+        }
+        Some("kept") => lines.push(w.t("overview.kept", &[])),
+        Some("discarded") => lines.push(w.t("overview.discarded", &[])),
+        _ => {}
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+/// The project's branch as its panel on the Overview reads (`ProjectBranchPanel.tsx`): its name, how many deliveries
+/// changed the code on it, whether Sonata can't use it or is putting it away, its pull request and the panel's button.
+fn branch_text(branch: &Value, w: &Words) -> Value {
+    let Some(b) = present(branch) else { return Value::Null };
+    let deliveries = match b["deliveries"].as_u64().unwrap_or(0) {
+        0 => w.t("overview.branch.none", &[]),
+        n => w.count("overview.branch.deliveries", n, &[]),
+    };
+    let state = if present(&b["problem"]).is_some() {
+        Some(w.t("overview.branch.problem", &[]))
+    } else {
+        (b["status"] == "retiring").then(|| w.t("overview.branch.retiring", &[]))
+    };
+    json!({
+        "id": b["id"], "branch": b["branch"], "status": b["status"], "busy": b["busy"],
+        "name": w.t("overview.branch.name", &[("branch", text(&b["branch"]))]), "deliveries": deliveries,
+        "state": state, "publication": publication_text(&b["publication"], w),
+        "button": publication_button(b["publishable"] == true, &b["publication"], w),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1784,6 +2113,19 @@ impl Trial {
         self.say(format!("[check] {id}: {} - {detail}", status.word()));
         self.results.lock().unwrap().records.insert(id, Record { status, detail, evidence });
         self.save();
+    }
+
+    /// Records a check that a scenario may read twice, as `publish` and `publish-update` read the forge's other
+    /// remote: a failure the first reading recorded stays, with both details.
+    fn check_again(&self, id: &'static str, status: Status, detail: String, evidence: Value) {
+        let earlier = self.results.lock().unwrap().records.get(id).cloned();
+        match earlier {
+            Some(earlier) if earlier.status == Status::Failed && status != Status::Failed => {
+                let detail = format!("{}; then: {detail}", earlier.detail);
+                self.check(id, Status::Failed, detail, json!({"earlier": earlier.evidence, "then": evidence}));
+            }
+            _ => self.check(id, status, detail, evidence),
+        }
     }
 
     fn passed_if(&self, id: &'static str, ok: bool, detail: impl Into<String>, evidence: Value) {
@@ -2289,11 +2631,76 @@ enum Ended {
     GaveUp(String),
 }
 
-/// Whether the task's copy of the code should go once its scenario ended: Sonata removes the copy of a task that
-/// finished, that the harness stopped or that ended cancelled (`tidy_copies`). After a stop the copy may go a little
-/// later: a bot that was still starting is closed first (20edeba), so `check_copy_removed` waits for it.
-fn copy_due(ended: &Ended, outcome: Option<&str>) -> bool {
+/// Whether the delivery's turn on the project's branch should end once its scenario ended: Sonata ends the turn of a
+/// task that finished, that the harness stopped or that ended cancelled (`end_turns`, project-branch.md §3.8), and
+/// the next delivery starts. After a stop the turn may end a little later: a bot that was still starting is closed
+/// first (20edeba), so `check_turn_ended` waits for it. A paused task keeps its turn.
+fn turn_due(ended: &Ended, outcome: Option<&str>) -> bool {
     matches!(ended, Ended::Finished | Ended::Stopped(_)) || outcome == Some("cancelled")
+}
+
+/// A turn that still has the project's branch: holding it, or running from before the branch came.
+fn on_turn(turn: &DeliveryTurn) -> bool {
+    matches!(turn.state, TurnState::Holding | TurnState::Adopted)
+}
+
+/// The commits a delivery's `turn` added on the project's `branch`, as Git names the range: from the commit it
+/// started from to the one where its turn ended, or to the branch's tip while it still holds the turn. None before
+/// it took the turn.
+fn turn_range(turn: &DeliveryTurn, branch: &str) -> Option<String> {
+    let start = turn.start_sha.as_deref().filter(|sha| !sha.is_empty())?;
+    match turn.end_sha.as_deref().filter(|sha| !sha.is_empty()) {
+        Some(end) => Some(format!("{start}..{end}")),
+        None if !branch.is_empty() => Some(format!("{start}..refs/heads/{branch}")),
+        None => None,
+    }
+}
+
+/// The first twelve characters of a commit, as the trial logs it.
+fn short_sha(sha: &str) -> &str {
+    &sha[..sha.len().min(12)]
+}
+
+/// `*_turn_ended`: how the delivery's `turn` ended once its task was over (project-branch.md §3.8). Handed on (`done`)
+/// with its folder gone passes; so does a turn held for Keep or Discard after the task was stopped, which is how
+/// Sonata keeps a stopped delivery's commits. A task that `succeeded` and still left its turn held had its branch
+/// rewritten or moved by a bot; a turn still on the branch after the wait, or one whose branch could not be made,
+/// fails. Not observed when the task never took a turn.
+fn turn_end_status(turn: Option<&DeliveryTurn>, succeeded: bool, folder_gone: bool) -> (Status, String) {
+    let Some(turn) = turn else {
+        return (Status::NotObserved, "the task never took a turn on the project's branch".into());
+    };
+    let end = turn.end_sha.as_deref().map_or("no commit", short_sha);
+    let commits = turn.commits.unwrap_or(0);
+    let folder = if folder_gone { "its folder is gone" } else { "its folder is still there" };
+    match turn.state {
+        TurnState::Waiting => (Status::Failed, "it still waits for its turn".into()),
+        TurnState::Holding | TurnState::Adopted => match &turn.error {
+            Some(error) => (Status::Failed, format!("Sonata could not end its turn: {error}")),
+            None => (Status::Failed, format!("it still holds the turn after {} s", TURN_END_WAIT.as_secs())),
+        },
+        TurnState::Failed => {
+            (Status::Failed, format!("the branch could not be made: {}", turn.error.as_deref().unwrap_or("no error")))
+        }
+        TurnState::Held if succeeded => (
+            Status::Failed,
+            format!("held ({}) though the task succeeded", turn.hold.map_or("no reason", |h| h.as_str())),
+        ),
+        TurnState::Done | TurnState::Held => {
+            let how = match turn.state {
+                TurnState::Done => format!("handed on at {end} with {commits} commit(s)"),
+                _ => format!(
+                    "held ({}) at {end} with {commits} commit(s), for the PM to keep or discard",
+                    turn.hold.map_or("no reason", |h| h.as_str())
+                ),
+            };
+            let status = if folder_gone { Status::Passed } else { Status::Failed };
+            (status, format!("{how}; {folder}"))
+        }
+        TurnState::Kept | TurnState::Discarded => {
+            (Status::Passed, format!("{} by the PM at {end}; {folder}", turn.state.as_str()))
+        }
+    }
 }
 
 /// A question a bot of the task asked the PM with `sbot ask`, which no answer has closed yet.
@@ -2703,6 +3110,308 @@ fn told_base(request: &str) -> Option<&str> {
     Some(&from[..from.find('`')?])
 }
 
+/// The commit a delivery on the project's branch started from, as its request's Code section tells it: "This
+/// delivery started from commit `…`".
+fn told_start(request: &str) -> Option<&str> {
+    const SAID: &str = "This delivery started from commit `";
+    let from = &request[request.find(SAID)? + SAID.len()..];
+    Some(&from[..from.find('`')?])
+}
+
+/// `tq_review_base`: each review of the delivery that started at `start` read from it, as its request's Code section
+/// tells it (`requests`, each the review visit and its request): "(from `start`)" on the line about the code, and
+/// "This delivery started from commit `start`". Not observed when no review got a request.
+fn review_base_status(requests: &[(u32, String)], start: Option<&str>) -> (Status, String) {
+    let Some(start) = start else {
+        return (Status::NotObserved, "the delivery recorded no commit it started from".into());
+    };
+    if requests.is_empty() {
+        return (Status::NotObserved, "no review got a request".into());
+    }
+    let wrong: Vec<String> = requests
+        .iter()
+        .filter(|(_, body)| told_base(body) != Some(start) || told_start(body) != Some(start))
+        .map(|(n, body)| {
+            format!(
+                "review {n} was told it reads from {} and started from {}",
+                told_base(body).unwrap_or("nothing"),
+                told_start(body).unwrap_or("nothing")
+            )
+        })
+        .collect();
+    if wrong.is_empty() {
+        (Status::Passed, format!("{} review(s), each told it started from {}", requests.len(), short_sha(start)))
+    } else {
+        (Status::Failed, format!("{}, not {}", wrong.join("; "), short_sha(start)))
+    }
+}
+
+/// `tq_start`, `hd_next_start`, `hk_next_start` and `nb_next_branch`'s start: the `next` delivery took its turn at
+/// `expected`, which `what` names. Not observed when it never took its turn or nothing is expected.
+fn start_status(next: Option<&DeliveryTurn>, expected: Option<&str>, what: &str) -> (Status, String) {
+    let Some(start) = next.and_then(|turn| turn.start_sha.as_deref()) else {
+        return (Status::NotObserved, "the next delivery never took its turn".into());
+    };
+    match expected {
+        None => (Status::NotObserved, format!("the trial has no commit for {what}")),
+        Some(expected) if expected == start => (Status::Passed, format!("started at {}, {what}", short_sha(start))),
+        Some(expected) => {
+            (Status::Failed, format!("started at {}, not at {} ({what})", short_sha(start), short_sha(expected)))
+        }
+    }
+}
+
+/// `tq_waits`, `hd_waits` and `hk_waits`: the delivery waits for its turn (`turn`, and the board's `waiting_turn`),
+/// and its card's headline (`now`, as the app words it in `shown`) says it waits for the delivery `holder`, titled
+/// `title`, for the reason `waits_for`.
+fn waits_status(
+    turn: Option<&DeliveryTurn>,
+    waiting_turn: bool,
+    now: &Value,
+    shown: &str,
+    (holder, title, waits_for): (&str, &str, &str),
+) -> (Status, String) {
+    let mut problems = Vec::new();
+    if turn.is_none_or(|turn| turn.state != TurnState::Waiting) {
+        problems.push(format!("its turn is {}", turn.map_or("missing", |turn| turn.state.as_str())));
+    }
+    if !waiting_turn {
+        problems.push("the board doesn't say it waits for its turn".to_string());
+    }
+    if now["kind"] != "waits_turn" {
+        problems.push(format!("its card says {}", text(&now["kind"])));
+    } else if now["holder"]["id"] != holder || now["waits_for"] != waits_for {
+        problems.push(format!(
+            "its card waits for {} ({}), not {title} ({waits_for})",
+            text(&now["holder"]["title"]),
+            text(&now["waits_for"])
+        ));
+    }
+    if !shown.contains(title) {
+        problems.push(format!("\"{shown}\" doesn't name {title}"));
+    }
+    match problems.is_empty() {
+        true => (Status::Passed, format!("the Overview says \"{shown}\"")),
+        false => (Status::Failed, problems.join("; ")),
+    }
+}
+
+/// `hd_held` and `hk_held`: a delivery cancelled after its writer committed ends its turn `held` (unfinished), the
+/// Overview lists its task in Needs you (`needs_you`), and its card shows the Keep or Discard line (`code`).
+fn held_status(turn: Option<&DeliveryTurn>, needs_you: bool, code: Option<&str>, w: &Words) -> (Status, String) {
+    let Some(turn) = turn else { return (Status::NotObserved, "the delivery never took a turn".into()) };
+    let mut problems = Vec::new();
+    if turn.state != TurnState::Held {
+        problems.push(format!("its turn is {}, not held", turn.state.as_str()));
+    }
+    if !needs_you {
+        problems.push("the Overview doesn't list it in Needs you".to_string());
+    }
+    let held = w.t("overview.held", &[]);
+    if !code.is_some_and(|code| code.contains(&held)) {
+        problems.push(format!("its card says {code:?}, not the Keep or Discard line"));
+    }
+    match problems.is_empty() {
+        true => (
+            Status::Passed,
+            format!(
+                "held ({}) at {} with {} commit(s); in Needs you, with Keep and Discard",
+                turn.hold.map_or("no reason", |h| h.as_str()),
+                turn.end_sha.as_deref().map_or("no commit", short_sha),
+                turn.commits.unwrap_or(0)
+            ),
+        ),
+        false => (Status::Failed, problems.join("; ")),
+    }
+}
+
+/// `hd_discarded`: the held `turn` is discarded, the branch's `tip` is back at the turn's start, and `saved`, what
+/// `refs/sonata/discarded/<task>` points at, is the commit where the turn ended.
+fn discarded_status(turn: Option<&DeliveryTurn>, tip: Option<&str>, saved: Option<&str>) -> (Status, String) {
+    let Some(turn) = turn else { return (Status::NotObserved, "the delivery never took a turn".into()) };
+    let (start, end) = (turn.start_sha.as_deref(), turn.end_sha.as_deref());
+    let mut problems = Vec::new();
+    if turn.state != TurnState::Discarded {
+        problems.push(format!("its turn is {}, not discarded", turn.state.as_str()));
+    }
+    if tip.is_none() || tip != start {
+        problems.push(format!(
+            "the branch is at {}, not at the start {}",
+            tip.unwrap_or("nothing"),
+            start.unwrap_or("?")
+        ));
+    }
+    if saved.is_none() || saved != end {
+        problems.push(format!(
+            "the discarded ref is at {}, not at the end {}",
+            saved.unwrap_or("nothing"),
+            end.unwrap_or("?")
+        ));
+    }
+    match problems.is_empty() {
+        true => (
+            Status::Passed,
+            format!(
+                "the branch is back at {}; {} keeps {}",
+                start.map_or("?", short_sha),
+                turn.discarded_ref.as_deref().unwrap_or("the discarded ref"),
+                end.map_or("?", short_sha)
+            ),
+        ),
+        false => (Status::Failed, problems.join("; ")),
+    }
+}
+
+/// `hk_kept`: the held `turn` is kept, the branch's `tip` is still where the turn ended, and the card says the PM kept
+/// its changes (`code`).
+fn kept_turn_status(turn: Option<&DeliveryTurn>, tip: Option<&str>, code: Option<&str>, w: &Words) -> (Status, String) {
+    let Some(turn) = turn else { return (Status::NotObserved, "the delivery never took a turn".into()) };
+    let end = turn.end_sha.as_deref();
+    let mut problems = Vec::new();
+    if turn.state != TurnState::Kept {
+        problems.push(format!("its turn is {}, not kept", turn.state.as_str()));
+    }
+    if tip.is_none() || tip != end {
+        problems.push(format!("the branch is at {}, not at the end {}", tip.unwrap_or("nothing"), end.unwrap_or("?")));
+    }
+    let kept = w.t("overview.kept", &[]);
+    if !code.is_some_and(|code| code.contains(&kept)) {
+        problems.push(format!("its card says {code:?}, not \"{kept}\""));
+    }
+    match problems.is_empty() {
+        true => (Status::Passed, format!("kept at {}; the card says \"{kept}\"", end.map_or("?", short_sha))),
+        false => (Status::Failed, problems.join("; ")),
+    }
+}
+
+/// What an engine call's refusal is, as the app gets it: its code and params, or the engine's words for an error
+/// that is no refusal.
+fn refusal(error: &CoreError) -> Value {
+    match error {
+        CoreError::Refused(rule) => json!({"code": rule.code(), "params": rule.params()}),
+        other => json!({"code": null, "error": why(other)}),
+    }
+}
+
+/// `nb_refused_busy` and `nb_refused_held`: Start a new branch was refused with `code`, and the app's words for it
+/// name the delivery titled `title`.
+fn refused_status(answer: &Result<(), Value>, code: &str, title: &str, w: &Words) -> (Status, String) {
+    match answer {
+        Ok(()) => (Status::Failed, format!("accepted, though it should be refused with {code}")),
+        Err(error) if error["code"] == code => {
+            let said = error_text(error, w);
+            match said.contains(title) {
+                true => (Status::Passed, format!("refused: \"{said}\"")),
+                false => (Status::Failed, format!("refused with {code}, but \"{said}\" doesn't name {title}")),
+            }
+        }
+        Err(error) => (Status::Failed, format!("refused with {}, not {code}: {error}", text(&error["code"]))),
+    }
+}
+
+/// `nb_earlier` and `pub_earlier`: the Overview's earlier branches (`earlier`, as the app gets them) list the
+/// branch `id` with its pull request's address `url`. The Overview lists only a branch whose pull request has an
+/// address (`earlier_branches`), so a branch with none is not observed when it is not listed.
+fn earlier_status(earlier: &[Value], id: &str, url: Option<&str>) -> (Status, String) {
+    let listed = earlier.iter().find(|e| e["id"] == id);
+    match (listed, url) {
+        (Some(e), Some(url)) if e["publication"]["url"] == url => {
+            (Status::Passed, format!("listed under earlier branches as {} with {url}", text(&e["branch"])))
+        }
+        (Some(e), _) => (
+            Status::Failed,
+            format!("listed with {}, not {}", text(&e["publication"]["url"]), url.unwrap_or("no address")),
+        ),
+        (None, Some(url)) => (Status::Failed, format!("not listed under earlier branches, though it has {url}")),
+        (None, None) => (
+            Status::NotObserved,
+            "not listed: the Overview lists an earlier branch only once its pull request has an address, and this \
+             one has none"
+                .into(),
+        ),
+    }
+}
+
+/// The name Sonata gives the project's next branch: `stem`, else the first of `stem-2`, `stem-3`… that no branch of
+/// the project had (`used`).
+fn next_branch_name(stem: &str, used: &BTreeSet<String>) -> String {
+    (1..)
+        .map(|n| if n == 1 { stem.to_string() } else { format!("{stem}-{n}") })
+        .find(|name| !used.contains(name))
+        .unwrap_or_default()
+}
+
+/// `nb_next_branch`: after Start a new branch, the next delivery took its turn (`on`) on a new ready branch, not the
+/// `old` one, named as Sonata names the next (`next_branch_name` of `PROJECT_BRANCH`, past the names the project had,
+/// `used`), which started from main's tip (`main`), and so did the delivery.
+fn next_branch_status(
+    on: Option<&OnBranch>,
+    old: &ProjectBranch,
+    used: &BTreeSet<String>,
+    main: Option<&str>,
+) -> (Status, String) {
+    let Some(on) = on else { return (Status::Failed, "the next delivery never took its turn".into()) };
+    let Some(branch) = &on.branch else { return (Status::Failed, "the next delivery's turn names no branch".into()) };
+    let expected = next_branch_name(PROJECT_BRANCH, used);
+    let mut problems = Vec::new();
+    if branch.id == old.id {
+        problems.push(format!("it took its turn on the old branch {}", old.branch));
+    }
+    if branch.branch != expected {
+        problems.push(format!("it is on {}, not {expected}", branch.branch));
+    }
+    if branch.status != BranchStatus::Ready {
+        problems.push(format!("the branch is {}", branch.status.as_str()));
+    }
+    match main {
+        None => problems.push(format!("{BASE} has no tip")),
+        Some(main) => {
+            if branch.base_sha != main {
+                problems.push(format!(
+                    "the branch started from {}, not {BASE}'s tip {}",
+                    short_sha(&branch.base_sha),
+                    short_sha(main)
+                ));
+            }
+            if on.turn.start_sha.as_deref() != Some(main) {
+                let start = on.turn.start_sha.as_deref().map_or("nothing", short_sha);
+                problems.push(format!("the delivery started from {start}, not {BASE}'s tip {}", short_sha(main)));
+            }
+        }
+    }
+    if problems.is_empty() {
+        let main = main.map_or("?", short_sha);
+        (Status::Passed, format!("{} from {BASE}'s tip {main}, and the delivery started there", branch.branch))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `nb_old_kept`: the branch the project left (`branch`, Sonata's record of it) is put away, or being put away, and
+/// still has its commits: its tip now (`now`) is where it was as the PM started a new one (`before`).
+fn old_kept_status(branch: Option<&ProjectBranch>, before: Option<&str>, now: Option<&str>) -> (Status, String) {
+    let Some(branch) = branch else { return (Status::Failed, "Sonata has no record of the old branch".into()) };
+    let Some(before) = before else {
+        return (Status::NotObserved, format!("{} had no tip as the PM started a new branch", branch.branch));
+    };
+    let mut problems = Vec::new();
+    if !matches!(branch.status, BranchStatus::Retiring | BranchStatus::Retired) {
+        problems.push(format!("{} is {}, not put away", branch.branch, branch.status.as_str()));
+    }
+    match now {
+        None => problems.push(format!("{} is gone", branch.branch)),
+        Some(now) if now != before => {
+            problems.push(format!("{} moved from {} to {}", branch.branch, short_sha(before), short_sha(now)))
+        }
+        Some(_) => {}
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("{} is {}, still at {}", branch.branch, branch.status.as_str(), short_sha(before)))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
 /// Where a part started and where its reviews read from, for lf_part_base.
 #[derive(Debug, Clone, Serialize)]
 struct PartBase {
@@ -2868,6 +3577,31 @@ fn in_one_line(parts: &[PlannedPart]) -> bool {
         .iter()
         .enumerate()
         .all(|(i, a)| parts[i + 1..].iter().all(|b| after(&a.key).contains(&b.key) || after(&b.key).contains(&a.key)))
+}
+
+/// A delivery's turn on the project's branch, and that branch, as Sonata recorded them.
+#[derive(Debug, Clone, Serialize)]
+struct OnBranch {
+    turn: DeliveryTurn,
+    branch: Option<ProjectBranch>,
+}
+
+impl OnBranch {
+    /// The branch's name; empty until Sonata chose it.
+    fn name(&self) -> &str {
+        self.branch.as_ref().map_or("", |b| b.branch.as_str())
+    }
+
+    /// The commits the turn added, as Git names the range (`turn_range`).
+    fn range(&self) -> Option<String> {
+        turn_range(&self.turn, self.name())
+    }
+
+    /// Where the turn's commits end: the commit its turn ended at, or the branch while it still has the turn.
+    fn tip(&self) -> Option<String> {
+        let branch = (!self.name().is_empty()).then(|| format!("refs/heads/{}", self.name()));
+        self.turn.end_sha.clone().or(branch)
+    }
 }
 
 struct Ctx<'t> {
@@ -3072,17 +3806,18 @@ impl Ctx<'_> {
         let item = self.t.act(Who::Pm, None, "create_work_item", Plan::Planned, detail, created)?;
         let listed = engine.list_work_items().await.map_err(why)?;
         let now = listed.iter().find(|w| w.id == item.id);
-        let copy = self.store().delivery_copy(&item.id).map_err(why)?;
+        // A task that waits for the PM to start it has asked for no turn on the project's branch.
+        let turn = self.store().delivery_turn(&item.id).map_err(why)?;
         let (state, run) = (now.map(|w| w.state.clone()), now.and_then(|w| w.workflow_run_id.clone()));
-        let ok = state.as_deref() == Some("pending") && run.is_none() && copy.is_none();
+        let ok = state.as_deref() == Some("pending") && run.is_none() && turn.is_none();
         let detail = format!(
             "task {} is {}, {}, {}",
             item.id,
             state.as_deref().unwrap_or("gone"),
             run.as_deref().map_or("no run".into(), |r| format!("run {r}")),
-            copy.as_ref().map_or("no copy".into(), |c| format!("copy {}", c.path))
+            turn.as_ref().map_or("no turn".into(), |t| format!("turn {}", t.state.as_str()))
         );
-        let evidence = json!({"task": item.id, "state": state, "run": run, "copy": copy});
+        let evidence = json!({"task": item.id, "state": state, "run": run, "turn": turn});
         self.t.passed_if("quick_fix_unstarted", ok, detail, evidence);
         let view = serde_json::to_value(engine.project_overview().await.map_err(why)?).map_err(why)?;
         let card =
@@ -3117,7 +3852,12 @@ impl Ctx<'_> {
                 Scenario::Lessons => self.lessons().await,
                 Scenario::Defect => self.defect().await,
                 Scenario::ReviewDepth => self.review_depth().await,
+                Scenario::TurnQueue => self.turn_queue().await,
+                Scenario::HeldDiscard => self.held(Scenario::HeldDiscard).await,
+                Scenario::HeldKeep => self.held(Scenario::HeldKeep).await,
+                Scenario::NewBranch => self.new_branch().await,
                 Scenario::Publish => self.publish().await,
+                Scenario::PublishUpdate => self.publish_update().await,
             };
             let end = result.unwrap_or_else(|e| format!("stopped: {e}"));
             self.t.say(format!("== scenario {scenario}: {end} =="));
@@ -3412,6 +4152,11 @@ impl Ctx<'_> {
 
     /// Stops what a task still runs, so a task its scenario leaves spends nothing more.
     async fn safety_stop(&self, scenario: Scenario, item: &WorkItem, reason: &str) {
+        self.stop(scenario, item, Plan::Safety, reason).await;
+    }
+
+    /// Stops what a task still runs, as the PM does with Stop on its run, or Cancel on a task with none, as `plan`.
+    async fn stop(&self, scenario: Scenario, item: &WorkItem, plan: Plan, reason: &str) {
         let result = match item.workflow_run_id.as_deref() {
             Some(run) => match self.scoped(&[("workflow_runs", run)]) {
                 Ok(engine) => engine.stop_run(run).await.map_err(why),
@@ -3424,16 +4169,18 @@ impl Ctx<'_> {
         };
         let action = if item.workflow_run_id.is_some() { "stop_run" } else { "cancel_work_item" };
         let detail = json!({"task": item.id, "run": item.workflow_run_id, "why": reason});
-        let _ = self.pm(scenario, action, Plan::Safety, detail, result);
+        let _ = self.pm(scenario, action, plan, detail, result);
     }
 
+    /// The task's run, once it started one: a delivery starts its run once it took its turn on the project's branch,
+    /// which may wait for the branch to be made or the last one to be put away.
     async fn run_of(&self, task: &str) -> Res<String> {
         let begun = Instant::now();
         loop {
             if let Some(run) = self.look(task).await?.item.workflow_run_id {
                 return Ok(run);
             }
-            if begun.elapsed() > Duration::from_secs(60) {
+            if begun.elapsed() > TURN_END_WAIT {
                 return Err("the task did not start a run".into());
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -3524,16 +4271,24 @@ impl Ctx<'_> {
             .collect()
     }
 
-    fn copy_of(&self, task: &str) -> Option<DeliveryWorkspace> {
-        self.store().delivery_copy(task).ok().flatten()
+    /// The delivery's turn on the project's branch, with the branch, as Sonata recorded them.
+    fn on_branch(&self, task: &str) -> Option<OnBranch> {
+        let store = self.store();
+        let turn = store.delivery_turn(task).ok().flatten()?;
+        let branch = turn.branch_id.as_deref().and_then(|id| store.project_branch(id).ok().flatten());
+        Some(OnBranch { turn, branch })
     }
 
-    /// Commits on the copy's branch since its base, read in the practice repository, where the branch stays.
-    fn commits(&self, copy: &DeliveryWorkspace) -> Res<Vec<Value>> {
-        if copy.branch.is_empty() || copy.base_sha.is_empty() {
-            return Ok(vec![]);
-        }
-        let range = format!("{}..refs/heads/{}", copy.base_sha, copy.branch);
+    /// The commit `reference` names in the practice repository, where the project's branches and Sonata's refs are.
+    fn rev(&self, reference: &str) -> Option<String> {
+        let sha = git(&self.t.layout.fixture(), &["rev-parse", "--verify", "--quiet", reference]).ok()?;
+        Some(sha.trim().to_string()).filter(|sha| !sha.is_empty())
+    }
+
+    /// Commits the delivery's turn added on the project's branch, read in the practice repository, where the branch
+    /// is.
+    fn commits(&self, on: &OnBranch) -> Res<Vec<Value>> {
+        let Some(range) = on.range() else { return Ok(vec![]) };
         let log = git(&self.t.layout.fixture(), &["log", "--reverse", "--format=%H%x09%an%x09%s", &range])?;
         Ok(log
             .lines()
@@ -3544,37 +4299,170 @@ impl Ctx<'_> {
             .collect())
     }
 
-    /// Records the copy and whether it sits where Sonata keeps copies, on a branch of its own.
-    fn check_copy(&self, id: &'static str, copy: Option<&DeliveryWorkspace>) {
-        let Some(copy) = copy else { return };
-        let ok = Path::new(&copy.path).starts_with(self.t.layout.data.join("deliveries"))
-            && copy.branch.starts_with("sonata/");
-        self.t.passed_if(id, ok, format!("{} on {}", copy.path, copy.branch), json!(copy));
+    /// Records the turn and whether its branch sits where Sonata keeps the project's branch, on a sonata/* branch,
+    /// with the commit it started from.
+    fn check_branch(&self, id: &'static str, on: Option<&OnBranch>) {
+        let Some(on) = on else { return };
+        let deliveries = self.t.layout.data.join("deliveries");
+        let branch = on.branch.as_ref();
+        let ok = on.turn.start_sha.is_some()
+            && branch.is_some_and(|b| Path::new(&b.path).starts_with(&deliveries) && b.branch.starts_with("sonata/"));
+        let detail = match branch {
+            Some(b) => format!(
+                "{} on {}, from {}",
+                b.path,
+                b.branch,
+                on.turn.start_sha.as_deref().map_or("no commit", short_sha)
+            ),
+            None => format!("its turn is {} with no branch", on.turn.state.as_str()),
+        };
+        self.t.passed_if(id, ok, detail, json!(on));
     }
 
-    /// Waits up to `COPY_REMOVAL_WAIT` for a finished or stopped task's copy to go; its row then.
-    async fn copy_gone(&self, task: &str) -> Option<DeliveryWorkspace> {
+    /// The delivery's own folder, with its evidence: Sonata removes it when the turn ends.
+    fn delivery_folder(&self, task: &str) -> PathBuf {
+        self.t.layout.data.join("deliveries").join(&self.project).join(task)
+    }
+
+    /// Waits up to `TURN_END_WAIT` for a finished or stopped task's turn to end; the turn then.
+    async fn turn_end(&self, task: &str) -> Option<OnBranch> {
         let begun = Instant::now();
         loop {
-            let copy = self.copy_of(task);
-            let gone = copy.as_ref().is_none_or(|c| c.status == WorkspaceStatus::Removed);
-            if gone || begun.elapsed() > COPY_REMOVAL_WAIT {
-                return copy;
+            let on = self.on_branch(task);
+            let over = on.as_ref().is_none_or(|on| !on_turn(&on.turn) && on.turn.state != TurnState::Waiting);
+            if over || begun.elapsed() > TURN_END_WAIT {
+                return on;
             }
             tokio::time::sleep(POLL).await;
         }
     }
 
-    /// Waits for a finished or stopped task's copy to go; records when it went.
-    async fn check_copy_removed(&self, id: &'static str, task: &str) {
-        let Some(copy) = self.copy_gone(task).await else {
-            return self.t.check(id, Status::NotObserved, "the task never had a copy", Value::Null);
+    /// Waits for a finished or stopped task's turn to end; records how it ended.
+    async fn check_turn_ended(&self, id: &'static str, task: &str) {
+        let on = self.turn_end(task).await;
+        let outcome = self.look(task).await.ok().and_then(|seen| seen.item.outcome);
+        let folder = self.delivery_folder(task);
+        let succeeded = outcome.as_deref() == Some("succeeded");
+        let (status, detail) = turn_end_status(on.as_ref().map(|on| &on.turn), succeeded, !folder.exists());
+        self.t.check(id, status, detail, json!({"turn": on, "outcome": outcome, "folder": folder}));
+    }
+
+    /// Waits until the delivery `task` holds its turn on a ready project branch, with the commit it started from, up
+    /// to `deadline`; None when its task ended or paused first, or the time ran out.
+    async fn taken(&self, task: &str, deadline: Instant) -> Option<OnBranch> {
+        loop {
+            let ready = |on: &OnBranch| {
+                on.turn.state == TurnState::Holding
+                    && on.turn.start_sha.is_some()
+                    && on.branch.as_ref().is_some_and(|b| b.status == BranchStatus::Ready)
+            };
+            if let Some(on) = self.on_branch(task).filter(ready) {
+                return Some(on);
+            }
+            let seen = self.look(task).await.ok()?;
+            let paused = seen.item.waiting.as_ref().is_some_and(|g| g.pause.is_some());
+            if seen.item.state == "finished" || paused || Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// Waits until the delivery `on` committed on the project's branch on top of the commit its turn started from, up
+    /// to `deadline`; the branch's tip then, or None when its task ended or paused first, or the time ran out.
+    async fn first_commit(&self, task: &str, on: &OnBranch, deadline: Instant) -> Option<String> {
+        let (start, branch) = (on.turn.start_sha.clone()?, format!("refs/heads/{}", on.name()));
+        loop {
+            if let Some(tip) = self.rev(&branch).filter(|tip| *tip != start) {
+                if leads_to(&self.t.layout.fixture(), &start, &tip) == Some(true) {
+                    return Some(tip);
+                }
+            }
+            let seen = self.look(task).await.ok()?;
+            let paused = seen.item.waiting.as_ref().is_some_and(|g| g.pause.is_some());
+            if seen.item.state == "finished" || paused || Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// The PM's Start a new branch on the project's branch (`start_new_project_branch`), with `reason` in the log:
+    /// the engine's answer, a refusal as the app gets it.
+    fn start_new(&self, scenario: Scenario, branch: &ProjectBranch, reason: &str) -> Result<(), Value> {
+        let answer = match self.scoped(&[("project_branches", &branch.id)]) {
+            Ok(engine) => engine.start_new_branch(&branch.id).map_err(|e| refusal(&e)),
+            Err(e) => Err(json!({"code": null, "error": e})),
         };
-        let folder_gone = !Path::new(&copy.path).exists();
-        let ok = copy.status == WorkspaceStatus::Removed && folder_gone;
-        let detail =
-            format!("status {}, removed at {:?}, folder gone: {folder_gone}", word(&copy.status), copy.removed_at);
-        self.t.passed_if(id, ok, detail, json!(copy));
+        let detail = json!({"branch": branch.id, "name": branch.branch, "why": reason});
+        let logged = answer.clone().map_err(|e| e.to_string());
+        let _ = self.pm(scenario, "start_new_project_branch", Plan::Planned, detail, logged);
+        answer
+    }
+
+    /// The PM's Keep (`keep`) or Discard on the card of the held delivery `task` (`keep_delivery_changes`,
+    /// `discard_delivery_changes`), as `plan`.
+    async fn decide(&self, scenario: Scenario, task: &str, keep: bool, plan: Plan, reason: &str) -> Res<()> {
+        let engine = self.scoped(&[("work_items", task)])?;
+        let (action, result) = match keep {
+            true => ("keep_delivery_changes", engine.keep_delivery_changes(task).map_err(why)),
+            false => ("discard_delivery_changes", engine.discard_delivery_changes(task).await.map_err(why)),
+        };
+        self.pm(scenario, action, plan, json!({"task": task, "why": reason}), result)
+    }
+
+    /// The PM cancels the task `task` from its card (`cancel_work_item`).
+    async fn cancel(&self, scenario: Scenario, task: &str, reason: &str) -> Res<()> {
+        let cancelled = match self.scoped(&[("work_items", task)]) {
+            Ok(engine) => engine.cancel_work_item(task).await.map_err(why),
+            Err(e) => Err(e),
+        };
+        self.pm(scenario, "cancel_work_item", Plan::Planned, json!({"task": task, "why": reason}), cancelled)
+    }
+
+    /// Frees the project's line before a scenario's delivery. A task an earlier scenario left waiting for its turn is
+    /// cancelled, and one that still has the turn, such as a paused one, is stopped and its turn waited for; a held
+    /// delivery's changes are discarded. These are safety actions. With `fresh`, a branch with deliveries' changes on
+    /// it is left for a new one, as the PM would with Start a new branch, so the delivery starts from main as the
+    /// practice repository has it, with its known bug.
+    async fn clear_line(&self, scenario: Scenario, fresh: bool) -> Res<()> {
+        let items = self.scoped(&[])?.list_work_items().await.map_err(why)?;
+        for turn in self.store().delivery_turns().map_err(why)? {
+            let Some(item) = items.iter().find(|w| w.id == turn.work_item_id && w.state != "finished") else {
+                continue;
+            };
+            let reason = match turn.state {
+                TurnState::Waiting => "an earlier scenario left it waiting for its turn",
+                TurnState::Holding | TurnState::Adopted => "an earlier scenario left it on the project's branch",
+                _ => continue,
+            };
+            self.safety_stop(scenario, item, reason).await;
+        }
+        // The turns of stopped tasks end on one of Sonata's next passes.
+        let begun = Instant::now();
+        while self.store().delivery_turns().map_err(why)?.iter().any(on_turn) && begun.elapsed() < TURN_END_WAIT {
+            tokio::time::sleep(POLL).await;
+        }
+        for turn in self.store().delivery_turns().map_err(why)?.into_iter().filter(|t| t.state == TurnState::Held) {
+            let (task, reason) = (turn.work_item_id.as_str(), "an earlier scenario left its changes held");
+            if self.decide(scenario, task, false, Plan::Safety, reason).await.is_err() {
+                let _ = self.decide(scenario, task, true, Plan::Safety, reason).await;
+            }
+        }
+        if !fresh {
+            return Ok(());
+        }
+        let store = self.store();
+        let Some(branch) = store.current_branch().map_err(why)? else { return Ok(()) };
+        let changed = store.delivery_turns().map_err(why)?.iter().any(|t| {
+            t.branch_id.as_deref() == Some(branch.id.as_str())
+                && matches!(t.state, TurnState::Done | TurnState::Kept)
+                && t.commits.is_some_and(|n| n > 0)
+        });
+        if changed {
+            let _ = self.start_new(scenario, &branch, "this scenario needs main as it is, with its known bug");
+        }
+        Ok(())
     }
 
     /// Records whether a finished task succeeded.
@@ -3725,6 +4613,7 @@ impl Ctx<'_> {
     async fn quick_fix(&self) -> Res<String> {
         let scenario = Scenario::QuickFix;
         let deadline = Instant::now() + self.t.args.timeout(scenario);
+        self.clear_line(scenario, scenario.fresh()).await?;
         let item =
             self.create(scenario, task_input(QUICK_FIX_TITLE, QUICK_FIX_REQUEST, QUICK_FIX, false), "the task form")?;
         let run = self.run_of(&item.id).await?;
@@ -3737,18 +4626,18 @@ impl Ctx<'_> {
         let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
         let seen = self.look(&item.id).await?;
         let visits = seen.run.as_ref().map(|view| self.visits(scenario, view)).unwrap_or_default();
-        let copy = self.copy_of(&item.id);
-        self.check_copy("qf_copy", copy.as_ref());
-        if let Some(copy) = &copy {
-            match self.commits(copy) {
+        let on = self.on_branch(&item.id);
+        self.check_branch("qf_branch", on.as_ref());
+        if let Some(on) = &on {
+            match self.commits(on) {
                 Ok(commits) if !commits.is_empty() => self.t.check(
                     "qf_commits",
                     Status::Passed,
-                    format!("{} commit(s) on {}", commits.len(), copy.branch),
+                    format!("{} commit(s) on {} after {}", commits.len(), on.name(), on.range().unwrap_or_default()),
                     json!(commits),
                 ),
                 Ok(_) if matches!(ended, Ended::Finished) => {
-                    self.t.check("qf_commits", Status::Failed, format!("nothing on {}", copy.branch), Value::Null)
+                    self.t.check("qf_commits", Status::Failed, format!("nothing new on {}", on.name()), json!(on))
                 }
                 Ok(_) => {}
                 Err(e) => self.t.check("qf_commits", Status::Failed, e, Value::Null),
@@ -3762,11 +4651,11 @@ impl Ctx<'_> {
             &[("review", &rounds)],
             matches!(ended, Ended::Finished),
         );
-        let removed = copy_due(&ended, seen.item.outcome.as_deref());
+        let due = turn_due(&ended, seen.item.outcome.as_deref());
         match ended {
             Ended::Finished => {
                 self.check_finished("qf_finished", &seen.item);
-                self.check_copy_removed("qf_copy_removed", &item.id).await;
+                self.check_turn_ended("qf_turn_ended", &item.id).await;
                 Ok(format!("finished: {:?}", seen.item.outcome))
             }
             Ended::Paused(_) | Ended::Stopped(_) | Ended::GaveUp(_) => {
@@ -3780,8 +4669,8 @@ impl Ctx<'_> {
                     format!("did not finish: {reason}"),
                     json!({"task": item.id}),
                 );
-                if removed {
-                    self.check_copy_removed("qf_copy_removed", &item.id).await;
+                if due {
+                    self.check_turn_ended("qf_turn_ended", &item.id).await;
                 }
                 Err(reason)
             }
@@ -3826,6 +4715,7 @@ impl Ctx<'_> {
     async fn feature(&self) -> Res<String> {
         let scenario = Scenario::Feature;
         let deadline = Instant::now() + self.t.args.timeout(scenario);
+        self.clear_line(scenario, scenario.fresh()).await?;
         let item =
             self.create(scenario, task_input(FEATURE_TITLE, FEATURE_REQUEST, FEATURE, false), "the task form")?;
         let run = self.run_of(&item.id).await?;
@@ -3929,7 +4819,7 @@ impl Ctx<'_> {
             && decided.iter().any(|d| d["status"] == "approved");
         self.t.passed_if("ft_approver", ok, format!("{} approval(s)", decided.len()), json!(decided));
 
-        let copy = self.copy_of(&item.id);
+        let on = self.on_branch(&item.id);
         let change = review_rounds(&visits, "review");
         let check = review_rounds(&visits, "check");
         let spec = review_rounds(&visits, "spec_review");
@@ -3955,29 +4845,34 @@ impl Ctx<'_> {
                 Value::Null,
             );
         }
-        if let (Some(copy), Some(file)) = (&copy, &second_file) {
-            self.spec_kept("ft_spec_kept", copy, &item.id, file);
+        if let (Some(on), Some(file)) = (&on, &second_file) {
+            self.spec_kept("ft_spec_kept", on, &item.id, file);
             self.coverage("ft_coverage", &visits, file, &item.id);
-            match git(&self.t.layout.fixture(), &["diff", &format!("{}..refs/heads/{}", copy.base_sha, copy.branch)]) {
-                Ok(diff) => {
+            match on.range().map(|range| git(&self.t.layout.fixture(), &["diff", &range])) {
+                Some(Ok(diff)) => {
                     let symbol = ["€", "&euro;", "\\u20ac", "\\u20AC", "EUR"].into_iter().find(|s| diff.contains(s));
                     self.t.passed_if(
                         "ft_note_in_code",
                         symbol.is_some(),
                         format!("found {symbol:?} in the change"),
-                        json!({"branch": copy.branch, "found": symbol}),
+                        json!({"branch": on.name(), "range": on.range(), "found": symbol}),
                     );
                 }
-                Err(e) if finished => self.t.check("ft_note_in_code", Status::Failed, e, Value::Null),
-                Err(_) => {}
+                None if finished => {
+                    let detail = "the delivery's turn recorded no commit it started from";
+                    self.t.check("ft_note_in_code", Status::Failed, detail, json!(on));
+                }
+                None => {}
+                Some(Err(e)) if finished => self.t.check("ft_note_in_code", Status::Failed, e, Value::Null),
+                Some(Err(_)) => {}
             }
         }
         self.failed_before("ft_failed_before", &[view], &item.id).await;
-        let removed = copy_due(&ended, seen.item.outcome.as_deref());
+        let due = turn_due(&ended, seen.item.outcome.as_deref());
         match ended {
             Ended::Finished => {
                 self.check_finished("ft_finished", &seen.item);
-                self.check_copy_removed("ft_copy_removed", &item.id).await;
+                self.check_turn_ended("ft_turn_ended", &item.id).await;
                 Ok(format!("finished: {:?}", seen.item.outcome))
             }
             Ended::Paused(_) | Ended::Stopped(_) | Ended::GaveUp(_) => {
@@ -3991,8 +4886,8 @@ impl Ctx<'_> {
                     format!("did not finish: {reason}"),
                     json!({"task": item.id}),
                 );
-                if removed {
-                    self.check_copy_removed("ft_copy_removed", &item.id).await;
+                if due {
+                    self.check_turn_ended("ft_turn_ended", &item.id).await;
                 }
                 Err(reason)
             }
@@ -4001,7 +4896,7 @@ impl Ctx<'_> {
 
     async fn feature_cut_short(&self, scenario: Scenario, item: &WorkItem, ended: Ended, when: &str) -> Res<String> {
         let seen = self.look(&item.id).await.ok();
-        let removed = copy_due(&ended, seen.as_ref().and_then(|s| s.item.outcome.as_deref()));
+        let due = turn_due(&ended, seen.as_ref().and_then(|s| s.item.outcome.as_deref()));
         let reason = match ended {
             Ended::Stopped(reason) | Ended::GaveUp(reason) => reason,
             Ended::Finished => "the task finished without asking for the spec's approval".into(),
@@ -4011,8 +4906,8 @@ impl Ctx<'_> {
             let _ = self.visits(scenario, view);
         }
         self.t.check("ft_finished", Status::Failed, format!("stopped {when}: {reason}"), json!({"task": item.id}));
-        if removed {
-            self.check_copy_removed("ft_copy_removed", &item.id).await;
+        if due {
+            self.check_turn_ended("ft_turn_ended", &item.id).await;
         }
         Err(format!("{reason} ({when})"))
     }
@@ -4190,14 +5085,14 @@ impl Ctx<'_> {
         rows.collect::<Result<Vec<_>, _>>().map_err(why)
     }
 
-    /// The spec on the delivered branch, or in the copy's leftovers when it was never committed, is byte for byte
-    /// the file the PM approved.
-    fn spec_kept(&self, id: &'static str, copy: &DeliveryWorkspace, task: &str, file: &Value) {
+    /// The spec where the delivery's turn ended on the project's branch, or in its leftovers when it was never
+    /// committed, is byte for byte the file the PM approved.
+    fn spec_kept(&self, id: &'static str, on: &OnBranch, task: &str, file: &Value) {
         let Some(repo_path) = file["repo_path"].as_str() else {
-            return self.t.check(id, Status::NotObserved, "the approved file has no place in the copy", json!(file));
+            return self.t.check(id, Status::NotObserved, "the approved file has no place in the code", json!(file));
         };
         let fixture = self.t.layout.fixture();
-        let places = [format!("refs/heads/{}", copy.branch), format!("refs/sonata/leftovers/{task}")];
+        let places: Vec<String> = on.tip().into_iter().chain([format!("refs/sonata/leftovers/{task}")]).collect();
         let found = places.iter().find_map(|place| {
             let output = Command::new("git")
                 .arg("-C")
@@ -4269,6 +5164,7 @@ impl Ctx<'_> {
     async fn suggestion(&self) -> Res<String> {
         let scenario = Scenario::Suggestion;
         let deadline = Instant::now() + self.t.args.timeout(scenario);
+        self.clear_line(scenario, scenario.fresh()).await?;
         let master = self.scoped(&[])?.master_bot().map_err(why)?.ok_or("the project has no Master")?;
         // As the chat's send_message does without a session: start one with the message, deliver it in the
         // background.
@@ -4354,33 +5250,17 @@ impl Ctx<'_> {
             json!({"run": run, "request_by": view.run.request_by}),
         );
 
-        // Stop it as soon as it has its copy of the code.
-        let copy = loop {
-            let seen = self.look(&item.id).await?;
-            let copy = self.copy_of(&item.id).filter(|c| c.status == WorkspaceStatus::Ready);
-            if copy.is_some()
-                || seen.item.state == "finished"
-                || seen.item.waiting.is_some()
-                || Instant::now() >= deadline
-            {
-                break copy;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        };
-        self.check_copy("sg_copy", copy.as_ref());
+        // Stop it as soon as it holds its turn on the project's branch.
+        let on = self.taken(&item.id, deadline).await;
+        self.check_branch("sg_turn", on.as_ref());
         let stop = self.scoped(&[("workflow_runs", &run)])?.stop_run(&run).await.map_err(why);
-        self.pm(
-            scenario,
-            "stop_run",
-            Plan::Planned,
-            json!({"run": run, "copy": copy.as_ref().map(|c| &c.path)}),
-            stop,
-        )?;
+        let detail = json!({"run": run, "branch": on.as_ref().map(OnBranch::name)});
+        self.pm(scenario, "stop_run", Plan::Planned, detail, stop)?;
         let begun = Instant::now();
         let seen = loop {
             let seen = self.look(&item.id).await?;
             let stopped = seen.run.as_ref().is_some_and(|r| r.run.status == RunStatus::Stopped);
-            if (stopped && seen.item.state == "finished") || begun.elapsed() > COPY_REMOVAL_WAIT {
+            if (stopped && seen.item.state == "finished") || begun.elapsed() > TURN_END_WAIT {
                 break seen;
             }
             tokio::time::sleep(POLL).await;
@@ -4401,46 +5281,48 @@ impl Ctx<'_> {
         if let Some(view) = &seen.run {
             let _ = self.visits(scenario, view);
         }
-        self.check_copy_removed("sg_copy_removed", &item.id).await;
+        self.check_turn_ended("sg_turn_ended", &item.id).await;
         Ok(format!("stopped; task {:?}", seen.item.outcome))
     }
 
-    // -- Scenario: programs left running in a copy
+    // -- Scenario: programs left running on the project's branch
 
-    /// A Quick fix whose writer is asked to leave the page's server running in the copy. Once the copy exists the
-    /// harness starts a program of its own in it, as the PM's, with no `SBOT_SOCKET`. When the task is over, Sonata
-    /// should stop the writer's server before it removes the copy and leave the harness's program running, naming it.
+    /// A Quick fix whose writer is asked to leave the page's server running in its code, the project's branch. Once the
+    /// delivery holds its turn the harness starts a program of its own in the branch's worktree, as the PM's, with no
+    /// `SBOT_SOCKET`. When the task is over, Sonata should stop the writer's server before the turn ends and leave the
+    /// harness's program running, naming it.
     async fn copy_processes(&self) -> Res<String> {
         let scenario = Scenario::CopyProcesses;
         let deadline = Instant::now() + self.t.args.timeout(scenario);
+        self.clear_line(scenario, scenario.fresh()).await?;
         let port = self.t.args.port;
         let input = task_input(COPY_PROCESSES_TITLE, &copy_processes_request(port), QUICK_FIX, false);
         let item = self.create(scenario, input, "the task form")?;
         self.run_of(&item.id).await?;
-        let copy = self.copy_of(&item.id).filter(|c| c.status == WorkspaceStatus::Ready);
-        let copy = copy.ok_or_else(|| format!("task {} has no ready copy of the code", item.id))?;
+        let on = self.taken(&item.id, deadline).await;
+        let path = on.as_ref().and_then(|on| on.branch.as_ref()).map(|b| b.path.clone());
+        let path = path.ok_or_else(|| format!("task {} holds no turn on a ready project branch", item.id))?;
         let minutes = self.t.args.timeout(scenario).as_secs() / 60;
-        let mut mine = PmProgram::start(Path::new(&copy.path), (minutes + 10) * 60)?;
+        let mut mine = PmProgram::start(Path::new(&path), (minutes + 10) * 60)?;
         let name = mine.name();
-        self.t.say(format!("the harness started {name:?} in the copy, pid {}", mine.pid()));
+        self.t.say(format!("the harness started {name:?} on the project's branch at {path}, pid {}", mine.pid()));
         let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
         let seen = self.look(&item.id).await?;
         if let Some(view) = &seen.run {
             let _ = self.visits(scenario, view);
         }
-        if !copy_due(&ended, seen.item.outcome.as_deref()) {
+        if !turn_due(&ended, seen.item.outcome.as_deref()) {
             return Err(ended_reason(&ended));
         }
-        let removed = self.copy_gone(&item.id).await;
+        let over = self.turn_end(&item.id).await;
         let (busy, listeners) = (listening(port), port_listeners(port));
         let still_running = mine.running();
         drop(mine);
-        let removed_at =
-            removed.as_ref().filter(|c| c.status == WorkspaceStatus::Removed).and_then(|c| c.removed_at.clone());
-        if removed_at.is_none() {
-            let detail = "the copy was not removed in time";
-            self.t.check("cp_stopped", Status::NotObserved, detail, json!(removed));
-            self.t.check("cp_user_left", Status::NotObserved, detail, json!(removed));
+        let ended_at = over.as_ref().filter(|on| !on_turn(&on.turn)).and_then(|on| on.turn.ended_at.clone());
+        if ended_at.is_none() {
+            let detail = "the delivery's turn did not end in time";
+            self.t.check("cp_stopped", Status::NotObserved, detail, json!(over));
+            self.t.check("cp_user_left", Status::NotObserved, detail, json!(over));
             return Err(detail.into());
         }
         let chat = seen.item.primary_session_id.clone().ok_or("the task has no chat")?;
@@ -4452,8 +5334,8 @@ impl Ctx<'_> {
         }
         let stopped = notices_of(&messages, COPY_PROGRAMS_STOPPED);
         let left = notices_of(&messages, COPY_PROGRAMS_LEFT);
-        let (status, detail) = stopped_status(&stopped, &running, removed_at.as_deref(), busy);
-        let evidence = json!({"stopped": stopped, "running": running, "removed_at": removed_at, "port": port,
+        let (status, detail) = stopped_status(&stopped, &running, ended_at.as_deref(), busy);
+        let evidence = json!({"stopped": stopped, "running": running, "turn_ended_at": ended_at, "port": port,
                               "listeners": listeners});
         self.t.check("cp_stopped", status, detail, evidence);
         let (status, detail) = user_left_status(&left, &name, still_running);
@@ -4464,11 +5346,12 @@ impl Ctx<'_> {
     // -- Scenario: a large feature, in parts
 
     /// A Large feature: the PM approves the spec the first time it comes; then the writer plans the parts, each a
-    /// Quick fix run in turn in the delivery's one copy, and the requirements check covers everything approved.
-    /// Writes what it saw to `large-feature.json` in the trial folder.
+    /// Quick fix run in turn in the delivery's turn on the project's branch, and the requirements check covers
+    /// everything approved. Writes what it saw to `large-feature.json` in the trial folder.
     async fn large_feature(&self) -> Res<String> {
         let scenario = Scenario::LargeFeature;
         let (begun, deadline) = (Instant::now(), Instant::now() + self.t.args.timeout(scenario));
+        self.clear_line(scenario, scenario.fresh()).await?;
         let input = task_input(LARGE_FEATURE_TITLE, LARGE_FEATURE_REQUEST, LARGE_FEATURE, false);
         let item = self.create(scenario, input, "the task form")?;
         let run = self.run_of(&item.id).await?;
@@ -4522,19 +5405,19 @@ impl Ctx<'_> {
         self.snapshot(&format!("{scenario}-over")).await;
         let seen = self.look(&item.id).await?;
         let mut summary = self.large_feature_report(scenario, &seen, &run, &ended, file.as_ref(), &watch).await?;
-        let removed = copy_due(&ended, seen.item.outcome.as_deref());
+        let due = turn_due(&ended, seen.item.outcome.as_deref());
         let outcome = match &ended {
             Ended::Finished => {
                 self.check_finished("lf_finished", &seen.item);
-                self.check_copy_removed("lf_copy_removed", &item.id).await;
+                self.check_turn_ended("lf_turn_ended", &item.id).await;
                 Ok(format!("finished: {:?}", seen.item.outcome))
             }
             other => {
                 let reason = ended_reason(other);
                 let detail = format!("did not finish: {reason}");
                 self.t.check("lf_finished", Status::Failed, detail, json!({"task": item.id}));
-                if removed {
-                    self.check_copy_removed("lf_copy_removed", &item.id).await;
+                if due {
+                    self.check_turn_ended("lf_turn_ended", &item.id).await;
                 }
                 Err(reason)
             }
@@ -4543,7 +5426,7 @@ impl Ctx<'_> {
         let worktrees: Vec<&str> = worktrees.lines().filter_map(|l| l.strip_prefix("worktree ")).collect();
         summary.insert("seconds".into(), json!(begun.elapsed().as_secs()));
         summary.insert("ended".into(), json!(ended_reason(&ended)));
-        summary.insert("copy".into(), json!(self.copy_of(&item.id)));
+        summary.insert("turn".into(), json!(self.on_branch(&item.id)));
         summary.insert("worktrees_after".into(), json!(worktrees));
         let path = self.t.layout.root.join("large-feature.json");
         if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&summary).unwrap_or_default()) {
@@ -4702,23 +5585,29 @@ impl Ctx<'_> {
         summary.insert("plans".into(), json!(planners));
         summary.insert("planned".into(), json!(planned));
 
-        // Each part's run, reviews, acceptance and the delivery's copy as its reviews read it.
-        let copy = self.copy_of(task);
+        // Each part's run, reviews, acceptance and the project's branch as its reviews read it.
+        let on = self.on_branch(task);
+        let branch = on.as_ref().and_then(|on| on.branch.clone());
         let (mut details, mut runs, mut windows, mut part_views) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut loops: Vec<(String, Vec<Value>)> = vec![("spec_review".into(), review_rounds(&visits, "spec_review"))];
         let (mut wrong, mut accepted, mut elsewhere, mut reviewed) = (Vec::new(), 0, Vec::new(), 0);
         let (mut last_reviews, mut bases) = (Vec::new(), Vec::new());
         for part in &parts {
             let board = seen.items.iter().find(|w| w.id == part.id);
-            let own = self.copy_of(&part.id);
-            if let Some(own) = &own {
-                elsewhere.push(format!("part {} has a copy of its own at {}", part.key, own.path));
+            // A part works in its delivery's turn: it takes no turn of its own, and no copy.
+            let own = (store.delivery_turn(&part.id).ok().flatten(), store.delivery_copy(&part.id).ok().flatten());
+            if let Some(turn) = &own.0 {
+                elsewhere.push(format!("part {} has a turn of its own, {}", part.key, turn.state.as_str()));
+            }
+            if let Some(copy) = &own.1 {
+                elsewhere.push(format!("part {} has a copy of its own at {}", part.key, copy.path));
             }
             let mut detail = serde_json::Map::new();
             detail.insert("part".into(), json!(part));
             detail.insert("outcome".into(), json!(board.and_then(|w| w.outcome.clone())));
             detail.insert("accepted_at".into(), json!(board.and_then(|w| w.finished_at.clone())));
-            detail.insert("own_copy".into(), json!(own));
+            detail.insert("own_turn".into(), json!(own.0));
+            detail.insert("own_copy".into(), json!(own.1));
             let Some(part_run) = &part.run else {
                 details.push(detail);
                 continue;
@@ -4756,12 +5645,12 @@ impl Ctx<'_> {
                 .filter(|v| v["step"] == "review")
                 .flat_map(|v| v["receipts"].as_array().cloned().unwrap_or_default())
             {
-                let (Some(copy), Some(branch)) = (&copy, receipt["branch"].as_str()) else { continue };
+                let (Some(ours), Some(read)) = (&branch, receipt["branch"].as_str()) else { continue };
                 reviewed += 1;
                 let worktree = text(&receipt["worktree"]);
-                if branch != copy.branch || !same_folder(&worktree, &copy.path) {
+                if read != ours.branch || !same_folder(&worktree, &ours.path) {
                     elsewhere.push(format!(
-                        "part {}'s review {} read {branch} at {worktree}",
+                        "part {}'s review {} read {read} at {worktree}",
                         part.key,
                         text(&receipt["id"])
                     ));
@@ -4790,9 +5679,10 @@ impl Ctx<'_> {
             details.push(detail);
         }
 
-        // The commits on the delivery's branch, each given to the part whose run was on when it was made.
-        let commits = match &copy {
-            Some(copy) => self.timed_commits(copy)?,
+        // The commits the delivery's turn added on the project's branch, each given to the part whose run was on when
+        // it was made.
+        let commits = match &on {
+            Some(on) => self.timed_commits(on)?,
             None => vec![],
         };
         let times: Vec<(String, i64)> = commits.iter().map(|(sha, at, _)| (sha.clone(), *at)).collect();
@@ -4841,13 +5731,13 @@ impl Ctx<'_> {
             summary.insert("part_bases".into(), json!(bases));
             self.t.check("lf_part_base", status, detail, json!({"parts": bases, "problems": problems}));
         }
-        summary.insert("branch".into(), json!(copy.as_ref().map(|c| &c.branch)));
+        summary.insert("branch".into(), json!(branch.as_ref().map(|b| &b.branch)));
 
-        if let (Some(copy), false) = (&copy, parts.is_empty()) {
-            if !Path::new(&copy.path).starts_with(self.t.layout.data.join("deliveries"))
-                || !copy.branch.starts_with("sonata/")
+        if let (Some(on), Some(ours), false) = (&on, &branch, parts.is_empty()) {
+            if !Path::new(&ours.path).starts_with(self.t.layout.data.join("deliveries"))
+                || !ours.branch.starts_with("sonata/")
             {
-                elsewhere.push(format!("the delivery's copy is at {} on {}", copy.path, copy.branch));
+                elsewhere.push(format!("the project's branch is at {} on {}", ours.path, ours.branch));
             }
             let (status, detail) = if !elsewhere.is_empty() {
                 (Status::Failed, elsewhere.join("; "))
@@ -4855,14 +5745,14 @@ impl Ctx<'_> {
                 (Status::NotObserved, "no part's review recorded the code it read".to_string())
             } else {
                 let detail = format!(
-                    "{} part(s), none with a copy of its own; {reviewed} review(s) read {} at {}",
+                    "{} part(s), none with a turn or copy of its own; {reviewed} review(s) read {} at {}",
                     parts.len(),
-                    copy.branch,
-                    copy.path
+                    ours.branch,
+                    ours.path
                 );
                 (Status::Passed, detail)
             };
-            self.t.check("lf_one_copy", status, detail, json!({"copy": copy, "problems": elsewhere}));
+            self.t.check("lf_one_branch", status, detail, json!({"turn": on, "problems": elsewhere}));
 
             let counts: Vec<String> =
                 parts.iter().map(|p| format!("{} {}", p.key, by_part.get(&p.key).map_or(0, Vec::len))).collect();
@@ -4876,10 +5766,11 @@ impl Ctx<'_> {
             let detail = format!(
                 "commits by part: {} on {}; {} made outside every part's run",
                 counts.join(", "),
-                copy.branch,
+                ours.branch,
                 outside.len()
             );
-            let evidence = json!({"branch": copy.branch, "by_part": by_part, "outside": outside, "commits": commits});
+            let evidence = json!({"branch": ours.branch, "range": on.range(), "by_part": by_part, "outside": outside,
+                                  "commits": commits});
             self.t.check("lf_part_commits", status, detail, evidence);
         }
         if !parts.is_empty() {
@@ -4984,10 +5875,10 @@ impl Ctx<'_> {
                 self.t.check("lf_correction_round", Status::Passed, format!("corrected at {corrected:?}"), json!(all))
             }
         }
-        if let (Some(copy), Some(file)) = (&copy, file) {
-            self.spec_kept("lf_spec_kept", copy, task, file);
+        if let (Some(on), Some(file)) = (&on, file) {
+            self.spec_kept("lf_spec_kept", on, task, file);
             self.coverage("lf_coverage", &visits, file, task);
-            let range = format!("{}..refs/heads/{}", copy.base_sha, copy.branch);
+            let range = on.range().unwrap_or_default();
             match git(&self.t.layout.fixture(), &["diff", &range, "--", ".", ":(exclude).sonata"]) {
                 Ok(diff) => {
                     let added: Vec<&str> =
@@ -5009,7 +5900,7 @@ impl Ctx<'_> {
                         "lf_in_code",
                         status,
                         detail,
-                        json!({"branch": copy.branch, "added_lines": added.len()}),
+                        json!({"branch": on.name(), "range": range, "added_lines": added.len()}),
                     );
                 }
                 Err(e) if finished => self.t.check("lf_in_code", Status::Failed, e, Value::Null),
@@ -5166,11 +6057,8 @@ impl Ctx<'_> {
     }
 
     /// `commits`, with each commit's time in seconds, read in the practice repository.
-    fn timed_commits(&self, copy: &DeliveryWorkspace) -> Res<Vec<(String, i64, String)>> {
-        if copy.branch.is_empty() || copy.base_sha.is_empty() {
-            return Ok(vec![]);
-        }
-        let range = format!("{}..refs/heads/{}", copy.base_sha, copy.branch);
+    fn timed_commits(&self, on: &OnBranch) -> Res<Vec<(String, i64, String)>> {
+        let Some(range) = on.range() else { return Ok(vec![]) };
         let log = git(&self.t.layout.fixture(), &["log", "--reverse", "--format=%H%x09%ct%x09%s", &range])?;
         Ok(log
             .lines()
@@ -5238,10 +6126,11 @@ impl Ctx<'_> {
     /// A Feature whose code review may ask for a change and, passing the next round, propose a lesson, which the PM
     /// keeps; then a Quick fix whose writer gets it. When no review proposed one, the PM adds a lesson of its own, so
     /// the Quick fix still shows how a kept lesson reaches its writer. The lesson is retired at the end: no later
-    /// scenario's bots get it.
+    /// scenario's bots get it. The Quick fix takes its turn after the Feature's, on the same branch.
     async fn lessons(&self) -> Res<String> {
         let scenario = Scenario::Lessons;
         let (begun, timeout) = (Instant::now(), self.t.args.timeout(scenario));
+        self.clear_line(scenario, scenario.fresh()).await?;
         let input = task_input(LESSONS_TITLE, LESSONS_REQUEST, FEATURE, false);
         let item = self.create(scenario, input, "the task form")?;
         let run = self.run_of(&item.id).await?;
@@ -5291,6 +6180,8 @@ impl Ctx<'_> {
             }
         };
 
+        // A Feature that paused keeps its turn, and the Quick fix would wait for it.
+        self.clear_line(scenario, false).await?;
         let input = task_input(VAT_TITLE, VAT_REQUEST, QUICK_FIX, false);
         let fix = self.create(scenario, input, "the task form, once the lesson was kept")?;
         let fixed = self.drive(scenario, &fix.id, begun + timeout, &[], None).await;
@@ -5330,6 +6221,7 @@ impl Ctx<'_> {
     async fn defect(&self) -> Res<String> {
         let scenario = Scenario::Defect;
         let deadline = Instant::now() + self.t.args.timeout(scenario);
+        self.clear_line(scenario, scenario.fresh()).await?;
         let since = chrono::Utc::now().timestamp_millis();
         let item =
             self.create(scenario, task_input(DEFECT_TITLE, DEFECT_REQUEST, FIX_DEFECT, false), "the task form")?;
@@ -5343,7 +6235,8 @@ impl Ctx<'_> {
         let fixture = self.t.layout.fixture();
         let first = fails_first_proof(&visits).cloned();
         let passed = proved(&visits, "review").and_then(|(_, receipt)| receipt).map(|r| r["proof"].clone());
-        let base = self.copy_of(&item.id).map(|c| c.base_sha).filter(|b| !b.is_empty());
+        // The commit the delivery's turn started from: main's, on a new branch.
+        let base = self.on_branch(&item.id).and_then(|on| on.turn.start_sha).filter(|b| !b.is_empty());
 
         let (status, detail) = failed_first_status(&visits);
         self.t.check("df_failed_first", status, detail, json!({"proof": first, "visits": at(&["reproduce"])}));
@@ -5356,7 +6249,7 @@ impl Ctx<'_> {
         let (status, detail, evidence) = match (&first, &base) {
             (None, _) => (Status::NotObserved, "no reproduction of the defect was accepted".to_string(), Value::Null),
             (Some(_), None) => {
-                (Status::Failed, "the delivery has no copy with a base to read from".into(), Value::Null)
+                (Status::Failed, "the delivery's turn recorded no commit it started from".into(), Value::Null)
             }
             (Some(proof), Some(base)) => {
                 let failed_at = text(&proof["failed_at"]);
@@ -5438,19 +6331,29 @@ impl Ctx<'_> {
 
     // -- Scenario: review depth
 
-    /// Two Quick fixes that ask for no review, which Delivery setup allows while they run: the fix can make the whole
-    /// test run pass, so the writer's run may stand in for the review; the VAT line leaves the failing test, so the
-    /// review runs and the writer's chat says why. Delivery setup goes back to allowing none at the end.
+    /// Two Quick fixes that ask for no review, which Delivery setup allows while they run. The VAT line comes first,
+    /// on a branch from main: it leaves the failing test, so the review runs and the writer's chat says why. The fix
+    /// comes next, on top of it: it can make the whole test run pass, so the writer's run may stand in for the review.
+    /// In the other order the VAT line would start where the bug is fixed. Delivery setup goes back to allowing none at
+    /// the end.
     async fn review_depth(&self) -> Res<String> {
         let scenario = Scenario::ReviewDepth;
         let (begun, timeout) = (Instant::now(), self.t.args.timeout(scenario));
+        self.clear_line(scenario, scenario.fresh()).await?;
         self.save_settings(scenario, json!({"allow_no_review": true}), |input| input.allow_no_review = true).await?;
         let tasks = [
-            (RD_SKIP_TITLE, QUICK_FIX_REQUEST, begun + timeout / 2),
-            (RD_FALLBACK_TITLE, VAT_REQUEST, begun + timeout),
+            (RD_FALLBACK_TITLE, VAT_REQUEST, begun + timeout / 2),
+            (RD_SKIP_TITLE, QUICK_FIX_REQUEST, begun + timeout),
         ];
         let (mut read, mut ends, mut stopped) = (Vec::new(), Vec::new(), None);
-        for (title, request, deadline) in tasks {
+        for (at, (title, request, deadline)) in tasks.into_iter().enumerate() {
+            // A first task that paused keeps its turn, and the second would wait for it.
+            if at > 0 {
+                if let Err(e) = self.clear_line(scenario, false).await {
+                    stopped = Some(e);
+                    break;
+                }
+            }
             match self.no_review(scenario, title, request, deadline).await {
                 Ok(task) => {
                     ends.push(format!("{title}: {}", task.end));
@@ -5511,28 +6414,402 @@ impl Ctx<'_> {
         })
     }
 
+    // -- Scenario: turn-queue
+
+    /// Two Quick fixes started back to back. The second waits for its turn while the first has the project's branch,
+    /// and the Overview names the first as the one it waits for; then it takes its turn where the first one's ended,
+    /// and its reviewer is told it started there. Both run to their end.
+    async fn turn_queue(&self) -> Res<String> {
+        let scenario = Scenario::TurnQueue;
+        let (begun, timeout) = (Instant::now(), self.t.args.timeout(scenario));
+        let deadline = begun + timeout;
+        self.clear_line(scenario, scenario.fresh()).await?;
+        let input = task_input(TQ_FIRST_TITLE, TQ_FIRST_REQUEST, QUICK_FIX, false);
+        let first = self.create(scenario, input, "the task form")?;
+        let input = task_input(TQ_SECOND_TITLE, TQ_SECOND_REQUEST, QUICK_FIX, false);
+        let second = self.create(scenario, input, "the task form, right after the first")?;
+        let (status, detail, evidence) = self.waiting_on(scenario, &second.id, &first, &["working", "needs_you"]).await;
+        self.t.check("tq_waits", status, detail, evidence);
+
+        // The first runs to its end; then the second takes its turn where the first one's ended.
+        let ended = self.drive(scenario, &first.id, begun + timeout / 2, &[], None).await;
+        let seen = self.look(&first.id).await?;
+        if let Some(view) = &seen.run {
+            let _ = self.visits_as("turn-queue-first", view);
+        }
+        if !turn_due(&ended, seen.item.outcome.as_deref()) {
+            self.safety_stop(scenario, &seen.item, "it keeps its turn, and the second waits for it").await;
+        }
+        let over = self.turn_end(&first.id).await;
+        if over.as_ref().is_some_and(|on| on.turn.state == TurnState::Held) {
+            let _ = self.decide(scenario, &first.id, false, Plan::Safety, "the second waits for its changes").await;
+        }
+        let next = self.taken(&second.id, deadline).await;
+        let (status, detail) = match &over {
+            Some(on) if on.turn.state == TurnState::Done => start_status(
+                next.as_ref().map(|on| &on.turn),
+                on.turn.end_sha.as_deref(),
+                &format!("where {TQ_FIRST_TITLE} ended"),
+            ),
+            Some(on) => {
+                (Status::NotObserved, format!("the first one's turn ended {}, not handed on", on.turn.state.as_str()))
+            }
+            None => (Status::NotObserved, "the first one never took its turn".to_string()),
+        };
+        self.t.check("tq_start", status, detail, json!({"first": over, "second": next}));
+
+        let ended_next = self.drive(scenario, &second.id, deadline, &[], None).await;
+        let seen_next = self.look(&second.id).await?;
+        let store = self.store();
+        let requests: Vec<(u32, String)> = seen_next
+            .run
+            .iter()
+            .flat_map(|view| &view.visits)
+            .filter(|v| v.step_id == "review")
+            .filter_map(|v| Some((v.n, store.get_message(&v.request_message).ok().flatten()?.body)))
+            .collect();
+        if let Some(view) = &seen_next.run {
+            let _ = self.visits_as("turn-queue-second", view);
+        }
+        let start = self.on_branch(&second.id).and_then(|on| on.turn.start_sha);
+        let (status, detail) = review_base_status(&requests, start.as_deref());
+        let shown: Vec<Value> = requests
+            .iter()
+            .map(|(n, body)| {
+                json!({"review": n, "base": told_base(body),
+                                                                         "started_from": told_start(body)})
+            })
+            .collect();
+        self.t.check("tq_review_base", status, detail, json!({"start": start, "reviews": shown}));
+        let outcomes = [&seen.item, &seen_next.item].map(|item| item.outcome.clone());
+        let ok = outcomes.iter().all(|outcome| outcome.as_deref() == Some("succeeded"));
+        let detail = format!("{TQ_FIRST_TITLE}: {:?}; {TQ_SECOND_TITLE}: {:?}", outcomes[0], outcomes[1]);
+        self.t.passed_if("tq_finished", ok, detail, json!({"tasks": [first.id, second.id], "outcomes": outcomes}));
+        Ok(format!("first {}; second {}", ended_reason(&ended), ended_reason(&ended_next)))
+    }
+
+    /// Watches the delivery `task` wait for its turn behind `holder`, for up to two minutes, until its card names
+    /// `holder` for one of the reasons `waits_for`, as `waits_status` reads it: the last look's status, with what it
+    /// saw. Snapshots the Overview then.
+    async fn waiting_on(
+        &self,
+        scenario: Scenario,
+        task: &str,
+        holder: &WorkItem,
+        waits_for: &[&str],
+    ) -> (Status, String, Value) {
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            let turn = self.store().delivery_turn(task).ok().flatten();
+            let waiting_turn = self.look(task).await.is_ok_and(|seen| seen.item.waiting_turn);
+            let now = self.card(task).await.map_or(Value::Null, |card| card["now"].clone());
+            let shown = now_text(&now, &self.t.words);
+            let reason = waits_for.iter().copied().find(|w| now["waits_for"] == *w).unwrap_or(waits_for[0]);
+            let read = (holder.id.as_str(), holder.title.as_str(), reason);
+            let (status, detail) = waits_status(turn.as_ref(), waiting_turn, &now, &shown, read);
+            if status == Status::Passed || Instant::now() >= until {
+                self.snapshot(&format!("{scenario}-waits")).await;
+                let evidence = json!({"task": task, "turn": turn, "waiting_turn": waiting_turn, "now": now,
+                                      "shown": shown});
+                return (status, detail, evidence);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// The Overview as the app gets it.
+    async fn overview(&self) -> Value {
+        let view = match self.scoped(&[]) {
+            Ok(engine) => engine.project_overview().await.ok(),
+            Err(_) => None,
+        };
+        view.and_then(|view| serde_json::to_value(view).ok()).unwrap_or(Value::Null)
+    }
+
+    /// The Overview's branch panel as the PM reads it (`branch_text`), and the Overview it is read from.
+    async fn branch_panel(&self) -> (Value, Value) {
+        let view = self.overview().await;
+        let panel = branch_text(&view["branch"], &self.t.words);
+        (view, panel)
+    }
+
+    // -- Scenarios: held-discard and held-keep
+
+    /// A Quick fix the PM cancels once its writer committed on the project's branch: its turn ends held, the Overview
+    /// lists it in Needs you, and the next delivery waits for Keep or Discard. With `held-discard` the PM discards the
+    /// changes: the branch goes back to the turn's start, and the commit where it ended stays as
+    /// `refs/sonata/discarded/<task>`. With `held-keep` the PM keeps them. The next delivery then takes its turn, at
+    /// the held one's start or end, and the PM stops it there.
+    async fn held(&self, scenario: Scenario) -> Res<String> {
+        let keep = scenario == Scenario::HeldKeep;
+        let ids = match keep {
+            true => ["hk_held", "hk_waits", "hk_kept", "hk_next_start"],
+            false => ["hd_held", "hd_waits", "hd_discarded", "hd_next_start"],
+        };
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        self.clear_line(scenario, scenario.fresh()).await?;
+        let (title, request) = if keep { (HK_TITLE, HK_REQUEST) } else { (HD_TITLE, HD_REQUEST) };
+        let item = self.create(scenario, task_input(title, request, QUICK_FIX, false), "the task form")?;
+        let held = match self.hold(scenario, &item, None, deadline).await? {
+            Ok(held) => held,
+            Err(why) => {
+                for id in ids {
+                    self.t.check(id, Status::NotObserved, why.clone(), json!({"task": item.id}));
+                }
+                return Err(why);
+            }
+        };
+        let w = &self.t.words;
+        let view = self.overview().await;
+        self.snapshot(&format!("{scenario}-held")).await;
+        let needs_you = view["needs_you"].as_array().is_some_and(|list| list.iter().any(|t| t["id"] == item.id));
+        let card = view["deliveries"].as_array().and_then(|d| d.iter().find(|d| d["task"]["id"] == item.id).cloned());
+        let code = card.as_ref().and_then(|card| code_text(&card["copy"], &card["turn"], w));
+        let (status, detail) = held_status(Some(&held.turn), needs_you, code.as_deref(), w);
+        let listed = view["needs_you"].as_array().map(|l| l.iter().map(|t| t["title"].clone()).collect::<Vec<_>>());
+        self.t.check(ids[0], status, detail, json!({"turn": held, "needs_you": listed, "card": code}));
+        if held.turn.state != TurnState::Held {
+            let why = format!("its turn ended {}, not held", held.turn.state.as_str());
+            for id in &ids[1..] {
+                self.t.check(id, Status::NotObserved, why.clone(), json!({"task": item.id}));
+            }
+            return Err(why);
+        }
+
+        // The next delivery waits for the PM's Keep or Discard.
+        let input = task_input(HELD_NEXT_TITLE, HELD_NEXT_REQUEST, QUICK_FIX, false);
+        let next = self.create(scenario, input, "the task form, while the changes are held")?;
+        let (status, detail, evidence) = self.waiting_on(scenario, &next.id, &item, &["keep_or_discard"]).await;
+        self.t.check(ids[1], status, detail, evidence);
+
+        let branch = format!("refs/heads/{}", held.name());
+        let decided = self.decide(scenario, &item.id, keep, Plan::Planned, "the PM decides on the held changes").await;
+        let after = self.on_branch(&item.id);
+        let tip = self.rev(&branch);
+        let (status, detail) = match (&decided, keep) {
+            (Err(e), _) => (Status::Failed, format!("refused: {e}")),
+            (Ok(()), true) => {
+                let card = self.card(&item.id).await;
+                let code = card.as_ref().and_then(|card| code_text(&card["copy"], &card["turn"], w));
+                kept_turn_status(after.as_ref().map(|on| &on.turn), tip.as_deref(), code.as_deref(), w)
+            }
+            (Ok(()), false) => {
+                let saved = self.rev(&format!("refs/sonata/discarded/{}", item.id));
+                discarded_status(after.as_ref().map(|on| &on.turn), tip.as_deref(), saved.as_deref())
+            }
+        };
+        self.t.check(ids[2], status, detail, json!({"turn": after, "tip": tip}));
+
+        // The next delivery takes its turn where the PM left the branch, and the PM stops it there.
+        let expected = if keep { held.turn.end_sha.clone() } else { held.turn.start_sha.clone() };
+        let taken = self.taken(&next.id, deadline).await;
+        let what = if keep { "where the kept changes end" } else { "where the discarded changes started" };
+        let (status, detail) = start_status(taken.as_ref().map(|on| &on.turn), expected.as_deref(), what);
+        self.t.check(ids[3], status, detail, json!({"held": held.turn, "next": taken}));
+        let seen = self.look(&next.id).await?;
+        if seen.item.state != "finished" {
+            self.stop(scenario, &seen.item, Plan::Planned, "it showed where it starts; it need not run").await;
+        }
+        let _ = self.turn_end(&next.id).await;
+        let start = taken.as_ref().and_then(|on| on.turn.start_sha.as_deref()).map_or("?", short_sha).to_string();
+        Ok(format!(
+            "{} the held changes; the next delivery started at {start}",
+            if keep { "kept" } else { "discarded" }
+        ))
+    }
+
+    /// Brings the delivery `item` to the end of a turn that changed the code, as a PM may: once its writer committed
+    /// on the project's branch, the PM cancels it. Its turn once it ended (`taken` when it already holds it), or why it
+    /// never got there: a delivery that never took its turn, or whose writer committed nothing in time, is stopped.
+    async fn hold(
+        &self,
+        scenario: Scenario,
+        item: &WorkItem,
+        taken: Option<OnBranch>,
+        deadline: Instant,
+    ) -> Res<Result<OnBranch, String>> {
+        let on = match taken {
+            Some(on) => Some(on),
+            None => self.taken(&item.id, deadline).await,
+        };
+        let Some(on) = on else {
+            let seen = self.look(&item.id).await?;
+            if seen.item.state != "finished" {
+                self.safety_stop(scenario, &seen.item, "it never took its turn in time").await;
+            }
+            return Ok(Err("the delivery never took its turn on the project's branch".into()));
+        };
+        let Some(tip) = self.first_commit(&item.id, &on, deadline).await else {
+            let seen = self.look(&item.id).await?;
+            if seen.item.state != "finished" {
+                self.safety_stop(scenario, &seen.item, "its writer committed nothing in time").await;
+            }
+            let _ = self.turn_end(&item.id).await;
+            let why = format!("its writer committed nothing on {} before the task {}", on.name(), seen.item.state);
+            return Ok(Err(why));
+        };
+        self.t.say(format!("[{scenario}] the writer committed {} on {}", short_sha(&tip), on.name()));
+        let cancelled = self.cancel(scenario, &item.id, "its writer committed; the PM changed their mind").await;
+        let over = self.turn_end(&item.id).await;
+        match (cancelled, over) {
+            // The task may have finished on its own between the commit and the click.
+            (Err(e), _) => Ok(Err(format!("the PM's cancel was refused: {e}"))),
+            (Ok(()), Some(over)) => Ok(Ok(over)),
+            (Ok(()), None) => Ok(Err("its turn is gone".into())),
+        }
+    }
+
+    // -- Scenario: new-branch
+
+    /// Start a new branch, as the PM clicks it on the branch panel: refused while a delivery works on the branch and
+    /// while one waits for Keep or Discard, each refusal naming it, and accepted once the PM kept the changes. The app
+    /// disables the button while the line is busy; the harness calls the command anyway, to see the engine refuse.
+    /// The next delivery then takes its turn on a new branch from main's tip and runs to its end, the old branch is
+    /// put away with its commits, and the Overview lists it under earlier branches only once it has a pull request.
+    async fn new_branch(&self) -> Res<String> {
+        let scenario = Scenario::NewBranch;
+        let (begun, timeout) = (Instant::now(), self.t.args.timeout(scenario));
+        let deadline = begun + timeout;
+        let ids = [
+            "nb_refused_busy",
+            "nb_refused_held",
+            "nb_accepted",
+            "nb_next_branch",
+            "nb_next_finished",
+            "nb_old_kept",
+            "nb_earlier",
+        ];
+        self.clear_line(scenario, scenario.fresh()).await?;
+        let w = &self.t.words;
+        let names: BTreeSet<String> =
+            self.store().project_branches().map_err(why)?.into_iter().map(|b| b.branch).collect();
+        let item =
+            self.create(scenario, task_input(NB_HELD_TITLE, NB_HELD_REQUEST, QUICK_FIX, false), "the task form")?;
+        let Some(on) = self.taken(&item.id, begun + timeout / 2).await else {
+            for id in ids {
+                self.t.check(id, Status::NotObserved, "the delivery never took its turn", json!({"task": item.id}));
+            }
+            return Err("the delivery never took its turn".into());
+        };
+        let old = on.branch.clone().ok_or("the delivery's turn has no branch")?;
+        let answer = self.start_new(scenario, &old, "a delivery works on the branch");
+        let (status, detail) = refused_status(&answer, "projectBranchBusy", NB_HELD_TITLE, w);
+        let busy = self.branch_panel().await.1["busy"].clone();
+        self.t.check("nb_refused_busy", status, detail, json!({"refusal": answer.err(), "panel_busy": busy}));
+
+        let held = match self.hold(scenario, &item, Some(on.clone()), begun + timeout / 2).await? {
+            Ok(over) if over.turn.state == TurnState::Held => Some(over),
+            other => {
+                let why = other
+                    .map_or_else(|why| why, |over| format!("its turn ended {}, not held", over.turn.state.as_str()));
+                self.t.check("nb_refused_held", Status::NotObserved, why, json!({"task": item.id}));
+                None
+            }
+        };
+        if held.is_some() {
+            let answer = self.start_new(scenario, &old, "a delivery's changes wait for Keep or Discard");
+            let (status, detail) = refused_status(&answer, "projectBranchHeld", NB_HELD_TITLE, w);
+            let busy = self.branch_panel().await.1["busy"].clone();
+            self.t.check("nb_refused_held", status, detail, json!({"refusal": answer.err(), "panel_busy": busy}));
+            self.decide(scenario, &item.id, true, Plan::Planned, "the PM keeps the changes before a new branch")
+                .await?;
+        }
+        let tip = self.rev(&format!("refs/heads/{}", old.branch));
+        let answer = self.start_new(scenario, &old, "the line is free");
+        let left = self.store().project_branch(&old.id).ok().flatten();
+        let status = left.as_ref().map(|b| b.status);
+        match &answer {
+            Ok(()) => self.t.passed_if(
+                "nb_accepted",
+                matches!(status, Some(BranchStatus::Retiring | BranchStatus::Retired)),
+                format!("accepted; {} is {}", old.branch, status.map_or("gone", BranchStatus::as_str)),
+                json!({"branch": left}),
+            ),
+            Err(e) => {
+                let detail = format!("refused: {}", error_text(e, w));
+                self.t.check("nb_accepted", Status::Failed, detail, json!({"refusal": e}));
+                for id in &ids[3..] {
+                    self.t.check(id, Status::NotObserved, "Start a new branch was refused", Value::Null);
+                }
+                return Err("Start a new branch was refused".into());
+            }
+        }
+
+        // The next delivery: a new branch, from main's tip.
+        let main = self.rev(&format!("refs/heads/{BASE}"));
+        let next =
+            self.create(scenario, task_input(NB_NEXT_TITLE, NB_NEXT_REQUEST, QUICK_FIX, false), "the task form")?;
+        let taken = self.taken(&next.id, deadline).await;
+        let (status, detail) = next_branch_status(taken.as_ref(), &old, &names, main.as_deref());
+        self.t.check("nb_next_branch", status, detail, json!({"next": taken, "main": main, "names_before": names}));
+        let ended = self.drive(scenario, &next.id, deadline, &[], None).await;
+        let seen = self.look(&next.id).await?;
+        if let Some(view) = &seen.run {
+            let _ = self.visits(scenario, view);
+        }
+        match &ended {
+            Ended::Finished => self.check_finished("nb_next_finished", &seen.item),
+            other => {
+                let detail = format!("did not finish: {}", ended_reason(other));
+                self.t.check("nb_next_finished", Status::Failed, detail, json!({"task": next.id}));
+            }
+        }
+
+        // The old branch: put away, with its commits; under earlier branches only with a pull request.
+        let left = self.store().project_branch(&old.id).ok().flatten();
+        let now = self.rev(&format!("refs/heads/{}", old.branch));
+        let (status, detail) = old_kept_status(left.as_ref(), tip.as_deref(), now.as_deref());
+        self.t.check("nb_old_kept", status, detail, json!({"branch": left, "tip_before": tip, "tip_now": now}));
+        let view = self.overview().await;
+        let earlier = view["earlier_branches"].as_array().cloned().unwrap_or_default();
+        let url = self.store().branch_publication(&old.id).ok().flatten().and_then(|p| p.url);
+        let (status, detail) = earlier_status(&earlier, &old.id, url.as_deref());
+        self.t.check("nb_earlier", status, detail, json!({"earlier_branches": earlier, "branch": old.id}));
+        let branch = taken.as_ref().map_or("no branch", OnBranch::name).to_string();
+        Ok(format!("{} left for {branch}; the next delivery {}", old.branch, ended_reason(&ended)))
+    }
+
     // -- Scenario: publish
 
-    /// Opens the trial's finished deliveries as draft pull requests on the fake forge, with Delivery setup allowing
-    /// GitHub drafts meanwhile. Afterwards Delivery setup allows none again, and the practice repository has no
-    /// remote again.
+    /// Opens the draft pull request of the project's branch on the fake forge, with Delivery setup allowing GitHub
+    /// drafts meanwhile, then clicks again with nothing new. Unless publish-update comes next, it ends with an
+    /// uncertain attempt and Start a new branch (`publish_tail`). Afterwards Delivery setup allows none again, and the
+    /// practice repository has no remote again.
     async fn publish(&self) -> Res<String> {
         let scenario = Scenario::Publish;
+        self.clear_line(scenario, scenario.fresh()).await?;
         let forge = FakeForge::make(self.t.layout.root.join("forge"))?;
         let fixture = self.t.layout.fixture();
         if let Err(e) = forge.serve(&fixture) {
             let _ = forge.unserve(&fixture);
             return Err(e);
         }
-        let publication = PublicationInput { forge: Forge::Github, remote: "origin".into(), target: BASE.into() };
-        let what = json!({"publication": {"forge": "github", "remote": "origin", "target": BASE}});
-        let result = match self.save_settings(scenario, what, |input| input.publication = Some(publication)).await {
+        let result = match self.allow_drafts(scenario).await {
             Ok(_) => self.published(scenario, &forge, &fixture).await,
             Err(e) => Err(e),
         };
+        self.forge_away(scenario, &forge, &fixture, result).await
+    }
+
+    /// Delivery setup allows GitHub draft pull requests into main, through the fake forge's origin.
+    async fn allow_drafts(&self, scenario: Scenario) -> Res<DeliveryView> {
+        let publication = PublicationInput { forge: Forge::Github, remote: "origin".into(), target: BASE.into() };
+        let what = json!({"publication": {"forge": "github", "remote": "origin", "target": BASE}});
+        self.save_settings(scenario, what, |input| input.publication = Some(publication)).await
+    }
+
+    /// Delivery setup allows no draft pull request again and the practice repository has no remote again, however
+    /// the clicks went (`result`); their end, unless putting things back failed.
+    async fn forge_away(
+        &self,
+        scenario: Scenario,
+        forge: &FakeForge,
+        fixture: &Path,
+        result: Res<String>,
+    ) -> Res<String> {
         let restored =
             self.save_settings(scenario, json!({"publication": null}), |input| input.publication = None).await;
-        let unserved = forge.unserve(&fixture);
+        let unserved = forge.unserve(fixture);
         if let Err(e) = &unserved {
             self.t.say(format!("[{scenario}] could not take the fake forge's remotes away: {e}"));
         }
@@ -5545,119 +6822,306 @@ impl Ctx<'_> {
         Ok(end)
     }
 
-    /// The PM's click on a card's button that opens the draft pull request (`publish_delivery`): Sonata's record of
-    /// the attempt.
-    async fn publish_now(&self, scenario: Scenario, task: &str, click: &str) -> Res<Value> {
-        let published = match self.scoped(&[("work_items", task)]) {
+    /// The PM's click on the branch panel's button that opens or updates the branch's draft pull request
+    /// (`publish_project_branch`): Sonata's record of the attempt.
+    async fn publish_branch(&self, scenario: Scenario, branch: &str, confirm_create: bool, click: &str) -> Res<Value> {
+        let published = match self.scoped(&[("project_branches", branch)]) {
             Ok(engine) => engine
-                .publish_delivery(task, false)
+                .publish_branch(branch, confirm_create)
                 .await
                 .map_err(why)
                 .and_then(|record| serde_json::to_value(record).map_err(why)),
             Err(e) => Err(e),
         };
-        let detail = json!({"task": task, "confirm_create": false, "click": click});
-        self.pm(scenario, "publish_delivery", Plan::Planned, detail, published)
+        let detail = json!({"branch": branch, "confirm_create": confirm_create, "click": click});
+        self.pm(scenario, "publish_project_branch", Plan::Planned, detail, published)
     }
 
-    /// `publish`, once Delivery setup allows drafts: the Feature's delivery first, or the first delivery that may be
-    /// published, cleanly and then once more; the next with `gh pr create` failing after it opened the request, then
-    /// with Try again.
+    /// `publish`, once Delivery setup allows drafts: the first click opens the branch's draft pull request, and a
+    /// second with nothing new answers with it and runs nothing.
     async fn published(&self, scenario: Scenario, forge: &FakeForge, fixture: &Path) -> Res<String> {
         let tracking = FakeForge::refs(fixture, Some("refs/remotes/"))?;
         let upstream = FakeForge::refs(&forge.upstream(), None)?;
-        let items = self.scoped(&[])?.list_work_items().await.map_err(why)?;
-        let created = self.tasks.lock().unwrap().clone();
-        let mut deliveries: Vec<WorkItem> = created
-            .iter()
-            .filter_map(|id| items.iter().find(|w| w.id == *id))
-            .filter(|w| {
-                let view = self.scoped(&[("work_items", &w.id)]).and_then(|e| e.publication_view(&w.id).map_err(why));
-                view.is_ok_and(|v| v.publishable)
-            })
-            .cloned()
-            .collect();
-        deliveries.sort_by_key(|w| w.title != FEATURE_TITLE);
-        let titles: Vec<&str> = deliveries.iter().map(|w| w.title.as_str()).collect();
-        self.t.say(format!("[{scenario}] {} delivery(ies) may be published: {titles:?}", deliveries.len()));
-        let Some(first) = deliveries.first() else {
-            let detail = "no delivery of this trial may be published: name a delivery scenario before publish";
-            for id in ["pub_pushed", "pub_draft", "pub_lookup_first", "pub_uncertain"] {
-                self.t.check(id, Status::NotObserved, detail, Value::Null);
+        let (view, panel) = self.branch_panel().await;
+        let branch = self.store().current_branch().map_err(why)?;
+        let Some(branch) = branch.filter(|_| view["branch"]["publishable"] == true) else {
+            let detail = "the project's branch has no reviewed delivery to publish: name a delivery scenario before \
+                          publish";
+            for id in ["pub_pushed", "pub_draft", "pub_lookup_first", "pub_uncertain", "pub_earlier"] {
+                self.t.check(id, Status::NotObserved, detail, json!({"branch": view["branch"]}));
             }
             return Err("nothing to publish".into());
         };
-        let branch = |task: &str| self.copy_of(task).map(|c| c.branch).unwrap_or_default();
-        let refused = |result: &Res<Value>| match result {
-            Ok(record) => record.clone(),
-            Err(e) => json!({"state": "refused", "error": e}),
-        };
+        let name = branch.branch.clone();
+        self.t.say(format!("[{scenario}] {name}: {}; the panel offers \"{}\"", panel["deliveries"], panel["button"]));
 
-        // A clean attempt: the forge lists nothing, then lists what `gh pr create` opened.
-        let (url, head) = ("https://forge.test/acme/app/pull/1", branch(&first.id));
-        forge.answer("created.url", url)?;
-        forge.answer("created.json", &json!([pull_request(url, &head)]).to_string())?;
+        // The first click: the forge lists nothing, then lists what `gh pr create` opened.
+        forge.answer("created.url", PULL_1)?;
+        forge.answer("created.json", &json!([pull_request(PULL_1, &name, 1, None)]).to_string())?;
         let before = FakeForge::refs(&forge.remote(), None)?;
-        let opened = self.publish_now(scenario, &first.id, "first").await;
+        let opened = self.publish_branch(scenario, &branch.id, false, "first").await;
         let after = FakeForge::refs(&forge.remote(), None)?;
-        let record = refused(&opened);
+        let record = answered(&opened);
         self.snapshot("publish-opened").await;
         let (status, detail) = match &opened {
-            Ok(_) => pushed_status(&before, &after, &head, record["head_sha"].as_str()),
+            Ok(_) => pushed_status(&before, &after, &name, record["head_sha"].as_str()),
             Err(e) => (Status::Failed, format!("the first click was refused: {e}")),
         };
         self.t.check("pub_pushed", status, detail, json!({"before": before, "after": after, "record": record}));
         let calls = forge.calls("gh");
         let data = self.t.layout.data.canonicalize().unwrap_or_else(|_| self.t.layout.data.clone());
-        let (status, detail) = draft_status(&calls, &text(&record["repository"]), &head, &data);
+        let (status, detail) = draft_status(&calls, &text(&record["repository"]), &name, &data);
         self.t.check("pub_draft", status, detail, json!({"calls": calls, "record": record}));
-        let (creates, pushes) = (forge.creates(), forge.pushes());
-        let again = self.publish_now(scenario, &first.id, "again").await;
-        let (status, detail) = lookup_status(&record, &again, (creates, forge.creates()), (pushes, forge.pushes()));
-        self.t.check("pub_lookup_first", status, detail, json!({"first": record, "again": refused(&again)}));
 
-        // An uncertain attempt: `gh pr create` opens the request and fails, and the forge doesn't list it yet.
-        match deliveries.get(1) {
-            None => {
-                let detail = "only one delivery of this trial may be published; the uncertain attempt needs another";
-                self.t.check("pub_uncertain", Status::NotObserved, detail, Value::Null);
+        // A second click with nothing new: the forge lists the pull request at the branch's commit there, as gh does.
+        forge.list_open(PULL_1, &name, 1)?;
+        let counts = (forge.creates(), forge.pushes(), forge.edits().len());
+        let again = self.publish_branch(scenario, &branch.id, false, "again").await;
+        let ran = (forge.creates() - counts.0, forge.pushes() - counts.1, forge.edits().len() - counts.2);
+        let shown = self.branch_panel().await.1;
+        let (status, detail) = lookup_status(&record, &again, ran);
+        let evidence = json!({"first": record, "again": answered(&again), "ran": ran, "panel": shown});
+        self.t.check("pub_lookup_first", status, detail, evidence);
+
+        if !self.t.args.scenarios.contains(&Scenario::PublishUpdate) {
+            self.publish_tail(scenario, forge, &branch).await?;
+        }
+        self.untouched(forge, fixture, &upstream, &tracking)?;
+        Ok(format!("{name}: {} attempt(s) at gh pr create", forge.creates()))
+    }
+
+    /// `pub_upstream_untouched` and `pub_no_tracking_ref`: the forge's other remote and the practice repository's
+    /// refs/remotes/ hold what they did when the forge was served (`upstream`, `tracking`). `publish-update` reads
+    /// them again for its own clicks; a failure `publish` saw stays.
+    fn untouched(
+        &self,
+        forge: &FakeForge,
+        fixture: &Path,
+        upstream: &BTreeMap<String, String>,
+        tracking: &BTreeMap<String, String>,
+    ) -> Res<()> {
+        let now = FakeForge::refs(&forge.upstream(), None)?;
+        let (status, detail) = refs_unchanged(upstream, &now);
+        self.t.check_again("pub_upstream_untouched", status, detail, json!({"before": upstream, "after": now}));
+        let now = FakeForge::refs(fixture, Some("refs/remotes/"))?;
+        let (status, detail) = refs_unchanged(tracking, &now);
+        self.t.check_again("pub_no_tracking_ref", status, detail, json!({"before": tracking, "after": now}));
+        Ok(())
+    }
+
+    /// The end of the publish scenarios, with drafts allowed and the forge served. With the pull request gone from the
+    /// forge, Sonata asks before it opens another; once the PM confirms, `gh pr create` opens one and fails, so the
+    /// attempt is uncertain, and Try again finds it (`pub_uncertain`). Then Start a new branch: the Overview lists
+    /// the branch under earlier branches with its pull request (`pub_earlier`).
+    async fn publish_tail(&self, scenario: Scenario, forge: &FakeForge, branch: &ProjectBranch) -> Res<()> {
+        let name = branch.branch.as_str();
+        for gone in ["list.json", "created.json", "edited.json"] {
+            forge.forget(gone)?;
+        }
+        forge.answer("created.url", PULL_2)?;
+        let (creates, pushes) = (forge.creates(), forge.pushes());
+        let asked = self.publish_branch(scenario, &branch.id, false, "after the pull request went").await;
+        forge.answer("fail_after", "")?;
+        let attempt = answered(&self.publish_branch(scenario, &branch.id, true, "confirmed").await);
+        self.snapshot("publish-uncertain").await;
+        let shown = self.branch_panel().await.1["publication"].as_str().map(str::to_string);
+        let forge_name = self.t.words.t("deliverySetup.forge_github", &[]);
+        let expected = self.t.words.t("publication.uncertain", &[("forge", forge_name)]);
+        forge.forget("fail_after")?;
+        forge.list_open(PULL_2, name, 2)?;
+        let again = self.publish_branch(scenario, &branch.id, false, "try again").await;
+        let (opened, pushed) = (forge.creates() - creates, forge.pushes() - pushes);
+        let (status, detail) =
+            uncertain_status(&asked, &attempt, shown.as_deref(), &expected, &again, PULL_2, opened, pushed);
+        let evidence = json!({"asked": answered(&asked), "attempt": attempt, "shown": shown, "expected": expected,
+                              "again": answered(&again), "creates": opened, "pushes": pushed});
+        self.t.check("pub_uncertain", status, detail, evidence);
+
+        // Start a new branch: the branch and its pull request stay, under earlier branches.
+        let url = self.store().branch_publication(&branch.id).ok().flatten().and_then(|p| p.url);
+        let answer = self.start_new(scenario, branch, "its pull request is open; the next deliveries go on a new one");
+        let view = self.overview().await;
+        let earlier = view["earlier_branches"].as_array().cloned().unwrap_or_default();
+        let (status, detail) = match &answer {
+            Err(e) => (Status::Failed, format!("Start a new branch was refused: {}", error_text(e, &self.t.words))),
+            Ok(()) => earlier_status(&earlier, &branch.id, url.as_deref()),
+        };
+        self.t.check("pub_earlier", status, detail, json!({"earlier_branches": earlier, "url": url}));
+        Ok(())
+    }
+
+    // -- Scenario: publish-update
+
+    /// One more delivery on the branch whose draft pull request `publish` opened, run with Delivery setup as the
+    /// deliveries before it had it and no remote to push to. Then, with drafts allowed again, the branch panel offers
+    /// Update pull request, which pushes the branch fast-forward and rewrites the description, and a second click with
+    /// nothing new runs nothing. It ends as `publish` would have (`publish_tail`).
+    async fn publish_update(&self) -> Res<String> {
+        let scenario = Scenario::PublishUpdate;
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        let store = self.store();
+        let branch = store.current_branch().map_err(why)?;
+        let opened = branch.as_ref().and_then(|b| store.branch_publication(&b.id).ok().flatten());
+        let opened = opened.filter(|p| p.number.is_some() && p.url.is_some());
+        let (Some(branch), Some(opened)) = (branch, opened) else {
+            let detail = "publish opened no pull request on the project's branch";
+            for id in ["pu_delivery", "pu_unpublished", "pu_pushed", "pu_body", "pu_nothing_new", "pub_uncertain"] {
+                self.t.check(id, Status::NotObserved, detail, Value::Null);
             }
-            Some(next) => {
-                let (url, head) = ("https://forge.test/acme/app/pull/2", branch(&next.id));
-                forge.forget("list.json")?;
-                forge.forget("created.json")?;
-                forge.answer("created.url", url)?;
-                forge.answer("fail_after", "")?;
-                let (creates, pushes) = (forge.creates(), forge.pushes());
-                let attempt = refused(&self.publish_now(scenario, &next.id, "first").await);
-                self.snapshot("publish-uncertain").await;
-                let card = self.card(&next.id).await;
-                let shown = card.as_ref().and_then(|c| publication_text(&c["publication"], &self.t.words));
-                let forge_name = self.t.words.t("deliverySetup.forge_github", &[]);
-                let expected = self.t.words.t("publication.uncertain", &[("forge", forge_name)]);
-                forge.forget("fail_after")?;
-                forge.answer("list.json", &json!([pull_request(url, &head)]).to_string())?;
-                let again = self.publish_now(scenario, &next.id, "try again").await;
-                let (opened, pushed) = (forge.creates() - creates, forge.pushes() - pushes);
-                let (status, detail) =
-                    uncertain_status(&attempt, shown.as_deref(), &expected, &again, url, opened, pushed);
-                let evidence = json!({"attempt": attempt, "shown": shown, "expected": expected,
-                                      "again": refused(&again), "creates": opened, "pushes": pushed});
-                self.t.check("pub_uncertain", status, detail, evidence);
+            self.t.check("pub_earlier", Status::NotObserved, detail, Value::Null);
+            return Err(detail.into());
+        };
+        let forge = FakeForge::at(self.t.layout.root.join("forge"))?;
+        let fixture = self.t.layout.fixture();
+        self.clear_line(scenario, scenario.fresh()).await?;
+        let item = self.create(scenario, task_input(PU_TITLE, PU_REQUEST, QUICK_FIX, false), "the task form")?;
+        let ended = self.drive(scenario, &item.id, deadline, &[], None).await;
+        let seen = self.look(&item.id).await?;
+        if let Some(view) = &seen.run {
+            let _ = self.visits(scenario, view);
+        }
+        if !turn_due(&ended, seen.item.outcome.as_deref()) {
+            self.safety_stop(scenario, &seen.item, "the scenario goes on to the pull request").await;
+        }
+        let on = self.turn_end(&item.id).await;
+        let added = seen.item.outcome.as_deref() == Some("succeeded")
+            && on.as_ref().is_some_and(|on| {
+                on.turn.state == TurnState::Done
+                    && on.turn.branch_id.as_deref() == Some(branch.id.as_str())
+                    && on.turn.commits.is_some_and(|n| n > 0)
+            });
+        let detail = format!(
+            "{} ({:?}); its turn {} on {} with {} commit(s)",
+            ended_reason(&ended),
+            seen.item.outcome,
+            on.as_ref().map_or("missing", |on| on.turn.state.as_str()),
+            on.as_ref().map_or("no branch", OnBranch::name),
+            on.as_ref().and_then(|on| on.turn.commits).unwrap_or(0)
+        );
+        self.t.passed_if("pu_delivery", added, detail, json!({"task": item.id, "turn": on, "branch": branch.id}));
+
+        if let Err(e) = forge.serve(&fixture) {
+            let _ = forge.unserve(&fixture);
+            return Err(e);
+        }
+        let result = match self.allow_drafts(scenario).await {
+            Ok(_) => self.updated(scenario, &forge, &fixture, &branch, &opened, added.then_some(&item)).await,
+            Err(e) => Err(e),
+        };
+        let end = self.forge_away(scenario, &forge, &fixture, result).await?;
+        Ok(format!("the delivery {}; {end}", ended_reason(&ended)))
+    }
+
+    /// `publish-update`, once Delivery setup allows drafts again: Update pull request with the `delivery` that was
+    /// added, then once more with nothing new, then `publish_tail`.
+    async fn updated(
+        &self,
+        scenario: Scenario,
+        forge: &FakeForge,
+        fixture: &Path,
+        branch: &ProjectBranch,
+        opened: &sonata_core::model::BranchPublication,
+        delivery: Option<&WorkItem>,
+    ) -> Res<String> {
+        let tracking = FakeForge::refs(fixture, Some("refs/remotes/"))?;
+        let upstream = FakeForge::refs(&forge.upstream(), None)?;
+        match delivery {
+            Some(item) => self.update(scenario, forge, fixture, branch, opened, item).await?,
+            None => {
+                let detail = "the delivery added nothing to update the pull request with";
+                for id in ["pu_unpublished", "pu_pushed", "pu_body", "pu_nothing_new"] {
+                    self.t.check(id, Status::NotObserved, detail, Value::Null);
+                }
             }
         }
+        self.publish_tail(scenario, forge, branch).await?;
+        self.untouched(forge, fixture, &upstream, &tracking)?;
+        Ok(format!("{} attempt(s) at gh pr create, {} at gh pr edit", forge.creates(), forge.edits().len()))
+    }
 
-        let now = FakeForge::refs(&forge.upstream(), None)?;
-        let (status, detail) = refs_unchanged(&upstream, &now);
-        self.t.check("pub_upstream_untouched", status, detail, json!({"before": upstream, "after": now}));
-        let now = FakeForge::refs(fixture, Some("refs/remotes/"))?;
-        let (status, detail) = refs_unchanged(&tracking, &now);
-        self.t.check("pub_no_tracking_ref", status, detail, json!({"before": tracking, "after": now}));
-        Ok(format!(
-            "{} delivery(ies) could be published; {} attempt(s) at gh pr create",
-            deliveries.len(),
-            forge.creates()
-        ))
+    /// Update pull request after the delivery `item` finished on the branch, and once more with nothing new.
+    async fn update(
+        &self,
+        scenario: Scenario,
+        forge: &FakeForge,
+        fixture: &Path,
+        branch: &ProjectBranch,
+        opened: &sonata_core::model::BranchPublication,
+        item: &WorkItem,
+    ) -> Res<()> {
+        let (w, name) = (&self.t.words, branch.branch.as_str());
+        let number = opened.number.clone().unwrap_or_default();
+        let url = opened.url.clone().unwrap_or_default();
+        let on_branch = |turns: Vec<DeliveryTurn>| -> Vec<DeliveryTurn> {
+            turns.into_iter().filter(|t| t.branch_id.as_deref() == Some(branch.id.as_str())).collect()
+        };
+        let turns = on_branch(self.store().delivery_turns().map_err(why)?);
+
+        // What the branch panel offers before the click.
+        let (view, panel) = self.branch_panel().await;
+        let expected = unpublished_count(&turns, opened.head_turn.as_deref(), &item.id);
+        let label = w.count("publication.update", expected, &[]);
+        let listed = view["branch"]["publication"]["unpublished"].as_u64();
+        let publishable = view["branch"]["publishable"] == true;
+        let (status, detail) = unpublished_status(publishable, listed, expected, panel["button"].as_str(), &label);
+        self.t.check("pu_unpublished", status, detail, json!({"panel": panel, "expected": expected}));
+
+        // Update pull request: pushed fast-forward, and the description rewritten by its number.
+        let reference = format!("refs/heads/{name}");
+        let before = FakeForge::refs(&forge.remote(), None)?;
+        let counts = (forge.creates(), forge.pushes(), forge.edits().len());
+        let update = self.publish_branch(scenario, &branch.id, false, "update").await;
+        let record = answered(&update);
+        let after = FakeForge::refs(&forge.remote(), None)?;
+        self.snapshot("publish-update-updated").await;
+        let (old, new) = (before.get(&reference).cloned(), after.get(&reference).cloned());
+        let forward = match (&old, &new) {
+            (Some(old), Some(new)) => leads_to(fixture, old, new),
+            _ => None,
+        };
+        let mut others = after.clone();
+        others.remove(&reference);
+        let mut was = before.clone();
+        was.remove(&reference);
+        let ran = (forge.creates() - counts.0, forge.pushes() - counts.1);
+        let read = Pushed { old: old.as_deref(), new: new.as_deref(), forward, others_kept: others == was };
+        let (status, detail) = update_pushed_status(&record, &read, ran, &item.id);
+        self.t.check("pu_pushed", status, detail, json!({"before": before, "after": after, "record": record}));
+        let edits = forge.edits();
+        let body = std::fs::read_to_string(forge.state("edited.md")).unwrap_or_default();
+        let titles: BTreeMap<String, String> = self
+            .scoped(&[])?
+            .list_work_items()
+            .await
+            .map_err(why)?
+            .into_iter()
+            .map(|w| (w.id, sonata_core::envelope::flat(&w.title).trim().to_string()))
+            .collect();
+        let turns = on_branch(self.store().delivery_turns().map_err(why)?);
+        let pin = record["head_turn"].as_str().unwrap_or(&item.id);
+        let expected = listed_titles(&turns, pin, &titles);
+        let headings = body_headings(&body);
+        let (status, detail) = body_status(
+            &edits[counts.2.min(edits.len())..],
+            &number,
+            (&headings, &expected),
+            (reviewed_commit(&body), record["head_sha"].as_str()),
+        );
+        let evidence = json!({"edits": &edits[counts.2.min(edits.len())..], "headings": headings,
+                              "expected": expected, "body": body});
+        self.t.check("pu_body", status, detail, evidence);
+
+        // Once more, with nothing new.
+        forge.list_open(&url, name, number.parse().unwrap_or(1))?;
+        let counts = (forge.creates(), forge.pushes(), forge.edits().len());
+        let again = self.publish_branch(scenario, &branch.id, false, "nothing new").await;
+        let ran = (forge.creates() - counts.0, forge.pushes() - counts.1, forge.edits().len() - counts.2);
+        let shown = self.branch_panel().await.1;
+        let up = w.t("publication.upToDate", &[]);
+        let (status, detail) = nothing_new_status(&again, ran, shown["publication"].as_str(), &up);
+        let evidence = json!({"again": answered(&again), "ran": ran, "panel": shown});
+        self.t.check("pu_nothing_new", status, detail, evidence);
+        Ok(())
     }
 }
 
@@ -5670,7 +7134,7 @@ struct NoReview {
 }
 
 /// How a scenario's task ended, in a few words.
-/// A program the harness starts in a copy of the code as the PM's own, with no `SBOT_SOCKET`: Sonata must leave it
+/// A program the harness starts in the project branch's worktree as the PM's own, with no `SBOT_SOCKET`: Sonata must leave it
 /// running and name it. Killed and waited for when dropped, however the scenario ends; once waited for, nothing
 /// signals it again.
 struct PmProgram(std::process::Child);
@@ -5713,43 +7177,42 @@ fn notices_of<'a>(messages: &'a [Message], code: &str) -> Vec<(&'a Value, &'a st
         .collect()
 }
 
-/// `cp_stopped`, from Sonata's notices: that it stopped programs a bot left in the copy (`stopped`, with when each
-/// came) before the copy was removed at `removed_at`, and that nothing listens on the page's port once it was
-/// (`port_busy`). Not observed when no program was stopped: no bot left one (`running` holds the notices of those a
-/// bot left at its step's end), or it ended on its own first.
+/// `cp_stopped`, from Sonata's notices: that it stopped programs a bot left on the project's branch (`stopped`, with
+/// when each came) before the delivery's turn ended at `ended_at`, and that nothing listens on the page's port once
+/// it did (`port_busy`). Not observed when no program was stopped: no bot left one (`running` holds the notices of
+/// those a bot left at its step's end), or it ended on its own first.
 fn stopped_status(
     stopped: &[(&Value, &str)],
     running: &[Value],
-    removed_at: Option<&str>,
+    ended_at: Option<&str>,
     port_busy: bool,
 ) -> (Status, String) {
     if port_busy {
-        return (Status::Failed, "something still listens on the page's port after the copy was removed".into());
+        return (Status::Failed, "something still listens on the page's port after the turn ended".into());
     }
     let named = |params: &Value| params["names"].as_str().unwrap_or_default().to_string();
     match stopped.first() {
-        Some((params, at)) => match (millis(at), removed_at.and_then(millis)) {
-            (Some(at), Some(removed)) if at <= removed => (
-                Status::Passed,
-                format!("Sonata stopped {} before it removed the copy; the port is free", named(params)),
-            ),
-            _ => (Status::Failed, format!("Sonata said it stopped {} at {at}, after the copy went", named(params))),
+        Some((params, at)) => match (millis(at), ended_at.and_then(millis)) {
+            (Some(at), Some(ended)) if at <= ended => {
+                (Status::Passed, format!("Sonata stopped {} before the turn ended; the port is free", named(params)))
+            }
+            _ => (Status::Failed, format!("Sonata said it stopped {} at {at}, after the turn ended", named(params))),
         },
         None => match running.first() {
             Some(params) => (
                 Status::NotObserved,
                 format!(
-                    "@{} left {} running, but nothing was left to stop when the copy went",
+                    "@{} left {} running, but nothing was left to stop when the turn ended",
                     params["bot"].as_str().unwrap_or("?"),
                     named(params)
                 ),
             ),
-            None => (Status::NotObserved, "no bot left a program running in the copy".into()),
+            None => (Status::NotObserved, "no bot left a program running on the project's branch".into()),
         },
     }
 }
 
-/// `cp_user_left`: the harness's own program, `name`, still runs once the copy is gone, and a notice of the programs
+/// `cp_user_left`: the harness's own program, `name`, still runs once the turn ended, and a notice of the programs
 /// Sonata left running (`left`) names it, quoted.
 fn user_left_status(left: &[(&Value, &str)], name: &str, still_running: bool) -> (Status, String) {
     let quoted = format!("“{name}”");
@@ -5909,20 +7372,55 @@ fn error_text(error: &Value, w: &Words) -> String {
     }
 }
 
-/// What a delivery's card says about Sonata's last attempt to open its draft pull request (`PublicationPanel.tsx`),
-/// its lines joined; None while an attempt runs or when there was none.
+/// What the publication panel says about Sonata's last attempt to open or update a draft pull request, a delivery's
+/// or the project branch's (`PublicationPanel.tsx`), its lines joined; None while an attempt runs or when there was
+/// none. A branch's open pull request that has every finished delivery says so.
 fn publication_text(record: &Value, w: &Words) -> Option<String> {
     let record = present(record)?;
     let forge = w.t(&format!("deliverySetup.forge_{}", text(&record["forge"])), &[]);
-    match record["state"].as_str()? {
-        "created" => Some(w.t("publication.opened", &[])),
+    let state = record["state"].as_str()?;
+    let said = match state {
+        "created" => w.t("publication.opened", &[]),
         "found" if record["behind"] == true => {
-            Some(format!("{}. {}", w.t("publication.found", &[]), w.t("publication.behind", &[])))
+            format!("{}. {}", w.t("publication.found", &[]), w.t("publication.behind", &[]))
         }
-        "found" => Some(w.t("publication.found", &[])),
-        "failed" => Some(w.t("publication.failed", &[("reason", error_text(&record["error"], w))])),
-        "uncertain" => Some(w.t("publication.uncertain", &[("forge", forge)])),
-        _ => None,
+        "found" => w.t("publication.found", &[]),
+        "updated" => w.t("publication.updated", &[]),
+        "failed" => w.t("publication.failed", &[("reason", error_text(&record["error"], w))]),
+        "uncertain" => w.t("publication.uncertain", &[("forge", forge.clone())]),
+        "merged" => w.t("publication.merged", &[]),
+        "closed" => w.t("publication.closed", &[("forge", forge)]),
+        _ => return None,
+    };
+    let open = matches!(state, "created" | "found" | "updated");
+    if open && record.get("unpublished").is_some() && lacks(record) == 0 {
+        return Some(format!("{said}. {}", w.t("publication.upToDate", &[])));
+    }
+    Some(said)
+}
+
+/// The finished deliveries an open pull request of the project's branch lacks, as the panel counts them: one at least
+/// while it lacks the newest reviewed commit.
+fn lacks(record: &Value) -> u64 {
+    let behind = u64::from(record["behind"] == true);
+    record["unpublished"].as_u64().unwrap_or(0).max(behind)
+}
+
+/// The publication panel's button, when it may offer one (`publishable`): Update pull request with the deliveries an
+/// open pull request lacks, none while it lacks none or was merged, else Open a draft pull request or Try again.
+fn publication_button(publishable: bool, record: &Value, w: &Words) -> Option<String> {
+    if !publishable {
+        return None;
+    }
+    let record = present(record);
+    match record.and_then(|r| r["state"].as_str()) {
+        Some("created" | "found" | "updated") => {
+            let lacks = record.map_or(0, lacks);
+            (lacks > 0).then(|| w.count("publication.update", lacks, &[]))
+        }
+        Some("merged" | "pushing" | "creating" | "editing") => None,
+        Some(_) => Some(w.t("publication.tryAgain", &[])),
+        None => Some(w.t("publication.open", &[])),
     }
 }
 
@@ -6072,14 +7570,18 @@ fn refs_unchanged(before: &BTreeMap<String, String>, after: &BTreeMap<String, St
     }
 }
 
-/// `pub_lookup_first`: a second click on a published delivery answers with its pull request, and opens and pushes
-/// nothing (`creates` and `pushes` before and after it). Not observed when the first click published nothing.
-fn lookup_status(
-    first: &Value,
-    again: &Res<Value>,
-    creates: (usize, usize),
-    pushes: (usize, usize),
-) -> (Status, String) {
+/// A click's answer as the trial records it: Sonata's record of the attempt, or why it was refused.
+fn answered(answer: &Res<Value>) -> Value {
+    match answer {
+        Ok(record) => record.clone(),
+        Err(e) => json!({"refused": e}),
+    }
+}
+
+/// `pub_lookup_first`: a second click on the branch's pull request with nothing new answers with it, `updated` as a
+/// branch's is once Sonata knows its number, and opens, pushes and edits nothing (`ran`: the `gh pr create` calls,
+/// pushes and `gh pr edit` calls the click made). Not observed when the first click opened none.
+fn lookup_status(first: &Value, again: &Res<Value>, ran: (usize, usize, usize)) -> (Status, String) {
     if !matches!(first["state"].as_str(), Some("created" | "found")) {
         return (Status::NotObserved, format!("the first click left it {}", text(&first["state"])));
     }
@@ -6088,7 +7590,8 @@ fn lookup_status(
         Err(e) => return (Status::Failed, format!("the second click was refused: {e}")),
     };
     let mut problems = Vec::new();
-    if again["state"] != first["state"] || again["url"] != first["url"] {
+    let state = again["state"].as_str();
+    if !(state == first["state"].as_str() || state == Some("updated")) || again["url"] != first["url"] {
         problems.push(format!(
             "the second click answered {} {}, not {} {}",
             text(&again["state"]),
@@ -6097,23 +7600,35 @@ fn lookup_status(
             text(&first["url"])
         ));
     }
-    if creates.1 != creates.0 {
-        problems.push(format!("gh pr create ran {} more time(s)", creates.1.saturating_sub(creates.0)));
+    let (creates, pushes, edits) = ran;
+    if creates != 0 {
+        problems.push(format!("gh pr create ran {creates} more time(s)"));
     }
-    if pushes.1 != pushes.0 {
-        problems.push(format!("the forge received {} more push(es)", pushes.1.saturating_sub(pushes.0)));
+    if pushes != 0 {
+        problems.push(format!("the forge received {pushes} more push(es)"));
+    }
+    if edits != 0 {
+        problems.push(format!("gh pr edit ran {edits} time(s)"));
     }
     if problems.is_empty() {
-        (Status::Passed, format!("the second click answered {}, and nothing was opened or pushed", text(&first["url"])))
+        let detail = format!(
+            "the second click answered {} {}, and nothing was opened, pushed or edited",
+            text(&again["state"]),
+            text(&first["url"])
+        );
+        (Status::Passed, detail)
     } else {
         (Status::Failed, problems.join("; "))
     }
 }
 
-/// `pub_uncertain`: with `gh pr create` failing after it opened the pull request, the attempt ended `uncertain` and
-/// the card said so (`shown`, against the app's words `expected`); Try again then found the pull request at `url`,
-/// opened once (`creates`) and pushed once (`pushes`).
+/// `pub_uncertain`: with the branch's pull request gone from the forge, Sonata first asked before it opened another
+/// (`asked`, with `confirm_create`); confirmed, `gh pr create` failed after it opened one, so the attempt ended
+/// `uncertain` (`first`) and the panel said so (`shown`, against the app's words `expected`); Try again then found the
+/// pull request at `url`. Over the three clicks: opened once (`creates`) and pushed once (`pushes`).
+#[allow(clippy::too_many_arguments)]
 fn uncertain_status(
+    asked: &Res<Value>,
     first: &Value,
     shown: Option<&str>,
     expected: &str,
@@ -6123,11 +7638,18 @@ fn uncertain_status(
     pushes: usize,
 ) -> (Status, String) {
     let mut problems = Vec::new();
+    match asked {
+        Ok(asked) if asked["confirm_create"] == true => {}
+        Ok(asked) => {
+            problems.push(format!("the click before confirming answered {}, not asked first", text(&asked["state"])))
+        }
+        Err(e) => problems.push(format!("the click before confirming was refused: {e}")),
+    }
     if first["state"] != "uncertain" {
         problems.push(format!("the attempt ended {}, not uncertain", text(&first["state"])));
     }
     if shown != Some(expected) {
-        problems.push(format!("the card said {shown:?}, not \"{expected}\""));
+        problems.push(format!("the panel said {shown:?}, not \"{expected}\""));
     }
     match again {
         Ok(again) if again["state"] == "found" && again["url"] == url => {}
@@ -6141,7 +7663,203 @@ fn uncertain_status(
         problems.push(format!("the forge received {pushes} push(es)"));
     }
     if problems.is_empty() {
-        (Status::Passed, format!("uncertain, and the card said so; Try again found {url}; opened once, pushed once"))
+        let detail = format!(
+            "asked first; once confirmed, uncertain, and the panel said so; Try again found {url}; opened once, pushed \
+             once"
+        );
+        (Status::Passed, detail)
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// When a turn ended, for the order of a branch's deliveries, as the engine orders them: then by when it asked.
+fn ended_key(turn: &DeliveryTurn) -> (bool, Option<&str>, &str, &str) {
+    (turn.ended_at.is_none(), turn.ended_at.as_deref(), turn.asked_at.as_str(), turn.work_item_id.as_str())
+}
+
+/// The deliveries the branch's pull request lists once the reviewed head of `pin` (a delivery's task) is pushed, as
+/// the engine picks them (project-branch.md §4.4): of the branch's `turns`, in the order they ended, the done and
+/// kept ones with commits that ended no later than the pin's.
+fn listed_turns<'a>(turns: &'a [DeliveryTurn], pin: &str) -> Vec<&'a DeliveryTurn> {
+    let Some(pin) = turns.iter().find(|t| t.work_item_id == pin) else { return vec![] };
+    let mut listed: Vec<&DeliveryTurn> = turns
+        .iter()
+        .filter(|t| matches!(t.state, TurnState::Done | TurnState::Kept))
+        .filter(|t| t.commits.is_some_and(|n| n > 0) && t.ended_at.is_some())
+        .filter(|t| ended_key(t) <= ended_key(pin))
+        .collect();
+    listed.sort_by(|a, b| ended_key(a).cmp(&ended_key(b)));
+    listed
+}
+
+/// The titles of the deliveries the pull request lists with `pin` pushed (`listed_turns`), as its headings give them:
+/// each task's title from `titles`, flattened and trimmed, else its id.
+fn listed_titles(turns: &[DeliveryTurn], pin: &str, titles: &BTreeMap<String, String>) -> Vec<String> {
+    listed_turns(turns, pin)
+        .into_iter()
+        .map(|t| titles.get(&t.work_item_id).cloned().unwrap_or_else(|| t.work_item_id.clone()))
+        .collect()
+}
+
+/// How many deliveries the pull request lacks before `pin` is pushed, as the panel's button counts them: of those
+/// listed with it, the ones that ended after `head_turn`, the delivery whose reviewed head it has.
+fn unpublished_count(turns: &[DeliveryTurn], head_turn: Option<&str>, pin: &str) -> u64 {
+    let head = head_turn.and_then(|id| turns.iter().find(|t| t.work_item_id == id)).filter(|t| t.ended_at.is_some());
+    listed_turns(turns, pin).into_iter().filter(|t| head.is_none_or(|head| ended_key(t) > ended_key(head))).count()
+        as u64
+}
+
+/// The headings of a branch's pull request description: each delivery's title.
+fn body_headings(body: &str) -> Vec<String> {
+    body.lines().filter_map(|line| line.strip_prefix("## ")).map(|title| title.trim().to_string()).collect()
+}
+
+/// The commit a branch's pull request description names as reviewed.
+fn reviewed_commit(body: &str) -> Option<&str> {
+    body.lines().find_map(|line| line.strip_prefix("Reviewed commit: ")).map(str::trim)
+}
+
+/// `pu_unpublished`: once one more delivery finished on the branch, the panel may publish (`publishable`), the
+/// Overview counts the deliveries the pull request lacks as the engine does (`listed` against `expected`), and the
+/// button is Update pull request with that count (`button`, against the app's words `label`).
+fn unpublished_status(
+    publishable: bool,
+    listed: Option<u64>,
+    expected: u64,
+    button: Option<&str>,
+    label: &str,
+) -> (Status, String) {
+    let mut problems = Vec::new();
+    if !publishable {
+        problems.push("the panel offers nothing to publish".to_string());
+    }
+    if expected == 0 {
+        problems.push("no delivery is missing from the pull request".to_string());
+    }
+    if listed != Some(expected) {
+        problems.push(format!("the Overview counts {listed:?} delivery(ies) missing, not {expected}"));
+    }
+    if button != Some(label) {
+        problems.push(format!("the button says {button:?}, not \"{label}\""));
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("{expected} delivery(ies) missing; the panel offers \"{label}\""))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// What the forge's copy of the branch did on Update pull request: where it was (`old`) and is (`new`), whether the
+/// new commit has the old one below it (`forward`), and whether every other ref there stayed (`others_kept`).
+#[derive(Debug, Clone, PartialEq)]
+struct Pushed<'a> {
+    old: Option<&'a str>,
+    new: Option<&'a str>,
+    forward: Option<bool>,
+    others_kept: bool,
+}
+
+/// `pu_pushed`: Update pull request ended `updated` (`record`) with the newest delivery (`task`) as the one whose
+/// reviewed head the pull request has, after one push (`ran`: the `gh pr create` calls and pushes) that moved the
+/// forge's branch forward to that head, and nothing else there.
+fn update_pushed_status(record: &Value, pushed: &Pushed, ran: (usize, usize), task: &str) -> (Status, String) {
+    if let Some(refused) = present(&record["refused"]) {
+        return (Status::Failed, format!("Update pull request was refused: {}", text(refused)));
+    }
+    let mut problems = Vec::new();
+    if record["state"] != "updated" {
+        problems.push(format!("the attempt ended {}, not updated", text(&record["state"])));
+    }
+    if record["head_turn"] != task {
+        problems.push(format!("the pull request has {}'s reviewed head, not {task}'s", text(&record["head_turn"])));
+    }
+    match (pushed.old, pushed.new) {
+        (Some(old), Some(new)) if old == new => {
+            problems.push(format!("the forge's branch stayed at {}", short_sha(old)))
+        }
+        (Some(old), Some(new)) if pushed.forward != Some(true) => {
+            problems.push(format!("{} does not lead to {}: not a fast-forward", short_sha(old), short_sha(new)))
+        }
+        (Some(_), Some(new)) if record["head_sha"] != new => {
+            problems.push(format!("the forge's branch is at {}, not at {}", short_sha(new), text(&record["head_sha"])))
+        }
+        (Some(_), Some(_)) => {}
+        (old, new) => problems.push(format!("the forge's branch was at {old:?} and is at {new:?}")),
+    }
+    if !pushed.others_kept {
+        problems.push("other refs on the forge changed".into());
+    }
+    if ran.0 != 0 {
+        problems.push(format!("gh pr create ran {} time(s)", ran.0));
+    }
+    if ran.1 != 1 {
+        problems.push(format!("the forge received {} push(es)", ran.1));
+    }
+    if problems.is_empty() {
+        let (old, new) = (pushed.old.map_or("?", short_sha), pushed.new.map_or("?", short_sha));
+        (Status::Passed, format!("pushed once, fast-forward from {old} to {new}; updated with {task}'s reviewed head"))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `pu_body`: Update pull request rewrote the description once (`edits`, the `gh pr edit` calls it made) of the pull
+/// request Sonata knew by its `number`, and it lists the branch's deliveries as the engine picks them (`headings`
+/// against `expected`, two at least), with the pushed commit as reviewed (`reviewed` against `pin`).
+fn body_status(
+    edits: &[ForgeCall],
+    number: &str,
+    (headings, expected): (&[String], &[String]),
+    (reviewed, pin): (Option<&str>, Option<&str>),
+) -> (Status, String) {
+    let mut problems = Vec::new();
+    match edits {
+        [edit] if edit.args.get(2).map(String::as_str) == Some(number) => {}
+        [edit] => problems.push(format!("gh pr edit edited {:?}, not #{number}", edit.args.get(2))),
+        _ => problems.push(format!("gh pr edit ran {} time(s)", edits.len())),
+    }
+    if headings != expected {
+        problems.push(format!("the description lists {headings:?}, not {expected:?}"));
+    }
+    if expected.len() < 2 {
+        problems.push(format!("the branch has {} delivery(ies) to list, not two", expected.len()));
+    }
+    if pin.is_none() || reviewed != pin {
+        problems.push(format!("the description names {reviewed:?} as reviewed, not {pin:?}"));
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("#{number}'s description rewritten once; it lists {}", expected.join(", ")))
+    } else {
+        (Status::Failed, problems.join("; "))
+    }
+}
+
+/// `pu_nothing_new`: a click on the updated pull request with nothing new answered `updated` and ran nothing (`ran`:
+/// the `gh pr create` calls, pushes and `gh pr edit` calls it made), and the panel says it is up to date (`shown`,
+/// containing the app's words `up`).
+fn nothing_new_status(
+    again: &Res<Value>,
+    ran: (usize, usize, usize),
+    shown: Option<&str>,
+    up: &str,
+) -> (Status, String) {
+    let again = match again {
+        Ok(again) => again,
+        Err(e) => return (Status::Failed, format!("the click was refused: {e}")),
+    };
+    let mut problems = Vec::new();
+    if again["state"] != "updated" {
+        problems.push(format!("it ended {}, not updated", text(&again["state"])));
+    }
+    if ran != (0, 0, 0) {
+        problems.push(format!("it ran {} gh pr create, {} push(es) and {} gh pr edit", ran.0, ran.1, ran.2));
+    }
+    if !shown.is_some_and(|shown| shown.contains(up)) {
+        problems.push(format!("the panel says {shown:?}, without \"{up}\""));
+    }
+    if problems.is_empty() {
+        (Status::Passed, format!("nothing ran, and the panel says \"{}\"", shown.unwrap_or_default()))
     } else {
         (Status::Failed, problems.join("; "))
     }
@@ -6611,9 +8329,19 @@ const ORIGIN: &str = "ssh://forge.test/acme/app.git";
 /// The fakes of `tests/publication.rs`.
 const FORGE_FAKES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/forge");
 
-/// An open pull request of this repository for `branch`, as `gh pr list --json` prints it.
-fn pull_request(url: &str, branch: &str) -> Value {
-    json!({"url": url, "state": "OPEN", "headRefName": branch, "baseRefName": BASE, "isCrossRepository": false})
+/// The trial's fake pull requests.
+const PULL_1: &str = "https://forge.test/acme/app/pull/1";
+const PULL_2: &str = "https://forge.test/acme/app/pull/2";
+
+/// An open pull request of this repository for `branch`, as `gh pr list --json` prints it: its `number`, and the
+/// commit its head is at, when given.
+fn pull_request(url: &str, branch: &str, number: u64, head: Option<&str>) -> Value {
+    let mut pull = json!({"url": url, "state": "OPEN", "headRefName": branch, "baseRefName": BASE,
+                          "isCrossRepository": false, "number": number});
+    if let Some(head) = head {
+        pull["headRefOid"] = json!(head);
+    }
+    pull
 }
 
 /// The trial's fake forge (compounding.md §2.5), in its own folder of the trial: `bin` holds the fake `gh`, `glab`
@@ -6656,6 +8384,14 @@ impl FakeForge {
             git(&bare, &["init", "-q", "--bare"])?;
         }
         Ok(forge)
+    }
+
+    /// The fake forge `make` made earlier at `root`.
+    fn at(root: PathBuf) -> Res<Self> {
+        match root.join("remotes/acme/app.git").is_dir() {
+            true => Ok(FakeForge { root }),
+            false => Err(format!("no fake forge at {}", root.display())),
+        }
     }
 
     fn bin(&self) -> PathBuf {
@@ -6739,6 +8475,19 @@ impl FakeForge {
     /// How many `pr create` calls the fake `gh` logged.
     fn creates(&self) -> usize {
         self.calls("gh").iter().filter(|c| c.args.get(..2).is_some_and(|a| a == ["pr", "create"])).count()
+    }
+
+    /// Each `gh pr edit` call, in order.
+    fn edits(&self) -> Vec<ForgeCall> {
+        self.calls("gh").into_iter().filter(|c| c.args.get(..2).is_some_and(|a| a == ["pr", "edit"])).collect()
+    }
+
+    /// Makes `gh pr list` list one open pull request, `number` at `url`, for `branch`, with its head where the forge's
+    /// copy of the branch is, as a forge lists it.
+    fn list_open(&self, url: &str, branch: &str, number: u64) -> Res<()> {
+        let refs = FakeForge::refs(&self.remote(), Some(&format!("refs/heads/{branch}")))?;
+        let head = refs.get(&format!("refs/heads/{branch}")).map(String::as_str);
+        self.answer("list.json", &json!([pull_request(url, branch, number, head)]).to_string())
     }
 
     /// How many pushes the fake forge received, its own setup's included.
@@ -6896,6 +8645,64 @@ mod tests {
     }
 
     #[test]
+    fn the_project_branch_scenarios_run_only_when_named_before_publish_with_their_own_timeouts() {
+        let parsed = args(&["--live"]).unwrap();
+        for named in [
+            Scenario::TurnQueue,
+            Scenario::HeldDiscard,
+            Scenario::HeldKeep,
+            Scenario::NewBranch,
+            Scenario::Publish,
+            Scenario::PublishUpdate,
+        ] {
+            assert!(!parsed.scenarios.contains(&named), "{named} runs only when named");
+        }
+        let parsed = args(&[
+            "--live",
+            "--scenario",
+            "publish,new-branch,held-keep,quick-fix",
+            "--scenario",
+            "held-discard,turn-queue,review-depth,setup",
+        ])
+        .unwrap();
+        let order = [
+            Scenario::Setup,
+            Scenario::QuickFix,
+            Scenario::ReviewDepth,
+            Scenario::TurnQueue,
+            Scenario::HeldDiscard,
+            Scenario::HeldKeep,
+            Scenario::NewBranch,
+            Scenario::Publish,
+        ];
+        assert_eq!(parsed.scenarios, order, "planned order, publish last");
+        let minutes = [(Scenario::TurnQueue, 60), (Scenario::HeldDiscard, 20), (Scenario::HeldKeep, 20)];
+        for (scenario, minutes) in minutes.into_iter().chain([(Scenario::NewBranch, 45), (Scenario::Publish, 10)]) {
+            assert_eq!(parsed.timeout(scenario), Duration::from_secs(minutes * 60), "{scenario}");
+        }
+
+        // publish-update needs the pull request publish opens: naming it names publish, and it comes last.
+        let parsed = args(&["--live", "--scenario", "publish-update,held-keep"]).unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::HeldKeep, Scenario::Publish, Scenario::PublishUpdate]);
+        assert_eq!(parsed.timeout(Scenario::PublishUpdate), Duration::from_secs(40 * 60));
+        let parsed = args(&["--live", "--scenario", "publish,publish-update,publish"]).unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::Publish, Scenario::PublishUpdate]);
+
+        // The scenarios that need main's known bug start on a new branch when the project's has changes; the others
+        // go on where the last delivery ended.
+        let fresh: Vec<Scenario> = Scenario::ALL.into_iter().filter(|s| s.fresh()).collect();
+        let expected = [
+            Scenario::QuickFix,
+            Scenario::Feature,
+            Scenario::LargeFeature,
+            Scenario::Lessons,
+            Scenario::Defect,
+            Scenario::ReviewDepth,
+        ];
+        assert_eq!(fresh, expected);
+    }
+
+    #[test]
     fn arguments_refuse_what_they_do_not_know() {
         for bad in [
             &[][..],
@@ -6959,13 +8766,13 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_is_checked_after_the_task_finished_was_stopped_or_ended_cancelled() {
-        assert!(copy_due(&Ended::Finished, Some("succeeded")));
-        assert!(copy_due(&Ended::Stopped("timed out after 60 minutes".into()), None));
-        assert!(copy_due(&Ended::Stopped(WAITING_FOR_ANSWER.into()), Some("cancelled")));
-        assert!(copy_due(&Ended::GaveUp("paused: Review the change reported Blocked".into()), Some("cancelled")));
-        assert!(!copy_due(&Ended::GaveUp("paused: Review the change reported Blocked".into()), None), "still paused");
-        assert!(!copy_due(&Ended::GaveUp("could not read the task".into()), None));
+    fn a_turn_is_checked_after_the_task_finished_was_stopped_or_ended_cancelled() {
+        assert!(turn_due(&Ended::Finished, Some("succeeded")));
+        assert!(turn_due(&Ended::Stopped("timed out after 60 minutes".into()), None));
+        assert!(turn_due(&Ended::Stopped(WAITING_FOR_ANSWER.into()), Some("cancelled")));
+        assert!(turn_due(&Ended::GaveUp("paused: Review the change reported Blocked".into()), Some("cancelled")));
+        assert!(!turn_due(&Ended::GaveUp("paused: Review the change reported Blocked".into()), None), "still paused");
+        assert!(!turn_due(&Ended::GaveUp("could not read the task".into()), None));
     }
 
     #[test]
@@ -7232,6 +9039,8 @@ mod tests {
         let mut after = before.clone();
         after.refs.insert("refs/heads/sonata/fix-prices-01".into(), "b".repeat(40));
         after.refs.insert("refs/sonata/leftovers/01J".into(), "c".repeat(40));
+        after.refs.insert("refs/heads/sonata/price-list-trial-2".into(), "b".repeat(40));
+        after.refs.insert("refs/sonata/discarded/01K".into(), "d".repeat(40));
         assert!(compare_baseline(&before, &after).is_empty());
 
         let changed = |edit: &dyn Fn(&mut Baseline)| {
@@ -7247,6 +9056,7 @@ mod tests {
         assert_eq!(changed(&|b| drop(b.refs.remove("refs/heads/main"))).len(), 1);
         assert_eq!(changed(&|b| drop(b.refs.insert("refs/heads/feature".into(), "f".repeat(40)))).len(), 1);
         assert_eq!(changed(&|b| drop(b.refs.insert("refs/stash".into(), "f".repeat(40)))).len(), 1);
+        assert_eq!(changed(&|b| drop(b.refs.insert("refs/sonata/other/01K".into(), "f".repeat(40)))).len(), 1);
     }
 
     #[test]
@@ -7305,6 +9115,10 @@ mod tests {
         assert_eq!(status("qf_commits"), "not_observed");
         assert_eq!(status("ft_finished"), "skipped (not selected)");
         assert_eq!(status("lf_one_at_a_time"), "skipped (not selected)");
+        assert_eq!(status("qf_turn_ended"), "not_observed");
+        for id in ["tq_start", "hd_discarded", "hk_next_start", "nb_earlier", "pub_earlier", "pu_body"] {
+            assert_eq!(status(id), "skipped (not selected)", "{id}");
+        }
         assert_eq!(status("no_bot_started"), "skipped (live)");
         assert_eq!(json["summary"]["failed"], 1);
         assert_eq!(results.failed(), ["qf_finished"]);
@@ -7410,6 +9224,25 @@ mod tests {
         trial.check("baseline", Status::Failed, "HEAD moved", Value::Null);
         assert!(!trial.finish(Ok(())), "a failed check still fails a trial that finished");
         assert_eq!(trial.results.lock().unwrap().failed(), ["baseline"]);
+    }
+
+    #[test]
+    fn a_check_read_again_keeps_the_failure_the_first_reading_saw() {
+        let dir = tempfile::tempdir().unwrap();
+        let trial = trial_in(dir.path(), &["--live", "--scenario", "publish-update"]);
+        let record = |id: &str| trial.results.lock().unwrap().records.get(id).cloned().unwrap();
+        trial.check_again("pub_upstream_untouched", Status::Passed, "2 ref(s), unchanged".into(), json!(1));
+        trial.check_again("pub_upstream_untouched", Status::Passed, "2 ref(s), unchanged".into(), json!(2));
+        assert_eq!(
+            (record("pub_upstream_untouched").status, record("pub_upstream_untouched").evidence),
+            (Status::Passed, json!(2))
+        );
+        trial.check_again("pub_no_tracking_ref", Status::Failed, "refs/remotes/origin/x was added".into(), json!(1));
+        trial.check_again("pub_no_tracking_ref", Status::Passed, "2 ref(s), unchanged".into(), json!(2));
+        let kept = record("pub_no_tracking_ref");
+        assert_eq!(kept.status, Status::Failed);
+        assert_eq!(kept.detail, "refs/remotes/origin/x was added; then: 2 ref(s), unchanged");
+        assert_eq!(kept.evidence, json!({"earlier": 1, "then": 2}));
     }
 
     #[test]
@@ -7630,8 +9463,10 @@ mod tests {
                             "now": {"kind": "working", "step": "Plan the parts", "round": null},
                             "parts": {"done": 1, "total": 3, "waiting": rounds}, "copy": {"kind": "ready"}, "result": null}],
             "earlier": [], "needs_you": [],
-            "waiting": [{"title": "Add the note", "state": "pending", "waiting_turn": true},
-                        {"title": "Add a test", "state": "pending"}],
+            "waiting": [{"title": "Add the note", "state": "pending", "waiting_turn": true, "orchestration_id": "o1"},
+                        {"title": "Add a test", "state": "pending"},
+                        {"title": "Add a footer", "state": "pending", "waiting_turn": true},
+                        {"title": "Sort the list", "state": "working", "turn_held": true, "waiting_turn": true}],
         });
         let w = Words::english();
         let texts = overview_texts(&view, &w);
@@ -7642,6 +9477,12 @@ mod tests {
         assert_eq!(texts["waiting"][0]["status"], w.t("board.waitingTurn", &[]).as_str());
         assert!(text(&texts["waiting"][0]["status"]).starts_with("Waits for its turn"));
         assert_eq!(texts["waiting"][1]["status"], "Pending");
+        assert_eq!(
+            texts["waiting"][2]["status"],
+            w.t("board.waitingLine", &[]).as_str(),
+            "a delivery waits for the line"
+        );
+        assert_eq!(texts["waiting"][3]["status"], w.t("board.turnHeld", &[]).as_str(), "held comes first");
     }
 
     #[test]
@@ -8472,49 +10313,49 @@ list
 
     #[test]
     fn a_second_click_answers_with_the_pull_request_and_runs_nothing() {
-        let first = published("created", Some("https://forge.test/acme/app/pull/1"));
-        let (status, detail) = lookup_status(&first, &Ok(first.clone()), (1, 1), (2, 2));
+        let first = published("created", Some(PULL_1));
+        let (status, detail) = lookup_status(&first, &Ok(first.clone()), (0, 0, 0));
         assert_eq!(status, Status::Passed, "{detail}");
-        let other = published("created", Some("https://forge.test/acme/app/pull/2"));
-        assert_eq!(lookup_status(&first, &Ok(other), (1, 1), (2, 2)).0, Status::Failed);
-        assert_eq!(lookup_status(&first, &Ok(first.clone()), (1, 2), (2, 2)).0, Status::Failed, "opened again");
-        assert_eq!(lookup_status(&first, &Ok(first.clone()), (1, 1), (2, 3)).0, Status::Failed, "pushed again");
-        assert_eq!(lookup_status(&first, &Err("refused".into()), (1, 1), (2, 2)).0, Status::Failed);
+        let (status, detail) = lookup_status(&first, &Ok(published("updated", Some(PULL_1))), (0, 0, 0));
+        assert_eq!(status, Status::Passed, "a branch's known pull request is updated: {detail}");
+        assert_eq!(lookup_status(&first, &Ok(published("found", Some(PULL_1))), (0, 0, 0)).0, Status::Failed);
+        assert_eq!(lookup_status(&first, &Ok(published("created", Some(PULL_2))), (0, 0, 0)).0, Status::Failed);
+        assert_eq!(lookup_status(&first, &Ok(first.clone()), (1, 0, 0)).0, Status::Failed, "opened again");
+        assert_eq!(lookup_status(&first, &Ok(first.clone()), (0, 1, 0)).0, Status::Failed, "pushed again");
+        assert_eq!(lookup_status(&first, &Ok(first.clone()), (0, 0, 1)).0, Status::Failed, "edited");
+        assert_eq!(lookup_status(&first, &Err("refused".into()), (0, 0, 0)).0, Status::Failed);
         let failed = published("failed", None);
-        assert_eq!(lookup_status(&failed, &Ok(failed.clone()), (0, 0), (0, 0)).0, Status::NotObserved, "never opened");
+        assert_eq!(lookup_status(&failed, &Ok(failed.clone()), (0, 0, 0)).0, Status::NotObserved, "never opened");
+        assert_eq!(answered(&Ok(first.clone())), first);
+        assert_eq!(answered(&Err("no".into()))["refused"], "no");
     }
 
     #[test]
     fn an_uncertain_attempt_says_so_on_the_card_and_trying_again_finds_the_pull_request() {
-        let url = "https://forge.test/acme/app/pull/2";
+        let url = PULL_2;
         let expected = "Sonata can't tell whether the pull request was opened. Check on GitHub, then try again.";
+        let asked: Res<Value> = Ok(json!({"state": "updated", "url": PULL_1, "confirm_create": true}));
         let first = published("uncertain", None);
         let found = published("found", Some(url));
-        let (status, detail) = uncertain_status(&first, Some(expected), expected, &Ok(found.clone()), url, 1, 1);
+        let check =
+            |asked: &Res<Value>, first: &Value, shown: Option<&str>, again: &Res<Value>, ran: (usize, usize)| {
+                uncertain_status(asked, first, shown, expected, again, url, ran.0, ran.1)
+            };
+        let (status, detail) = check(&asked, &first, Some(expected), &Ok(found.clone()), (1, 1));
         assert_eq!(status, Status::Passed, "{detail}");
-        let (status, detail) =
-            uncertain_status(&published("created", Some(url)), None, expected, &Ok(found.clone()), url, 1, 1);
+        let opened: Res<Value> = Ok(published("created", Some(url)));
+        let (status, detail) = check(&opened, &first, Some(expected), &Ok(found.clone()), (1, 1));
+        assert_eq!(status, Status::Failed, "opened without asking first: {detail}");
+        assert_eq!(check(&Err("refused".into()), &first, Some(expected), &Ok(found.clone()), (1, 1)).0, Status::Failed);
+        let (status, detail) = check(&asked, &published("created", Some(url)), None, &Ok(found.clone()), (1, 1));
         assert_eq!(status, Status::Failed, "{detail}");
-        assert_eq!(
-            uncertain_status(&first, Some("Draft pull request opened"), expected, &Ok(found.clone()), url, 1, 1).0,
-            Status::Failed
-        );
-        assert_eq!(uncertain_status(&first, None, expected, &Ok(found.clone()), url, 1, 1).0, Status::Failed);
-        assert_eq!(uncertain_status(&first, Some(expected), expected, &Ok(first.clone()), url, 1, 1).0, Status::Failed);
-        assert_eq!(
-            uncertain_status(&first, Some(expected), expected, &Err("refused".into()), url, 1, 1).0,
-            Status::Failed
-        );
-        assert_eq!(
-            uncertain_status(&first, Some(expected), expected, &Ok(found.clone()), url, 2, 1).0,
-            Status::Failed,
-            "opened twice"
-        );
-        assert_eq!(
-            uncertain_status(&first, Some(expected), expected, &Ok(found), url, 1, 2).0,
-            Status::Failed,
-            "pushed twice"
-        );
+        let shown = Some("Draft pull request opened");
+        assert_eq!(check(&asked, &first, shown, &Ok(found.clone()), (1, 1)).0, Status::Failed);
+        assert_eq!(check(&asked, &first, None, &Ok(found.clone()), (1, 1)).0, Status::Failed);
+        assert_eq!(check(&asked, &first, Some(expected), &Ok(first.clone()), (1, 1)).0, Status::Failed);
+        assert_eq!(check(&asked, &first, Some(expected), &Err("refused".into()), (1, 1)).0, Status::Failed);
+        assert_eq!(check(&asked, &first, Some(expected), &Ok(found.clone()), (2, 1)).0, Status::Failed, "opened twice");
+        assert_eq!(check(&asked, &first, Some(expected), &Ok(found), (1, 2)).0, Status::Failed, "pushed twice");
     }
 
     fn lesson(id: &str, task: Option<&str>, round: Option<u32>, state: LessonState, sent: bool) -> Lesson {
@@ -8921,8 +10762,23 @@ list
         forge.forget("fail_after").unwrap();
         forge.forget("fail_after").unwrap();
         assert!(!forge.state("fail_after").exists());
-        let opened = pull_request("https://forge.test/acme/app/pull/1", "sonata/fix-01");
+        let opened = pull_request(PULL_1, "sonata/fix-01", 1, None);
         assert_eq!((opened["headRefName"].as_str(), opened["state"].as_str()), (Some("sonata/fix-01"), Some("OPEN")));
+        assert_eq!((opened["number"].as_u64(), opened.get("headRefOid")), (Some(1), None));
+
+        // The pull request listed open where the forge's copy of the branch is, and the edits of its description.
+        git(&repo, &["push", "-q", "origin", "main:refs/heads/sonata/fix-01"]).unwrap();
+        forge.list_open(PULL_2, "sonata/fix-01", 2).unwrap();
+        let listed: Value = serde_json::from_str(&std::fs::read_to_string(forge.state("list.json")).unwrap()).unwrap();
+        assert_eq!(listed, json!([pull_request(PULL_2, "sonata/fix-01", 2, Some(&main))]));
+        assert!(forge.edits().is_empty());
+        let log = "=== 0 /d\npr\nlist\n=== 0 /d\npr\nedit\n2\n--body-file=/d/body.md\n";
+        std::fs::write(forge.state("gh.log"), log).unwrap();
+        assert_eq!(forge.edits().iter().map(|c| c.args[2].as_str()).collect::<Vec<_>>(), ["2"]);
+        std::fs::remove_file(forge.state("gh.log")).unwrap();
+        git(&repo, &["push", "-q", "origin", ":refs/heads/sonata/fix-01"]).unwrap();
+        assert_eq!(FakeForge::at(forge.root.clone()).unwrap().remote(), forge.remote());
+        assert!(FakeForge::at(root.join("nowhere")).is_err());
 
         forge.unserve(&repo).unwrap();
         let after = read_baseline(&repo).unwrap();
@@ -8975,5 +10831,393 @@ list
             assert!(request.contains("please leave it as it is"), "{request}");
         }
         assert!(!QUICK_FIX_REQUEST.contains("leave it"), "the fix may make every test pass");
+    }
+
+    // -- The project's branch
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const C: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+    /// A delivery's turn on the branch `b1`: started at `start`, ended at `end` with `commits`, at `ended`.
+    fn turn(task: &str, state: TurnState, start: Option<&str>, end: Option<&str>, ended: Option<&str>) -> DeliveryTurn {
+        DeliveryTurn {
+            work_item_id: task.into(),
+            project_id: "p".into(),
+            branch_id: Some("b1".into()),
+            state,
+            hold: (state == TurnState::Held).then_some(sonata_core::model::TurnHold::Unfinished),
+            start_sha: start.map(Into::into),
+            end_sha: end.map(Into::into),
+            commits: end.map(|_| 1),
+            leftovers: None,
+            discarded_ref: (state == TurnState::Discarded).then(|| format!("refs/sonata/discarded/{task}")),
+            error: None,
+            attempts: 0,
+            retry_at: None,
+            asked_at: format!("2026-12-08T10:00:00Z{task}"),
+            started_at: start.map(|_| "2026-12-08T10:00:01Z".into()),
+            ended_at: ended.map(Into::into),
+            decided_at: None,
+        }
+    }
+
+    fn project_branch(id: &str, name: &str, status: BranchStatus, base: &str) -> ProjectBranch {
+        ProjectBranch {
+            id: id.into(),
+            project_id: "p".into(),
+            repository: "/r".into(),
+            path: format!("/d/deliveries/p/branch-{id}/code"),
+            branch: name.into(),
+            base_branch: BASE.into(),
+            base_sha: base.into(),
+            status,
+            leftovers: None,
+            error: None,
+            attempts: 0,
+            retry_at: None,
+            created_at: "2026-12-08T10:00:00Z".into(),
+            retired_at: None,
+        }
+    }
+
+    #[test]
+    fn a_turns_commits_read_as_git_names_them_and_its_end_as_the_engine_left_it() {
+        let holding = turn("t", TurnState::Holding, Some(A), None, None);
+        assert_eq!(turn_range(&holding, "sonata/x").as_deref(), Some(format!("{A}..refs/heads/sonata/x").as_str()));
+        assert_eq!(turn_range(&holding, ""), None, "no branch named yet");
+        let done = turn("t", TurnState::Done, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        assert_eq!(turn_range(&done, "sonata/x").as_deref(), Some(format!("{A}..{B}").as_str()));
+        assert_eq!(turn_range(&turn("t", TurnState::Waiting, None, None, None), "sonata/x"), None);
+        assert_eq!(short_sha(A), "aaaaaaaaaaaa");
+        assert_eq!(short_sha("abc"), "abc");
+        assert!(on_turn(&holding) && on_turn(&turn("t", TurnState::Adopted, Some(A), None, None)));
+        assert!(!on_turn(&done));
+
+        let branch = project_branch("b1", "sonata/x", BranchStatus::Ready, A);
+        let on = OnBranch { turn: holding.clone(), branch: Some(branch) };
+        assert_eq!((on.name(), on.tip().as_deref()), ("sonata/x", Some("refs/heads/sonata/x")));
+        let over = OnBranch { turn: done.clone(), ..on.clone() };
+        assert_eq!((over.tip().as_deref(), over.range()), (Some(B), Some(format!("{A}..{B}"))));
+
+        let (status, detail) = turn_end_status(Some(&done), true, true);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("handed on at bbbbbbbbbbbb with 1 commit(s)"), "{detail}");
+        assert_eq!(turn_end_status(Some(&done), true, false).0, Status::Failed, "its folder is still there");
+        let held = turn("t", TurnState::Held, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        assert_eq!(turn_end_status(Some(&held), false, true).0, Status::Passed, "a stopped delivery's commits wait");
+        assert_eq!(turn_end_status(Some(&held), true, true).0, Status::Failed, "succeeded, yet held");
+        assert_eq!(turn_end_status(Some(&holding), true, true).0, Status::Failed, "still on the branch");
+        let waiting = turn("t", TurnState::Waiting, None, None, None);
+        assert_eq!(turn_end_status(Some(&waiting), false, true).0, Status::Failed);
+        let kept = turn("t", TurnState::Kept, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        assert_eq!(turn_end_status(Some(&kept), false, true).0, Status::Passed);
+        assert_eq!(turn_end_status(None, true, true).0, Status::NotObserved);
+    }
+
+    #[test]
+    fn a_delivery_after_another_is_told_where_it_started_and_reviewed_from_there() {
+        let request = format!(
+            "## Code\n\nWork in the copy of the code at `/d/code`, on branch `sonata/x` (from `{A}`).\n\nEarlier \
+             deliveries of this project are already on this branch. This delivery started from commit `{A}` and is \
+             reviewed for what it changes since then.\n"
+        );
+        assert_eq!((told_base(&request), told_start(&request)), (Some(A), Some(A)));
+        assert_eq!(told_start("Work in the copy of the code at `/d`, on branch `b` (from `x`)."), None);
+        let (status, detail) = review_base_status(&[(1, request.clone()), (2, request.clone())], Some(A));
+        assert_eq!(status, Status::Passed, "{detail}");
+        let first = request.replace("This delivery started from commit", "It started at");
+        let (status, detail) = review_base_status(&[(1, first), (2, request.clone())], Some(A));
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert!(detail.contains("review 1"), "{detail}");
+        assert_eq!(review_base_status(&[(1, request.clone())], Some(B)).0, Status::Failed);
+        assert_eq!(review_base_status(&[], Some(A)).0, Status::NotObserved);
+        assert_eq!(review_base_status(&[(1, request)], None).0, Status::NotObserved);
+
+        let next = turn("t2", TurnState::Holding, Some(B), None, None);
+        assert_eq!(start_status(Some(&next), Some(B), "where the first ended").0, Status::Passed);
+        let (status, detail) = start_status(Some(&next), Some(A), "where the first ended");
+        assert_eq!(status, Status::Failed, "{detail}");
+        assert_eq!(
+            start_status(Some(&turn("t2", TurnState::Waiting, None, None, None)), Some(B), "x").0,
+            Status::NotObserved
+        );
+        assert_eq!(start_status(None, Some(B), "x").0, Status::NotObserved);
+        assert_eq!(start_status(Some(&next), None, "x").0, Status::NotObserved);
+    }
+
+    #[test]
+    fn a_delivery_that_waits_for_its_turn_names_the_one_it_waits_for() {
+        let w = Words::english();
+        let holder = json!({"id": "t1", "title": "Show how many items the list has"});
+        let now = json!({"kind": "waits_turn", "holder": holder, "waits_for": "working", "ahead": 0});
+        let shown = now_text(&now, &w);
+        assert_eq!(shown, "Waits for its turn: Show how many items the list has is changing the code first");
+        let waiting = turn("t2", TurnState::Waiting, None, None, None);
+        let read = ("t1", "Show how many items the list has", "working");
+        let (status, detail) = waits_status(Some(&waiting), true, &now, &shown, read);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(waits_status(Some(&waiting), false, &now, &shown, read).0, Status::Failed, "the board");
+        let holding = turn("t2", TurnState::Holding, Some(A), None, None);
+        assert_eq!(waits_status(Some(&holding), true, &now, &shown, read).0, Status::Failed, "it has the turn");
+        let other = ("t3", "Sort the list", "working");
+        assert_eq!(waits_status(Some(&waiting), true, &now, &shown, other).0, Status::Failed, "another holder");
+        let working = json!({"kind": "working", "step": "Make the change", "round": null});
+        assert_eq!(waits_status(Some(&waiting), true, &working, "Make the change", read).0, Status::Failed);
+
+        let held = json!({"kind": "waits_turn", "holder": holder, "waits_for": "keep_or_discard", "ahead": 1});
+        assert_eq!(
+            now_text(&held, &w),
+            "Waits for its turn: keep or discard the changes of Show how many items the list has first · 1 delivery \
+             waits before it"
+        );
+        let branch = json!({"kind": "waits_turn", "holder": holder, "waits_for": "branch", "ahead": 2});
+        assert!(now_text(&branch, &w).starts_with("Waits: Sonata can't use the project's branch"));
+        assert!(now_text(&branch, &w).ends_with("2 deliveries wait before it"));
+        let queue = json!({"kind": "waits_turn", "holder": null, "waits_for": "working", "ahead": 0});
+        assert_eq!(now_text(&queue, &w), "Waits for its turn", "no holder to name");
+    }
+
+    #[test]
+    fn a_held_delivery_is_kept_or_discarded_as_the_pm_chose() {
+        let w = Words::english();
+        let held = turn("t", TurnState::Held, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        let card = code_text(&json!({"kind": "kept"}), &json!({"state": "held", "hold": "unfinished"}), &w);
+        assert!(card.as_deref().unwrap().contains(&w.t("overview.held", &[])));
+        let (status, detail) = held_status(Some(&held), true, card.as_deref(), &w);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(held_status(Some(&held), false, card.as_deref(), &w).0, Status::Failed, "not in Needs you");
+        assert_eq!(held_status(Some(&held), true, None, &w).0, Status::Failed, "no Keep or Discard line");
+        let done = turn("t", TurnState::Done, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        assert_eq!(held_status(Some(&done), true, card.as_deref(), &w).0, Status::Failed);
+        assert_eq!(held_status(None, true, None, &w).0, Status::NotObserved);
+        let rewritten = code_text(&Value::Null, &json!({"state": "held", "hold": "rewritten"}), &w).unwrap();
+        assert!(rewritten.contains(&w.t("overview.heldRewritten", &[])), "{rewritten}");
+        assert_eq!(
+            code_text(&json!({"kind": "handing_on"}), &Value::Null, &w).unwrap(),
+            w.t("overview.copyHandingOn", &[])
+        );
+        assert_eq!(code_text(&json!({"kind": "ready"}), &json!({"state": "done"}), &w), None);
+
+        let discarded = turn("t", TurnState::Discarded, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        let (status, detail) = discarded_status(Some(&discarded), Some(A), Some(B));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("refs/sonata/discarded/t"), "{detail}");
+        assert_eq!(discarded_status(Some(&discarded), Some(B), Some(B)).0, Status::Failed, "the branch stayed");
+        assert_eq!(discarded_status(Some(&discarded), Some(A), None).0, Status::Failed, "nothing saved");
+        assert_eq!(discarded_status(Some(&held), Some(A), Some(B)).0, Status::Failed, "still held");
+        assert_eq!(discarded_status(None, Some(A), Some(B)).0, Status::NotObserved);
+
+        let kept = turn("t", TurnState::Kept, Some(A), Some(B), Some("2026-12-08T11:00:00Z"));
+        let said = code_text(&Value::Null, &json!({"state": "kept"}), &w);
+        let (status, detail) = kept_turn_status(Some(&kept), Some(B), said.as_deref(), &w);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(kept_turn_status(Some(&kept), Some(A), said.as_deref(), &w).0, Status::Failed, "moved back");
+        assert_eq!(kept_turn_status(Some(&kept), Some(B), None, &w).0, Status::Failed, "the card says nothing");
+        assert_eq!(kept_turn_status(Some(&discarded), Some(B), said.as_deref(), &w).0, Status::Failed);
+    }
+
+    #[test]
+    fn start_a_new_branch_is_refused_while_the_line_is_busy_and_names_the_delivery() {
+        let w = Words::english();
+        let title = "Show the cheapest item in bold";
+        let busy =
+            refusal(&CoreError::Refused(sonata_core::refusal::Refusal::ProjectBranchBusy { task: title.into() }));
+        assert_eq!((busy["code"].as_str(), busy["params"]["task"].as_str()), (Some("projectBranchBusy"), Some(title)));
+        let (status, detail) = refused_status(&Err(busy.clone()), "projectBranchBusy", title, &w);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.contains("while Show the cheapest item in bold is working"), "{detail}");
+        assert_eq!(refused_status(&Err(busy.clone()), "projectBranchHeld", title, &w).0, Status::Failed);
+        assert_eq!(refused_status(&Err(busy), "projectBranchBusy", "Another task", &w).0, Status::Failed);
+        assert_eq!(refused_status(&Ok(()), "projectBranchBusy", title, &w).0, Status::Failed, "accepted");
+        let held =
+            refusal(&CoreError::Refused(sonata_core::refusal::Refusal::ProjectBranchHeld { task: title.into() }));
+        assert!(error_text(&held, &w).starts_with("Keep or discard the changes of Show the cheapest item in bold"));
+        assert_eq!(refusal(&CoreError::Internal("disk".into()))["code"], Value::Null);
+    }
+
+    #[test]
+    fn the_next_branch_is_named_after_the_project_from_mains_tip_and_the_old_one_keeps_its_commits() {
+        let used: BTreeSet<String> = [PROJECT_BRANCH.to_string()].into();
+        assert_eq!(next_branch_name(PROJECT_BRANCH, &BTreeSet::new()), PROJECT_BRANCH);
+        assert_eq!(next_branch_name(PROJECT_BRANCH, &used), "sonata/price-list-trial-2");
+        let more: BTreeSet<String> = [PROJECT_BRANCH.to_string(), format!("{PROJECT_BRANCH}-2")].into();
+        assert_eq!(next_branch_name(PROJECT_BRANCH, &more), "sonata/price-list-trial-3");
+
+        let old = project_branch("b1", PROJECT_BRANCH, BranchStatus::Retiring, A);
+        let new = project_branch("b2", "sonata/price-list-trial-2", BranchStatus::Ready, C);
+        let mut taken = turn("t", TurnState::Holding, Some(C), None, None);
+        taken.branch_id = Some("b2".into());
+        let on = OnBranch { turn: taken.clone(), branch: Some(new.clone()) };
+        let (status, detail) = next_branch_status(Some(&on), &old, &used, Some(C));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(next_branch_status(Some(&on), &old, &more, Some(C)).0, Status::Failed, "-3 was due");
+        assert_eq!(next_branch_status(Some(&on), &old, &used, Some(B)).0, Status::Failed, "main moved since");
+        let same = OnBranch { branch: Some(old.clone()), ..on.clone() };
+        assert_eq!(next_branch_status(Some(&same), &old, &used, Some(C)).0, Status::Failed, "the old branch");
+        let elsewhere = OnBranch { turn: turn("t", TurnState::Holding, Some(B), None, None), ..on.clone() };
+        assert_eq!(next_branch_status(Some(&elsewhere), &old, &used, Some(C)).0, Status::Failed, "started elsewhere");
+        assert_eq!(next_branch_status(None, &old, &used, Some(C)).0, Status::Failed);
+
+        let (status, detail) = old_kept_status(Some(&old), Some(B), Some(B));
+        assert_eq!(status, Status::Passed, "{detail}");
+        let retired = project_branch("b1", PROJECT_BRANCH, BranchStatus::Retired, A);
+        assert_eq!(old_kept_status(Some(&retired), Some(B), Some(B)).0, Status::Passed);
+        assert_eq!(old_kept_status(Some(&retired), Some(B), None).0, Status::Failed, "deleted with its work");
+        assert_eq!(old_kept_status(Some(&retired), Some(B), Some(A)).0, Status::Failed, "moved");
+        let ready = project_branch("b1", PROJECT_BRANCH, BranchStatus::Ready, A);
+        assert_eq!(old_kept_status(Some(&ready), Some(B), Some(B)).0, Status::Failed, "not put away");
+        assert_eq!(old_kept_status(None, Some(B), Some(B)).0, Status::Failed);
+        assert_eq!(old_kept_status(Some(&retired), None, None).0, Status::NotObserved);
+
+        let earlier = vec![json!({"id": "b1", "branch": PROJECT_BRANCH, "publication": {"url": PULL_1}})];
+        let (status, detail) = earlier_status(&earlier, "b1", Some(PULL_1));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(earlier_status(&earlier, "b1", Some(PULL_2)).0, Status::Failed);
+        assert_eq!(earlier_status(&[], "b1", Some(PULL_1)).0, Status::Failed, "it has a pull request");
+        assert_eq!(earlier_status(&[], "b1", None).0, Status::NotObserved, "the Overview lists only those with one");
+    }
+
+    #[test]
+    fn the_branch_panel_reads_as_the_app_shows_it() {
+        let w = Words::english();
+        assert_eq!(w.count("publication.update", 1, &[]), "Update pull request (1 new delivery)");
+        assert_eq!(w.count("publication.update", 3, &[]), "Update pull request (3 new deliveries)");
+        assert_eq!(w.count("overview.branch.deliveries", 0, &[]), "0 deliveries on it");
+
+        let record = |state: &str, unpublished: u64, behind: bool| json!({"state": state, "forge": "github", "url": PULL_1, "behind": behind, "unpublished": unpublished});
+        let branch = |publishable: bool, publication: Value| {
+            json!({"id": "b1", "branch": PROJECT_BRANCH, "status": "ready", "busy": false, "deliveries": 2,
+                   "problem": null, "publishable": publishable, "publication": publication})
+        };
+        let panel = branch_text(&branch(true, Value::Null), &w);
+        assert_eq!(panel["name"], "Branch: sonata/price-list-trial");
+        assert_eq!(panel["deliveries"], "2 deliveries on it");
+        assert_eq!(
+            (panel["publication"].clone(), panel["button"].clone()),
+            (Value::Null, json!("Open a draft pull request"))
+        );
+        let panel = branch_text(&branch(true, record("created", 1, false)), &w);
+        assert_eq!(panel["publication"], "Draft pull request opened");
+        assert_eq!(panel["button"], "Update pull request (1 new delivery)");
+        let panel = branch_text(&branch(true, record("updated", 0, false)), &w);
+        assert_eq!(panel["publication"], "Pull request updated. Every finished delivery is in the pull request.");
+        assert_eq!(panel["button"], Value::Null, "nothing to update");
+        let panel = branch_text(&branch(true, record("found", 0, true)), &w);
+        assert_eq!(panel["button"], "Update pull request (1 new delivery)", "behind counts as one");
+        assert!(!text(&panel["publication"]).contains("Every finished delivery"));
+        let panel = branch_text(&branch(true, record("merged", 0, false)), &w);
+        assert_eq!(
+            (panel["publication"].as_str(), panel["button"].clone()),
+            (Some(w.t("publication.merged", &[]).as_str()), Value::Null)
+        );
+        assert_eq!(branch_text(&branch(true, record("uncertain", 0, false)), &w)["button"], "Try again");
+        assert_eq!(branch_text(&branch(false, record("created", 2, false)), &w)["button"], Value::Null);
+        let mut retiring = branch(false, Value::Null);
+        (retiring["status"], retiring["deliveries"]) = (json!("retiring"), json!(0));
+        let panel = branch_text(&retiring, &w);
+        assert_eq!(panel["deliveries"], w.t("overview.branch.none", &[]).as_str());
+        assert_eq!(panel["state"], w.t("overview.branch.retiring", &[]).as_str());
+        assert_eq!(branch_text(&Value::Null, &w), Value::Null);
+        // A delivery's own record has no count, so it never says it is up to date.
+        let own = json!({"state": "created", "forge": "github", "url": PULL_1});
+        assert_eq!(publication_text(&own, &w).as_deref(), Some("Draft pull request opened"));
+    }
+
+    #[test]
+    fn the_pull_request_lists_the_branchs_deliveries_as_the_engine_picks_them() {
+        let at = |n: u32| format!("2026-12-08T1{n}:00:00Z");
+        let mut turns = vec![
+            turn("t1", TurnState::Done, Some(A), Some(B), Some(&at(1))),
+            turn("t2", TurnState::Discarded, Some(B), Some(C), Some(&at(2))),
+            turn("t3", TurnState::Kept, Some(B), Some(C), Some(&at(3))),
+            turn("t4", TurnState::Done, Some(C), Some(C), Some(&at(4))),
+            turn("t5", TurnState::Done, Some(C), Some(A), Some(&at(5))),
+            turn("t6", TurnState::Holding, Some(A), None, None),
+        ];
+        turns[3].commits = Some(0);
+        turns.reverse();
+        let titles: BTreeMap<String, String> =
+            [("t1", "Say that prices are in euros"), ("t5", "Sort the list")].map(|(k, v)| (k.into(), v.into())).into();
+        assert_eq!(listed_titles(&turns, "t5", &titles), ["Say that prices are in euros", "t3", "Sort the list"]);
+        assert_eq!(listed_titles(&turns, "t1", &titles), ["Say that prices are in euros"]);
+        assert!(listed_titles(&turns, "nobody", &titles).is_empty());
+        assert_eq!(unpublished_count(&turns, Some("t1"), "t5"), 2);
+        assert_eq!(unpublished_count(&turns, Some("t3"), "t5"), 1);
+        assert_eq!(unpublished_count(&turns, None, "t5"), 3, "all, when it has none Sonata knows");
+        assert_eq!(unpublished_count(&turns, Some("t5"), "t5"), 0);
+
+        let body = format!(
+            "Opened by Sonata as a draft.\n\n## Say that prices are in euros\n\nRequest:\n\n> ## not a heading\n\n## \
+             Sort the list\n\nCommits: aaaa..bbbb\n\nReviewed commit: {C}\n"
+        );
+        assert_eq!(body_headings(&body), ["Say that prices are in euros", "Sort the list"]);
+        assert_eq!(reviewed_commit(&body), Some(C));
+        assert_eq!(reviewed_commit("no pin"), None);
+
+        let edit = |number: &str| ForgeCall {
+            entries: 0,
+            dir: "/d".into(),
+            args: ["pr", "edit", number, "--repo=forge.test/acme/app", "--body-file=/d/body.md"]
+                .map(String::from)
+                .into(),
+        };
+        let expected: Vec<String> = ["Say that prices are in euros", "Sort the list"].map(String::from).into();
+        let (status, detail) = body_status(&[edit("1")], "1", (&expected, &expected), (Some(C), Some(C)));
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(body_status(&[edit("2")], "1", (&expected, &expected), (Some(C), Some(C))).0, Status::Failed);
+        assert_eq!(body_status(&[], "1", (&expected, &expected), (Some(C), Some(C))).0, Status::Failed, "not edited");
+        let twice = [edit("1"), edit("1")];
+        assert_eq!(body_status(&twice, "1", (&expected, &expected), (Some(C), Some(C))).0, Status::Failed);
+        assert_eq!(body_status(&[edit("1")], "1", (&expected[..1], &expected), (Some(C), Some(C))).0, Status::Failed);
+        assert_eq!(
+            body_status(&[edit("1")], "1", (&expected[..1], &expected[..1]), (Some(C), Some(C))).0,
+            Status::Failed,
+            "one delivery"
+        );
+        assert_eq!(body_status(&[edit("1")], "1", (&expected, &expected), (Some(B), Some(C))).0, Status::Failed);
+        assert_eq!(body_status(&[edit("1")], "1", (&expected, &expected), (None, None)).0, Status::Failed);
+    }
+
+    #[test]
+    fn update_pull_request_pushes_forward_once_and_a_click_with_nothing_new_runs_nothing() {
+        let w = Words::english();
+        let label = w.count("publication.update", 1, &[]);
+        let (status, detail) = unpublished_status(true, Some(1), 1, Some(&label), &label);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(unpublished_status(false, Some(1), 1, Some(&label), &label).0, Status::Failed);
+        assert_eq!(unpublished_status(true, Some(2), 1, Some(&label), &label).0, Status::Failed);
+        assert_eq!(unpublished_status(true, Some(0), 0, None, &label).0, Status::Failed, "nothing new");
+        assert_eq!(unpublished_status(true, Some(1), 1, Some("Open a draft pull request"), &label).0, Status::Failed);
+
+        let record = json!({"state": "updated", "head_sha": B, "head_turn": "t2", "url": PULL_1});
+        let pushed = Pushed { old: Some(A), new: Some(B), forward: Some(true), others_kept: true };
+        let (status, detail) = update_pushed_status(&record, &pushed, (0, 1), "t2");
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(update_pushed_status(&record, &pushed, (0, 1), "t1").0, Status::Failed, "another delivery's head");
+        assert_eq!(update_pushed_status(&record, &pushed, (1, 1), "t2").0, Status::Failed, "opened another");
+        assert_eq!(update_pushed_status(&record, &pushed, (0, 2), "t2").0, Status::Failed, "pushed twice");
+        let backwards = Pushed { forward: Some(false), ..pushed.clone() };
+        assert_eq!(update_pushed_status(&record, &backwards, (0, 1), "t2").0, Status::Failed, "not a fast-forward");
+        let stayed = Pushed { new: Some(A), ..pushed.clone() };
+        assert_eq!(update_pushed_status(&record, &stayed, (0, 1), "t2").0, Status::Failed);
+        let others = Pushed { others_kept: false, ..pushed.clone() };
+        assert_eq!(update_pushed_status(&record, &others, (0, 1), "t2").0, Status::Failed);
+        let elsewhere = json!({"state": "updated", "head_sha": C, "head_turn": "t2"});
+        assert_eq!(update_pushed_status(&elsewhere, &pushed, (0, 1), "t2").0, Status::Failed);
+        let found = json!({"state": "found", "head_sha": B, "head_turn": "t2"});
+        assert_eq!(update_pushed_status(&found, &pushed, (0, 1), "t2").0, Status::Failed);
+        let refused = answered(&Err("publicationBranchMoved".into()));
+        assert_eq!(update_pushed_status(&refused, &pushed, (0, 0), "t2").0, Status::Failed);
+
+        let up = w.t("publication.upToDate", &[]);
+        let shown = format!("{}. {up}", w.t("publication.updated", &[]));
+        let again: Res<Value> = Ok(record.clone());
+        let (status, detail) = nothing_new_status(&again, (0, 0, 0), Some(&shown), &up);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(nothing_new_status(&again, (0, 1, 0), Some(&shown), &up).0, Status::Failed, "pushed");
+        assert_eq!(nothing_new_status(&again, (0, 0, 1), Some(&shown), &up).0, Status::Failed, "edited");
+        assert_eq!(nothing_new_status(&again, (0, 0, 0), Some("Pull request updated"), &up).0, Status::Failed);
+        assert_eq!(nothing_new_status(&Err("no".into()), (0, 0, 0), Some(&shown), &up).0, Status::Failed);
     }
 }

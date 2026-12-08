@@ -16,9 +16,10 @@ own Git identity in its own `.git/config`; global Git settings are never changed
 
 Dry mode starts no AI provider: the runtime refuses every bot start, so no Herdr pane opens. It builds the practice
 repository, imports the bundle, saves the Delivery setup, checks the four routes resolve their role steps to the
-chosen bots, creates a Quick fix task without starting it, snapshots the Overview and checks the practice
-repository is unchanged. In every run the engine finds `gh` and `glab` only in `<trial>/forge/bin`, where only the
-`publish` scenario puts the fakes, so the real ones never run.
+chosen bots, creates a Quick fix task without starting it (no run, and no turn on the project's branch), snapshots
+the Overview and checks the practice repository is unchanged. In every run the engine finds `gh` and `glab` only in
+`<trial>/forge/bin`, where only the `publish` and `publish-update` scenarios put the fakes, so the real ones never
+run.
 
 ```sh
 cargo build -p sbot
@@ -29,22 +30,37 @@ SONATA_HERDR_BIN=/path/to/herdr \
 cargo run -p sonata-core --example delivery_routes_trial -- --dry
 ```
 
-Live mode runs the same setup, then the scenarios, in this order:
+Live mode runs the same setup, then the scenarios. The full order is: `setup`, `quick-fix`, `feature`, `suggestion`,
+`copy-processes`, `large-feature`, `lessons`, `defect`, `review-depth`, `turn-queue`, `held-discard`, `held-keep`,
+`new-branch`, `publish`, `publish-update`. Only the first four run by default. However they are named, they run in
+this order.
+
+Every delivery takes its turn on the project's one branch (`docs/development/project-branch.md`):
+`sonata/price-list-trial`, then `-2`, `-3`… after each Start a new branch, in a worktree under
+`<data>/deliveries/<project>/branch-<id>/code`.
+Before each scenario's delivery the harness frees the line. A task an earlier scenario left waiting for its turn, or
+still on the branch (a paused one, for example), is stopped. The harness then waits for its turn to end and discards
+any held changes, keeping them only when Discard is refused. These are logged as safety actions. `quick-fix`,
+`feature`, `large-feature`, `lessons`, `defect` and `review-depth` need main as the practice repository has it, with
+its known bug and failing test. When the project's branch already has changes, they first start a new branch, as
+the PM would with Start a new branch, and their delivery starts from main's tip. The other scenarios go on where
+the last delivery ended.
 
 - `setup`: the Delivery setup check, with the real QA bot (its `qa_probe` receipt, the test run and browser testing).
 - `quick-fix`: a Quick fix task in the PM's words, through the change and its review loop.
 - `feature`: a Feature task. At the spec's approval the PM first requests changes with a note, then approves the
   spec that comes back; the change, its reviews and the requirements check follow.
 - `suggestion`: the PM asks Master for a small change; the task is created from Master's suggestion card as the
-  board creates it, then stopped once it has its copy of the code.
+  board creates it, then stopped once it holds its turn on the project's branch.
 - `copy-processes`, **only when named**, after the four above: a Quick fix whose request asks the writer to start the
-  page's server in its copy (`PORT=<port> npm start`) and leave it running. Once the copy exists, the harness starts a
-  program of its own in it (`/bin/sleep`, with no `SBOT_SOCKET`), as the PM's, and kills it when the scenario ends.
+  page's server on the project's branch (`PORT=<port> npm start`) and leave it running. Once the delivery holds its
+  turn, the harness starts a program of its own in the branch's worktree (`/bin/sleep`, with no `SBOT_SOCKET`), as
+  the PM's, and kills it when the scenario ends.
 - `large-feature`, **only when named**: a Large feature task asking for two separate changes to the page (a total
   line and a free shipping note), with three acceptance points. The PM approves the spec the first time it comes.
-  Then the writer plans the parts, each part runs Dev: Quick fix in turn in the delivery's one copy of the code, and
-  the requirements check covers every approved requirement. It runs after the others, and with `setup` before it so
-  that a known failing test can be accepted as failed before the change.
+  Then the writer plans the parts, each part runs Dev: Quick fix in turn within the delivery's turn on the project's
+  branch, and the requirements check covers every approved requirement. Name `setup` with it, so that a known
+  failing test can be accepted as failed before the change.
 
 The scenarios below run only when named, after the default four, in this order. Name `setup` with them, as with
 `large-feature`: Sonata accepts the known failing test as failed before a change, and refuses it as a defect's test,
@@ -65,17 +81,47 @@ only on the setup check's record.
   scenario's time: the rounding fix, whose writer's full test run can pass and stand in for the review, and the VAT
   line, which leaves the failing test, so its run can't and the review runs. Delivery setup allows no such task again
   at the end, however the scenario ended.
-- `publish`, **only when named**, always last, and local only: no network, no account, never the real `gh`. The
-  harness builds a fake forge in `<trial>/forge`: the fake `gh`, `glab` and `ssh` of
-  `crates/sonata-core/tests/fixtures/forge`, a Git that logs each call, a bare repository that `origin`
-  (`ssh://forge.test/acme/app.git`) reaches through the fake `ssh` the practice repository's `core.sshCommand` names,
-  and an `upstream` bare repository that no push may touch. It adds both remotes, and the admin saves Delivery setup
-  with GitHub draft pull requests into `main`. The PM opens the draft of the Feature's delivery, or of the first of
-  the trial's deliveries that may be published, and clicks again; then opens the next delivery's with `gh pr create`
-  failing after it opened the request, reads the card, and clicks Try again once the forge lists the request.
-  Afterwards Delivery setup has no publication again and the practice repository no remotes. It publishes only
-  deliveries of the same trial that finished: name two delivery scenarios before it (with one, `pub_uncertain` is
-  `not_observed`). Saving a publication outdates the setup check, which is why it runs last. It starts no bot.
+- `turn-queue`, **only when named**: two Quick fixes (a line with the item count, then a footer), created back to
+  back. The second waits for its turn while the first has the branch, and the Overview names the first as the one it
+  waits for. The first runs to its end with up to half the scenario's time. The second then takes its turn where the
+  first one's ended and runs to its end. If the first doesn't end in time, the harness stops it, and discards its
+  changes if they are held.
+- `held-discard`, **only when named**: a Quick fix (sort the list by name). Once its writer has committed on the
+  branch, the PM cancels the task with the engine's cancel, as the task card does. Its turn ends held for Keep or
+  Discard. A second Quick fix (a contact line) is created and waits. The PM discards the held changes. The second then
+  takes its turn, and the PM stops it once it has started, since it need not run.
+- `held-keep`, **only when named**: the same with another request (the euro sign before each price), and the PM
+  keeps the changes.
+- `new-branch`, **only when named**: a Quick fix (the cheapest item in bold). While it holds its turn, the PM clicks
+  Start a new branch. Once its writer has committed, the PM cancels it and clicks again while its changes are held.
+  The PM then keeps them and clicks a third time. The app disables the button while the line is busy, so the
+  harness calls `start_new_project_branch` directly, to see the engine refuse. The next delivery (a line saying where
+  the shop is) then runs to its end on the new branch.
+- `publish`, **only when named**, after the deliveries, and local only: no network, no account, never the real
+  `gh`. The harness builds a fake forge in `<trial>/forge`:
+  - the fake `gh`, `glab` and `ssh` of `crates/sonata-core/tests/fixtures/forge`;
+  - a Git that logs each call;
+  - a bare repository that `origin` (`ssh://forge.test/acme/app.git`) reaches through the fake `ssh` the practice
+    repository's `core.sshCommand` names;
+  - an `upstream` bare repository that no push may touch.
+
+  The harness adds both remotes, and the admin saves Delivery setup with GitHub draft pull requests into `main`. On
+  the Overview's branch panel, the PM opens the draft pull request of the project's current branch and clicks again
+  with nothing new.
+
+  Then comes the end, which `publish-update` takes over when it is named. The pull request is gone from the forge, so
+  Sonata asks before opening another. The PM confirms, `gh pr create` fails after opening it, and the PM reads the
+  panel and clicks Try again once the forge lists it. Finally the PM clicks Start a new branch.
+
+  Afterwards Delivery setup has no publication again and the practice repository no remotes. Name a delivery scenario
+  before it: it publishes the current branch only when a delivery on it succeeded with a reviewed head, and otherwise
+  its checks are `not_observed`. Saving a publication outdates the setup check, which is one reason it runs after the
+  deliveries. It starts no bot.
+- `publish-update`, **only when named**, last. Naming it names `publish` too, which opens the pull request it updates.
+  With Delivery setup as the deliveries had it (no publication, no remotes), one more Quick fix (the line "All prices
+  are in euros." under the list) runs to its end on the branch. The harness then serves the fake forge again and
+  allows drafts again. The PM clicks Update pull request, then clicks again with nothing new. The scenario ends as
+  `publish` would have, with the uncertain attempt and Start a new branch. Its forge folder is `publish`'s.
 
 ```sh
 T=live-$(date +%Y%m%d-%H%M%S)
@@ -87,10 +133,10 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live [--scenario q
 
 Options: `--scenario <name>` (repeatable; default setup, quick-fix, feature and suggestion), `--timeout-minutes <n>`
 or `<scenario>=<n>` (defaults: setup 15, quick-fix 40, feature 60, suggestion 15, copy-processes 40, large-feature
-90, lessons 90, defect 45, review-depth 40, publish 10), `--port <n>`
-(default 4178), `--allow-pm-recovery` and, only with it, `--answer "<text>"`: what the PM answers a bot's question,
-once per scenario. Give `--answer` once. `SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not
-`target/debug`.
+90, lessons 90, defect 45, review-depth 40, turn-queue 60, held-discard 20, held-keep 20, new-branch 45, publish
+10, publish-update 40), `--port <n>` (default 4178), `--allow-pm-recovery` and, only with it, `--answer "<text>"`:
+what the PM answers a bot's question, once per scenario. Give `--answer` once. `SONATA_TRIAL_SBOT_DIR` names the
+folder with `sbot` when it is not `target/debug`.
 
 ```sh
 cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario setup --scenario large-feature
@@ -101,14 +147,22 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario fe
   --allow-pm-recovery --answer "Leave the known failing test as it is and finish the review."
 ```
 
+```sh
+cargo run -p sonata-core --example delivery_routes_trial -- --live \
+  --scenario setup,turn-queue,held-discard,held-keep,new-branch,publish-update
+```
+
 **Costs.** Live mode starts real provider sessions: Codex writes, Claude reviews and tests, and Master runs on
 Claude. Every scenario spends tokens; with the default timeouts a full run may take up to two hours. The
 `large-feature` scenario costs the most: a spec, its review, a plan, a change and a review for every part, and the
 requirements check, for up to 90 minutes. That is why it runs only when named. So do the others after the default
 four: `lessons` costs about a `feature` and a `quick-fix` together, up to 90 minutes; `defect` four bot steps (two
 Codex, two Claude) and any rounds, up to 45; `review-depth` two Quick fixes, one of them perhaps without its Claude
-review, up to 40; `copy-processes` one Quick fix, up to 40. `publish` starts no bot and spends no tokens; it takes
-seconds.
+review, up to 40; `copy-processes` one Quick fix, up to 40. `turn-queue` runs two Quick fixes to their end, up to
+60; `held-discard` and `held-keep` each run a writer until its first commit and the next delivery until it takes
+its turn, up to 20 each; `new-branch` a writer until its first commit, then a Quick fix to its end, up to 45.
+`publish` starts no bot and spends no tokens; it takes seconds. `publish-update` runs one Quick fix to its end, up to
+40, then takes seconds.
 
 Live mode needs Herdr, a current `sbot`, Codex and Claude installed and signed in, Node.js, Git, and the page's
 port free. It checks them before Sonata starts and refuses to start without them. The leftover check at the end
@@ -118,7 +172,10 @@ uses `ps` and `lsof`.
 
 Everything goes into the trial folder:
 
-- `trial.log`: each step, every PM and admin action, and a heartbeat each minute while a task works.
+- `trial.log`: each step, every PM and admin action, and a heartbeat each minute while a task works. The PM's actions
+  on the project's branch are logged by the app command they stand for: `cancel_work_item`, `keep_delivery_changes`,
+  `discard_delivery_changes`, `start_new_project_branch` and `publish_project_branch`. Those the harness takes to free
+  the line before a scenario are logged as safety actions.
 - `results.json`: every check as `passed`, `failed` or `not_observed`, with its evidence (ids, commit SHAs,
   receipt ids, file hashes); checks a mode does not run are `skipped (dry)`, `skipped (live)` or
   `skipped (not selected)`. Nothing passes by default: a correction round, for example, may be `not_observed`.
@@ -129,10 +186,19 @@ Everything goes into the trial folder:
   its pane, its CLI's kind (`claude`, `codex`), the arguments it was started with and the environment Sonata set
   for it.
 - `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
-  reads it.
+  reads it. The PM's reading includes:
+  - each delivery's turn and its card's line about the code (held, kept, discarded, tidying up);
+  - the branch panel: its name, its deliveries, its pull request and its button;
+  - the earlier branches.
+
+  The new scenarios add these snapshots:
+  - `<scenario>-waits`: a delivery waiting for its turn;
+  - `<scenario>-held`: a held delivery;
+  - `publish-opened`, `publish-uncertain` and `publish-update-updated`.
 - `receipts/`: copies of the receipts and the files they bind, and the specs the PM was asked to approve.
 - `engine.log`: the engine's own log.
-- `forge/` (`publish` only): the fake forge, with what its `gh`, `ssh` and Git logged under `state/`.
+- `forge/` (`publish` and `publish-update`): the fake forge, with what its `gh`, `ssh` and Git logged under `state/`,
+  and the last description `gh pr edit` was given (`state/edited.md`).
 
 The program exits 0 only when the trial finished and no check failed; `not_observed` and skipped checks do not fail
 it. It exits 1 otherwise, and 2 when it refuses to run at all (options it does not take, or data and bot folders that
@@ -154,7 +220,8 @@ in the setup scenario too.
 
 At the end, and on Ctrl-C, the harness stops the runtime and every pane, checks that no trial process is left and
 that nothing listens on the port, and compares the practice repository's checkout with its baseline: the same HEAD,
-branch and status, refs added only under `refs/heads/sonata/` and `refs/sonata/leftovers/`, and no stash.
+branch and status, refs added only under `refs/heads/sonata/`, `refs/sonata/leftovers/` and `refs/sonata/discarded/`,
+and no stash.
 
 The trial's processes are those whose command names its Herdr session, or whose working folder is in its `data`,
 `bots` or `fixture` folder. The harness stops those its bots and runtime started (the session's, and those in `data`
@@ -188,19 +255,32 @@ By scenario:
   here", a line that names no bot (before the second live trial it said the browser was checked only for `@dev-qa`).
   A step that asks the PM, such as an approval, has no bot and is left out. It is `not_observed` when no step went to
   `dev-qa` or the check proved no browser.
-- `quick-fix` and `feature`: the task, its copy, commits, review rounds and the finish, as above. `qf_copy_removed`
-  and `ft_copy_removed` wait up to three minutes for the copy to go once the task finished, once the harness stopped
-  it (its time ran out, or its bot waits for the PM's answer), or when it ended cancelled; a stopped task's copy goes
-  only after a bot that was still starting is closed.
+- `quick-fix` and `feature`: the task, its turn on the project's branch, its commits, review rounds and the finish.
+  `qf_branch` checks the turn's branch: a worktree under the data folder, on a `sonata/*` branch, with the commit the
+  turn started from. `qf_commits` checks the commits between the turn's start and where it ended, or the branch's tip
+  while it still holds the turn. `qf_turn_ended` and `ft_turn_ended` wait up to three minutes for the turn to end. They
+  start once the task finished, once the harness stopped it (its time ran out, or its bot waits for the PM's answer),
+  or when it ended cancelled:
+  - pass when the turn was handed on (`done`) and the delivery's folder is gone;
+  - pass when it is held for Keep or Discard after a stop, which is how Sonata keeps a stopped delivery's commits;
+  - fail when it is held although the task succeeded (a bot rewrote or moved the branch);
+  - fail when it still holds the branch, or the branch could not be made.
+
+  A stopped task's turn ends only after a bot that was still starting is closed.
 - `feature`: besides the spec's two approvals, the reviews and the requirements check, `ft_failed_before` looks for
   an accepted review or requirements receipt with a `failed_before` check. It passes when each such check stands on
   the setup check's record (the same check, reported `failed`, with the same command), fails when one doesn't, and is
   `not_observed` when no bot used `failed_before`. A refused receipt is never recorded, so a refusal is not seen here.
-- `suggestion`: the card, the task created from it, its copy, the Stop and the copy's removal.
-- `copy-processes`: `cp_stopped` passes when the task's chat says Sonata stopped a program a bot left in the copy,
-  that notice came before the copy's removal, and nothing listens on the port once the copy is gone; it fails when
-  the port is still held, and is `not_observed` when no program was left to stop. `cp_user_left` passes when the
-  harness's own program still runs once the copy is gone and the task's chat names it, quoted, as left running.
+- `suggestion`: the card, the task created from it, its turn on the project's branch (`sg_turn`), the Stop and the
+  end of its turn (`sg_turn_ended`).
+- `copy-processes`: `cp_stopped` passes when:
+  - the task's chat says Sonata stopped a program a bot left on the project's branch;
+  - that notice came no later than the turn's end;
+  - nothing listens on the port once the turn has ended.
+
+  It fails when the port is still held, and is `not_observed` when no program was left to stop. `cp_user_left`
+  passes when the harness's own program still runs after the turn ended and the task's chat names it, quoted, as left
+  running.
 - `large-feature`: the spec review, the one approval and who gave it; the plan (`lf_plan`: two or more parts, each a
   task under the delivery's task running Dev: Quick fix, with `depends_on` naming parts of the plan), that the writer
   made it in Plan the parts (`lf_planner`: the visit open when the plan was made, as one writer chat serves the spec
@@ -213,7 +293,8 @@ By scenario:
   parts running, or when the parts' runs, by the times the engine recorded, overlapped at all; it records the longest
   overlap either way. `lf_turns` looks for a ready part that waited for its turn (`waiting_turn`) while another ran,
   and the Overview's words for it; it is `not_observed` when the plan's `depends_on` put every part after another.
-  For each part: no copy of its own and reviews that read the delivery's branch and folder (`lf_one_copy`), at least
+  For each part: no turn or copy of its own and reviews that read the project's branch and its worktree
+  (`lf_one_branch`), at least
   one commit made while its run was on (`lf_part_commits`), its review rounds with the last one `passed`
   (`lf_part_reviews`), its acceptance no earlier than that review (`lf_parts_accepted`), and its reviews' Code
   section naming the commit the part started from (`Task::started_from`) as their base, with the part's first commit
@@ -227,7 +308,8 @@ By scenario:
   answers no dialog. A part's pause or its bot's question is handled as the delivery's own;
   when the PM won't answer a part's bot, the whole delivery is stopped. `large-feature.json` in the trial folder
   holds the plan, each part's run, steps, times, commits and results, every poll's count of running and waiting
-  parts, and the texts the PM read on the Overview.
+  parts, and the texts the PM read on the Overview. `lf_turn_ended` reads the delivery's turn as `qf_turn_ended`
+  does.
 - `lessons`: `ls_proposed` passes when a review of the Feature's code that passed from round 2 on carried a lesson,
   as Sonata recorded it (with its step and round), and fails for a lesson recorded from round 1; it is
   `not_observed` when no review asked for changes that a later round passed, or the round that passed carried none.
@@ -256,15 +338,69 @@ By scenario:
   task asked for none. @dev-writer's tests passed."; `not_observed` when the review ran. `rd_fallback` passes when one reviewer ran in each round
   and the writer's chat has Sonata's notice that says why (`review_not_skipped`, naming `dev-writer` and
   `dev-reviewer`); `not_observed` when the review was skipped or never reached.
-- `publish`: `pub_pushed`: the fake forge's repository gained the delivery's branch at the commit Sonata recorded, and
-  nothing else changed there. `pub_draft`: `gh pr create` got `--draft`, `--repo=<the recorded forge.test/acme/app>`,
-  `--head=<the branch>` and `--base=main`, after a `gh pr list` for that branch, and every `gh` call ran in an empty
-  folder under the data folder. `pub_lookup_first`: a second click answers with the same pull request, and `gh pr
-  create` and the forge's `receive-pack` don't run again. `pub_uncertain`: with `gh pr create` failing after it
-  opened the request and the forge listing nothing yet, the attempt ends `uncertain`, the card says so in the app's
-  words, and Try again, once the forge lists it, finds it: opened once, pushed once. `pub_upstream_untouched`: the
-  `upstream` repository's refs are as they were. `pub_no_tracking_ref`: the practice repository's `refs/remotes/`
-  are as they were: no push left a remote-tracking branch.
+- `turn-queue`:
+  - `tq_waits`: while the first delivery has the branch, the second's turn is `waiting` and the board says it waits
+    for its turn (`waiting_turn`). Its card's headline is the Overview's `waits_turn`, naming the first by its title
+    as working or needing the PM, in the app's words ("Waits for its turn: <title> is changing the code first"). The
+    harness polls for up to two minutes.
+  - `tq_start`: the second took its turn at the commit where the first's turn ended. It is `not_observed` when the
+    first's turn did not end `done`.
+  - `tq_review_base`: each review of the second got a Code section naming that commit as its base ("(from `…`)") and
+    as the commit the delivery started from ("This delivery started from commit `…`").
+  - `tq_finished`: both tasks finished and succeeded.
+- `held-discard` and `held-keep` (`hd_*`, `hk_*`):
+  - `*_held`: once cancelled, the turn ended `held` with the writer's commits, the task is in Needs you, and its card
+    shows the Keep or Discard line.
+  - `*_waits`: the next delivery waits for its turn, its card naming the held one ("keep or discard the changes of
+    <title> first").
+  - `hd_discarded`: the turn is `discarded`, the branch is back at the turn's start, and `refs/sonata/discarded/<task>`
+    is at the commit where the turn ended.
+  - `hk_kept`: the turn is `kept`, the branch is still where it ended, and the card says "You kept its changes."
+  - `*_next_start`: the next delivery took its turn at the held one's start (discard) or end (keep).
+- `new-branch`:
+  - `nb_refused_busy` and `nb_refused_held`: Start a new branch was refused with `projectBranchBusy`, then
+    `projectBranchHeld`, and the app's words for each name the delivery.
+  - `nb_accepted`: once the PM kept its changes, it was accepted, and the old branch is `retiring` or `retired`.
+  - `nb_next_branch`: the next delivery took its turn on a new ready branch, named as Sonata names the next one
+    (`sonata/price-list-trial-2`, or the first free `-N` after earlier scenarios' branches). The branch and the
+    delivery both started from main's tip.
+  - `nb_next_finished`: that delivery finished and succeeded.
+  - `nb_old_kept`: the old branch is put away and its ref still points where it did, so the kept commits stay.
+  - `nb_earlier`: the Overview lists the old branch under earlier branches. The Overview lists only a branch whose
+    pull request has an address. This one has none, since `publish` runs later, so the check is `not_observed` unless
+    a pull request was opened for it. `pub_earlier` covers the listing.
+- `publish`:
+  - `pub_pushed`: the fake forge's repository gained the project's branch at the reviewed commit Sonata recorded, and
+    nothing else changed there.
+  - `pub_draft`: `gh pr create` got `--draft`, `--repo=<the recorded forge.test/acme/app>`, `--head=<the branch>` and
+    `--base=main`, after a `gh pr list` for that branch, and every `gh` call ran in an empty folder under the data
+    folder.
+  - `pub_lookup_first`: a second click with nothing new answers with the same pull request. Because Sonata knows its
+    number, it is `updated`. `gh pr create`, the forge's `receive-pack` and `gh pr edit` don't run.
+  - `pub_uncertain`: with the pull request gone from the forge, the first click asks before opening another
+    (`confirm_create`). With `gh pr create` failing after it opened one and the forge listing nothing yet, the
+    confirmed attempt ends `uncertain`, and the branch panel says so in the app's words. Try again, once the forge
+    lists the request, finds it. Over the three clicks it opened once and pushed once.
+  - `pub_earlier`: after Start a new branch, the Overview lists the branch under earlier branches with that pull
+    request's address.
+  - `pub_upstream_untouched`: the `upstream` repository's refs are as they were.
+  - `pub_no_tracking_ref`: the practice repository's `refs/remotes/` are as they were: no push left or moved a
+    remote-tracking branch.
+- `publish-update`:
+  - `pu_delivery`: the added Quick fix succeeded, and its turn ended `done` on the same branch with commits.
+  - `pu_unpublished`: the Overview counts the deliveries the pull request lacks as the engine does, and the panel's
+    button reads "Update pull request (1 new delivery)".
+  - `pu_pushed`: Update pull request ended `updated` with that delivery's reviewed head, after one push that moved the
+    forge's branch fast-forward (the old head leads to the new one) and nothing else there, and no `gh pr create`.
+  - `pu_body`: `gh pr edit` ran once, by the pull request's number. The description it got (`state/edited.md`) has
+    one `## <title>` heading per delivery the engine lists, in order: both deliveries at least. It names the pushed
+    commit as `Reviewed commit:`.
+  - `pu_nothing_new`: another click with nothing new answers `updated`, runs no `gh pr create`, push or `gh pr edit`,
+    and the panel says "Every finished delivery is in the pull request."
+
+  `pub_uncertain` and `pub_earlier` are then recorded at its end, as `publish` records them without it.
+  `pub_upstream_untouched` and `pub_no_tracking_ref` are read again for its own clicks; a failure `publish` saw
+  stays.
 
 ## Results, 2026-12-06
 
