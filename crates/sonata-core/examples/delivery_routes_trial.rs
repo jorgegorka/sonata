@@ -532,11 +532,18 @@ fn refuse_used(layout: &Layout) -> Res<()> {
 
 /// After the folders exist: no link leads out of the isolation folder.
 fn refuse_links(paths: &[&Path]) -> Res<()> {
-    let isolation = std::fs::canonicalize(ISOLATION).map_err(|e| format!("{ISOLATION}: {e}"))?;
+    // Unit tests run Sonata's engine in a temporary folder, which may be anywhere on Linux.
+    let root = if cfg!(test) { std::env::temp_dir() } else { PathBuf::from(ISOLATION) };
+    let isolation = std::fs::canonicalize(&root).map_err(|e| format!("{}: {e}", root.display()))?;
     for path in paths {
         let real = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if !real.starts_with(&isolation) || real != *path {
-            return Err(format!("{} leads to {}: the trial keeps to {ISOLATION}", path.display(), real.display()));
+            return Err(format!(
+                "{} leads to {}: the trial keeps to {}",
+                path.display(),
+                real.display(),
+                root.display()
+            ));
         }
     }
     Ok(())
@@ -9227,11 +9234,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_bridge_sonata_cannot_serve_fails_the_trial_and_results_say_why() {
-        std::fs::create_dir_all(ISOLATION).unwrap();
-        // A trial folder this long puts the bridge's socket past the length a Unix socket's path may have.
+        // A trial folder this long puts the bridge's socket past the length a Unix socket's path may have: 104 bytes
+        // on macOS, 108 on Linux.
         let prefix = format!("bridge-{}", "x".repeat(130));
-        let dir = tempfile::Builder::new().prefix(&prefix).tempdir_in(ISOLATION).unwrap();
-        let trial = trial_in(dir.path(), &["--dry"]);
+        let dir = tempfile::Builder::new().prefix(&prefix).tempdir().unwrap();
+        // The harness refuses a folder named through a link, as macOS's temporary folder is.
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        assert!(AppPaths::new(root.join("data"), root.join("bots")).bridge_socket().as_os_str().len() > 108);
+        let trial = trial_in(&root, &["--dry"]);
         let user = UserEnv { search_path: String::new(), server_env: vec![] };
         // The bridge fails before Herdr is asked anything, and a dry runtime refuses every bot start.
         let ended = trial.with_engine(PathBuf::from("/nonexistent/herdr"), &user).await;
@@ -9242,7 +9252,7 @@ mod tests {
         assert!(!trial.finish(ended), "a trial Sonata could not run in must not succeed");
         assert!(trial.results.lock().unwrap().bots_started.is_empty());
         assert_eq!(trial.results.lock().unwrap().failed(), ["trial_outcome"]);
-        let saved: Value = serde_json::from_slice(&std::fs::read(dir.path().join("results.json")).unwrap()).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(root.join("results.json")).unwrap()).unwrap();
         let checks = saved["checks"].as_array().unwrap();
         let outcome = checks.iter().find(|c| c["id"] == "trial_outcome").unwrap();
         assert_eq!(outcome["status"], "failed");
