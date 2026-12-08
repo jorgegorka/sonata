@@ -23,8 +23,10 @@ export function taskExecution(item: WorkItem, input: BoardInput): BoardTask | nu
     archived_at: item.archived_at, opened_by: s.id === root.id ? null : root.id }));
   const task = (item.archived_at ? buildDoneTasks({ sessions, activity: input.activity }) : buildTasks({ ...input, sessions }))[0];
   if (!task) return null;
-  const column = item.archived_at ? "done" : item.state === "finished" ? "finished"
-    : item.state === "needs_you" || task.column === "needs_you" ? "needs_you" : "running";
+  // A task's result may come in while one of its bots still works or waits for the user; its card shows that first.
+  const column = item.archived_at ? "done"
+    : item.state === "needs_you" || task.column === "needs_you" ? "needs_you"
+    : item.state === "finished" && task.column === "finished" ? "finished" : "running";
   return { ...task, workItem: item, column, kind: column === "finished" ? "finished" : column === "done" ? "done"
     : task.kind === "finished" ? "working" : task.kind, quietSince: item.archived_at ?? item.finished_at ?? task.quietSince };
 }

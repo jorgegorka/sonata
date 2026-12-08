@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Tasks
+
+- A task no longer moves to **Finished** while one of its bots still works or
+  waits for you. Its card stays in **Running** or **Needs you** until every bot is
+  done.
+- Chatting with a delivery's bot after its step no longer finishes the delivery
+  while later steps still run. The bot's answer reaches you, and the delivery
+  finishes when its workflow does. A delivery that an earlier version finished
+  this way opens again when Sonata starts.
+
 ## 2.0.2 — 2026-12-07
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

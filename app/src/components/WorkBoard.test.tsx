@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { BotView, SessionView, WorkItem } from "../api";
+import type { BotView, RunGlance, SessionActivity, SessionView, WorkItem } from "../api";
 import { taskExecution, taskProgress } from "../workItems";
 import i18n from "../i18n";
 import WorkBoard from "./WorkBoard";
@@ -83,6 +83,21 @@ describe("unified tasks", () => {
   it("does not finish an idle conversation without an explicit result", () => {
     const execution=taskExecution(item("parent"),{sessions:[session("parent")],...data,paused:false,limits:[],providers:{b:"claude"}});
     expect(execution?.column).toBe("running");
+  });
+  const glance = (status: RunGlance["status"]) => ({ status, holder: null }) as RunGlance;
+  const activityOf = (id: string, workflow: RunGlance | null): SessionActivity => ({ session_id:id,working_on:null,queued:0,question:null,last_sent:null,cut_off:null,last_reply:null,last_for_user_at:null,run_of:null,workflow });
+  it.each([
+    { what: "a helper still works", helper: { status: "working" } as Partial<SessionView>, run: null, column: "running" },
+    { what: "a helper asks the user", helper: { waiting_question_id: "q", waiting_since: "2026-11-27T10:30:00Z" }, run: null, column: "needs_you" },
+    { what: "its workflow waits for the user", helper: {}, run: "paused", column: "needs_you" },
+    { what: "its workflow still runs", helper: {}, run: "running", column: "running" },
+    { what: "everything is quiet", helper: {}, run: "finished", column: "finished" },
+  ] as const)("puts a finished task in $column while $what", ({ helper, run, column }) => {
+    const sessions = [session("parent"), { ...session("helper"), opened_by: "parent", ...helper }];
+    const activity: Record<string, SessionActivity> = run === null ? {} : { parent: activityOf("parent", glance(run)) };
+    const finished = item("parent", { state: "finished", outcome: "succeeded", session_ids: ["parent", "helper"], finished_at: "2026-11-27T10:20:00Z" });
+    const execution = taskExecution(finished, { sessions, ...data, activity, paused: false, limits: [], providers: { b: "claude" } });
+    expect(execution?.column).toBe(column);
   });
   it("counts only direct children, including Done, and distinguishes unsuccessful outcomes", () => {
     const items=[item("parent"),item("a",{parent_id:"parent",state:"finished"}),item("b",{parent_id:"parent",state:"done",outcome:"failed"}),item("grandchild",{parent_id:"a",state:"finished"})];
