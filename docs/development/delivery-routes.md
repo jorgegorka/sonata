@@ -745,7 +745,9 @@ the options):
 
 - In `dispatch_orchestration`, when the orchestration's session belongs to a
   delivery (`root_brief` is some: `Engine::delivery_of_session`,
-  `engine/delivery.rs`), no task starts while another task of any orchestration
+  `engine/delivery.rs`; the delivery has a ready copy, or none because it started
+  with separate copies off, whatever they are set to now, and its parts then
+  share the user's checkout), no task starts while another task of any orchestration
   under the same root is Running. Then at most one ready task starts, the first in
   plan order. The store's dispatch checks it again in the transaction that starts
   the task, so two dispatches at once can't both start one.
@@ -1295,19 +1297,25 @@ delivery's copy of the code.
     copy, or has not started yet and copies are on. The New task form says so
     under the workflow and keeps Create off for a new delivery while copies are
     off (`provesDefect`, `app/src/workflows.ts`); a subtask's delivery copy is the
-    engine's to judge;
+    engine's to judge. A subtask of a delivery that started without a copy is
+    refused with `deliveryProofStartedWithoutCopy` (§4.3) instead, whatever
+    copies are set to now: they decide only when a delivery starts, so turning
+    them on gives it none, and only a new task can run the workflow;
   - a task made while copies were on that starts after they were turned off
     (`start_work_item`): it fails with the refusal's text, as a copy that can't be
     made does (`deliveryCopyFailed`), unless its delivery already has a ready copy;
   - a run started from a chat (`start_workflow`, `sbot workflow run`; both
     `start_run_by`) or a part a bot plans (`prepare_orchestration_tasks`), unless
     the delivery the chat belongs to has a ready copy. Outside a delivery it never
-    has one, so there it is refused whatever the setting;
+    has one, so there it is refused whatever the setting. In a delivery that
+    started without a copy, it is refused with `deliveryProofStartedWithoutCopy`,
+    whatever the setting too;
   - a bot's suggestion (`sbot board propose`) while copies are off, in English
     (§4.4), so no card leads to the refusal.
 
   A delivery that already works in its copy keeps proving there after copies are
-  turned off.
+  turned off, and one that started without a copy still has none to prove in
+  after they are turned on.
 - **What it can't tell.** That the one test is the defect's: the bot's reason
   names it and the reviewer reads the test.
 
@@ -1349,6 +1357,7 @@ setup, so `deliveryWorkflowGone` only appears in a race. `WorkflowNotFound(id)`
 | `deliveryRoleMissing { role }` | the role's bot is gone | as in §4.2 |
 | `workflowNeedsDelivery { workflow }` | a role workflow with no Delivery setup | {{workflow}} works on the project's code. Set up delivery for this project first. |
 | `deliveryProofNeedsCopies { workflow }` | create, start or plan a run of a workflow that proves a defect where it would have no copy of the code of its own (§3.18); a task that can't start for it fails with the text | {{workflow}} proves the defect with commits in its own copy of the code. Turn on “Give each task its own copy of the code” in Delivery setup to run it. |
+| `deliveryProofStartedWithoutCopy { workflow }` | create a subtask, or plan or start a run from a chat, of a workflow that proves a defect under a root task that has started and has no copy of the code: a delivery that started without one, whatever separate copies are set to now (§3.18) | {{workflow}} proves the defect with commits in its delivery's own copy of the code, and this delivery started without one. Start it as a new task on the board, with “Give each task its own copy of the code” on in Delivery setup. |
 
 ### 4.4 Bridge (English, `ErrorCode::BadRequest`)
 

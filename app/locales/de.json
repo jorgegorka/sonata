@@ -896,6 +896,7 @@
     "deliveryTargetRequired": "Gib den Branch an, in den Pull Requests gehen.",
     "deliveryCopyFailed": "Sonata konnte für diese Aufgabe keine Kopie des Codes vorbereiten: {{error}}",
     "deliveryProofNeedsCopies": "{{workflow}} weist den Fehler mit Commits in einer eigenen Kopie des Codes nach. Schalte in der Auslieferungs-Einrichtung „Jeder Aufgabe eine eigene Kopie des Codes geben“ ein, um ihn auszuführen.",
+    "deliveryProofStartedWithoutCopy": "{{workflow}} weist den Fehler mit Commits in der eigenen Kopie des Codes seiner Auslieferung nach, und diese Auslieferung wurde ohne eine gestartet. Starte ihn als neue Aufgabe auf dem Board, mit „Jeder Aufgabe eine eigene Kopie des Codes geben“ eingeschaltet in der Auslieferungs-Einrichtung.",
     "deliveryNotSet": "Speichere die Auslieferungs-Einrichtung, bevor du sie prüfst.",
     "deliveryCheckRunning": "Die Prüfung der Einrichtung läuft noch.",
     "deliveryCheckNoBot": "Wähle einen Bot, der den Code schreibt oder testet, bevor du die Tests oder den Browser prüfst.",

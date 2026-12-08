@@ -206,6 +206,15 @@ fn copy_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
     )
 }
 
+/// The Code section that names the user's repository, as `d`'s settings make it for a delivery without a copy.
+fn repository_section(d: &Delivery) -> String {
+    format!(
+        "Code:\nThe code is in `{}`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
+         {OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
+        canonical(d.repo.path())
+    )
+}
+
 /// `copy_section` as a part of the delivery is told it: from the commit the delivery's branch was at as it started.
 fn part_section(d: &Delivery, row: &DeliveryWorkspace) -> String {
     let start = git_in(Path::new(&row.path), &["rev-parse", &row.branch]);
@@ -532,12 +541,7 @@ async fn with_separate_copies_off_bots_are_told_the_repository_and_no_copy_is_ma
     assert_eq!(copy_row(&d, &started.id), None);
     assert!(!task_folder(&d, &started).exists());
     assert_eq!(worktrees(&d.repo).len(), 1);
-    let section = format!(
-        "Code:\nThe code is in `{}`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
-         {OWN_DESKTOP}\n{OWN_PROGRAMS}\n\
-         Test environment: Start Postgres first.",
-        canonical(d.repo.path())
-    );
+    let section = repository_section(&d);
     let [request] = &requests(&d.h, &only_session(&d.h, &d.writer))[..] else { panic!("one request") };
     assert!(request.contains(&format!("\n\n{section}\n\n")), "{request}");
     assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
@@ -3017,11 +3021,20 @@ async fn with_separate_copies_off_no_folder_is_looked_in() {
 
 /// Saves `d`'s Delivery setup again with separate copies off, as an admin does while deliveries still work.
 fn turn_copies_off(d: &Delivery) {
+    save_copies(d, false);
+}
+
+/// Saves `d`'s Delivery setup again with separate copies on, as an admin does while deliveries still work.
+fn turn_copies_on(d: &Delivery) {
+    save_copies(d, true);
+}
+
+fn save_copies(d: &Delivery, on: bool) {
     let saved = d.h.engine.delivery_settings().unwrap().settings.expect("saved settings");
     let input = DeliverySettingsInput {
         repository: saved.repository,
         base_branch: saved.base_branch,
-        separate_copies: false,
+        separate_copies: on,
         workflows: saved.workflows,
         test_command: saved.test_command,
         test_environment: saved.test_environment,
@@ -3031,7 +3044,7 @@ fn turn_copies_off(d: &Delivery) {
         allow_no_review: saved.allow_no_review,
     };
     d.h.engine.save_delivery_settings(input).unwrap();
-    assert!(!d.h.engine.delivery_settings().unwrap().settings.unwrap().separate_copies);
+    assert_eq!(d.h.engine.delivery_settings().unwrap().settings.unwrap().separate_copies, on);
 }
 
 #[tokio::test]
@@ -3194,4 +3207,100 @@ async fn a_task_that_waits_with_a_copy_made_before_copies_were_turned_off_is_tol
     assert!(request.contains(&format!("\n\n{}\n\n", copy_section(&d, &row))), "{request}");
     assert_eq!(copy_row(&d, &waiting.id), Some(row), "the same copy");
     assert_eq!(worktrees(&d.repo).len(), 2, "no other copy: {:?}", worktrees(&d.repo));
+}
+
+// Separate copies decide only when a delivery starts, both ways: a delivery that started without a copy of its own
+// works in the user's repository until it is over, even once copies are turned on.
+
+#[tokio::test]
+async fn a_delivery_started_with_copies_off_is_still_told_the_repository_after_copies_are_turned_on() {
+    let d = delivery_with(false);
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    turn_copies_on(&d);
+
+    assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
+    let [review] = &requests(&d.h, &only_session(&d.h, &d.reviewer))[..] else { panic!("one request") };
+    assert!(review.contains(&format!("\n\n{}\n\n", repository_section(&d))), "a later step: {review}");
+    assert_eq!(review.matches("Code:").count(), 1, "{review}");
+    assert_eq!(copy_row(&d, &started.id), None, "no copy is made mid-delivery");
+    assert!(!task_folder(&d, &started).exists());
+    assert_eq!(worktrees(&d.repo).len(), 1);
+}
+
+#[tokio::test]
+async fn trying_a_step_again_or_starting_the_delivery_again_after_copies_are_turned_on_makes_no_copy() {
+    let d = delivery_with(false);
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    assert!(hand_in(&d.h, &only_session(&d.h, &d.writer), "Wrote it.", None).await.ok);
+    let review = only_session(&d.h, &d.reviewer);
+    assert!(hand_in(&d.h, &review, "The database is down.", Some(Verdict::Blocked)).await.ok);
+    assert_eq!(run_status(&d, &started), RunStatus::Paused);
+    turn_copies_on(&d);
+
+    // A task starts once: it no longer waits, so starting it again does nothing.
+    d.h.engine.start_work_item(&started.id).unwrap();
+    d.h.engine.retry_step(run_id(&started), None).unwrap();
+    settle().await;
+
+    let [_, again] = &requests(&d.h, &review)[..] else { panic!("a second request") };
+    assert!(again.contains(&repository_section(&d)), "{again}");
+    assert_eq!(again.matches("Code:").count(), 1, "{again}");
+    assert_eq!(copy_row(&d, &started.id), None, "no copy is made from the base over the bots' work");
+    assert!(!task_folder(&d, &started).exists());
+    assert_eq!(worktrees(&d.repo).len(), 1);
+}
+
+#[tokio::test]
+async fn a_delivery_that_starts_after_copies_are_turned_on_gets_its_copy() {
+    let d = delivery_with(false);
+    let before = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    turn_copies_on(&d);
+
+    let after = task(&d, &d.code, "Add PDF export");
+    settle().await;
+
+    let row = copy_row(&d, &after.id).expect("its copy");
+    assert_eq!(row.status, WorkspaceStatus::Ready);
+    let [first] = &requests(&d.h, &open_step(&d, &after))[..] else { panic!("one request") };
+    assert!(first.contains(&format!("\n\n{}\n\n", copy_section(&d, &row))), "{first}");
+    assert_eq!(copy_row(&d, &before.id), None, "the delivery that started before has none");
+    assert_eq!(worktrees(&d.repo).len(), 2);
+}
+
+/// The writer's first step of a delivery `d` started with copies off plans two parts, after `then` changed the
+/// setup: they share the user's checkout, so they run one at a time, and each is told the repository.
+async fn parts_in_the_repository(then: fn(&Delivery)) {
+    use TaskState::{AwaitingReview, Running, Waiting};
+    let d = delivery_with(false);
+    let root = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    then(&d);
+    let planner = only_session(&d.h, &d.writer);
+    let asked = d.h.engine.session_messages(&planner.id).unwrap().remove(0);
+    let tasks = vec![bot_part("a", &d.reviewer), bot_part("b", &d.reviewer)];
+    let plan = Plan { title: "Parts".into(), goal: "Build it in parts.".into(), tasks };
+    let run = d.h.engine.start_orchestration(&planner.id, &asked.id, "parts", plan).unwrap();
+
+    assert_eq!(states(&d, &run), [Running, Waiting]);
+    assert!(card(&d, &run, "b").await.waiting_turn);
+    let a = card(&d, &run, "a").await;
+    let brief = request_of(&d, &a.id).await;
+    assert!(brief.contains(&format!("\n\n{}\n\n", repository_section(&d))), "{brief}");
+    assert!(hand_in(&d.h, &chat_of(&d, &a.id).await, "Part a is built.", None).await.ok);
+    assert_eq!(states(&d, &run), [AwaitingReview, Running], "the next part starts once one finishes");
+    assert_eq!(copy_row(&d, &root.id), None);
+    assert_eq!(worktrees(&d.repo).len(), 1);
+}
+
+#[tokio::test]
+async fn parts_of_a_delivery_without_a_copy_start_one_at_a_time() {
+    parts_in_the_repository(|_| {}).await;
+}
+
+#[tokio::test]
+async fn parts_of_a_delivery_started_with_copies_off_still_start_one_at_a_time_after_copies_are_turned_on() {
+    parts_in_the_repository(turn_copies_on).await;
 }

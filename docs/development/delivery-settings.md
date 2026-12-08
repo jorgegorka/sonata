@@ -411,7 +411,10 @@ or, for a bot task, before the first message is written (`:376-391`):
 1. If settings are missing or the task is not a delivery, it returns `None`.
    If separate copies are off, no row is made: it returns a brief that names the
    repository, or the task's `ready` copy when one was made before separate
-   copies were turned off (a start that made the copy and then failed).
+   copies were turned off (a start that made the copy and then failed). Only a
+   waiting task starts, and a root task waits only until its first bot is asked,
+   so a delivery that started without a copy never gets one here once copies are
+   turned on.
 2. `INSERT OR IGNORE` a row with status `creating`. The primary key means only
    one call creates the copy. A call that finds a `ready` row reuses it. A call that
    finds `creating` leaves the task pending until the next pass.
@@ -595,15 +598,24 @@ finished task (`engine/work_items.rs:7-13`) changes nothing: its copy is already
 gone.
 
 **Settings changes.** Running tasks keep their copy and their row's repository
-and base. New tasks use the new settings. Turning separate copies off affects only
-tasks that start afterwards: a delivery whose copy is `ready` keeps working in it,
-the engine keeps reading it for its checks (approved files on disk, the receipt's
-candidate, proofs, the programs bots left running; `ready_copy` asks only for the
-`ready` row, not for the setting), and `tidy_copies` removes it once the delivery
-is over, as before. A workflow that proves a defect needs a copy to prove it in, so
-with separate copies off a new delivery of it is refused, and one made earlier
-that starts afterwards without a `ready` copy fails, with `deliveryProofNeedsCopies`
-(delivery-routes.md §3.18).
+and base. New tasks use the new settings. Separate copies decide only when a
+delivery starts, both ways. Turning them off affects only tasks that start
+afterwards: a delivery whose copy is `ready` keeps working in it, the engine keeps
+reading it for its checks (approved files on disk, the receipt's candidate,
+proofs, the programs bots left running; `ready_copy` asks only for the `ready`
+row, not for the setting), and `tidy_copies` removes it once the delivery is over,
+as before. Turning them on affects only tasks that start afterwards too: a
+delivery that started without a copy has no row, and keeps working in the user's
+repository until it is over. Its later steps, chats and parts are still told the
+repository (`root_brief` names it for a delivery with no row, whatever the
+setting), and its parts still run one at a time, since they share that checkout.
+Nothing makes it a copy from the base mid-delivery, which would leave the bots'
+work in the user's checkout behind: its root task has started, and only a waiting
+task starts. A workflow that proves a defect needs a copy to prove it in, so with
+separate copies off a new delivery of it is refused, and one made earlier that
+starts afterwards without a `ready` copy fails, with `deliveryProofNeedsCopies`;
+inside a delivery that started without a copy it is refused whatever the setting,
+with `deliveryProofStartedWithoutCopy` (delivery-routes.md §3.18).
 
 **What the engine does to the user's repository** (the only writes):
 
@@ -668,7 +680,8 @@ To stop a program you started, use its process id or the port it listens on, nev
 Test environment: <test environment>
 ```
 
-When separate copies are off, the first two lines become "The code is in
+For a delivery without a copy (it started with separate copies off, whatever
+they are set to now), the first two lines become "The code is in
 `<repository>`. New work starts from branch `<base_branch>`." A part of a larger
 delivery in a copy names the commit it started from in place of `<base_branch>`,
 followed by a line saying it is one part of a larger change

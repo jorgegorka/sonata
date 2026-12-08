@@ -27,16 +27,20 @@
   the version you saw. If a bot changed or deleted it while you looked, Sonata
   asks you to approve the new version before the next step starts or the
   delivery finishes.
-- Turning off **Give each task its own copy of the code** in Delivery setup now
-  applies to new deliveries only. Deliveries already working in their own copy
-  keep their checks until they finish, such as asking again when an approved file
-  changes, and Sonata still removes their copy once they are over.
+- Turning **Give each task its own copy of the code** on or off in Delivery
+  setup now applies to new deliveries only. Deliveries already working in their
+  own copy keep their checks until they finish, such as asking again when an
+  approved file changes, and Sonata still removes their copy once they are over.
+  A delivery that started without its own copy keeps working in your folder:
+  its bots are still told where the code is, and its parts still run one at a
+  time.
 - A task that asked for no review is now reviewed when its code changed after
   the writer's test run, for example by a subtask. The task's chat says so.
 - **Dev: Fix a defect** needs each task to have its own copy of the code. With
   **Give each task its own copy of the code** off in Delivery setup, Sonata now
   says so before the delivery starts, instead of the bot finding out after doing
-  the work.
+  the work. Inside a delivery that started without its own copy, Sonata asks you
+  to start it as a new task instead.
 - Publishing a delivery through a remote that has its own proxy no longer fails
   after the push, and a remote set to use no proxy is respected. Sonata now
   checks the pushed branch through the same proxy as the push, and through the

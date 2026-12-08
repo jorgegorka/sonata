@@ -180,7 +180,9 @@ The route proves from receipts and commits that a test failed before the fix and
   labels the status "Failed as expected (shows the defect)".
 - **Where it runs.** Only where its run has the delivery's own copy of the code, where the engine reads the commits:
   with separate copies off, a new delivery of it is refused before any bot works, with `deliveryProofNeedsCopies`
-  (delivery-routes.md §3.18). A delivery that already has its copy keeps proving there.
+  (delivery-routes.md §3.18). A delivery that already has its copy keeps proving there. Inside a delivery that
+  started without a copy it is refused whatever the setting, with `deliveryProofStartedWithoutCopy`: turning copies
+  on gives no copy to a delivery that has started.
 - **What it can't tell.** That the test tests the reported defect. The independent confirm step judges that.
 
 ### 2.5 Publication in the engine

@@ -896,6 +896,7 @@
     "deliveryTargetRequired": "Name the branch pull requests go into.",
     "deliveryCopyFailed": "Sonata could not prepare a copy of the code for this task: {{error}}",
     "deliveryProofNeedsCopies": "{{workflow}} proves the defect with commits in its own copy of the code. Turn on “Give each task its own copy of the code” in Delivery setup to run it.",
+    "deliveryProofStartedWithoutCopy": "{{workflow}} proves the defect with commits in its delivery's own copy of the code, and this delivery started without one. Start it as a new task on the board, with “Give each task its own copy of the code” on in Delivery setup.",
     "deliveryNotSet": "Save the Delivery setup before checking it.",
     "deliveryCheckRunning": "The setup check is still running.",
     "deliveryCheckNoBot": "Choose a bot that writes or tests the code before checking the tests or the browser.",

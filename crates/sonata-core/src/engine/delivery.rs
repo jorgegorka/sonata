@@ -588,9 +588,11 @@ impl Engine {
     }
 
     /// The copy of the code a root task in a workflow that changes code works in: made on its first start, found
-    /// again on a later one. With separate copies off, no copy is made: its bots are told the repository, or the
-    /// task's ready copy when one was made before separate copies were turned off. A copy that cannot be made is
-    /// recorded as failed, with nothing of it left in Sonata's folder.
+    /// again on a later one while the task still waits. With separate copies off, no copy is made: its bots are told
+    /// the repository, or the task's ready copy when one was made before separate copies were turned off. Only a
+    /// waiting task starts (`start_work_item`), so a delivery that started without a copy never gets one here once
+    /// copies are turned on: it works in the repository until it is over (`root_brief`). A copy that cannot be made
+    /// is recorded as failed, with nothing of it left in Sonata's folder.
     pub(super) fn ensure_copy(&self, item: &WorkItem) -> Result<Workspace> {
         let Some(root) = self.store.root_task(&item.id)?.filter(|root| root.id == item.id) else {
             return Ok(Workspace::None);
@@ -640,8 +642,8 @@ impl Engine {
 
     /// The commit the branch of the delivery the chat `session` belongs to is at, read in its ready copy when a part
     /// of the delivery starts (`CodeBrief::part_start`). None without a ready copy, as for a delivery that started
-    /// with separate copies off: Sonata runs no Git in the user's own checkout for this. None too when Git fails, which
-    /// is logged; the part's steps then name the delivery's base branch, as before.
+    /// with separate copies off, whatever they are set to now: Sonata runs no Git in the user's own checkout for this.
+    /// None too when Git fails, which is logged; the part's steps then name the delivery's base branch, as before.
     pub(super) fn part_start(&self, session: &str) -> Result<Option<String>> {
         let Some((row, folders)) = self.ready_folders(self.store.root_task_of_session(session)?)? else {
             return Ok(None);
@@ -753,14 +755,18 @@ impl Engine {
         })
     }
 
-    /// The root's copy while it is ready, or the repository when the root is a delivery without separate copies.
+    /// The root's copy while it is ready, or the repository when the root is a delivery that has no copy: it started
+    /// with separate copies off. Separate copies decide only when a delivery starts (`ensure_copy`, at the root task's
+    /// one start), so such a delivery is told the repository until it is over, even once copies are turned on. None
+    /// while the root's copy is being made, once making it failed or it was removed with its delivery over, and for a
+    /// root that is no delivery.
     fn root_brief(&self, root: Option<RootTask>) -> Result<Option<CodeBrief>> {
         let Some(root) = root else { return Ok(None) };
         let store = self.store.scoped(&root.project_id);
         let Some(settings) = store.delivery_settings()? else { return Ok(None) };
         let copy = match store.delivery_copy(&root.id)? {
             Some(row) if row.status == WorkspaceStatus::Ready => Some(row),
-            None if !settings.separate_copies && self.delivers(&root, &settings)? => None,
+            None if self.delivers(&root, &settings)? => None,
             _ => return Ok(None),
         };
         let browser = self.browser_check(&root.project_id, &settings)?;
@@ -889,8 +895,10 @@ impl Engine {
     /// A workflow with a step that proves a defect (`VerdictRule.proves`) proves it with the commits Sonata reads in its
     /// delivery's own copy of the code (`gates::fails_first`, `gates::passes_after`): Sonata runs no Git in the user's
     /// own checkout. So a run of it starts only where it has such a copy: the delivery `root` has a ready one, or, for
-    /// a delivery that has not started yet (`fresh`), Delivery setup gives each task its own copy. A delivery that has
-    /// its copy keeps it after separate copies are turned off. Refused before anything is made, so no bot works on a
+    /// a delivery that has not started yet (`fresh`), Delivery setup gives each task its own copy. Separate copies
+    /// decide only when a delivery starts: one that has its copy keeps it after they are turned off, and one that
+    /// started without a copy gets none after they are turned on, so it is refused whatever they are set to now, with
+    /// its own refusal: only a new task can run the workflow. Refused before anything is made, so no bot works on a
     /// defect it can't prove.
     pub(super) fn check_proof_copy(
         &self,
@@ -902,14 +910,16 @@ impl Engine {
         if def.steps.iter().all(|step| crate::workflow::gates::proves(step).is_none()) {
             return Ok(());
         }
-        let ready = match root {
-            Some(root) => self.store.delivery_copy(root)?.is_some_and(|row| row.status == WorkspaceStatus::Ready),
-            None => false,
-        };
-        if ready || (fresh && self.store.delivery_settings()?.is_some_and(|settings| settings.separate_copies)) {
+        let workflow = workflow.to_string();
+        match root.map(|root| self.store.delivery_copy(root)).transpose()? {
+            Some(Some(row)) if row.status == WorkspaceStatus::Ready => return Ok(()),
+            Some(None) if !fresh => return Err(Refusal::DeliveryProofStartedWithoutCopy { workflow }.into()),
+            _ => {}
+        }
+        if fresh && self.store.delivery_settings()?.is_some_and(|settings| settings.separate_copies) {
             return Ok(());
         }
-        Err(Refusal::DeliveryProofNeedsCopies { workflow: workflow.to_string() }.into())
+        Err(Refusal::DeliveryProofNeedsCopies { workflow }.into())
     }
 
     /// The chat `session` belongs to a task inside a delivery.

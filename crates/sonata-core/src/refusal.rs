@@ -286,6 +286,14 @@ pub enum Refusal {
          of the code” in Delivery setup to run it."
     )]
     DeliveryProofNeedsCopies { workflow: String },
+    /// A run of such a workflow inside a delivery that started without a copy of the code of its own. Separate copies
+    /// decide only when a delivery starts, so turning them on gives it none: only a new task can run the workflow.
+    #[error(
+        "{workflow} proves the defect with commits in its delivery's own copy of the code, and this delivery started \
+         without one. Start it as a new task on the board, with “Give each task its own copy of the code” on in \
+         Delivery setup."
+    )]
+    DeliveryProofStartedWithoutCopy { workflow: String },
     #[error("the delivery settings are not saved yet")]
     DeliveryNotSet,
     #[error("the setup check is still running")]
@@ -468,6 +476,7 @@ impl Refusal {
             Refusal::DeliveryTargetRequired => "deliveryTargetRequired",
             Refusal::DeliveryCopyFailed { .. } => "deliveryCopyFailed",
             Refusal::DeliveryProofNeedsCopies { .. } => "deliveryProofNeedsCopies",
+            Refusal::DeliveryProofStartedWithoutCopy { .. } => "deliveryProofStartedWithoutCopy",
             Refusal::DeliveryNotSet => "deliveryNotSet",
             Refusal::DeliveryCheckRunning => "deliveryCheckRunning",
             Refusal::DeliveryCheckNoBot => "deliveryCheckNoBot",
@@ -576,9 +585,9 @@ impl Refusal {
             Refusal::ImportDependsOn(name) => json!({ "name": name }),
             Refusal::DeliveryRepositoryNotGit { path } => json!({ "path": path }),
             Refusal::DeliveryBaseBranchUnknown { branch } => json!({ "branch": branch }),
-            Refusal::DeliveryWorkflowOwnCopy { workflow } | Refusal::DeliveryProofNeedsCopies { workflow } => {
-                json!({ "workflow": workflow })
-            }
+            Refusal::DeliveryWorkflowOwnCopy { workflow }
+            | Refusal::DeliveryProofNeedsCopies { workflow }
+            | Refusal::DeliveryProofStartedWithoutCopy { workflow } => json!({ "workflow": workflow }),
             Refusal::DeliveryRoleMissing { role } | Refusal::DeliveryRoleNotSet { role } => {
                 json!({ "role": role.as_str() })
             }
@@ -747,6 +756,7 @@ impl Refusal {
             Refusal::DeliveryTargetRequired,
             Refusal::DeliveryCopyFailed { error: "the repository has no branch main".into() },
             Refusal::DeliveryProofNeedsCopies { workflow: "Dev: Fix a defect".into() },
+            Refusal::DeliveryProofStartedWithoutCopy { workflow: "Dev: Fix a defect".into() },
             Refusal::DeliveryNotSet,
             Refusal::DeliveryCheckRunning,
             Refusal::DeliveryCheckNoBot,
@@ -884,6 +894,12 @@ mod tests {
              own copy of the code” in Delivery setup to run it."
         );
         assert!(Refusal::examples().iter().any(|e| e.code() == "deliveryProofNeedsCopies"));
+        let started = Refusal::DeliveryProofStartedWithoutCopy { workflow: "Dev: Fix a defect".into() };
+        assert_eq!(
+            (started.code(), started.params()),
+            ("deliveryProofStartedWithoutCopy", json!({ "workflow": "Dev: Fix a defect" }))
+        );
+        assert!(Refusal::examples().iter().any(|e| e.code() == "deliveryProofStartedWithoutCopy"));
     }
 
     #[test]

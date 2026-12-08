@@ -1585,6 +1585,12 @@ async fn master_sees_the_defect_route_with_when_to_use_it() {
 const NEEDS_COPIES: &str = "Dev: Fix a defect proves the defect with commits in its own copy of the code. Turn on \
                             “Give each task its own copy of the code” in Delivery setup to run it.";
 
+/// The refusal of Dev: Fix a defect inside a delivery that started without a copy of its own: turning copies on
+/// gives it none, so only a new task can run it.
+const STARTED_WITHOUT_COPY: &str = "Dev: Fix a defect proves the defect with commits in its delivery's own copy of \
+                                    the code, and this delivery started without one. Start it as a new task on the \
+                                    board, with “Give each task its own copy of the code” on in Delivery setup.";
+
 /// Saves the project's Delivery setup with separate copies of the code `on` or off.
 fn separate_copies(p: &Project, on: bool) {
     p.h.engine.save_delivery_settings(DeliverySettingsInput { separate_copies: on, ..settings(p) }).unwrap();
@@ -1601,6 +1607,10 @@ fn refusal_of<T>(made: sonata_core::Result<T>) -> (&'static str, String) {
 
 fn needs_copies() -> (&'static str, String) {
     ("deliveryProofNeedsCopies", NEEDS_COPIES.to_string())
+}
+
+fn started_without_copy() -> (&'static str, String) {
+    ("deliveryProofStartedWithoutCopy", STARTED_WITHOUT_COPY.to_string())
 }
 
 /// The runs of workflows the project has, in any state.
@@ -1673,16 +1683,9 @@ async fn a_defect_delivery_that_has_its_copy_still_proves_the_defect_there_after
     assert_eq!((proved.failed_at, proved.passes_at), (tested, Some(fixed)));
 }
 
-#[tokio::test]
-async fn a_part_that_proves_a_defect_is_added_only_to_a_delivery_that_has_its_own_copy() {
-    let p = project().await;
-    let with_copy = start(&p, "Dev: Quick fix", "Fix the export button label").await;
-    separate_copies(&p, false);
-    let without = start(&p, "Dev: Quick fix", "Fix the import button label").await;
-    let writer = at(&p, run_of(&without), "change", &p.writer).await;
-
-    let request = p.h.engine.get_workflow_run(run_of(&without)).unwrap().visits[0].request_message.clone();
-    let plan = sonata_core::orchestration::Plan {
+/// A plan of one part that runs Dev: Fix a defect.
+fn defect_part() -> sonata_core::orchestration::Plan {
+    sonata_core::orchestration::Plan {
         title: "Keep the zero in small cents".into(),
         goal: "Prices keep their cents".into(),
         tasks: vec![sonata_core::orchestration::TaskSpec {
@@ -1695,18 +1698,55 @@ async fn a_part_that_proves_a_defect_is_added_only_to_a_delivery_that_has_its_ow
             files: vec![],
             manual_start: false,
         }],
-    };
-    let planned = p.h.engine.start_orchestration(&writer.id, &request, "defect-part", plan);
-    assert_eq!(refusal_of(planned), needs_copies(), "a bot's part");
+    }
+}
 
-    let under = |parent: &WorkItem| NewWorkItem {
+/// A board task that runs Dev: Fix a defect under `parent`.
+fn defect_under(parent: &WorkItem) -> NewWorkItem {
+    NewWorkItem {
         parent_id: Some(parent.id.clone()),
         ..task(FIX_A_DEFECT, "Keep the zero in small cents", ReviewDepth::One)
-    };
-    assert_eq!(refusal_of(p.h.engine.create_work_item(under(&without))), needs_copies(), "a subtask on the board");
+    }
+}
+
+#[tokio::test]
+async fn a_part_that_proves_a_defect_is_added_only_to_a_delivery_that_has_its_own_copy() {
+    let p = project().await;
+    let with_copy = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    separate_copies(&p, false);
+    let without = start(&p, "Dev: Quick fix", "Fix the import button label").await;
+    let writer = at(&p, run_of(&without), "change", &p.writer).await;
+
+    let request = p.h.engine.get_workflow_run(run_of(&without)).unwrap().visits[0].request_message.clone();
+    let planned = p.h.engine.start_orchestration(&writer.id, &request, "defect-part", defect_part());
+    assert_eq!(refusal_of(planned), started_without_copy(), "a bot's part");
+
+    let made = p.h.engine.create_work_item(defect_under(&without));
+    assert_eq!(refusal_of(made), started_without_copy(), "a subtask on the board");
     assert_eq!(runs(&p), 2, "no run is made");
-    let kept = p.h.engine.create_work_item(under(&with_copy));
+    let kept = p.h.engine.create_work_item(defect_under(&with_copy));
     assert!(kept.is_ok(), "the delivery that has a copy keeps it: {kept:?}");
+}
+
+#[tokio::test]
+async fn a_delivery_that_started_without_a_copy_gets_none_to_prove_a_defect_in_once_copies_are_turned_on() {
+    let p = project().await;
+    separate_copies(&p, false);
+    let without = start(&p, "Dev: Quick fix", "Fix the import button label").await;
+    let writer = at(&p, run_of(&without), "change", &p.writer).await;
+    separate_copies(&p, true);
+
+    let request = p.h.engine.get_workflow_run(run_of(&without)).unwrap().visits[0].request_message.clone();
+    let planned = p.h.engine.start_orchestration(&writer.id, &request, "defect-part", defect_part());
+    assert_eq!(refusal_of(planned), started_without_copy(), "a bot's part");
+    let made = p.h.engine.create_work_item(defect_under(&without));
+    assert_eq!(refusal_of(made), started_without_copy(), "a subtask on the board");
+    assert_eq!(runs(&p), 1, "no run is made");
+    assert!(!has_copy(&p, &without), "nor a copy");
+
+    let defect = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
+    assert_eq!(path(&p, run_of(&defect)), ["reproduce"], "a new task proves it in its own copy");
+    copy_of(&p, &defect);
 }
 
 #[tokio::test]
