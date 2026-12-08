@@ -1862,7 +1862,13 @@ two gaps T11a left:
   error; a failed removal becomes the install's error, and the next preview lists
   what is left. They are part of the confirmation token. Tasks that ran them keep
   their snapshots (`store/orchestration.rs:545-546`), and tasks not yet started keep
-  their assigned definition;
+  their assigned definition. The install's one backup file
+  (`sonata-config-before-import-<stamp>.yaml`) holds their full definitions with the
+  skills, bots and workflows it replaces, and is written before anything is written
+  or removed (`apply_config_plan`'s `removed`); an update that only removes them
+  still writes one. If the backup can't be written, nothing is installed or removed.
+  The result's backup notice says "What the update replaced or removed"
+  (`builtinPack.backupTrash`, `builtinPack.backupKept`);
 - `dev-coordinator` is not deleted: deleting a bot deletes its chats, and those hold
   the history of earlier deliveries. The preview says it is no longer used
   (`unused`, `builtinPack.unused`).

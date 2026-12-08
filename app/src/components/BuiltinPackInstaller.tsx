@@ -145,7 +145,7 @@ export default function BuiltinPackInstaller({ disabled, onBusy, onImported, onR
         </div>
       </>}
       {report && <>
-        <ImportResult report={report} onClose={close} />
+        <ImportResult report={report} onClose={close} backupTexts="builtinPack" />
         {!complete && <div><button disabled={locked} onClick={() => void preview(providers)}>{t("builtinPack.retry")}</button></div>}
       </>}
     </>}

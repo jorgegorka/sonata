@@ -33,6 +33,12 @@
   says so before the delivery starts, instead of the bot finding out after doing
   the work.
 
+### Workflows
+
+- Updating the built-in Development pack now backs up the earlier workflows it
+  removes, such as **Dev: Review change**, in the same file as the rest of what
+  it replaces, so your changes to them can be imported back.
+
 ## 2.0.2 — 2026-12-07
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

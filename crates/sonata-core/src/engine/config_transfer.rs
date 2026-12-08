@@ -512,11 +512,13 @@ impl Engine {
             tracing::info!(path = %path.display(), "the file or the install changed since the preview: nothing imported");
             return Ok(ImportOutcome::Changed { preview: plan.preview });
         }
-        Ok(ImportOutcome::Done { report: self.apply_config_plan(plan, mode)? })
+        Ok(ImportOutcome::Done { report: self.apply_config_plan(plan, mode, &[])? })
     }
 
+    /// Applies `plan` in `mode` after backing up what it replaces and `removed`: the workflows the caller deletes once
+    /// the plan is in place. A file import removes none.
     // Both file imports and built-in packs hold the import lock before applying a plan.
-    fn apply_config_plan(&self, plan: Plan, mode: ImportMode) -> Result<ImportReport> {
+    fn apply_config_plan(&self, plan: Plan, mode: ImportMode, removed: &[Workflow]) -> Result<ImportReport> {
         let replace = mode == ImportMode::AddAndReplace;
         if !(if replace { plan.preview.can_replace } else { plan.preview.can_add_new }) {
             return Err(Refusal::ImportTemplateConflicts.into());
@@ -526,7 +528,7 @@ impl Engine {
         let bots: Vec<BotStep> = plan.bots.into_iter().filter(|step| replace || step.existing.is_none()).collect();
         let workflows: Vec<WorkflowStep> =
             plan.workflows.into_iter().filter(|step| replace || step.existing.is_none()).collect();
-        let backup = match self.write_backup(&skills, &bots, &workflows) {
+        let backup = match self.write_backup(&skills, &bots, &workflows, removed) {
             Ok(backup) => backup,
             Err(e) => {
                 tracing::warn!(error = %e, "could not back up what the import replaces: nothing imported");
@@ -543,15 +545,19 @@ impl Engine {
         Ok(ImportReport { written, backup, error })
     }
 
+    /// Writes one file with the skills, bots and workflows the steps replace, and the workflows in `removed`, in
+    /// the format an import reads. Nothing when there is none of them.
     fn write_backup(
         &self,
         skills: &[SkillStep],
         bots: &[BotStep],
         workflows: &[WorkflowStep],
+        removed: &[Workflow],
     ) -> Result<Option<PathBuf>> {
         let old_skills: Vec<&Skill> = skills.iter().filter_map(|step| step.existing.as_ref()).collect();
         let old_bots: Vec<&Bot> = bots.iter().filter_map(|step| step.existing.as_ref()).collect();
-        let old_workflows: Vec<&Workflow> = workflows.iter().filter_map(|step| step.existing.as_ref()).collect();
+        let old_workflows: Vec<&Workflow> =
+            workflows.iter().filter_map(|step| step.existing.as_ref()).chain(removed).collect();
         if old_skills.is_empty() && old_bots.is_empty() && old_workflows.is_empty() {
             return Ok(None);
         }
@@ -597,7 +603,8 @@ impl Engine {
             bots = old_bots.len(),
             skills = old_skills.len(),
             workflows = old_workflows.len(),
-            "backed up what the import replaces"
+            removed = removed.len(),
+            "backed up what the import replaces or removes"
         );
         Ok(Some(path))
     }

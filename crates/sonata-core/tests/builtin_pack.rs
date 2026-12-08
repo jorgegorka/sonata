@@ -503,3 +503,133 @@ async fn the_pack_plans_every_item_new_and_installs_with_gates_and_roles_before_
         }
     }
 }
+
+/// The configuration in the backup file `report` names. Tests set no Trash, so the file stays where it was written.
+fn backup_of(report: &sonata_core::engine::ImportReport) -> sonata_core::config_file::ConfigFile {
+    let backup = report.backup.as_ref().expect("the install writes a backup").kept_at.clone().unwrap();
+    sonata_core::config_file::read_file(Path::new(&backup)).unwrap().0
+}
+
+/// Installs the pack with the token of a preview taken now; the preview must list `retired` for removal.
+fn update(engine: &Engine, mode: ImportMode, retired: &[&str]) -> sonata_core::Result<BuiltinPackOutcome> {
+    let preview = engine.preview_builtin_pack(PACK, &ImportProviders::new()).unwrap();
+    assert_eq!(sorted(preview.retired.clone()), retired);
+    engine.install_builtin_pack(PACK, &ImportProviders::new(), mode, &preview.preview.token)
+}
+
+#[tokio::test]
+async fn the_update_backs_up_the_retired_workflows_it_removes_with_what_it_replaces() {
+    let h = harness();
+    h.engine.finish_setup(None).unwrap();
+    install_old_pack(&h.engine);
+    let old = h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Dev: Review change").unwrap();
+    let mut def = old.def.clone();
+    def.steps[0].instructions.push_str("\nOur own review rule");
+    h.engine
+        .update_workflow(&old.id, NewWorkflow { name: old.name.clone(), when_to_use: old.when_to_use.clone(), def })
+        .unwrap();
+    // No task ever ran it, so nothing else keeps a copy of it.
+    let BuiltinPackOutcome::Done { report, .. } = update(&h.engine, ImportMode::AddAndReplace, &RETIRED).unwrap()
+    else {
+        panic!("unexpected stale preview")
+    };
+    assert!(report.error.is_none(), "{report:?}");
+    assert_eq!(workflow_names(&h.engine), ROUTES);
+    let file = backup_of(&report);
+    assert_eq!(sorted(file.workflows.iter().map(|w| w.name.clone()).collect()), RETIRED);
+    let review = file.workflows.iter().find(|w| w.name == old.name).unwrap();
+    assert!(review.definition.steps[0].instructions.ends_with("\nOur own review rule"), "{review:?}");
+    assert_eq!(review.definition.steps[0].bot.as_deref(), Some("dev-reviewer"));
+    // What the update replaces is in the same file.
+    assert_eq!(file.skills.iter().map(|s| s.slug.as_str()).collect::<Vec<_>>(), ["dev-delivery"]);
+    assert!(!file.bots.is_empty());
+    assert_eq!(std::fs::read_dir(h.paths.previous_dir()).unwrap().count(), 1, "one backup per install");
+}
+
+#[tokio::test]
+async fn an_update_that_only_removes_retired_workflows_backs_them_up() {
+    let h = harness();
+    install(&h.engine);
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = h.engine.create_bot(codex_bot("Checker")).unwrap();
+    let mut flow = NewWorkflow { name: "Dev: Review change".into(), ..gated_workflow(&writer, &checker) };
+    flow.def.steps[0].instructions = "Write it our way.".into();
+    h.engine.create_workflow(flow).unwrap();
+    let BuiltinPackOutcome::Done { report, preview } =
+        update(&h.engine, ImportMode::AddNew, &["Dev: Review change"]).unwrap()
+    else {
+        panic!("unexpected stale preview")
+    };
+    assert!(report.error.is_none() && report.written.is_empty(), "{report:?}");
+    assert!(complete(&preview) && preview.retired.is_empty(), "{preview:?}");
+    assert_eq!(workflow_names(&h.engine), ROUTES);
+    let file = backup_of(&report);
+    assert!(file.bots.is_empty() && file.skills.is_empty(), "{file:?}");
+    assert_eq!(file.workflows.len(), 1);
+    assert_eq!(file.workflows[0].definition.steps[0].instructions, "Write it our way.");
+    // Importing the backup puts the workflow back.
+    let path = Path::new(report.backup.as_ref().unwrap().kept_at.as_deref().unwrap());
+    let restore = h.engine.preview_config_import(path).unwrap();
+    let ImportOutcome::Done { report } = h.engine.import_config(path, ImportMode::AddNew, &restore.token).unwrap()
+    else {
+        panic!("unexpected stale preview")
+    };
+    assert!(report.error.is_none(), "{report:?}");
+    let back = h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Dev: Review change").unwrap();
+    assert_eq!(back.def.steps[0].instructions, "Write it our way.");
+    assert_eq!(back.def.steps[0].bot_id, writer.id);
+}
+
+#[tokio::test]
+async fn an_update_without_retired_workflows_backs_up_only_what_it_replaces() {
+    let h = harness();
+    install(&h.engine);
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = h.engine.create_bot(codex_bot("Checker")).unwrap();
+    // Not a retired name: the case differs.
+    h.engine
+        .create_workflow(NewWorkflow { name: "dev: review change".into(), ..gated_workflow(&writer, &checker) })
+        .unwrap();
+    let BuiltinPackOutcome::Done { report, .. } = update(&h.engine, ImportMode::AddNew, &[]).unwrap() else {
+        panic!("unexpected stale preview")
+    };
+    assert!(report.error.is_none() && report.written.is_empty() && report.backup.is_none(), "{report:?}");
+    let quick = h.engine.list_workflows().unwrap().into_iter().find(|w| w.name == "Dev: Quick fix").unwrap();
+    let mut def = quick.def.clone();
+    def.steps[0].instructions.push_str("\nCustom instruction");
+    h.engine
+        .update_workflow(&quick.id, NewWorkflow { name: quick.name.clone(), when_to_use: quick.when_to_use, def })
+        .unwrap();
+    let BuiltinPackOutcome::Done { report, .. } = update(&h.engine, ImportMode::AddAndReplace, &[]).unwrap() else {
+        panic!("unexpected stale preview")
+    };
+    assert!(report.error.is_none(), "{report:?}");
+    let file = backup_of(&report);
+    assert!(file.bots.is_empty() && file.skills.is_empty(), "{file:?}");
+    assert_eq!(file.workflows.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Dev: Quick fix"]);
+    assert!(file.workflows[0].definition.steps[0].instructions.ends_with("\nCustom instruction"));
+    assert!(workflow_names(&h.engine).contains(&"dev: review change".to_string()));
+}
+
+#[tokio::test]
+async fn a_backup_that_cannot_be_written_keeps_the_retired_workflows() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness();
+    install(&h.engine);
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let checker = h.engine.create_bot(codex_bot("Checker")).unwrap();
+    let flow = h
+        .engine
+        .create_workflow(NewWorkflow { name: "Dev: Deliver batch".into(), ..gated_workflow(&writer, &checker) })
+        .unwrap();
+    let previous = h.paths.previous_dir();
+    std::fs::create_dir_all(&previous).unwrap();
+    std::fs::set_permissions(&previous, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let outcome = update(&h.engine, ImportMode::AddNew, &["Dev: Deliver batch"]);
+    std::fs::set_permissions(&previous, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(h.engine.list_workflows().unwrap().iter().any(|w| w.id == flow.id), "nothing is removed");
+    assert_eq!(std::fs::read_dir(&previous).unwrap().count(), 0);
+    let preview = h.engine.preview_builtin_pack(PACK, &ImportProviders::new()).unwrap();
+    assert_eq!(preview.retired, ["Dev: Deliver batch"]);
+}

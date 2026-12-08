@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { BuiltinPackOutcome, BuiltinPackPreview } from "../api";
+import type { BuiltinPackOutcome, BuiltinPackPreview, ImportReport } from "../api";
 import i18n from "../i18n";
 import BuiltinPackInstaller from "./BuiltinPackInstaller";
 
@@ -86,6 +86,27 @@ it("removes earlier workflows even when nothing else changed", async () => {
   expect(host.textContent).not.toContain("These tasks use the earlier pack");
   await click("Install");
   expect(mocks.install).toHaveBeenCalledExactlyOnceWith("development-delivery", "add_new", "fresh", providers);
+});
+
+/** A complete install that wrote nothing and backed up to `backup`. */
+const backedUp = (backup: ImportReport["backup"]): BuiltinPackOutcome =>
+  ({ outcome: "done", preview: { ...initial, workflow_id: "feature-id" }, report: { written: [], error: null, backup } });
+
+it("says where the backup is when the update only removed earlier workflows", async () => {
+  mocks.preview.mockResolvedValue({ ...initial, retired: ["Dev: Deliver batch"] });
+  mocks.install.mockResolvedValueOnce(backedUp({ file_name: "sonata-config-before-import-1.yaml", kept_at: null }));
+  await open();
+  await click("Install");
+  expect(host.textContent).toContain("What the update replaced or removed is in the Trash as sonata-config-before-import-1.yaml.");
+  expect(host.textContent).not.toContain("What was replaced");
+  expect(host.textContent).not.toContain("Nothing was written");
+});
+
+it("says where a backup that could not go to the Trash is kept", async () => {
+  await open();
+  mocks.install.mockResolvedValueOnce(backedUp({ file_name: "b.yaml", kept_at: "/data/previous/b.yaml" }));
+  await click("Install");
+  expect(host.textContent).toContain("What the update replaced or removed is kept at /data/previous/b.yaml.");
 });
 
 it("no longer says a coordinator checks the browser tools", async () => {

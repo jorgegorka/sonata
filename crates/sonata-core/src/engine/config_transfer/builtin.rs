@@ -195,7 +195,7 @@ impl Engine {
     }
 
     /// Removes `retired`, each only if it still has its retired name. Runs and tasks that used one keep their copy
-    /// of it.
+    /// of it, and the install's backup holds each definition.
     fn remove_retired(&self, retired: &[Workflow]) -> Result<()> {
         for workflow in retired {
             let current = self.store.get_workflow(&workflow.id)?;
@@ -381,7 +381,9 @@ impl Engine {
         if preview.preview.token != token {
             return Ok(BuiltinPackOutcome::Changed { preview });
         }
-        let mut report = self.apply_config_plan(plan, mode)?;
+        // The backup holds the earlier workflows with what the pack replaces: without it nothing is written or
+        // removed.
+        let mut report = self.apply_config_plan(plan, mode, &retired)?;
         // The earlier workflows go only once everything the pack has is in place.
         if report.error.is_none() {
             if let Err(e) = self.remove_retired(&retired) {

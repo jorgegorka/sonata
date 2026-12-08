@@ -11,6 +11,8 @@
     "affectedProjects": "Projets utilisant la compétence partagée : {{projects}}",
     "retired": "Ne font plus partie du pack et sont supprimés : {{workflows}}",
     "unused": "N’est plus utilisé par le pack et reste là, avec ses discussions : {{bots}}",
+    "backupTrash": "Ce que la mise à jour a remplacé ou supprimé est dans la Corbeille sous le nom {{file}}. Importez-le avec Ajouter et remplacer pour le rétablir.",
+    "backupKept": "Ce que la mise à jour a remplacé ou supprimé est conservé dans {{path}}. Importez-le avec Ajouter et remplacer pour le rétablir.",
     "oldBatches": "Ces tâches utilisent l’ancien pack et ne fonctionneront plus après la mise à jour : {{tasks}}. Terminez-les ou annulez-les d’abord si vous le pouvez.",
     "contents": "Inclus : {{workflows}} workflows · {{bots}} assistants · {{skills}} compétence",
     "changed": "Votre configuration a changé depuis cet aperçu. Vérifiez les composants actualisés avant l’installation.",

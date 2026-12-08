@@ -11,6 +11,8 @@
     "affectedProjects": "Shared skill used by projects: {{projects}}",
     "retired": "No longer part of the pack, and removed: {{workflows}}",
     "unused": "No longer used by the pack, and kept with its chats: {{bots}}",
+    "backupTrash": "What the update replaced or removed is in the Trash as {{file}}. Import it with Add and replace to put it back.",
+    "backupKept": "What the update replaced or removed is kept at {{path}}. Import it with Add and replace to put it back.",
     "oldBatches": "These tasks use the earlier pack and stop working after the update: {{tasks}}. Finish or cancel them first if you can.",
     "contents": "Included: {{workflows}} workflows · {{bots}} helpers · {{skills}} skill",
     "changed": "Your setup changed since this preview. Review the updated components before installing.",

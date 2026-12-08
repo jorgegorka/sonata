@@ -214,7 +214,7 @@ impl Engine {
         if !plan.preview.can_import {
             return Ok(WorkflowImportOutcome::Blocked { preview: plan.preview });
         }
-        let backup = self.write_backup(&plan.skills, &plan.bots, &plan.workflows)?;
+        let backup = self.write_backup(&plan.skills, &plan.bots, &plan.workflows, &[])?;
         let mut written = Vec::new();
         let error =
             self.write_steps(plan.skills, plan.bots, plan.workflows, &mut written).err().map(|e| error_value(&e));

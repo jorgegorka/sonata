@@ -11,6 +11,8 @@
     "affectedProjects": "Projekte, die den gemeinsamen Skill verwenden: {{projects}}",
     "retired": "Nicht mehr Teil des Pakets und daher entfernt: {{workflows}}",
     "unused": "Vom Paket nicht mehr verwendet und mit seinen Chats behalten: {{bots}}",
+    "backupTrash": "Was das Update ersetzt oder entfernt hat, liegt im Papierkorb als {{file}}. Importiere es mit Hinzufügen und ersetzen, um es zurückzuholen.",
+    "backupKept": "Was das Update ersetzt oder entfernt hat, liegt in {{path}}. Importiere es mit Hinzufügen und ersetzen, um es zurückzuholen.",
     "oldBatches": "Diese Aufgaben nutzen das frühere Paket und funktionieren nach dem Update nicht mehr: {{tasks}}. Schließe sie vorher ab oder brich sie ab, wenn du kannst.",
     "contents": "Enthalten: {{workflows}} Workflows · {{bots}} Assistenten · {{skills}} Skill",
     "changed": "Deine Konfiguration hat sich seit dieser Vorschau geändert. Prüfe die aktualisierten Komponenten vor der Installation.",

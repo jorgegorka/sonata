@@ -3,11 +3,17 @@ import type { ImportReport } from "../api";
 import { groupWritten, itemName } from "../configImport";
 import { errorMessage } from "../errors";
 
-export default function ImportResult({ report, onClose }: { report: ImportReport; onClose: () => void }) {
+/** `backupTexts` is the group of the backup notice's texts: a built-in pack's update also backs up the workflows it
+ * removes, so a backup can come with nothing written. */
+export default function ImportResult({ report, onClose, backupTexts = "config" }: {
+  report: ImportReport;
+  onClose: () => void;
+  backupTexts?: "config" | "builtinPack";
+}) {
   const { t } = useTranslation();
   return (
     <div className="config-panel">
-      {report.written.length === 0 && !report.error && <p className="muted">{t("config.nothing")}</p>}
+      {report.written.length === 0 && !report.error && !report.backup && <p className="muted">{t("config.nothing")}</p>}
       {groupWritten(report.written).map((group) => (
         <div key={group.kind}>
           <strong>{t(`config.${group.kind}`)}</strong>
@@ -23,8 +29,8 @@ export default function ImportResult({ report, onClose }: { report: ImportReport
       {report.backup && (
         <p className="muted">
           {report.backup.kept_at
-            ? t("config.backupKept", { path: report.backup.kept_at })
-            : t("config.backupTrash", { file: report.backup.file_name })}
+            ? t(`${backupTexts}.backupKept`, { path: report.backup.kept_at })
+            : t(`${backupTexts}.backupTrash`, { file: report.backup.file_name })}
         </p>
       )}
       {report.error && <p className="error-text">{t("config.failed", { error: errorMessage(t, report.error) })}</p>}

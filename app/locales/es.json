@@ -11,6 +11,8 @@
     "affectedProjects": "Proyectos que usan la habilidad compartida: {{projects}}",
     "retired": "Ya no forman parte del paquete y se eliminan: {{workflows}}",
     "unused": "El paquete ya no lo usa, y se conserva con sus chats: {{bots}}",
+    "backupTrash": "Lo que la actualización reemplazó o eliminó está en la Papelera como {{file}}. Impórtalo con Añadir y reemplazar para recuperarlo.",
+    "backupKept": "Lo que la actualización reemplazó o eliminó se guardó en {{path}}. Impórtalo con Añadir y reemplazar para recuperarlo.",
     "oldBatches": "Estas tareas usan el paquete anterior y dejarán de funcionar tras la actualización: {{tasks}}. Si puedes, termínalas o cancélalas antes.",
     "contents": "Incluye: {{workflows}} flujos · {{bots}} ayudantes · {{skills}} habilidad",
     "changed": "Tu configuración ha cambiado desde esta vista previa. Revisa los componentes actualizados antes de instalar.",
