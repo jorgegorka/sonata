@@ -928,7 +928,8 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "new-branch",
         "nb_earlier",
-        "The Overview lists the old branch under earlier branches once it has a pull request",
+        "The Overview lists the old branch under earlier branches with its finished deliveries, and its pull request \
+         when it has one",
     ),
     check(
         Runs::Live,
@@ -946,7 +947,8 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "publish",
         "pub_lookup_first",
-        "A second click with nothing new answers with the pull request, and opens, pushes and edits nothing",
+        "A second click with nothing new answers with the pull request as it was, says it changed nothing, and opens, \
+         pushes and edits nothing",
     ),
     check(Runs::Live, "publish", "pub_upstream_untouched", "The upstream remote's repository is unchanged"),
     check(Runs::Live, "publish", "pub_no_tracking_ref", "The practice repository's refs/remotes/ are unchanged"),
@@ -991,7 +993,8 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "publish-update",
         "pu_nothing_new",
-        "A second Update with nothing new pushes, opens and edits nothing, and the panel says it is up to date",
+        "A second Update with nothing new pushes, opens and edits nothing, says it changed nothing, and the panel says \
+         it is up to date",
     ),
 ];
 
@@ -1640,7 +1643,10 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
     let earlier: Vec<Value> = list("earlier").iter().map(|e| e["title"].clone()).collect();
     let earlier_branches: Vec<Value> = list("earlier_branches")
         .iter()
-        .map(|e| json!({"id": e["id"], "branch": e["branch"], "url": e["publication"]["url"]}))
+        .map(|e| {
+            let deliveries = branch_deliveries_text(e["deliveries"].as_u64().unwrap_or(0), w);
+            json!({"id": e["id"], "branch": e["branch"], "deliveries": deliveries, "url": e["publication"]["url"]})
+        })
         .collect();
     json!({
         "deliveries": deliveries, "needs_you": tasks("needs_you"), "waiting": tasks("waiting"), "earlier": earlier,
@@ -1668,6 +1674,9 @@ fn code_text(copy: &Value, turn: &Value, w: &Words) -> Option<String> {
                 Some("moved") => lines.push(w.t("overview.heldMoved", &[])),
                 _ => {}
             }
+            if present(&turn["leftovers"]).is_some() && turn["hold"] != "moved" {
+                lines.push(w.t("overview.heldLeftovers", &[]));
+            }
         }
         Some("kept") => lines.push(w.t("overview.kept", &[])),
         Some("discarded") => lines.push(w.t("overview.discarded", &[])),
@@ -1676,14 +1685,21 @@ fn code_text(copy: &Value, turn: &Value, w: &Words) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
-/// The project's branch as its panel on the Overview reads (`ProjectBranchPanel.tsx`): its name, how many deliveries
-/// changed the code on it, whether Sonata can't use it or is putting it away, its pull request and the panel's button.
-fn branch_text(branch: &Value, w: &Words) -> Value {
-    let Some(b) = present(branch) else { return Value::Null };
-    let deliveries = match b["deliveries"].as_u64().unwrap_or(0) {
+/// How many finished deliveries a branch holds, as its panel and the earlier branches say (`deliveriesText`).
+fn branch_deliveries_text(count: u64, w: &Words) -> String {
+    match count {
         0 => w.t("overview.branch.none", &[]),
         n => w.count("overview.branch.deliveries", n, &[]),
-    };
+    }
+}
+
+/// The project's branch as its panel on the Overview reads (`ProjectBranchPanel.tsx`): its name, how many finished
+/// deliveries are on it and which works on it now, whether Sonata can't use it or is putting it away, its pull request
+/// and the panel's button.
+fn branch_text(branch: &Value, w: &Words) -> Value {
+    let Some(b) = present(branch) else { return Value::Null };
+    let deliveries = branch_deliveries_text(b["deliveries"].as_u64().unwrap_or(0), w);
+    let working = present(&b["working"]).map(|title| w.t("overview.branch.working", &[("title", text(title))]));
     let state = if present(&b["problem"]).is_some() {
         Some(w.t("overview.branch.problem", &[]))
     } else {
@@ -1692,7 +1708,7 @@ fn branch_text(branch: &Value, w: &Words) -> Value {
     json!({
         "id": b["id"], "branch": b["branch"], "status": b["status"], "busy": b["busy"],
         "name": w.t("overview.branch.name", &[("branch", text(&b["branch"]))]), "deliveries": deliveries,
-        "state": state, "publication": publication_text(&b["publication"], w),
+        "working": working, "state": state, "publication": publication_text(&b["publication"], w),
         "button": publication_button(b["publishable"] == true, &b["publication"], w),
     })
 }
@@ -3310,26 +3326,45 @@ fn refused_status(answer: &Result<(), Value>, code: &str, title: &str, w: &Words
 }
 
 /// `nb_earlier` and `pub_earlier`: the Overview's earlier branches (`earlier`, as the app gets them) list the
-/// branch `id` with its pull request's address `url`. The Overview lists only a branch whose pull request has an
-/// address (`earlier_branches`), so a branch with none is not observed when it is not listed.
-fn earlier_status(earlier: &[Value], id: &str, url: Option<&str>) -> (Status, String) {
+/// branch `id` with the finished deliveries it holds, `finished`, and its pull request's address `url` when it has one.
+/// A branch with neither needn't be listed, so one that isn't is not observed.
+fn earlier_status(earlier: &[Value], id: &str, url: Option<&str>, finished: u64) -> (Status, String) {
     let listed = earlier.iter().find(|e| e["id"] == id);
-    match (listed, url) {
-        (Some(e), Some(url)) if e["publication"]["url"] == url => {
-            (Status::Passed, format!("listed under earlier branches as {} with {url}", text(&e["branch"])))
+    let has = url.map_or_else(|| "no pull request".to_string(), |url| url.to_string());
+    match listed {
+        Some(e) if e["deliveries"].as_u64() != Some(finished) => {
+            (Status::Failed, format!("listed with {} finished deliveries, not {finished}", text(&e["deliveries"])))
         }
-        (Some(e), _) => (
+        Some(e) if e["publication"]["url"].as_str() != url => (
             Status::Failed,
-            format!("listed with {}, not {}", text(&e["publication"]["url"]), url.unwrap_or("no address")),
+            format!("listed with {}, not {has}", e["publication"]["url"].as_str().unwrap_or("no pull request")),
         ),
-        (None, Some(url)) => (Status::Failed, format!("not listed under earlier branches, though it has {url}")),
-        (None, None) => (
-            Status::NotObserved,
-            "not listed: the Overview lists an earlier branch only once its pull request has an address, and this \
-             one has none"
-                .into(),
+        Some(e) => (
+            Status::Passed,
+            format!(
+                "listed under earlier branches as {} with {finished} finished deliveries and {has}",
+                text(&e["branch"])
+            ),
+        ),
+        None if finished == 0 && url.is_none() => {
+            (Status::NotObserved, "not listed: it holds no finished delivery and has no pull request".into())
+        }
+        None => (
+            Status::Failed,
+            format!("not listed under earlier branches, though it holds {finished} finished deliveries and {has}"),
         ),
     }
+}
+
+/// How many finished deliveries the project's branch `branch` holds, as the Overview counts them: its turns that
+/// ended done or kept with commits.
+fn finished_on(turns: &[DeliveryTurn], branch: &str) -> u64 {
+    let added = |t: &&DeliveryTurn| {
+        t.branch_id.as_deref() == Some(branch)
+            && matches!(t.state, TurnState::Done | TurnState::Kept)
+            && t.commits.is_some_and(|commits| commits > 0)
+    };
+    turns.iter().filter(added).count() as u64
 }
 
 /// The name Sonata gives the project's next branch: `stem`, else the first of `stem-2`, `stem-3`… that no branch of
@@ -6755,7 +6790,7 @@ impl Ctx<'_> {
             }
         }
 
-        // The old branch: put away, with its commits; under earlier branches only with a pull request.
+        // The old branch: put away, with its commits; under earlier branches with its finished deliveries.
         let left = self.store().project_branch(&old.id).ok().flatten();
         let now = self.rev(&format!("refs/heads/{}", old.branch));
         let (status, detail) = old_kept_status(left.as_ref(), tip.as_deref(), now.as_deref());
@@ -6763,7 +6798,8 @@ impl Ctx<'_> {
         let view = self.overview().await;
         let earlier = view["earlier_branches"].as_array().cloned().unwrap_or_default();
         let url = self.store().branch_publication(&old.id).ok().flatten().and_then(|p| p.url);
-        let (status, detail) = earlier_status(&earlier, &old.id, url.as_deref());
+        let finished = finished_on(&self.store().delivery_turns().unwrap_or_default(), &old.id);
+        let (status, detail) = earlier_status(&earlier, &old.id, url.as_deref(), finished);
         self.t.check("nb_earlier", status, detail, json!({"earlier_branches": earlier, "branch": old.id}));
         let branch = taken.as_ref().map_or("no branch", OnBranch::name).to_string();
         Ok(format!("{} left for {branch}; the next delivery {}", old.branch, ended_reason(&ended)))
@@ -6942,9 +6978,10 @@ impl Ctx<'_> {
         let answer = self.start_new(scenario, branch, "its pull request is open; the next deliveries go on a new one");
         let view = self.overview().await;
         let earlier = view["earlier_branches"].as_array().cloned().unwrap_or_default();
+        let finished = finished_on(&self.store().delivery_turns().unwrap_or_default(), &branch.id);
         let (status, detail) = match &answer {
             Err(e) => (Status::Failed, format!("Start a new branch was refused: {}", error_text(e, &self.t.words))),
-            Ok(()) => earlier_status(&earlier, &branch.id, url.as_deref()),
+            Ok(()) => earlier_status(&earlier, &branch.id, url.as_deref(), finished),
         };
         self.t.check("pub_earlier", status, detail, json!({"earlier_branches": earlier, "url": url}));
         Ok(())
@@ -7374,29 +7411,44 @@ fn error_text(error: &Value, w: &Words) -> String {
 
 /// What the publication panel says about Sonata's last attempt to open or update a draft pull request, a delivery's
 /// or the project branch's (`PublicationPanel.tsx`), its lines joined; None while an attempt runs or when there was
-/// none. A branch's open pull request that has every finished delivery says so.
+/// none. A branch's open pull request says whether it has every finished delivery, or how many it lacks; it says
+/// "updated" only while it lacks none, so never beside Update pull request; and an answer that changed nothing
+/// (`unchanged`) says so instead.
 fn publication_text(record: &Value, w: &Words) -> Option<String> {
     let record = present(record)?;
     let forge = w.t(&format!("deliverySetup.forge_{}", text(&record["forge"])), &[]);
     let state = record["state"].as_str()?;
-    let said = match state {
-        "created" => w.t("publication.opened", &[]),
-        "found" if record["behind"] == true => {
-            format!("{}. {}", w.t("publication.found", &[]), w.t("publication.behind", &[]))
-        }
-        "found" => w.t("publication.found", &[]),
-        "updated" => w.t("publication.updated", &[]),
-        "failed" => w.t("publication.failed", &[("reason", error_text(&record["error"], w))]),
-        "uncertain" => w.t("publication.uncertain", &[("forge", forge.clone())]),
-        "merged" => w.t("publication.merged", &[]),
-        "closed" => w.t("publication.closed", &[("forge", forge)]),
+    let open = matches!(state, "created" | "found" | "updated");
+    let branch = record.get("unpublished").is_some();
+    if open && branch && lacks(record) == 0 && record["unchanged"] == true {
+        return Some(w.t("publication.unchanged", &[]));
+    }
+    let mut lines = match state {
+        "created" => vec![w.t("publication.opened", &[])],
+        "found" => vec![w.t("publication.found", &[])],
+        "updated" if lacks(record) == 0 => vec![w.t("publication.updated", &[])],
+        "updated" => vec![],
+        "failed" => vec![w.t("publication.failed", &[("reason", error_text(&record["error"], w))])],
+        "uncertain" => vec![w.t("publication.uncertain", &[("forge", forge.clone())])],
+        "merged" => vec![w.t("publication.merged", &[])],
+        "closed" => vec![w.t("publication.closed", &[("forge", forge)])],
         _ => return None,
     };
-    let open = matches!(state, "created" | "found" | "updated");
-    if open && record.get("unpublished").is_some() && lacks(record) == 0 {
-        return Some(format!("{said}. {}", w.t("publication.upToDate", &[])));
+    if open && record["behind"] == true {
+        lines.push(w.t("publication.behind", &[]));
     }
-    Some(said)
+    if open && branch && lacks(record) == 0 {
+        lines.push(w.t("publication.upToDate", &[]));
+    }
+    let unpublished = record["unpublished"].as_u64().unwrap_or(0);
+    if open && branch && unpublished > 0 {
+        lines.push(w.count("publication.missing", unpublished, &[]));
+    }
+    let said: Vec<String> = lines.iter().map(|line| line.trim_end_matches('.').to_string()).collect();
+    (!said.is_empty()).then(|| {
+        let last = lines.last().is_some_and(|line| line.ends_with('.'));
+        format!("{}{}", said.join(". "), if last { "." } else { "" })
+    })
 }
 
 /// The finished deliveries an open pull request of the project's branch lacks, as the panel counts them: one at least
@@ -7578,9 +7630,9 @@ fn answered(answer: &Res<Value>) -> Value {
     }
 }
 
-/// `pub_lookup_first`: a second click on the branch's pull request with nothing new answers with it, `updated` as a
-/// branch's is once Sonata knows its number, and opens, pushes and edits nothing (`ran`: the `gh pr create` calls,
-/// pushes and `gh pr edit` calls the click made). Not observed when the first click opened none.
+/// `pub_lookup_first`: a second click on the branch's pull request with nothing new answers with it as the first
+/// left it, saying it changed nothing (`unchanged`), and opens, pushes and edits nothing (`ran`: the `gh pr create`
+/// calls, pushes and `gh pr edit` calls the click made). Not observed when the first click opened none.
 fn lookup_status(first: &Value, again: &Res<Value>, ran: (usize, usize, usize)) -> (Status, String) {
     if !matches!(first["state"].as_str(), Some("created" | "found")) {
         return (Status::NotObserved, format!("the first click left it {}", text(&first["state"])));
@@ -7590,8 +7642,7 @@ fn lookup_status(first: &Value, again: &Res<Value>, ran: (usize, usize, usize)) 
         Err(e) => return (Status::Failed, format!("the second click was refused: {e}")),
     };
     let mut problems = Vec::new();
-    let state = again["state"].as_str();
-    if !(state == first["state"].as_str() || state == Some("updated")) || again["url"] != first["url"] {
+    if again["state"] != first["state"] || again["url"] != first["url"] {
         problems.push(format!(
             "the second click answered {} {}, not {} {}",
             text(&again["state"]),
@@ -7599,6 +7650,9 @@ fn lookup_status(first: &Value, again: &Res<Value>, ran: (usize, usize, usize)) 
             text(&first["state"]),
             text(&first["url"])
         ));
+    }
+    if again["unchanged"] != true {
+        problems.push("the answer doesn't say it changed nothing".into());
     }
     let (creates, pushes, edits) = ran;
     if creates != 0 {
@@ -7835,9 +7889,9 @@ fn body_status(
     }
 }
 
-/// `pu_nothing_new`: a click on the updated pull request with nothing new answered `updated` and ran nothing (`ran`:
-/// the `gh pr create` calls, pushes and `gh pr edit` calls it made), and the panel says it is up to date (`shown`,
-/// containing the app's words `up`).
+/// `pu_nothing_new`: a click on the updated pull request with nothing new answered `updated`, as the update left it,
+/// saying it changed nothing (`unchanged`), and ran nothing (`ran`: the `gh pr create` calls, pushes and `gh pr edit`
+/// calls it made), and the panel says it is up to date (`shown`, containing the app's words `up`).
 fn nothing_new_status(
     again: &Res<Value>,
     ran: (usize, usize, usize),
@@ -7851,6 +7905,9 @@ fn nothing_new_status(
     let mut problems = Vec::new();
     if again["state"] != "updated" {
         problems.push(format!("it ended {}, not updated", text(&again["state"])));
+    }
+    if again["unchanged"] != true {
+        problems.push("the answer doesn't say it changed nothing".into());
     }
     if ran != (0, 0, 0) {
         problems.push(format!("it ran {} gh pr create, {} push(es) and {} gh pr edit", ran.0, ran.1, ran.2));
@@ -10314,15 +10371,20 @@ list
     #[test]
     fn a_second_click_answers_with_the_pull_request_and_runs_nothing() {
         let first = published("created", Some(PULL_1));
-        let (status, detail) = lookup_status(&first, &Ok(first.clone()), (0, 0, 0));
+        let mut same = first.clone();
+        same["unchanged"] = json!(true);
+        let (status, detail) = lookup_status(&first, &Ok(same.clone()), (0, 0, 0));
         assert_eq!(status, Status::Passed, "{detail}");
-        let (status, detail) = lookup_status(&first, &Ok(published("updated", Some(PULL_1))), (0, 0, 0));
-        assert_eq!(status, Status::Passed, "a branch's known pull request is updated: {detail}");
+        let (status, detail) = lookup_status(&first, &Ok(first.clone()), (0, 0, 0));
+        assert_eq!(status, Status::Failed, "it doesn't say it changed nothing: {detail}");
+        let mut updated = published("updated", Some(PULL_1));
+        updated["unchanged"] = json!(true);
+        assert_eq!(lookup_status(&first, &Ok(updated), (0, 0, 0)).0, Status::Failed, "it claims an update");
         assert_eq!(lookup_status(&first, &Ok(published("found", Some(PULL_1))), (0, 0, 0)).0, Status::Failed);
         assert_eq!(lookup_status(&first, &Ok(published("created", Some(PULL_2))), (0, 0, 0)).0, Status::Failed);
-        assert_eq!(lookup_status(&first, &Ok(first.clone()), (1, 0, 0)).0, Status::Failed, "opened again");
-        assert_eq!(lookup_status(&first, &Ok(first.clone()), (0, 1, 0)).0, Status::Failed, "pushed again");
-        assert_eq!(lookup_status(&first, &Ok(first.clone()), (0, 0, 1)).0, Status::Failed, "edited");
+        assert_eq!(lookup_status(&first, &Ok(same.clone()), (1, 0, 0)).0, Status::Failed, "opened again");
+        assert_eq!(lookup_status(&first, &Ok(same.clone()), (0, 1, 0)).0, Status::Failed, "pushed again");
+        assert_eq!(lookup_status(&first, &Ok(same.clone()), (0, 0, 1)).0, Status::Failed, "edited");
         assert_eq!(lookup_status(&first, &Err("refused".into()), (0, 0, 0)).0, Status::Failed);
         let failed = published("failed", None);
         assert_eq!(lookup_status(&failed, &Ok(failed.clone()), (0, 0, 0)).0, Status::NotObserved, "never opened");
@@ -10952,7 +11014,7 @@ list
         let holder = json!({"id": "t1", "title": "Show how many items the list has"});
         let now = json!({"kind": "waits_turn", "holder": holder, "waits_for": "working", "ahead": 0});
         let shown = now_text(&now, &w);
-        assert_eq!(shown, "Waits for its turn: Show how many items the list has is changing the code first");
+        assert_eq!(shown, "Waits for its turn: “Show how many items the list has” is changing the code first");
         let waiting = turn("t2", TurnState::Waiting, None, None, None);
         let read = ("t1", "Show how many items the list has", "working");
         let (status, detail) = waits_status(Some(&waiting), true, &now, &shown, read);
@@ -10968,8 +11030,8 @@ list
         let held = json!({"kind": "waits_turn", "holder": holder, "waits_for": "keep_or_discard", "ahead": 1});
         assert_eq!(
             now_text(&held, &w),
-            "Waits for its turn: keep or discard the changes of Show how many items the list has first · 1 delivery \
-             waits before it"
+            "Waits for its turn: keep or discard the changes of “Show how many items the list has” first · 1 \
+             delivery waits before it"
         );
         let branch = json!({"kind": "waits_turn", "holder": holder, "waits_for": "branch", "ahead": 2});
         assert!(now_text(&branch, &w).starts_with("Waits: Sonata can't use the project's branch"));
@@ -11026,13 +11088,13 @@ list
         assert_eq!((busy["code"].as_str(), busy["params"]["task"].as_str()), (Some("projectBranchBusy"), Some(title)));
         let (status, detail) = refused_status(&Err(busy.clone()), "projectBranchBusy", title, &w);
         assert_eq!(status, Status::Passed, "{detail}");
-        assert!(detail.contains("while Show the cheapest item in bold is working"), "{detail}");
+        assert!(detail.contains("while “Show the cheapest item in bold” is working"), "{detail}");
         assert_eq!(refused_status(&Err(busy.clone()), "projectBranchHeld", title, &w).0, Status::Failed);
         assert_eq!(refused_status(&Err(busy), "projectBranchBusy", "Another task", &w).0, Status::Failed);
         assert_eq!(refused_status(&Ok(()), "projectBranchBusy", title, &w).0, Status::Failed, "accepted");
         let held =
             refusal(&CoreError::Refused(sonata_core::refusal::Refusal::ProjectBranchHeld { task: title.into() }));
-        assert!(error_text(&held, &w).starts_with("Keep or discard the changes of Show the cheapest item in bold"));
+        assert!(error_text(&held, &w).starts_with("Keep or discard the changes of “Show the cheapest item in bold”"));
         assert_eq!(refusal(&CoreError::Internal("disk".into()))["code"], Value::Null);
     }
 
@@ -11070,12 +11132,31 @@ list
         assert_eq!(old_kept_status(None, Some(B), Some(B)).0, Status::Failed);
         assert_eq!(old_kept_status(Some(&retired), None, None).0, Status::NotObserved);
 
-        let earlier = vec![json!({"id": "b1", "branch": PROJECT_BRANCH, "publication": {"url": PULL_1}})];
-        let (status, detail) = earlier_status(&earlier, "b1", Some(PULL_1));
+        let earlier =
+            vec![json!({"id": "b1", "branch": PROJECT_BRANCH, "deliveries": 2, "publication": {"url": PULL_1}})];
+        let (status, detail) = earlier_status(&earlier, "b1", Some(PULL_1), 2);
         assert_eq!(status, Status::Passed, "{detail}");
-        assert_eq!(earlier_status(&earlier, "b1", Some(PULL_2)).0, Status::Failed);
-        assert_eq!(earlier_status(&[], "b1", Some(PULL_1)).0, Status::Failed, "it has a pull request");
-        assert_eq!(earlier_status(&[], "b1", None).0, Status::NotObserved, "the Overview lists only those with one");
+        assert_eq!(earlier_status(&earlier, "b1", Some(PULL_2), 2).0, Status::Failed);
+        assert_eq!(earlier_status(&earlier, "b1", Some(PULL_1), 3).0, Status::Failed, "another count");
+        assert_eq!(earlier_status(&[], "b1", Some(PULL_1), 2).0, Status::Failed, "it has a pull request");
+        // A branch with finished deliveries and no pull request is listed too, without a link.
+        let bare = vec![json!({"id": "b1", "branch": PROJECT_BRANCH, "deliveries": 2, "publication": null})];
+        let (status, detail) = earlier_status(&bare, "b1", None, 2);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert!(detail.ends_with("with 2 finished deliveries and no pull request"), "{detail}");
+        assert_eq!(earlier_status(&bare, "b1", Some(PULL_1), 2).0, Status::Failed, "its pull request isn't shown");
+        assert_eq!(earlier_status(&[], "b1", None, 2).0, Status::Failed, "its work drops out of sight");
+        assert_eq!(earlier_status(&[], "b1", None, 0).0, Status::NotObserved, "nothing to look for on it");
+        let mut turns = vec![
+            turn("t1", TurnState::Done, Some(A), Some(B), Some("2026-12-08T11:00:00Z")),
+            turn("t2", TurnState::Kept, Some(B), Some(C), Some("2026-12-08T12:00:00Z")),
+            turn("t3", TurnState::Discarded, Some(B), Some(C), Some("2026-12-08T13:00:00Z")),
+            turn("t4", TurnState::Done, Some(C), Some(C), Some("2026-12-08T14:00:00Z")),
+            turn("t5", TurnState::Holding, Some(C), None, None),
+        ];
+        turns[3].commits = Some(0);
+        assert_eq!(finished_on(&turns, "b1"), 2, "done and kept with commits");
+        assert_eq!(finished_on(&turns, "b2"), 0);
     }
 
     #[test]
@@ -11083,7 +11164,7 @@ list
         let w = Words::english();
         assert_eq!(w.count("publication.update", 1, &[]), "Update pull request (1 new delivery)");
         assert_eq!(w.count("publication.update", 3, &[]), "Update pull request (3 new deliveries)");
-        assert_eq!(w.count("overview.branch.deliveries", 0, &[]), "0 deliveries on it");
+        assert_eq!(w.count("overview.branch.deliveries", 0, &[]), "0 finished deliveries on it");
 
         let record = |state: &str, unpublished: u64, behind: bool| json!({"state": state, "forge": "github", "url": PULL_1, "behind": behind, "unpublished": unpublished});
         let branch = |publishable: bool, publication: Value| {
@@ -11092,17 +11173,38 @@ list
         };
         let panel = branch_text(&branch(true, Value::Null), &w);
         assert_eq!(panel["name"], "Branch: sonata/price-list-trial");
-        assert_eq!(panel["deliveries"], "2 deliveries on it");
+        assert_eq!(panel["deliveries"], "2 finished deliveries on it");
+        assert_eq!(panel["working"], Value::Null, "no delivery works on it");
         assert_eq!(
             (panel["publication"].clone(), panel["button"].clone()),
             (Value::Null, json!("Open a draft pull request"))
         );
         let panel = branch_text(&branch(true, record("created", 1, false)), &w);
-        assert_eq!(panel["publication"], "Draft pull request opened");
+        assert_eq!(
+            panel["publication"],
+            "Draft pull request opened. 1 finished delivery isn't in the pull request yet."
+        );
         assert_eq!(panel["button"], "Update pull request (1 new delivery)");
         let panel = branch_text(&branch(true, record("updated", 0, false)), &w);
         assert_eq!(panel["publication"], "Pull request updated. Every finished delivery is in the pull request.");
         assert_eq!(panel["button"], Value::Null, "nothing to update");
+        // Updated, then a delivery finished: no "updated" beside the button.
+        let panel = branch_text(&branch(true, record("updated", 1, false)), &w);
+        assert_eq!(panel["publication"], "1 finished delivery isn't in the pull request yet.");
+        assert_eq!(panel["button"], "Update pull request (1 new delivery)");
+        // A click that changed nothing says so.
+        let mut same = record("created", 0, false);
+        same["unchanged"] = json!(true);
+        let panel = branch_text(&branch(true, same), &w);
+        assert_eq!(panel["publication"], "Nothing to update: every finished delivery is already in the pull request.");
+        assert_eq!(panel["button"], Value::Null);
+        let mut working = branch(true, Value::Null);
+        (working["deliveries"], working["working"]) = (json!(0), json!("Add the total"));
+        let panel = branch_text(&working, &w);
+        assert_eq!(
+            (panel["deliveries"].as_str(), panel["working"].as_str()),
+            (Some("No finished delivery on it yet."), Some("“Add the total” is working on it now."))
+        );
         let panel = branch_text(&branch(true, record("found", 0, true)), &w);
         assert_eq!(panel["button"], "Update pull request (1 new delivery)", "behind counts as one");
         assert!(!text(&panel["publication"]).contains("Every finished delivery"));
@@ -11212,9 +11314,13 @@ list
 
         let up = w.t("publication.upToDate", &[]);
         let shown = format!("{}. {up}", w.t("publication.updated", &[]));
-        let again: Res<Value> = Ok(record.clone());
+        let mut same = record.clone();
+        same["unchanged"] = json!(true);
+        let again: Res<Value> = Ok(same);
         let (status, detail) = nothing_new_status(&again, (0, 0, 0), Some(&shown), &up);
         assert_eq!(status, Status::Passed, "{detail}");
+        let silent: Res<Value> = Ok(record.clone());
+        assert_eq!(nothing_new_status(&silent, (0, 0, 0), Some(&shown), &up).0, Status::Failed, "not said");
         assert_eq!(nothing_new_status(&again, (0, 1, 0), Some(&shown), &up).0, Status::Failed, "pushed");
         assert_eq!(nothing_new_status(&again, (0, 0, 1), Some(&shown), &up).0, Status::Failed, "edited");
         assert_eq!(nothing_new_status(&again, (0, 0, 0), Some("Pull request updated"), &up).0, Status::Failed);

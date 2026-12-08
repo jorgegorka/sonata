@@ -23,7 +23,8 @@ pub struct ProjectOverview {
     /// being made or ready, else the newest one Sonata is putting away. None when the project has none, as with copies
     /// off from the start.
     pub branch: Option<ProjectBranchView>,
-    /// The project's earlier branches whose pull request has an address, newest first.
+    /// The project's earlier branches that hold finished deliveries, or whose pull request has an address, newest
+    /// first.
     pub earlier_branches: Vec<EarlierBranch>,
 }
 
@@ -41,8 +42,12 @@ pub struct ProjectBranchView {
     /// The last error while its worktree can't be used, or while putting it away fails. Sonata's words, which name
     /// folders and Git.
     pub problem: Option<String>,
-    /// The finished deliveries on it, done or kept, that added commits.
+    /// The finished deliveries on it, done or kept, that added commits. A delivery that works on it now is not counted
+    /// until its turn ends, though its commits are already there.
     pub deliveries: u32,
+    /// The delivery that works on it now, by its title on one line: it holds the turn on this branch and isn't over.
+    /// None when no delivery does, as while the one that stopped waits for Keep or Discard.
+    pub working: Option<String>,
     /// A delivery of the project holds the turn, was running when the project's branch came, or waits for Keep or
     /// Discard: Start a new branch is refused (§3.10).
     pub busy: bool,
@@ -53,14 +58,19 @@ pub struct ProjectBranchView {
     pub publication: Option<BranchPublication>,
 }
 
-/// A branch the project left for a new one, with its pull request.
+/// A branch the project left for a new one: how many finished deliveries it holds, and its pull request. Its name is
+/// for whoever set up the project, under Details.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EarlierBranch {
     pub id: String,
     pub branch: String,
     /// When Sonata put it away; None while it still does.
     pub retired_at: Option<String>,
-    pub publication: BranchPublication,
+    /// The finished deliveries on it, done or kept, that added commits, as `ProjectBranchView::deliveries` counts them.
+    pub deliveries: u32,
+    /// What Sonata's last attempt to open or update its pull request did; None when it never tried. The pull request
+    /// has an address only once one was opened or found.
+    pub publication: Option<BranchPublication>,
 }
 
 /// A delivery: a root task that runs a workflow that changes code.
@@ -101,10 +111,14 @@ pub struct DeliveryGlance {
 
 /// A delivery's turn on the project's branch, as its card reads it: `held` asks the PM to keep or discard the changes
 /// it left there, and `kept` and `discarded` say what the PM chose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TurnGlance {
     pub state: TurnState,
     pub hold: Option<TurnHold>,
+    /// `refs/sonata/leftovers/<task>`, when the turn's end saved aside work the delivery left that isn't on the
+    /// branch: what it hadn't committed, and the commits of a HEAD a bot left off the branch. Keep doesn't keep it; the
+    /// card says so while the turn is held, and names the ref for whoever set up the project, under Details.
+    pub leftovers: Option<String>,
 }
 
 /// A defect proved test first, as the Overview shows it: the command that runs the test, on one line and cut short,

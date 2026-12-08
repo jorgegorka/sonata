@@ -300,7 +300,9 @@ export type TurnState = "waiting" | "holding" | "adopted" | "held" | "done" | "k
 /** Why a delivery's changes are held: it stopped after committing (`unfinished`), a bot also rewrote earlier deliveries'
  * changes (`rewritten`), or left the code on another branch (`moved`). */
 export type TurnHold = "unfinished" | "rewritten" | "moved";
-export interface TurnGlance { state: TurnState; hold: TurnHold | null }
+/** A delivery's turn on the project's branch. `leftovers`: the ref (`refs/sonata/leftovers/<task>`) under which the turn's
+ * end saved aside work the delivery left that isn't on the branch; Keep doesn't keep it. */
+export interface TurnGlance { state: TurnState; hold: TurnHold | null; leftovers: string | null }
 /** A delivery: its root task, its route's steps and where it stands. `result` names the chat and message of the last
  * result of a finished delivery, loaded only when the user asks. */
 export interface DeliveryGlance {
@@ -360,25 +362,32 @@ export interface DeliveryPublication {
 }
 /** The draft pull request of a project's branch, as Sonata's last attempt to open or update it left it. The engine writes
  * every field; no bot's words are in it. `unpublished` counts the finished deliveries on the branch that the pull request
- * lacks. `confirm_create`, only in `publishProjectBranch`'s answer, is read as a delivery's. */
+ * lacks. `confirm_create`, only in `publishProjectBranch`'s answer, is read as a delivery's. `unchanged`, only in that
+ * answer too: the pull request already had every finished delivery, so the attempt pushed and rewrote nothing, and `state`
+ * stays what the last attempt that changed it said. */
 export interface BranchPublication {
   branch_id: string; project_id: string; forge: Forge; repository: string; remote: string; remote_url: string;
   branch: string; target: string; number: string | null; opened: boolean; head_sha: string | null; head_turn: string | null;
   title: string | null; body_sha256: string | null; state: BranchPublicationState; url: string | null;
   error: DeliveryProblem | null; behind: boolean; created_at: string; updated_at: string; unpublished: number;
-  confirm_create?: boolean;
+  confirm_create?: boolean; unchanged?: boolean;
 }
 /** The branch a project's deliveries take turns on, as the Overview's branch panel shows it. `branch` and `path` are for
  * whoever set up the project, under Details; `problem` is Sonata's own error, which names folders and Git. `deliveries`
- * counts the finished ones that changed the code on it. `busy`: a delivery holds the turn or waits for Keep or Discard,
- * so Start a new branch is refused. */
+ * counts the finished ones that changed the code on it; one that works on it now is not counted until its turn ends.
+ * `working`: the title of the delivery that works on it now, null when none does. `busy`: a delivery holds the turn or
+ * waits for Keep or Discard, so Start a new branch is refused. */
 export interface ProjectBranchView {
   id: string; branch: string; base_branch: string; path: string;
   status: "creating" | "ready" | "retiring" | "retired" | "failed"; problem: string | null; deliveries: number;
-  busy: boolean; publishable: boolean; publication: BranchPublication | null;
+  working: string | null; busy: boolean; publishable: boolean; publication: BranchPublication | null;
 }
-/** A branch the project left for a new one, with its pull request. `retired_at` is null while Sonata still puts it away. */
-export interface EarlierBranch { id: string; branch: string; retired_at: string | null; publication: BranchPublication }
+/** A branch the project left for a new one: the finished deliveries on it, counted as a current branch's are, and its
+ * pull request, null when Sonata never tried to open one; it has an address only once one was opened or found. `branch`
+ * is for whoever set up the project, under Details. `retired_at` is null while Sonata still puts it away. */
+export interface EarlierBranch {
+  id: string; branch: string; retired_at: string | null; deliveries: number; publication: BranchPublication | null;
+}
 /** A delivery's draft pull request as its task shows it, read as the Overview's card reads it. */
 export interface PublicationView { publishable: boolean; publication: DeliveryPublication | null }
 /** A delivery made with an earlier Development pack, to read only: its tasks, the root first. */

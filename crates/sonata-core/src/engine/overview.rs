@@ -124,10 +124,6 @@ impl Engine {
         let retiring = || line.branches.iter().find(|b| b.status == BranchStatus::Retiring);
         let Some(branch) = current.or_else(retiring) else { return Ok(None) };
         let view = self.branch_publication_view(&branch.id)?;
-        let on_it = line.turns.iter().filter(|turn| turn.branch_id.as_deref() == Some(branch.id.as_str()));
-        let added = |turn: &&DeliveryTurn| {
-            matches!(turn.state, TurnState::Done | TurnState::Kept) && turn.commits.is_some_and(|commits| commits > 0)
-        };
         let problem = match branch.status {
             BranchStatus::Ready | BranchStatus::Retiring => branch.error.clone(),
             _ => None,
@@ -139,26 +135,33 @@ impl Engine {
             path: branch.path.clone(),
             status: branch.status,
             problem,
-            deliveries: u32::try_from(on_it.filter(added).count()).unwrap_or(u32::MAX),
+            deliveries: line.finished_on(&branch.id),
+            working: line.working_on(&branch.id).map(|task| flat(&task.title)),
             busy: line.holder().is_some(),
             publishable: view.publishable,
             publication: view.publication,
         }))
     }
 
-    /// The project's branches it left for a new one, the shown one aside, whose pull request has an address: retired,
-    /// or still being put away. Newest first.
+    /// The project's branches it left for a new one, the shown one aside: retired, or still being put away. Each that
+    /// holds finished deliveries, or whose pull request has an address, newest first; a branch with neither holds
+    /// nothing to look for.
     fn earlier_branches(&self, line: &Line, shown: Option<&ProjectBranchView>) -> Result<Vec<EarlierBranch>> {
         let mut publications: HashMap<String, BranchPublication> =
             self.store.branch_publications()?.into_iter().map(|p| (p.branch_id.clone(), p)).collect();
         let left = line.branches.iter().filter(|b| matches!(b.status, BranchStatus::Retiring | BranchStatus::Retired));
         let mut earlier = Vec::new();
         for branch in left.filter(|b| shown.is_none_or(|shown| shown.id != b.id)) {
-            let Some(publication) = publications.remove(&branch.id).filter(|p| p.url.is_some()) else { continue };
+            let publication = publications.remove(&branch.id);
+            let deliveries = line.finished_on(&branch.id);
+            if deliveries == 0 && publication.as_ref().is_none_or(|p| p.url.is_none()) {
+                continue;
+            }
             earlier.push(EarlierBranch {
                 id: branch.id.clone(),
                 branch: branch.branch.clone(),
                 retired_at: branch.retired_at.clone(),
+                deliveries,
                 publication,
             });
         }
@@ -239,7 +242,7 @@ impl Engine {
             lessons: Vec::new(),
             review_skipped,
             proof,
-            turn: turn.map(|turn| TurnGlance { state: turn.state, hold: turn.hold }),
+            turn: turn.map(|turn| TurnGlance { state: turn.state, hold: turn.hold, leftovers: turn.leftovers.clone() }),
         })
     }
 
@@ -521,6 +524,27 @@ impl Line<'_> {
             .min_by_key(|turn| (turn.state == TurnState::Adopted, &turn.asked_at, &turn.work_item_id))
     }
 
+    /// How many finished deliveries the project's branch `branch` holds: its turns that ended done or kept with
+    /// commits.
+    fn finished_on(&self, branch: &str) -> u32 {
+        let added = |turn: &&DeliveryTurn| {
+            turn.branch_id.as_deref() == Some(branch)
+                && matches!(turn.state, TurnState::Done | TurnState::Kept)
+                && turn.commits.is_some_and(|commits| commits > 0)
+        };
+        u32::try_from(self.turns.iter().filter(added).count()).unwrap_or(u32::MAX)
+    }
+
+    /// The delivery that works on the project's branch `branch` now: its turn holds the branch, and it isn't over, so
+    /// its commits are there before its turn ends and it is counted (`finished_on`).
+    fn working_on(&self, branch: &str) -> Option<&WorkItem> {
+        let holds = |turn: &&DeliveryTurn| {
+            turn.state == TurnState::Holding && turn.branch_id.as_deref() == Some(branch) && turn.error.is_none()
+        };
+        let task = self.turns.iter().filter(holds).find_map(|turn| self.item(&turn.work_item_id))?;
+        (!over(task)).then_some(task)
+    }
+
     /// Where the delivery whose turn `turn` waits stands in the line: whom it waits for and why, and how many
     /// deliveries that still wait to start asked before it (`take_turn`).
     fn waits(&self, turn: &DeliveryTurn) -> DeliveryNow {
@@ -535,9 +559,7 @@ impl Line<'_> {
             return DeliveryNow::WaitsTurn { holder: None, waits_for, ahead };
         };
         let task = self.item(&holder.work_item_id);
-        // The board's states: an archived task reads `done`, and a task whose run, bot or part waits for the user
-        // reads `needs_you`.
-        let over = task.is_none_or(|task| matches!(task.state.as_str(), "finished" | "done"));
+        let over = task.is_none_or(over);
         let waits_for = match holder.state {
             TurnState::Held => TurnWaitsFor::KeepOrDiscard,
             _ if holder.error.is_some() || over => TurnWaitsFor::Tidying,
@@ -561,6 +583,12 @@ impl Line<'_> {
             }
         })
     }
+}
+
+/// The delivery's task is over, in the board's states: finished, or archived, which reads `done`. A task whose run,
+/// bot or part waits for the user reads `needs_you`, and is not over.
+fn over(task: &WorkItem) -> bool {
+    matches!(task.state.as_str(), "finished" | "done")
 }
 
 /// The sessions that need the user's attention (`BotStatus::NeedsAttention`): `dialogs`, whose terminal runs and

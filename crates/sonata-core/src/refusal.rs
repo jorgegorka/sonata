@@ -329,12 +329,12 @@ pub enum Refusal {
     /// the record. Both without credentials.
     #[error("Sonata could not open the draft pull request: {program} said {said}")]
     PublicationProgramFailed { program: String, said: String, error: String },
-    /// A delivery, by its title on one line, holds the turn on the project's branch, or was running when the
-    /// project's branch came.
-    #[error("Sonata can't start a new branch while {task} is working on this one. Try again when it's done.")]
+    /// A delivery, by its title on one line and quoted, holds the turn on the project's branch, or was running when
+    /// the project's branch came.
+    #[error("Sonata can't start a new branch while “{task}” is working on this one. Try again when it's done.")]
     ProjectBranchBusy { task: String },
-    /// A delivery, by its title on one line, waits for the PM to keep or discard its changes.
-    #[error("Keep or discard the changes of {task} before you start a new branch.")]
+    /// A delivery, by its title on one line and quoted, waits for the PM to keep or discard its changes.
+    #[error("Keep or discard the changes of “{task}” before you start a new branch.")]
     ProjectBranchHeld { task: String },
     #[error("Sonata is updating this branch's pull request. Try again when it's done.")]
     ProjectBranchPublishing,
@@ -1011,7 +1011,11 @@ mod tests {
         }
         assert_eq!(
             Refusal::ProjectBranchBusy { task: task.into() }.to_string(),
-            "Sonata can't start a new branch while Export notes as CSV is working on this one. Try again when it's done."
+            "Sonata can't start a new branch while “Export notes as CSV” is working on this one. Try again when it's done."
+        );
+        assert_eq!(
+            Refusal::ProjectBranchHeld { task: task.into() }.to_string(),
+            "Keep or discard the changes of “Export notes as CSV” before you start a new branch."
         );
         assert_eq!(
             Refusal::DeliveryDiscardFailed { error: "x".into() }.to_string(),

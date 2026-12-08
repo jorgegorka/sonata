@@ -622,7 +622,8 @@ impl Engine {
             // (7) Open, and the one Sonata knew: an update.
             Look::Open { url, head, number: Some(number) } if row.number.as_deref() == Some(number.as_str()) => {
                 row.url = Some(url);
-                if head.as_deref() != Some(pin.head.as_str()) {
+                let push = head.as_deref() != Some(pin.head.as_str());
+                if push {
                     row.state = PublicationState::Pushing;
                     row.error = None;
                     self.record_branch(row)?;
@@ -633,7 +634,8 @@ impl Engine {
                 row.behind = false;
                 let mut stopped = None;
                 // Only the description of a pull request Sonata opened, and only when it changed.
-                if row.opened && row.body_sha256.as_deref() != Some(body_sha256.as_str()) {
+                let edit = row.opened && row.body_sha256.as_deref() != Some(body_sha256.as_str());
+                if edit {
                     row.state = PublicationState::Editing;
                     row.error = None;
                     self.record_branch(row)?;
@@ -663,10 +665,24 @@ impl Engine {
                         self.record_branch(row)?;
                         Ok(Ended::Refused(rule))
                     }
-                    None => {
+                    None if push || edit => {
                         row.state = PublicationState::Updated;
                         row.error = None;
                         self.record_branch(row)?;
+                        Ok(Ended::Recorded)
+                    }
+                    // Nothing new: the pull request keeps what the last attempt that changed it said, opened, found or
+                    // updated, and else reads as found open, as it is. The answer says the attempt changed nothing.
+                    None => {
+                        if !matches!(
+                            row.state,
+                            PublicationState::Created | PublicationState::Found | PublicationState::Updated
+                        ) {
+                            row.state = PublicationState::Found;
+                        }
+                        row.error = None;
+                        self.record_branch(row)?;
+                        row.unchanged = true;
                         Ok(Ended::Recorded)
                     }
                 }
@@ -1385,6 +1401,7 @@ fn first_branch_row(target: &BranchTarget, before: Option<&BranchPublication>) -
         updated_at: at,
         unpublished: 0,
         confirm_create: false,
+        unchanged: false,
     }
 }
 

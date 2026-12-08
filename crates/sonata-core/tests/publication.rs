@@ -2080,7 +2080,43 @@ async fn update_with_the_head_already_there_only_edits_the_body() {
 
     assert_eq!(p.asked().len(), 8, "with nothing new, it only looks: {:?}", p.asked());
     assert_eq!(p.fixture.pushes().len(), 1);
-    assert_eq!(again, BranchPublication { updated_at: again.updated_at.clone(), ..updated });
+    assert_eq!(again, BranchPublication { updated_at: again.updated_at.clone(), unchanged: true, ..updated.clone() });
+    assert_eq!(p.row().unwrap(), BranchPublication { unchanged: false, ..again }, "the answer's word, not stored");
+}
+
+#[tokio::test]
+async fn a_click_with_nothing_new_keeps_what_the_pull_request_was_and_says_it_changed_nothing() {
+    let p = Project::new(Forge::Github);
+    let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+    p.opens_it(&first);
+    let opened = p.publish(false).await.unwrap();
+    assert_eq!((opened.state, opened.unchanged), (PublicationState::Created, false));
+
+    let again = p.publish(false).await.unwrap();
+
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "list"]), "it only looked");
+    assert_eq!(p.fixture.pushes().len(), 1, "nothing pushed");
+    assert_eq!(
+        again,
+        BranchPublication { updated_at: again.updated_at.clone(), unchanged: true, ..opened.clone() },
+        "still opened, never updated"
+    );
+    let row = p.row().unwrap();
+    assert_eq!((row.state, row.unchanged), (PublicationState::Created, false));
+    let view = p.view().publication.expect("its pull request");
+    assert_eq!((view.state, view.unpublished, view.unchanged), (PublicationState::Created, 0, false));
+
+    // Closed on the forge, then reopened with nothing new: the next click finds it open as it is, and says so.
+    p.lists("list.json", &[p.request("CLOSED", &first)]);
+    assert!(p.publish(false).await.is_err(), "a closed pull request is refused");
+    p.lists("list.json", &[p.request("OPEN", &first)]);
+    let reopened = p.publish(false).await.unwrap();
+    assert_eq!(
+        (reopened.state, reopened.unchanged, reopened.error.as_ref(), reopened.url.as_deref()),
+        (PublicationState::Found, true, None, Some(PULL))
+    );
+    assert_eq!(p.fixture.pushes().len(), 1, "still nothing pushed");
+    assert_eq!(p.row().unwrap().state, PublicationState::Found);
 }
 
 #[tokio::test]
@@ -2432,6 +2468,7 @@ async fn editing_left_by_a_crash_reads_as_failed() {
         updated_at: "2026-01-01T00:00:00.000Z".into(),
         unpublished: 0,
         confirm_create: false,
+        unchanged: false,
     };
     let updated = row("updated", PublicationState::Updated, Some("7"));
     for saved in [

@@ -715,11 +715,11 @@ describe("a delivery's turn on the project's branch", () => {
   const waiting = (extra: Partial<Extract<DeliveryNow, { kind: "waits_turn" }>> = {}) => delivery("second", {
     now: { kind: "waits_turn", holder: first, waits_for: "working", ahead: 0, ...extra }, copy: { kind: "none" },
     task: task("second", { title: "Fix the import button label", state: "pending", waiting_turn: true }),
-    turn: { state: "waiting", hold: null } });
+    turn: { state: "waiting", hold: null, leftovers: null } });
   const line = () => cards()[0].querySelector(".delivery-now")?.textContent;
-  const held = (hold: "unfinished" | "rewritten" | "moved" = "unfinished") => delivery("held", {
+  const held = (hold: "unfinished" | "rewritten" | "moved" = "unfinished", leftovers: string | null = null) => delivery("held", {
     task: task("held", { title: "Fix the print button label", state: "finished", outcome: "cancelled", turn_held: true }),
-    now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removed" }, turn: { state: "held", hold } });
+    now: { kind: "stopped", outcome: "cancelled" }, copy: { kind: "removed" }, turn: { state: "held", hold, leftovers } });
   const HELD = "This delivery stopped after changing the code. Its changes are still on the project's branch, and later deliveries "
     + "wait until you choose: keep them to build on them, or discard them to take them off.";
 
@@ -727,16 +727,16 @@ describe("a delivery's turn on the project's branch", () => {
     data.deliveries = [waiting({ ahead: 1 })];
     data.waiting = [data.deliveries[0].task];
     await render();
-    expect(line()).toBe("Waits for its turn: Fix the export button label is changing the code first · 1 delivery waits before it");
+    expect(line()).toBe("Waits for its turn: “Fix the export button label” is changing the code first · 1 delivery waits before it");
     await click(buttons("Fix the export button label", cards()[0])[0]);
     expect(onOpen).toHaveBeenCalledWith(first);
     expect(host.querySelector(".overview-attention")?.textContent).toContain(
       "Waits for its turn: deliveries of this project add to one branch, one at a time.");
 
     const cases: [Partial<Extract<DeliveryNow, { kind: "waits_turn" }>>, string][] = [
-      [{ waits_for: "needs_you" }, "Waits for its turn: Fix the export button label needs you first"],
-      [{ waits_for: "keep_or_discard" }, "Waits for its turn: keep or discard the changes of Fix the export button label first"],
-      [{ waits_for: "tidying", ahead: 2 }, "Waits for its turn: Sonata is tidying up after Fix the export button label · 2 deliveries wait before it"],
+      [{ waits_for: "needs_you" }, "Waits for its turn: “Fix the export button label” needs you first"],
+      [{ waits_for: "keep_or_discard" }, "Waits for its turn: keep or discard the changes of “Fix the export button label” first"],
+      [{ waits_for: "tidying", ahead: 2 }, "Waits for its turn: Sonata is tidying up after “Fix the export button label” · 2 deliveries wait before it"],
       [{ waits_for: "branch", holder: null },
         "Waits: Sonata can't use the project's branch right now. Ask whoever set up this project to look at it."],
       [{ waits_for: "queue", holder: null, ahead: 1 }, "Waits for its turn · 1 delivery waits before it"],
@@ -781,11 +781,46 @@ describe("a delivery's turn on the project's branch", () => {
     expect(cards()[0].querySelector(".delivery-held")?.textContent).toContain("A bot also rewrote changes that earlier deliveries made.");
     dialog.ask.mockResolvedValueOnce(false);
     await click(buttons("Keep changes")[0]);
-    expect(dialog.ask.mock.calls[0][0]).toBe("Keep the changes of Fix the print button label? They rewrote changes of earlier deliveries, "
+    expect(dialog.ask.mock.calls[0][0]).toBe("Keep the changes of “Fix the print button label”? They rewrote changes of earlier deliveries, "
       + "so Sonata may not be able to update the pull request.");
     expect(branchCalls.keepDeliveryChanges).not.toHaveBeenCalled();
     await click(buttons("Keep changes")[0]);
     expect(branchCalls.keepDeliveryChanges).toHaveBeenCalledWith("held");
+  });
+
+  it("says a held delivery also left work Sonata saved aside, which Keep doesn't keep, and names its ref only under Details", async () => {
+    const LEFTOVERS = "This delivery also left unfinished work that isn't on the project's branch. Sonata saved it aside: if you keep "
+      + "the changes, only what the delivery committed stays on the branch. Whoever set up this project can get the saved work back.";
+    const REF = "refs/sonata/leftovers/held";
+    data.deliveries = [held("unfinished", REF)];
+    await render();
+    const box = cards()[0].querySelector<HTMLElement>(".delivery-held")!;
+    expect([...box.querySelectorAll(":scope > p")].map(p => p.textContent)).toEqual([HELD, LEFTOVERS]);
+    const details = box.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toBe(`DetailsSaved work: ${REF}`);
+    expect(details.querySelector("code")?.textContent).toBe(REF);
+    expect([...box.querySelectorAll(":scope > p")].some(p => p.textContent?.includes("refs/"))).toBe(false);
+    // Information only: Keep asks nothing more and keeps as before.
+    await click(buttons("Keep changes", box)[0]);
+    expect(dialog.ask).not.toHaveBeenCalled();
+    expect(branchCalls.keepDeliveryChanges).toHaveBeenCalledWith("held");
+
+    // Nothing saved aside: nothing said of it.
+    data.deliveries = [held()];
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    expect(cards()[0].querySelector(".delivery-held")?.textContent).not.toContain("unfinished work");
+    expect(cards()[0].querySelector(".delivery-held details")).toBeNull();
+
+    // A bot that left the code on another branch: its line already says Sonata saved that work; the ref is under Details.
+    data.deliveries = [held("moved", REF)];
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    const moved = cards()[0].querySelector<HTMLElement>(".delivery-held")!;
+    expect(moved.textContent).toContain("Sonata saved that work and put the code back on the project's branch.");
+    expect(moved.textContent).not.toContain(LEFTOVERS);
+    expect(moved.querySelector("details code")?.textContent).toBe(REF);
   });
 
   it("asks before discarding a held delivery's changes", async () => {
@@ -794,7 +829,7 @@ describe("a delivery's turn on the project's branch", () => {
     await render();
     await click(buttons("Discard changes")[0]);
     expect(dialog.ask).toHaveBeenCalledTimes(1);
-    expect(dialog.ask.mock.calls[0][0]).toBe("Discard the changes of Fix the print button label? Sonata takes them off the project's branch, "
+    expect(dialog.ask.mock.calls[0][0]).toBe("Discard the changes of “Fix the print button label”? Sonata takes them off the project's branch, "
       + "and the next delivery starts without them. Whoever set up the project can still get them back.");
     expect(dialog.ask.mock.calls[0][1]).toMatchObject({ title: "Discard changes", okLabel: "Discard changes", kind: "warning" });
     expect(branchCalls.discardDeliveryChanges).not.toHaveBeenCalled();
@@ -804,10 +839,10 @@ describe("a delivery's turn on the project's branch", () => {
 
   it("says what the PM chose, and when Sonata hands the branch on or can't", async () => {
     data.deliveries = [
-      delivery("kept", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "kept", hold: "unfinished" } }),
-      delivery("discarded", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "discarded", hold: "unfinished" } }),
-      delivery("handing", { now: { kind: "done", verified: null }, copy: { kind: "handing_on" }, turn: { state: "holding", hold: null } }),
-      delivery("stuck", { now: { kind: "done", verified: null }, turn: { state: "holding", hold: null },
+      delivery("kept", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "kept", hold: "unfinished", leftovers: null } }),
+      delivery("discarded", { now: { kind: "stopped", outcome: "failed" }, copy: { kind: "removed" }, turn: { state: "discarded", hold: "unfinished", leftovers: null } }),
+      delivery("handing", { now: { kind: "done", verified: null }, copy: { kind: "handing_on" }, turn: { state: "holding", hold: null, leftovers: null } }),
+      delivery("stuck", { now: { kind: "done", verified: null }, turn: { state: "holding", hold: null, leftovers: null },
         copy: { kind: "hand_on_failed", error: "the branch's folder holds work that Sonata can't save: module", path: "/data/branch-1" } }),
     ];
     await render();
@@ -832,8 +867,8 @@ describe("the project's branch", () => {
     head_sha: "a".repeat(40), head_turn: "first", title: "Shop: changes from Sonata", body_sha256: null, state, url: PR, error: null,
     behind: false, created_at: "2026-12-06T10:00:00.000Z", updated_at: "2026-12-06T10:00:00.000Z", unpublished: 0, ...extra });
   const branch = (extra: Partial<ProjectBranchView> = {}): ProjectBranchView => ({ id: "b1", branch: "sonata/shop-1",
-    base_branch: "main", path: "/data/deliveries/default/branch-b1", status: "ready", problem: null, deliveries: 2, busy: false,
-    publishable: true, publication: null, ...extra });
+    base_branch: "main", path: "/data/deliveries/default/branch-b1", status: "ready", problem: null, deliveries: 2, working: null,
+    busy: false, publishable: true, publication: null, ...extra });
   const panel = () => host.querySelector<HTMLElement>(".overview-branch");
   const publication = () => panel()?.querySelector<HTMLElement>(".delivery-publication");
   const UNPUBLISHED = "Start a new branch from main? The next delivery starts from main as it is then. This branch and its pull request stay as they are.";
@@ -848,7 +883,7 @@ describe("the project's branch", () => {
     await render();
     expect(panel()?.querySelector("h2")?.textContent).toBe("The project's branch");
     expect(panel()?.textContent).toContain("Each finished delivery adds its changes here, one after another. Your own folder stays as you left it.");
-    expect(panel()?.textContent).toContain("2 deliveries on it");
+    expect(panel()?.textContent).toContain("2 finished deliveries on it");
     await click(buttons("Open a draft pull request", panel()!)[0]);
     expect(branchCalls.publishProjectBranch).toHaveBeenCalledWith("b1", false);
 
@@ -857,7 +892,8 @@ describe("the project's branch", () => {
     data.branch = branch({ deliveries: 3, publication: record("created", { unpublished: 2 }) });
     await act(async () => root.unmount()); root = createRoot(host);
     await render();
-    expect(publication()?.textContent).toBe("Draft pull request openedView it on GitHubUpdate pull request (2 new deliveries)");
+    expect(publication()?.textContent).toBe(
+      "Draft pull request opened2 finished deliveries aren't in the pull request yet.View it on GitHubUpdate pull request (2 new deliveries)");
     await click(buttons("Update pull request (2 new deliveries)")[0]);
     expect(branchCalls.publishProjectBranch).toHaveBeenCalledWith("b1", false);
     expect(buttons("Updating the pull request…")[0].disabled).toBe(true);
@@ -909,7 +945,7 @@ describe("the project's branch", () => {
     await click(buttons("Start a new branch")[0]);
     expect(dialog.ask.mock.calls[2][0]).toBe(UNPUBLISHED);
     expect(panel()?.querySelector('[role="alert"]')?.textContent).toBe(
-      "Sonata can't start a new branch while Fix the export is working on this one. Try again when it's done.");
+      "Sonata can't start a new branch while “Fix the export” is working on this one. Try again when it's done.");
   });
 
   it("says to start a new branch once the pull request was merged, and to reopen or start one once it was closed", async () => {
@@ -926,7 +962,7 @@ describe("the project's branch", () => {
   it("keeps the branch's name and folder, and Sonata's own error, under Details", async () => {
     data.branch = branch({ deliveries: 0, problem: "the branch's folder is gone", publishable: false });
     await render();
-    expect(panel()?.textContent).toContain("No delivery has changed the code on it yet.");
+    expect(panel()?.textContent).toContain("No finished delivery on it yet.");
     expect(panel()?.querySelector(".warning-text")?.textContent).toBe(
       "Sonata can't use this branch right now and will try again later. Ask whoever set up this project to look at it.");
     expect(panel()?.querySelector("details")?.textContent).toBe(
@@ -936,9 +972,128 @@ describe("the project's branch", () => {
     expect(panel()?.querySelector(":scope > p:not(.muted):not(.warning-text)")?.textContent).not.toContain("sonata/shop-1");
   });
 
+  it("counts only finished deliveries on the branch, and names the delivery that works on it now", async () => {
+    data.branch = branch({ deliveries: 0, working: "Add the total below the price list", busy: true, publishable: false });
+    await render();
+    const lines = () => [...panel()!.querySelectorAll(":scope > p")].map(p => p.textContent);
+    expect(lines()).toContain("No finished delivery on it yet.");
+    expect(panel()?.querySelector(".overview-branch-working")?.textContent).toBe("“Add the total below the price list” is working on it now.");
+    expect(panel()?.textContent).not.toContain("changed the code");
+
+    data.branch = branch({ deliveries: 1, working: "Add the free shipping note", busy: true });
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    expect(lines()).toContain("1 finished delivery on it");
+    expect(panel()?.querySelector(".overview-branch-working")?.textContent).toBe("“Add the free shipping note” is working on it now.");
+
+    data.branch = branch({ deliveries: 1, working: null, busy: true });
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    expect(panel()?.querySelector(".overview-branch-working")).toBeNull();
+
+    await act(async () => { await i18n.changeLanguage("de"); });
+    data.branch = branch({ deliveries: 0, working: "Summe anzeigen" });
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    expect(lines()).toContain("Noch keine fertige Lieferung darauf.");
+    expect(panel()?.querySelector(".overview-branch-working")?.textContent).toBe("„Summe anzeigen“ arbeitet gerade daran.");
+  });
+
+  it("lists every earlier branch that holds finished deliveries, with its pull request when it has one, and its name under Details", async () => {
+    const PR3 = "https://github.com/acme/shop/pull/3";
+    data.earlier_branches = [
+      { id: "b2", branch: "sonata/shop-2", retired_at: "2026-12-02T10:00:00.000Z", deliveries: 2, publication: null },
+      { id: "b1", branch: "sonata/shop-1", retired_at: "2026-12-01T10:00:00.000Z", deliveries: 1,
+        publication: record("failed", { branch_id: "b1", url: null, number: null, error: { code: "publicationBranchUnreviewed", params: {} } }) },
+      { id: "b0", branch: "sonata/shop", retired_at: null, deliveries: 3, publication: record("created", { branch_id: "b0", url: PR3 }) },
+    ];
+    await render();
+    const earlier = panel()!.querySelector<HTMLDetailsElement>("details.overview-branch-earlier")!;
+    expect(earlier.open).toBe(false);
+    const items = [...earlier.querySelectorAll<HTMLElement>(".overview-branch-left")];
+    expect(items.map(item => item.querySelector(":scope > p")?.textContent)).toEqual(
+      ["2 finished deliveries on it", "1 finished delivery on it", "3 finished deliveries on it"]);
+    expect(items.map(item => item.querySelectorAll("a").length)).toEqual([0, 0, 1]);
+    const link = items[2].querySelector("a")!;
+    expect(link.textContent).toBe("View it on GitHub");
+    await click(link);
+    expect(dialog.openUrl).toHaveBeenCalledWith(PR3);
+    for (const [at, name] of ["sonata/shop-2", "sonata/shop-1", "sonata/shop"].entries()) {
+      const details = items[at].querySelector("details")!;
+      expect(details.open, name).toBe(false);
+      expect(details.textContent).toBe(`DetailsBranch: ${name}`);
+      expect(details.querySelector("code")?.textContent).toBe(name);
+      expect([...items[at].querySelectorAll(":scope > p")].some(p => p.textContent?.includes(name)), name).toBe(false);
+    }
+  });
+
+  it("never says the pull request is updated or has every delivery beside Update pull request, nor offers Update when it lacks none", async () => {
+    const UPDATED = "Pull request updated", UP = "Every finished delivery is in the pull request.", SAME = "Nothing to update";
+    const states: BranchPublication["state"][] =
+      ["pushing", "creating", "created", "found", "editing", "updated", "uncertain", "failed", "closed", "merged"];
+    for (const state of states) for (const unpublished of [0, 1, 2]) for (const behind of [false, true]) for (const publishable of [true, false]) {
+      const label = `${state}, ${unpublished} unpublished, behind ${behind}, publishable ${publishable}`;
+      const error = state === "failed" ? { code: "publicationBranchMoved", params: {} } : null;
+      data.branch = branch({ publishable, publication: record(state, { unpublished, behind, error }) });
+      await act(async () => root.unmount()); root = createRoot(host);
+      await render();
+      const text = publication()?.textContent ?? "";
+      const update = [...publication()?.querySelectorAll("button") ?? []].filter(b => b.textContent?.startsWith("Update pull request"));
+      const open = state === "created" || state === "found" || state === "updated";
+      const lacks = open ? Math.max(unpublished, behind ? 1 : 0) : 0;
+      if (update.length > 0 || lacks > 0) {
+        for (const claim of [UPDATED, UP, SAME]) expect(text, `${label}: ${claim}`).not.toContain(claim);
+      }
+      if (open && lacks === 0) {
+        expect(update, label).toHaveLength(0);
+        expect(text, label).toContain(UP);
+      }
+      if (open && lacks > 0) expect(update.map(b => b.textContent), label).toEqual(
+        publishable ? [`Update pull request (${lacks} new ${lacks === 1 ? "delivery" : "deliveries"})`] : []);
+      if (open && unpublished > 0) expect(text, label).toContain(
+        unpublished === 1 ? "1 finished delivery isn't in the pull request yet." : "2 finished deliveries aren't in the pull request yet.");
+      if (!open) expect(update, label).toHaveLength(0);
+    }
+  });
+
+  it("says a click with nothing new changed nothing, until a delivery finishes that the pull request lacks", async () => {
+    const at = "2026-12-06T10:05:00.000Z";
+    branchCalls.publishProjectBranch.mockResolvedValue(record("found", { updated_at: at, unchanged: true }));
+    data.branch = branch({ publication: record("failed", { error: { code: "publicationUpdateFailed", params: { error: "timed out" } } }) });
+    await render();
+    await click(buttons("Try again", panel()!)[0]);
+    const SAME = "Nothing to update: every finished delivery is already in the pull request.";
+    expect(publication()?.textContent).toBe(`${SAME}View it on GitHub`);
+    expect(publication()?.querySelectorAll("button")).toHaveLength(0);
+
+    // The Overview reads the same record again, without the click's word: the panel still says what the click found.
+    vi.useFakeTimers();
+    const refresh = () => act(async () => { listener({ type: "work_items_changed", project_id: "default" }); await vi.advanceTimersByTimeAsync(300); });
+    data.branch = branch({ publication: record("found", { updated_at: at }) });
+    await refresh();
+    expect(publication()?.textContent).toBe(`${SAME}View it on GitHub`);
+
+    // A delivery finished that the pull request lacks: Update pull request, and no word that nothing is new.
+    data.branch = branch({ deliveries: 3, publication: record("found", { updated_at: at, unpublished: 1 }) });
+    await refresh();
+    expect(publication()?.textContent).toBe("A pull request was already open1 finished delivery isn't in the pull request yet."
+      + "View it on GitHubUpdate pull request (1 new delivery)");
+  });
+
+  it("drops \"Pull request updated\" once a newer delivery waits for the pull request", async () => {
+    data.branch = branch({ deliveries: 3, publication: record("updated", { unpublished: 1 }) });
+    await render();
+    expect(publication()?.textContent).toBe(
+      "1 finished delivery isn't in the pull request yet.View it on GitHubUpdate pull request (1 new delivery)");
+    data.branch = branch({ deliveries: 3, publication: record("updated") });
+    await act(async () => root.unmount()); root = createRoot(host);
+    await render();
+    expect(publication()?.textContent).toBe("Pull request updatedEvery finished delivery is in the pull request.View it on GitHub");
+  });
+
   it("says Sonata puts the old branch away, and lists earlier branches with their pull requests", async () => {
     data.branch = branch({ status: "retiring", publishable: false, publication: record("merged") });
-    data.earlier_branches = [{ id: "b0", branch: "sonata/shop", retired_at: "2026-12-01T10:00:00.000Z",
+    data.earlier_branches = [{ id: "b0", branch: "sonata/shop", retired_at: "2026-12-01T10:00:00.000Z", deliveries: 3,
       publication: record("merged", { branch_id: "b0", url: "https://github.com/acme/shop/pull/3" }) }];
     await render();
     expect(panel()?.textContent).toContain("Sonata is putting the old branch away. The next delivery starts a new one.");

@@ -238,6 +238,7 @@ fn branch_from_row(r: &Row<'_>) -> rusqlite::Result<BranchPublication> {
         updated_at: r.get(19)?,
         unpublished: 0,
         confirm_create: false,
+        unchanged: false,
     })
 }
 

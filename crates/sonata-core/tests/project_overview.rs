@@ -252,11 +252,15 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     assert_eq!(marks(&writing), [Current, Ahead, Ahead, Ahead, Ahead, Ahead]);
     // The project's branch the delivery works on is ready, which the card shows as nothing (project-branch.md §6.1).
     assert_eq!(writing.copy, CopyState::Ready);
-    assert_eq!(writing.turn, Some(TurnGlance { state: TurnState::Holding, hold: None }));
+    assert_eq!(writing.turn, Some(TurnGlance { state: TurnState::Holding, hold: None, leftovers: None }));
 
     let spec_writer = at(&p, &run, "spec").await;
     let spec = commit(&copy, SPEC_PLACE, "# Export notes as CSV\n\nA first try.\n");
     hand_in(&p, &spec_writer, result("A first spec.", &[&spec], None, None)).await;
+    // The spec's commit is on the project's branch, but the delivery isn't finished: the panel counts no finished
+    // delivery, and names the one that works on it.
+    let branch = overview(&p).await.branch.expect("the project's branch");
+    assert_eq!((branch.deliveries, branch.working.as_deref()), (0, Some("Export notes as CSV")));
     let reviewing = card(&p, &task).await;
     assert_eq!(
         reviewing.now,
@@ -316,7 +320,9 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     assert_eq!(done.now, DeliveryNow::Done { verified: Some(Verified { passed: 5, total: 5 }) });
     assert_eq!(marks(&done), [Done; 6]);
     assert_eq!(done.copy, CopyState::Removed, "its turn ended and handed the branch on");
-    assert_eq!(done.turn, Some(TurnGlance { state: TurnState::Done, hold: None }));
+    assert_eq!(done.turn, Some(TurnGlance { state: TurnState::Done, hold: None, leftovers: None }));
+    let branch = overview(&p).await.branch.expect("the project's branch");
+    assert_eq!((branch.deliveries, branch.working), (1, None), "finished, and no delivery works on it now");
     let shown = done.result.expect("a finished delivery has a result to view");
     let messages = p.h.engine.session_messages(&shown.session_id).unwrap();
     let message = messages.into_iter().find(|m| m.id == shown.message_id).expect("the chat holds the result");
@@ -1132,7 +1138,7 @@ async fn overview_waits_turn_names_the_holder_and_why() {
     let ([first, second, third], run, copy) = three_in_line(&p).await;
     let waiting = card(&p, &second).await;
     assert_eq!(waits_for(&waiting), (Some(FIRST), TurnWaitsFor::Working, 0));
-    assert_eq!(waiting.turn, Some(TurnGlance { state: TurnState::Waiting, hold: None }));
+    assert_eq!(waiting.turn, Some(TurnGlance { state: TurnState::Waiting, hold: None, leftovers: None }));
     assert_eq!((&waiting.copy, marks(&waiting)), (&CopyState::NoCopy, vec![Ahead, Ahead]));
     assert_eq!(waits_for(&card(&p, &third).await), (Some(FIRST), TurnWaitsFor::Working, 1), "the second asked first");
     let view = overview(&p).await;
@@ -1192,12 +1198,17 @@ async fn a_held_delivery_is_in_needs_you() {
     assert!(item(&p, &first.id).await.turn_held, "the board says so too");
     let held = card(&p, &first).await;
     assert_eq!(held.now, DeliveryNow::Stopped { outcome: "cancelled".into() });
-    assert_eq!(held.turn, Some(TurnGlance { state: TurnState::Held, hold: Some(TurnHold::Unfinished) }));
+    assert_eq!(
+        held.turn,
+        Some(TurnGlance { state: TurnState::Held, hold: Some(TurnHold::Unfinished), leftovers: None }),
+        "it left nothing uncommitted"
+    );
     assert_eq!(held.copy, CopyState::Removed, "nothing to say of the branch beyond Keep or Discard");
     assert_eq!(waits_for(&card(&p, &second).await), (Some(FIRST), TurnWaitsFor::KeepOrDiscard, 0));
     assert_eq!(waits_for(&card(&p, &third).await), (Some(FIRST), TurnWaitsFor::KeepOrDiscard, 1));
     let branch = view.branch.expect("the project's branch");
     assert_eq!((branch.deliveries, branch.busy), (0, true), "Start a new branch waits for Keep or Discard");
+    assert_eq!(branch.working, None, "the held delivery doesn't work on it");
 
     p.h.engine.keep_delivery_changes(&first.id).unwrap();
     settle().await;
@@ -1206,12 +1217,13 @@ async fn a_held_delivery_is_in_needs_you() {
     assert!(!item(&p, &first.id).await.turn_held);
     assert_eq!(
         card(&p, &first).await.turn,
-        Some(TurnGlance { state: TurnState::Kept, hold: Some(TurnHold::Unfinished) })
+        Some(TurnGlance { state: TurnState::Kept, hold: Some(TurnHold::Unfinished), leftovers: None })
     );
     assert!(matches!(card(&p, &second).await.now, DeliveryNow::Working { .. }), "the second starts at once");
     assert_eq!(waits_for(&card(&p, &third).await), (Some(SECOND), TurnWaitsFor::Working, 0));
     let branch = view.branch.expect("the project's branch");
     assert_eq!((branch.deliveries, branch.busy), (1, true), "the kept changes are on the branch");
+    assert_eq!(branch.working.as_deref(), Some(SECOND), "the second works on it");
 }
 
 #[tokio::test]
@@ -1249,6 +1261,7 @@ async fn the_overview_shows_the_projects_branch_and_earlier_ones_with_a_pull_req
     let copy = copy_of(&p, &task);
     let working = overview(&p).await.branch.expect("the project's branch");
     assert_eq!((working.deliveries, working.busy, working.publishable), (0, true, false));
+    assert_eq!(working.working.as_deref(), Some(FIRST));
     make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
     review_change(&p, &run, &copy, "passed").await;
 
@@ -1285,6 +1298,7 @@ async fn the_overview_shows_the_projects_branch_and_earlier_ones_with_a_pull_req
         updated_at: "2026-12-08T10:00:00.000Z".into(),
         unpublished: 0,
         confirm_create: false,
+        unchanged: false,
     };
     Store::open(&p.h.paths.db_path()).unwrap().save_branch_publication(&publication).unwrap();
     let shown = overview(&p).await.branch.and_then(|branch| branch.publication).expect("its pull request");
@@ -1294,8 +1308,82 @@ async fn the_overview_shows_the_projects_branch_and_earlier_ones_with_a_pull_req
     settle().await;
     let view = overview(&p).await;
     assert_eq!(view.branch, None, "the next delivery starts a new one");
-    let earlier: Vec<(&str, Option<&str>)> =
-        view.earlier_branches.iter().map(|e| (e.id.as_str(), e.publication.url.as_deref())).collect();
-    assert_eq!(earlier, [(made.id.as_str(), Some(url))]);
+    let earlier: Vec<(&str, u32, Option<&str>)> = view
+        .earlier_branches
+        .iter()
+        .map(|e| (e.id.as_str(), e.deliveries, e.publication.as_ref().and_then(|p| p.url.as_deref())))
+        .collect();
+    assert_eq!(earlier, [(made.id.as_str(), 1, Some(url))]);
     assert!(view.earlier_branches[0].retired_at.is_some());
+}
+
+#[tokio::test]
+async fn an_earlier_branch_with_finished_deliveries_and_no_pull_request_stays_listed() {
+    let p = project().await;
+    let first = task(&p, "Dev: Quick fix", FIRST, false).await;
+    let run = run_of(&p, &first).await;
+    let copy = copy_of(&p, &first);
+    make_change(&p, &run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, &run, &copy, "passed").await;
+    let old = project_branches(&p.h).remove(0);
+    assert_eq!(overview(&p).await.branch.map(|b| b.deliveries), Some(1));
+
+    p.h.engine.start_new_branch(&old.id).unwrap();
+    settle().await;
+    let view = overview(&p).await;
+    assert_eq!(view.branch, None, "the next delivery starts a new one");
+    let [left] = &view.earlier_branches[..] else { panic!("{:?}", view.earlier_branches) };
+    assert_eq!(
+        (left.id.as_str(), left.branch.as_str(), left.deliveries, &left.publication),
+        (old.id.as_str(), old.branch.as_str(), 1, &None),
+        "its finished delivery stays in sight, though it has no pull request"
+    );
+    assert!(left.retired_at.is_some());
+
+    // A branch that holds no finished delivery and has no pull request holds nothing to look for: it isn't listed.
+    let second = task(&p, "Dev: Quick fix", SECOND, false).await;
+    run_of(&p, &second).await;
+    let empty = overview(&p).await.branch.expect("a new branch for the second");
+    assert_ne!(empty.id, old.id);
+    p.h.engine.cancel_work_item(&second.id).await.unwrap();
+    settle().await;
+    assert_eq!(turn_of(&p.h, &second.id).map(|turn| (turn.state, turn.commits)), Some((TurnState::Done, Some(0))));
+    p.h.engine.start_new_branch(&empty.id).unwrap();
+    settle().await;
+    let listed: Vec<(String, u32)> =
+        overview(&p).await.earlier_branches.into_iter().map(|e| (e.id, e.deliveries)).collect();
+    assert_eq!(listed, [(old.id.clone(), 1)], "the empty branch is left out");
+}
+
+#[tokio::test]
+async fn a_held_delivery_names_the_work_sonata_saved_aside() {
+    let p = project().await;
+    let first = task(&p, "Dev: Quick fix", FIRST, false).await;
+    let run = run_of(&p, &first).await;
+    let copy = copy_of(&p, &first);
+    at(&p, &run, "change").await;
+    commit(&copy, "test/export.test.js", "test('label', () => {});\n");
+    std::fs::write(copy.join("src-export.js"), "label = 'Export';\n").unwrap();
+    p.h.engine.cancel_work_item(&first.id).await.unwrap();
+    settle().await;
+
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let held = card(&p, &first).await;
+    assert_eq!(
+        held.turn,
+        Some(TurnGlance { state: TurnState::Held, hold: Some(TurnHold::Unfinished), leftovers: Some(saved.clone()) }),
+        "the card tells the PM that Keep keeps only what was committed"
+    );
+    assert_eq!(turn_of(&p.h, &first.id).and_then(|turn| turn.leftovers), Some(saved.clone()));
+    let branch = overview(&p).await.branch.expect("the project's branch");
+    assert_eq!((branch.deliveries, branch.working, branch.busy), (0, None, true));
+
+    // Information only: Keep keeps the commit and leaves the saved work where it is.
+    p.h.engine.keep_delivery_changes(&first.id).unwrap();
+    settle().await;
+    let kept = card(&p, &first).await;
+    assert_eq!(kept.turn.map(|turn| (turn.state, turn.leftovers)), Some((TurnState::Kept, Some(saved.clone()))));
+    assert!(!copy.join("src-export.js").exists(), "the uncommitted work isn't on the branch");
+    git_in(p.repo.path(), &["rev-parse", "--verify", "--quiet", &saved]);
+    assert_eq!(overview(&p).await.branch.map(|b| b.deliveries), Some(1), "the kept commit counts");
 }

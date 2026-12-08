@@ -299,6 +299,9 @@ describe("en.json", () => {
       updating: "Updating the pull request…",
       updated: "Pull request updated",
       upToDate: "Every finished delivery is in the pull request.",
+      missing_one: "{{count}} finished delivery isn't in the pull request yet.",
+      missing_other: "{{count}} finished deliveries aren't in the pull request yet.",
+      unchanged: "Nothing to update: every finished delivery is already in the pull request.",
       merged: "The pull request was merged. Start a new branch for the next deliveries.",
       closed: "The pull request was closed. Reopen it on {{forge}}, or start a new branch.",
     });
@@ -309,13 +312,14 @@ describe("en.json", () => {
       expect(en).toHaveProperty(["overview", "now", key]);
     }
     for (const key of [
-      "held", "heldRewritten", "heldMoved", "keep", "discard", "discardConfirm", "keepConfirmRewritten", "kept", "discarded",
+      "held", "heldRewritten", "heldMoved", "heldLeftovers", "heldLeftoversRef", "keep", "discard", "discardConfirm",
+      "keepConfirmRewritten", "kept", "discarded",
       "copyHandingOn", "copyHandOnFailed",
     ]) {
       expect(en).toHaveProperty(["overview", key]);
     }
     for (const key of [
-      "title", "intro", "deliveries_one", "deliveries_other", "none", "name", "startNew", "startNewConfirm", "startNewUnpublished_one",
+      "title", "intro", "deliveries_one", "deliveries_other", "none", "working", "name", "startNew", "startNewConfirm", "startNewUnpublished_one",
       "startNewUnpublished_other", "retiring", "problem", "earlier",
     ]) {
       expect(en).toHaveProperty(["overview", "branch", key]);
@@ -323,6 +327,13 @@ describe("en.json", () => {
     expect(en.overview.keep).toBe("Keep changes");
     expect(en.overview.discard).toBe("Discard changes");
     expect(en.overview.branch.startNew).toBe("Start a new branch");
+    // A delivery that works on the branch has its commits there before it is counted: the count says "finished".
+    expect(en.overview.branch.none).toBe("No finished delivery on it yet.");
+    expect(en.overview.branch.working).toBe("“{{title}}” is working on it now.");
+    expect(en.overview.heldLeftovers).toBe("This delivery also left unfinished work that isn't on the project's branch. Sonata saved "
+      + "it aside: if you keep the changes, only what the delivery committed stays on the branch. Whoever set up this project can "
+      + "get the saved work back.");
+    expect(en.overview.heldLeftoversRef).toBe("Saved work: {{ref}}");
   });
 
   it("counts the deliveries of the project's branch in the singular and the plural", async () => {
@@ -334,7 +345,10 @@ describe("en.json", () => {
     expect(t("publication.update", { count: 1 })).toBe("Update pull request (1 new delivery)");
     expect(t("publication.update", { count: 2 })).toBe("Update pull request (2 new deliveries)");
     expect(t("overview.now.ahead", { count: 1 })).toBe("1 delivery waits before it");
-    expect(t("overview.branch.deliveries", { count: 3 })).toBe("3 deliveries on it");
+    expect(t("overview.branch.deliveries", { count: 3 })).toBe("3 finished deliveries on it");
+    expect(t("overview.branch.deliveries", { count: 1 })).toBe("1 finished delivery on it");
+    expect(t("publication.missing", { count: 1 })).toBe("1 finished delivery isn't in the pull request yet.");
+    expect(t("publication.missing", { count: 2, lng: "de" })).toBe("2 fertige Lieferungen sind noch nicht im Pull Request.");
     expect(t("overview.branch.startNewUnpublished", { count: 1 })).toBe("1 finished delivery on this branch isn't in its pull request yet.");
     expect(t("overview.branch.startNewUnpublished", { count: 2, lng: "de" })).toContain("2 fertige Lieferungen");
   });
@@ -504,6 +518,28 @@ describe("the Delivery setup's name", () => {
       }
     });
   }
+});
+
+describe("a delivery's title inside the Overview's sentences", () => {
+  // Each file quotes a name inside a sentence its own way, as it quotes a chat's name: “…” in English, «…» in Spanish,
+  // „…“ in German, « … » in French.
+  const TITLED = ["overview.now.waitsTurn", "overview.now.waitsTurnNeedsYou", "overview.now.waitsHeld", "overview.now.waitsTidying",
+    "overview.discardConfirm", "overview.keepConfirmRewritten", "overview.branch.working"];
+  const TASKED = ["errors.projectBranchBusy", "errors.projectBranchHeld"];
+  for (const [code, file] of [["en", en], ["es", es], ["fr", fr], ["de", de]] as const) {
+    it(`${code}.json quotes it as it quotes a chat's name`, () => {
+      const [before, after] = file.chat.closeSessionConfirm.split("{{name}}");
+      const opening = before.match(/[“«„] ?$/)?.[0], closing = after.match(/^ ?[”»“]/)?.[0];
+      expect(opening && closing, "the chat's name is quoted").toBeTruthy();
+      const quoted = (name: string) => `${opening}{{${name}}}${closing}`;
+      for (const path of TITLED) expect(valueAt(file, path), path).toContain(quoted("title"));
+      for (const path of TASKED) expect(valueAt(file, path), path).toContain(quoted("task"));
+    });
+  }
+  it("quotes it in the engine's English refusals as en.json does", () => {
+    expect(en.errors.projectBranchBusy).toBe("Sonata can't start a new branch while “{{task}}” is working on this one. Try again when it's done.");
+    expect(en.errors.projectBranchHeld).toBe("Keep or discard the changes of “{{task}}” before you start a new branch.");
+  });
 });
 
 describe("the refusals of a workflow that proves a defect", () => {

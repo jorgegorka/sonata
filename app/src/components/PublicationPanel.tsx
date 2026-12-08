@@ -46,6 +46,11 @@ export default function PublicationPanel<T extends PullRequestRecord>({ publisha
   // The finished deliveries on the branch that its open pull request lacks: one at least while it lacks the newest
   // reviewed commit. A delivery's own pull request is never updated.
   const lacks = record && open && "unpublished" in record ? Math.max(record.unpublished, record.behind ? 1 : 0) : 0;
+  // The PM's last click found the branch's pull request with nothing new, and changed nothing: its answer, or the view's
+  // record of that same write. A delivery that finished since makes it lack one again, which the panel says instead.
+  const sent = answer?.publication;
+  const unchanged = open && lacks === 0 && sent != null && "unchanged" in sent && sent.unchanged === true
+    && record?.updated_at === sent.updated_at;
 
   /** Asks the engine to open it. After an uncertain attempt Sonata looks first, and when the forge lists no pull request for
    * the branch it opens one only once the PM confirms. */
@@ -78,12 +83,19 @@ export default function PublicationPanel<T extends PullRequestRecord>({ publisha
     {/* While an attempt runs, the button says so, in place of what the last one did. */}
     {opening ? null : refused ? <p className="delivery-publication-state failed" role="alert">{reason(refused.error)}</p>
       : record && <>
-        {state === "created" && <p className="delivery-publication-state created">{t("publication.opened")}</p>}
-        {state === "found" && <p className="delivery-publication-state found">{t("publication.found")}</p>}
-        {state === "updated" && <p className="delivery-publication-state updated">{t("publication.updated")}</p>}
-        {state === "found" && record.behind && <p className="delivery-publication-behind">{t("publication.behind")}</p>}
-        {/* A branch's open pull request that has every finished delivery says so. */}
-        {open && "unpublished" in record && lacks === 0 && <p className="muted">{t("publication.upToDate")}</p>}
+        {/* A click that found nothing new says so, rather than what an earlier attempt did. */}
+        {unchanged ? <p className="delivery-publication-state unchanged">{t("publication.unchanged")}</p> : <>
+          {state === "created" && <p className="delivery-publication-state created">{t("publication.opened")}</p>}
+          {state === "found" && <p className="delivery-publication-state found">{t("publication.found")}</p>}
+          {/* "Updated" reads as current: only while the pull request lacks nothing, so never beside Update pull request. */}
+          {state === "updated" && lacks === 0 && <p className="delivery-publication-state updated">{t("publication.updated")}</p>}
+          {open && record.behind && <p className="delivery-publication-behind">{t("publication.behind")}</p>}
+          {/* A branch's open pull request says whether it has every finished delivery, or how many it lacks, as its button
+            counts them. */}
+          {open && "unpublished" in record && lacks === 0 && <p className="muted">{t("publication.upToDate")}</p>}
+          {open && "unpublished" in record && record.unpublished > 0
+            && <p className="delivery-publication-missing">{t("publication.missing", { count: record.unpublished })}</p>}
+        </>}
         {state === "failed" && <p className="delivery-publication-state failed">{reason(record.error)}</p>}
         {state === "uncertain" && <p className="delivery-publication-state uncertain">{t("publication.uncertain", { forge })}</p>}
         {/* The branch's pull request is over: the next deliveries go on a new branch, which the PM starts. */}

@@ -4,23 +4,26 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import type { EarlierBranch, ProjectBranchView } from "../api";
 import { errorMessage } from "../errors";
 import { useProjectApi } from "../projectContext";
+import type { Translate } from "../state";
 import PublicationPanel, { ForgeLink } from "./PublicationPanel";
 import { Button, withCode } from "./ui";
 
 interface Props {
   /** The branch the project's deliveries take turns on; null when it has none. */
   branch: ProjectBranchView | null;
-  /** The branches the project left for a new one, whose pull request has an address. */
+  /** The branches the project left for a new one that hold finished deliveries, or whose pull request has an address. */
   earlier: EarlierBranch[];
   /** Reads the Overview again after a change the PM made here. */
   onChanged: () => void;
   onError: (e: unknown) => void;
 }
 
-/** The project's branch, above its deliveries: how many finished deliveries are on it, its draft pull request, which the
- * PM opens and updates, and Start a new branch. None of it is automatic. The branch's name, folder and Sonata's own
- * error are for whoever set up the project, under Details. Nothing shows when the project has no branch and never had
- * one, as with separate copies off from the start. */
+/** The project's branch, above its deliveries: how many finished deliveries are on it, which delivery works on it now, its
+ * draft pull request, which the PM opens and updates, and Start a new branch. None of it is automatic. Below, folded, the
+ * earlier branches that hold finished deliveries, each with its pull request when it has one, so that no delivery's work
+ * drops out of sight with its branch. A branch's name, folder and Sonata's own error are for whoever set up the project,
+ * under Details. Nothing shows when the project has no branch and never had one, as with separate copies off from the
+ * start. */
 export default function ProjectBranchPanel({ branch, earlier, onChanged, onError }: Props) {
   const { t } = useTranslation();
   if (!branch && earlier.length === 0) return null;
@@ -29,12 +32,22 @@ export default function ProjectBranchPanel({ branch, earlier, onChanged, onError
     <p className="muted">{t("overview.branch.intro")}</p>
     {branch && <CurrentBranch key={branch.id} branch={branch} onChanged={onChanged} onError={onError} />}
     {earlier.length > 0 && <details className="overview-branch-earlier"><summary>{t("overview.branch.earlier")}</summary>
-      <ul className="overview-task-list">{earlier.map(({ id, publication }) => <li key={id} className="overview-task">
-        <ForgeLink url={publication.url ?? ""} repository={publication.repository}
-          label={t("publication.view", { forge: t(`deliverySetup.forge_${publication.forge}`) })} onError={onError} />
+      <ul className="overview-task-list">{earlier.map(left => <li key={left.id} className="overview-task overview-branch-left">
+        <p>{deliveriesText(left.deliveries, t)}</p>
+        {left.publication?.url && <ForgeLink url={left.publication.url} repository={left.publication.repository}
+          label={t("publication.view", { forge: t(`deliverySetup.forge_${left.publication.forge}`) })} onError={onError} />}
+        {left.branch && <details><summary>{t("overview.copyKeptDetails")}</summary>
+          <p className="muted">{withCode(t, "overview.branch.name", "branch", [left.branch])}</p>
+        </details>}
       </li>)}</ul>
     </details>}
   </section>;
+}
+
+/** How many finished deliveries a branch holds. A delivery that works on it now is not one yet, though its commits are
+ * there, so the count says "finished" and stays true while it works. */
+function deliveriesText(count: number, t: Translate): string {
+  return count > 0 ? t("overview.branch.deliveries", { count }) : t("overview.branch.none");
 }
 
 function CurrentBranch({ branch, onChanged, onError }: { branch: ProjectBranchView; onChanged: () => void; onError: (e: unknown) => void }) {
@@ -67,7 +80,8 @@ function CurrentBranch({ branch, onChanged, onError }: { branch: ProjectBranchVi
   }
 
   return <>
-    <p>{branch.deliveries > 0 ? t("overview.branch.deliveries", { count: branch.deliveries }) : t("overview.branch.none")}</p>
+    <p>{deliveriesText(branch.deliveries, t)}</p>
+    {branch.working && <p className="muted overview-branch-working">{t("overview.branch.working", { title: branch.working })}</p>}
     {branch.problem ? <p className="warning-text">{t("overview.branch.problem")}</p>
       : branch.status === "retiring" && <p className="muted">{t("overview.branch.retiring")}</p>}
     <PublicationPanel key={branch.id} publishable={branch.publishable} publication={publication}

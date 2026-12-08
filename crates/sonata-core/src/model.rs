@@ -2093,6 +2093,11 @@ pub struct BranchPublication {
     /// left one uncertain or knew one, and Sonata opens another only when asked again with `confirm_create`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm_create: bool,
+    /// Only in `publish_branch`'s answer: the open pull request already had the newest reviewed commit and the
+    /// description Sonata last wrote, so the attempt pushed and rewrote nothing. `state` stays what the last attempt
+    /// that changed it said, rather than claiming an update.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 /// The draft pull request of a project's branch as the Overview's branch panel shows it.
