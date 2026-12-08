@@ -25,6 +25,8 @@ use crate::work_items::{NewWorkItem, WorkItem};
 use crate::workflow::gates::{role_company_advice, vendor, vendor_name, SetupRecord};
 use crate::workflow::prompts::{self, AlreadyFailing, BrowserCheck, CodeBrief, CodeCopy, LeftRunning};
 
+mod branch;
+
 /// The oldest Git whose worktree commands the engine relies on.
 const OLDEST_GIT: (u32, u32) = (2, 17);
 /// A step bot with this skill makes its own copy of the code while the skill still has `OWN_COPY_SCRIPT`: the
@@ -944,8 +946,11 @@ impl Engine {
     /// first, under `refs/sonata/leftovers/<task>`, and a branch with nothing on it goes too. A copy that can't be
     /// removed, such as one in which a submodule or another repository holds work Sonata can't save, stays ready, with
     /// the error, and no pass tries it again before a wait that doubles with each failure in a row (`retry_delay`).
-    /// Runs no Git when no copy is due, and one pass at a time.
-    pub fn tidy_copies(&self) -> Result<()> {
+    /// Then it ends the turns of the deliveries that are over on their project's branch (`end_turns`), forgets the
+    /// waiting turns of deliveries that will not start, and retires the branches the PM left (`retire_branches`).
+    /// Whether a turn ended or a branch was retired, so that the next delivery may start. Runs no Git when nothing
+    /// is due, and one pass at a time.
+    pub fn tidy_copies(&self) -> Result<bool> {
         let _pass = self.inner.tidying.lock().unwrap();
         let kept = self.inner.kept_copies.lock().unwrap().clone();
         for (row, title) in self.store.delivery_copies_to_tidy(&stamp(self.now_utc()), &kept)? {
@@ -962,13 +967,27 @@ impl Engine {
                 }
             }
         }
-        Ok(())
+        let ended = self.end_turns(&kept)?;
+        let forgotten = self.store.forget_stale_waiting()?;
+        if forgotten != 0 {
+            tracing::info!(forgotten, "forgot the turns of deliveries that ended before their turn came");
+        }
+        let retired = self.retire_branches()?;
+        Ok(ended || retired)
     }
 
-    /// `tidy_copies` after a task's change that stands whatever becomes of its copy.
+    /// `tidy_copies` after a task's change that stands whatever becomes of its copy. When a turn ended or a branch
+    /// was retired, the deliveries that wait start at once (`reconcile_work_items`), in every project.
     pub(super) fn tidy_copies_after(&self, change: &str) {
-        if let Err(error) = self.tidy_copies() {
-            tracing::error!(%error, change, "could not look for copies of the code to remove");
+        match self.tidy_copies() {
+            Ok(false) => {}
+            Ok(true) => {
+                let all = Engine { store: self.store.unscoped(), inner: self.inner.clone() };
+                if let Err(error) = all.reconcile_work_items() {
+                    tracing::error!(%error, change, "could not start the deliveries that wait for their turn");
+                }
+            }
+            Err(error) => tracing::error!(%error, change, "could not look for copies of the code to remove"),
         }
     }
 
@@ -1375,7 +1394,7 @@ impl Engine {
             return Err(format!("Git no longer lists {} as a worktree of {}", row.path, row.repository));
         }
         if listed && !gone {
-            let held = self.repositories_with_work(row, &folders)?;
+            let held = self.repositories_with_work(&row.base_sha, &folders)?;
             if !held.is_empty() {
                 return Err(format!(
                     "the copy is kept because a submodule or a repository inside it holds work that Sonata can't \
@@ -1384,7 +1403,7 @@ impl Engine {
                 ));
             }
         }
-        self.stop_programs(row, &folders.task);
+        self.stop_programs(&row.project_id, Some(&row.work_item_id), &[&folders.task]);
         let mut leftovers = row.leftovers.clone();
         match (listed, gone) {
             (true, false) => {
@@ -1403,26 +1422,30 @@ impl Engine {
         }
     }
 
-    /// Stops the programs the bots left running in the task's folder, the copy and its evidence, before they go
-    /// (`processes`), and tells the task's chat which it stopped and which, not a bot's, it left running there.
-    fn stop_programs(&self, row: &DeliveryWorkspace, task: &Path) {
-        if missing(task) {
-            return;
+    /// Stops the programs the bots left running in `folders` of the project `project` before Sonata tidies them
+    /// (`processes`): a task's folder, with its own copy and its evidence, or the project's branch folder and the
+    /// delivery's own. Tells the chat of the delivery `task`, if there is one, which it stopped and which, not a
+    /// bot's, it left running there.
+    fn stop_programs(&self, project: &str, task: Option<&str>, folders: &[&Path]) {
+        let mut done = processes::Stopped::default();
+        for folder in folders.iter().filter(|folder| !missing(folder)) {
+            let found = self.with_processes(|table, sonata| {
+                processes::stop_bot_programs(table, folder, sonata, processes::STOP_WAIT)
+            });
+            done.stopped.extend(found.stopped);
+            done.left.extend(found.left);
         }
-        let done = self
-            .with_processes(|table, sonata| processes::stop_bot_programs(table, task, sonata, processes::STOP_WAIT));
         if done.stopped.is_empty() && done.left.is_empty() {
             return;
         }
-        tracing::info!(task = %row.work_item_id, stopped = ?done.stopped, left = ?done.left, "looked for the programs running in the task's copy before removing it");
-        let chat = self
-            .for_project(&row.project_id)
-            .and_then(|engine| Ok((engine.store.delivery_chat(&row.work_item_id)?, engine)));
+        tracing::info!(project, task = ?task, stopped = ?done.stopped, left = ?done.left, "looked for the programs running in Sonata's copy of the code before tidying it");
+        let Some(task) = task else { return };
+        let chat = self.for_project(project).and_then(|engine| Ok((engine.store.delivery_chat(task)?, engine)));
         let (chat, engine) = match chat {
             Ok((Some(chat), engine)) => (chat, engine),
             Ok((None, _)) => return,
             Err(error) => {
-                tracing::warn!(task = %row.work_item_id, %error, "could not find the task's chat to tell it of the programs in its copy");
+                tracing::warn!(task, %error, "could not find the task's chat to tell it of the programs in its copy");
                 return;
             }
         };
@@ -1519,18 +1542,15 @@ impl Engine {
     /// commit other than the one the copy's HEAD records, in it or in a submodule of its own (`held_submodules`), or
     /// commits no remote has (`submodules_with_commits`). One that is not checked out holds none. Another repository
     /// holds such work when it has changed, staged or untracked files, or commits no remote has; one in a folder the
-    /// copy ignores holds none, as Sonata saves no ignored file. Reads only, so the copy, its index and the
-    /// repositories in it stay as they are, and reaches no remote.
-    fn repositories_with_work(
-        &self,
-        row: &DeliveryWorkspace,
-        folders: &CopyFolders,
-    ) -> std::result::Result<Vec<String>, String> {
+    /// copy ignores holds none, as Sonata saves no ignored file. `base` is the commit the work is measured from: the
+    /// own copy's base, the commit a delivery started from on the project's branch, or the branch's base. Reads only,
+    /// so the copy, its index and the repositories in it stay as they are, and reaches no remote.
+    fn repositories_with_work(&self, base: &str, folders: &CopyFolders) -> std::result::Result<Vec<String>, String> {
         // Every untracked file, so that a repository in an untracked folder shows too, as its own folder.
         let status = ["status", "--porcelain=v2", "-z", "--ignore-submodules=none", "--untracked-files=all"];
         let status = self.git_in_copy(folders, "", &status)?;
         let mut held = held_submodules(&status, &folders.code);
-        let base = commit_id(&row.base_sha).then_some(row.base_sha.as_str());
+        let base = commit_id(base).then_some(base);
         self.submodules_with_commits(folders, "", base, &mut held)?;
         for place in inner_repositories(&status, &folders.code) {
             let status = ["status", "--porcelain", "--ignore-submodules=none", "--untracked-files=all"];
@@ -1603,18 +1623,35 @@ impl Engine {
         self.git_with(&folder, &read, &ceiling, git::TIMEOUT).map_err(|e| e.to_string())
     }
 
-    /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named
-    /// `refs/sonata/leftovers/<task>`, and records it on the row. Its tree is the copy's files: a scratch index
-    /// leaves the copy's own as it is; seeded from HEAD, it keeps tracked files that match `.gitignore`. Ignored
-    /// files are not saved. When the copy's index holds what neither HEAD nor the files do, such as a file staged and
-    /// then changed again, the index is saved too, as `git stash` keeps it: a commit on top of HEAD that is the
-    /// leftovers' second parent. An index that can't be written, with unmerged files, is an error, and the copy stays.
+    /// Saves the uncommitted work of the own copy `row` (`write_leftovers`) as `refs/sonata/leftovers/<task>`, and
+    /// records it on the row.
     fn save_leftovers(
         &self,
         row: &DeliveryWorkspace,
         folders: &CopyFolders,
         title: &str,
     ) -> std::result::Result<Option<String>, String> {
+        let reference = format!("{LEFTOVERS}/{}", row.work_item_id);
+        if !self.write_leftovers(folders, &reference, title)? {
+            return Ok(None);
+        }
+        self.store.delivery_copy_leftovers(&row.work_item_id, &reference).map_err(|e| e.to_string())?;
+        tracing::info!(task = %row.work_item_id, leftovers = %reference, "saved the uncommitted work of the task's copy");
+        Ok(Some(reference))
+    }
+
+    /// Saves what the copy has that no commit holds as a commit on top of its HEAD, named `reference`. Whether it had
+    /// any. Its tree is the copy's files: a scratch index in `folders.task` leaves the copy's own as it is; seeded
+    /// from HEAD, it keeps tracked files that match `.gitignore`. Ignored files are not saved. When the copy's index
+    /// holds what neither HEAD nor the files do, such as a file staged and then changed again, the index is saved too,
+    /// as `git stash` keeps it: a commit on top of HEAD that is the leftovers' second parent. An index that can't be
+    /// written, with unmerged files, is an error, and the copy stays as it is.
+    fn write_leftovers(
+        &self,
+        folders: &CopyFolders,
+        reference: &str,
+        title: &str,
+    ) -> std::result::Result<bool, String> {
         let index = folders.task.join(SCRATCH_INDEX);
         // Git looks for the repository in the copy only, never in a folder around Sonata's.
         let ceiling = ("GIT_CEILING_DIRECTORIES", text(&folders.ceiling)?);
@@ -1626,7 +1663,7 @@ impl Engine {
         };
         let status = ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"];
         if git(&status, &[ceiling], git::TIMEOUT)?.trim().is_empty() {
-            return Ok(None);
+            return Ok(false);
         }
         git(&["read-tree", "HEAD"], &scratch, git::TIMEOUT)?;
         git(&["add", "-A"], &scratch, git::CHECKOUT_TIMEOUT)?;
@@ -1646,11 +1683,8 @@ impl Engine {
         }
         commit_tree.extend(["-m", &message, tree.trim()]);
         let commit = git(&commit_tree, &signed, git::TIMEOUT)?;
-        let reference = format!("{LEFTOVERS}/{}", row.work_item_id);
-        git(&["update-ref", &reference, commit.trim()], &[ceiling], git::TIMEOUT)?;
-        self.store.delivery_copy_leftovers(&row.work_item_id, &reference).map_err(|e| e.to_string())?;
-        tracing::info!(task = %row.work_item_id, leftovers = %reference, "saved the uncommitted work of the task's copy");
-        Ok(Some(reference))
+        git(&["update-ref", reference, commit.trim()], &[ceiling], git::TIMEOUT)?;
+        Ok(true)
     }
 
     /// The tree the copy's own index holds, written from a copy of it in the task's folder, so the copy's own stays
@@ -1672,13 +1706,18 @@ impl Engine {
 
     /// Deletes the copy's `sonata/` branch if it still points at the base, so nothing was committed on it, and no
     /// worktree but the copy at `code` has it checked out: the user may be looking at it. Compare-and-delete, so a
-    /// branch that moves meanwhile stays.
+    /// branch that moves meanwhile stays. Never a branch a project's branch row names, whatever its state: only its
+    /// retirement deletes a project's branch (`retire_branches`).
     fn drop_empty_branch(
         &self,
         repository: &Path,
         row: &DeliveryWorkspace,
         code: &Path,
     ) -> std::result::Result<(), String> {
+        if self.store.branch_name_used(&row.branch).map_err(|e| e.to_string())? {
+            tracing::info!(branch = %row.branch, "kept the branch: it is a project's branch");
+            return Ok(());
+        }
         self.drop_at_base(repository, &row.branch, &row.base_sha, code)
     }
 

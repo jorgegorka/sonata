@@ -92,10 +92,9 @@ async fn start(p: &Project, route: &str, title: &str) -> WorkItem {
     start_with(p, route, title, ReviewDepth::One).await
 }
 
-/// A board task that runs `route` with review `depth` and starts at once. The turn of the delivery before it on the
-/// project's branch ends first, as it does once that delivery is over.
+/// A board task that runs `route` with review `depth` and starts once the delivery before it on the project's branch
+/// is over.
 async fn start_with(p: &Project, route: &str, title: &str, depth: ReviewDepth) -> WorkItem {
-    end_turns(&p.h);
     let task = p.h.engine.create_work_item(task(route, title, depth)).unwrap();
     settle().await;
     task
@@ -787,8 +786,9 @@ fn told_failing(reason: &str) -> String {
     format!("\nTests: `npm test`\nThe setup check's bot, @dev-qa, reported these already failing: “{reason}”.\n")
 }
 
-/// What the writer of a new Quick fix task called `title` is asked.
+/// What the writer of a new Quick fix task called `title` is asked, once the delivery before it is over (`move_on`).
 async fn writer_asked(p: &Project, title: &str) -> String {
+    move_on(&p.h).await;
     let task = start(p, "Dev: Quick fix", title).await;
     asked(p, &at(p, run_of(&task), "change", &p.writer).await)
 }
@@ -1111,9 +1111,9 @@ async fn a_task_that_asked_for_no_review_is_reviewed_when_the_writer_hands_in_no
 async fn a_writers_test_run_stands_in_only_when_clean_on_the_setup_command_passed_and_shown_by_a_file() {
     let p = project().await;
     p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
-    // The dirty case comes last: the next task would start on the project's branch with its uncommitted file.
     let cases = ["another command", "failed", "only a link", "dirty"];
     for case in cases {
+        move_on(&p.h).await;
         let task = start_with(&p, "Dev: Quick fix", &format!("Fix the label, {case}"), ReviewDepth::None).await;
         let (run, copy) = (run_of(&task), copy_of(&p, &task));
         let log = evidence(&copy, "tests.log", "4 passing");
@@ -1645,6 +1645,7 @@ async fn dev_fix_a_defect_is_refused_before_anything_is_made_while_tasks_get_no_
     assert!(!has_copy(&p, &quick), "a route that proves nothing still works in the user's own checkout");
 
     separate_copies(&p, true);
+    move_on(&p.h).await;
     let defect = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
     assert_eq!(path(&p, run_of(&defect)), ["reproduce"]);
     copy_of(&p, &defect);
@@ -1724,6 +1725,7 @@ async fn a_part_that_proves_a_defect_is_added_only_to_a_delivery_that_has_its_ow
     assert!(kept.is_ok(), "the delivery that has a copy keeps it: {kept:?}");
     let made = runs(&p);
 
+    move_on(&p.h).await;
     let without = start(&p, "Dev: Quick fix", "Fix the import button label").await;
     let writer = at(&p, run_of(&without), "change", &p.writer).await;
     let request = p.h.engine.get_workflow_run(run_of(&without)).unwrap().visits[0].request_message.clone();
@@ -1750,6 +1752,7 @@ async fn a_delivery_that_started_without_a_copy_gets_none_to_prove_a_defect_in_o
     assert_eq!(runs(&p), 1, "no run is made");
     assert!(!has_copy(&p, &without), "nor a copy");
 
+    move_on(&p.h).await;
     let defect = start(&p, FIX_A_DEFECT, "Keep the zero in small cents").await;
     assert_eq!(path(&p, run_of(&defect)), ["reproduce"], "a new task proves it in its own copy");
     copy_of(&p, &defect);

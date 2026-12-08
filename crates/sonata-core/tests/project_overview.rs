@@ -59,12 +59,9 @@ async fn project() -> Project {
     Project { h, repo }
 }
 
-/// A board task that runs `route`; it starts at once unless `manual`, once the turn of the delivery before it on the
-/// project's branch ends, as it does once that delivery is over.
+/// A board task that runs `route`; it starts at once unless `manual`, once the delivery before it on the project's
+/// branch is over.
 async fn task(p: &Project, route: &str, title: &str, manual: bool) -> WorkItem {
-    if !manual {
-        end_turns(&p.h);
-    }
     let task = NewWorkItem {
         parent_id: None,
         title: title.into(),

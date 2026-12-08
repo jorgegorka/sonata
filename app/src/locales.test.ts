@@ -48,6 +48,9 @@ const SYSTEM_CODES = [
   "bot_programs_running",
   "review_not_skipped",
   "review_not_skipped_code_changed",
+  "delivery_held",
+  "delivery_kept",
+  "delivery_discarded",
 ];
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",
@@ -86,6 +89,8 @@ const ERROR_CODES = [
   "publicationNotAllowed", "publicationBranchMoved", "publicationUnreviewed", "publicationRemoteChanged",
   "publicationClosed", "publicationAmbiguous", "publicationUnderway", "publicationFailed", "publicationProgramFailed",
   "lessonNotFound", "lessonEmpty", "lessonTooLong", "reviewSkipNotAllowed",
+  "projectBranchBusy", "projectBranchHeld", "projectBranchPublishing", "projectBranchNone", "deliveryTurnNotHeld",
+  "deliveryDiscardMoved", "deliveryDiscardFailed",
 ];
 const STATUSES = ["offline", "starting", "idle", "working", "needs_attention", "limited"];
 

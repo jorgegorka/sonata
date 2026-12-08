@@ -665,12 +665,13 @@ fn rename_project(d: &Delivery, name: &str) {
     store.update_project("default", &input).unwrap();
 }
 
-/// Ends the turn of `delivery` and retires its branch, as Start a new branch will, so that the next delivery makes
-/// a new one.
-fn retire_branch(d: &Delivery, delivery: &WorkItem) {
-    end_turn(&d.h, &delivery.id);
-    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
-    db.execute("UPDATE project_branches SET status = 'retired' WHERE status = 'ready'", []).unwrap();
+/// Cancels `delivery`, which committed nothing, so its turn ends, and starts a new branch, so that the next delivery
+/// makes one.
+async fn retire_branch(d: &Delivery, delivery: &WorkItem) {
+    d.h.engine.cancel_work_item(&delivery.id).await.unwrap();
+    let ready = project_branches(&d.h).into_iter().find(|b| b.status == BranchStatus::Ready).expect("a ready branch");
+    d.h.engine.start_new_branch(&ready.id).unwrap();
+    assert_eq!(project_branches(&d.h)[0].status, BranchStatus::Retired);
 }
 
 #[tokio::test]
@@ -701,7 +702,7 @@ async fn the_projects_branch_is_named_after_the_project_and_never_takes_a_name_u
         assert!(!stem.starts_with('-') && !stem.ends_with('-') && !stem.contains("--"), "{branch}");
         assert_eq!(d.repo.git(&["check-ref-format", "--branch", &branch]), branch);
         names.push(branch);
-        retire_branch(&d, &started);
+        retire_branch(&d, &started).await;
     }
 
     // A name an earlier branch had is never taken again, even once the repository has no such branch, and neither
@@ -2292,8 +2293,10 @@ async fn once_the_copy_is_removed_no_approved_file_counts_as_removed() {
 async fn approved_files_are_read_only_while_the_delivery_holds_the_turn() {
     let d = approving(true);
     let (started, copy) = specs_approved(&d).await;
-    end_turn(&d.h, &started.id);
-    // The branch is the next delivery's now, which may change or remove anything.
+    // Its turn ended, as none does while its run is on: the branch is the next delivery's now, which may change or
+    // remove anything.
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute("UPDATE delivery_turns SET state = 'done' WHERE work_item_id = ?1", [&started.id]).unwrap();
     std::fs::remove_dir_all(copy.join("docs")).unwrap();
     ship(&d, &started).await;
     assert_eq!(run_status(&d, &started), RunStatus::Finished);
@@ -3469,7 +3472,7 @@ async fn a_delivery_that_starts_after_copies_are_turned_on_gets_its_copy() {
     let after = task(&d, &d.code, "Add PDF export");
     settle().await;
     assert_eq!(item(&d, &after.id).await.state, "pending", "it waits for the turn the delivery before holds");
-    end_turn(&d.h, &before.id);
+    d.h.engine.cancel_work_item(&before.id).await.unwrap();
     reconcile(&d).await;
     let after = item(&d, &after.id).await;
 
@@ -3554,7 +3557,8 @@ fn commit_on(code: &Path, file: &str, text: &str) -> String {
 }
 
 /// Two deliveries started one after the other: the first commits `export.csv` on the project's branch while the
-/// second waits, then its turn ends and the second takes the turn. Returns both and the first's last commit.
+/// second waits, then its review passes, its turn ends, and the second takes the turn. Returns both and the first's
+/// last commit.
 async fn one_after_the_other(d: &Delivery) -> (WorkItem, WorkItem, String) {
     let first = task(d, &d.code, "Add CSV export");
     let second = task(d, &d.code, "Add PDF export");
@@ -3563,7 +3567,7 @@ async fn one_after_the_other(d: &Delivery) -> (WorkItem, WorkItem, String) {
     assert_waits(d, &second).await;
     let tip = commit_on(Path::new(&the_branch(d).path), "export.csv", "id,total\n");
 
-    end_turn(&d.h, &first.id);
+    review(d, &first, Verdict::Passed).await;
     reconcile(d).await;
     (first, item(d, &second.id).await, tip)
 }
@@ -3583,7 +3587,8 @@ async fn two_deliveries_queue_and_the_second_starts_from_the_firsts_tip() {
     assert_eq!(started.execution.and_then(|task| task.started_from), Some(tip.clone()));
     assert_eq!(std::fs::read_to_string(Path::new(&code.path).join("export.csv")).unwrap(), "id,total\n");
     assert_eq!(code.evidence, task_folder(&d, &second).join("evidence").canonicalize().unwrap());
-    assert!(code.evidence.is_dir() && task_folder(&d, &first).join("evidence").is_dir(), "one folder each");
+    assert!(code.evidence.is_dir(), "a folder of its own");
+    assert!(!task_folder(&d, &first).exists(), "the first's folder went as its turn ended");
     assert_eq!((project_branches(&d.h).len(), worktrees(&d.repo).len()), (1, 2), "one branch for both");
     let request = request_of(&d, &second.id).await;
     assert!(request.contains(&format!("\n\n{}\n\n", copy_section(&d, &code))), "{request}");
@@ -3626,7 +3631,8 @@ async fn deliveries_take_the_turn_in_the_order_they_were_started() {
     let mut order = Vec::new();
     let mut holder = first;
     for _ in 0..3 {
-        end_turn(&d.h, &holder.id);
+        // It committed nothing, so its turn ends as it is cancelled, and the next in line starts.
+        d.h.engine.cancel_work_item(&holder.id).await.unwrap();
         // Each pass tries the waiting deliveries in the order they were made: only the first in line starts.
         reconcile(&d).await;
         let items = d.h.engine.list_work_items().await.unwrap();
@@ -3684,7 +3690,7 @@ async fn copies_off_deliveries_take_turns_in_the_users_folder() {
     assert_waits(&d, &second).await;
     let before = (checkout(&d.repo), refs(&d.repo));
 
-    end_turn(&d.h, &first.id);
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
     reconcile(&d).await;
 
     assert_eq!(item(&d, &second.id).await.state, "working");
@@ -3746,7 +3752,7 @@ async fn a_missing_branch_folder_is_put_back_at_the_next_take() {
     settle().await;
     let branch = the_branch(&d);
     let tip = commit_on(Path::new(&branch.path), "export.csv", "id,total\n");
-    end_turn(&d.h, &first.id);
+    review(&d, &first, Verdict::Passed).await;
     // Deleted outside Sonata: Git still lists the worktree.
     std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
     assert!(worktrees(&d.repo).contains(&branch.path));
@@ -3764,7 +3770,7 @@ async fn a_missing_branch_folder_is_put_back_at_the_next_take() {
     assert_eq!(code_start(&d, &second), tip);
 
     // And once Git no longer lists it either, as after the user pruned their worktrees.
-    end_turn(&d.h, &second.id);
+    d.h.engine.cancel_work_item(&second.id).await.unwrap();
     std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
     d.repo.git(&["worktree", "prune"]);
     assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
@@ -3786,7 +3792,7 @@ async fn a_branch_whose_folder_cannot_be_put_back_makes_the_line_wait_and_is_tri
     let first = task(&d, &d.code, "Add CSV export");
     settle().await;
     let branch = the_branch(&d);
-    end_turn(&d.h, &first.id);
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
     std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
     d.repo.git(&["worktree", "prune"]);
     d.repo.git(&["branch", "-D", "-q", &branch.branch]);
@@ -3856,4 +3862,733 @@ async fn the_candidate_base_is_the_delivery_start() {
         dirty: false,
     };
     assert_eq!(candidate, Some(expected), "measured from where the delivery started, not from the branch's base");
+}
+
+// The end of a delivery's turn, Keep and Discard, and a new branch (project-branch.md §3.8-§3.12).
+
+/// The user's own refs, with where they point: every ref but Sonata's branches and the work it saves.
+fn user_refs(repo: &GitRepo) -> Vec<String> {
+    let ours = |line: &&str| line.starts_with("refs/heads/sonata/") || line.starts_with("refs/sonata/");
+    refs(repo).lines().filter(|line| !ours(line)).map(str::to_string).collect()
+}
+
+/// Two deliveries: the first holds the turn on the project's branch and the second waits for it. Returns both and
+/// the branch's worktree.
+async fn first_and_second(d: &Delivery) -> (WorkItem, WorkItem, PathBuf) {
+    let first = task(d, &d.code, "Add CSV export");
+    let second = task(d, &d.code, "Add PDF export");
+    settle().await;
+    assert_holds(d, &first, "the first delivery takes the turn");
+    assert_waits(d, &second).await;
+    (first, second, PathBuf::from(the_branch(d).path))
+}
+
+/// `first_and_second`, where the first commits `export.csv` on the project's branch and is cancelled: its changes
+/// wait for the PM, and the second waits too. Returns both, the worktree, and the commits the first started and
+/// stopped at.
+async fn held(d: &Delivery) -> (WorkItem, WorkItem, PathBuf, String, String) {
+    let (first, second, code) = first_and_second(d).await;
+    let start = code_start(d, &first);
+    let end = commit_on(&code, "export.csv", "id,total\n");
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.hold), (TurnState::Held, Some(TurnHold::Unfinished)));
+    (first, second, code, start, end)
+}
+
+/// Where the project's branch points in the repository.
+fn branch_tip(d: &Delivery) -> Option<String> {
+    tip(&d.repo, &format!("refs/heads/{}", the_branch(d).branch))
+}
+
+/// The text of `file` in the commit `reference` names, trimmed.
+fn file_at(repo: &GitRepo, reference: &str, file: &str) -> String {
+    repo.git(&["show", &format!("{reference}:{file}")])
+}
+
+#[tokio::test]
+async fn the_next_delivery_starts_as_soon_as_the_last_one_is_tidied() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let end = commit_on(&code, "export.csv", "id,total\n");
+
+    // The reviewer's verdict ends the run, and no other pass comes.
+    review(&d, &first, Verdict::Passed).await;
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.end_sha.as_deref(), turn.commits, turn.error),
+        (TurnState::Done, None, Some(end.as_str()), Some(1), None)
+    );
+    assert!(turn.ended_at.is_some());
+    assert!(!task_folder(&d, &first).exists(), "its folder went as its turn ended");
+    let started = item(&d, &second.id).await;
+    assert_eq!((started.state.as_str(), started.waiting_turn), ("working", false));
+    assert_holds(&d, &second, "the second takes the turn at once");
+    assert_eq!(code_start(&d, &second), end);
+
+    // A cancel hands the branch on at once too.
+    let third = task(&d, &d.code, "Add XML export");
+    settle().await;
+    assert_waits(&d, &third).await;
+    d.h.engine.cancel_work_item(&second.id).await.unwrap();
+    assert_eq!(item(&d, &third.id).await.state, "working");
+    assert_holds(&d, &third, "the third takes the turn at once");
+}
+
+#[tokio::test]
+async fn a_cancelled_delivery_that_committed_holds_the_line() {
+    let d = delivery();
+    let (first, second, code, start, end) = held(&d).await;
+    reconcile(&d).await;
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.start_sha.as_deref(), turn.end_sha.as_deref(), turn.commits, turn.leftovers),
+        (Some(start.as_str()), Some(end.as_str()), Some(1), None)
+    );
+    assert!(turn.ended_at.is_some() && turn.decided_at.is_none());
+    assert_waits(&d, &second).await;
+    assert_eq!(branch_tip(&d), Some(end), "its commit stays on the branch");
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    assert!(!task_folder(&d, &first).exists(), "its folder went as its turn ended");
+}
+
+#[tokio::test]
+async fn a_failed_delivery_that_committed_nothing_hands_on_at_once() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let start = code_start(&d, &first);
+    std::fs::write(code.join("draft.txt"), "Half a thought.\n").unwrap();
+
+    review(&d, &first, Verdict::Failed).await;
+
+    assert_eq!(item(&d, &first.id).await.outcome.as_deref(), Some("failed"));
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.end_sha.as_deref(), turn.commits, turn.leftovers.as_deref()),
+        (TurnState::Done, None, Some(start.as_str()), Some(0), Some(saved.as_str()))
+    );
+    assert_eq!(file_at(&d.repo, &saved, "draft.txt"), "Half a thought.");
+    assert!(!code.join("draft.txt").exists(), "the next delivery gets the branch clean");
+    assert_holds(&d, &second, "nothing to keep or discard");
+    assert_eq!(code_start(&d, &second), start);
+}
+
+#[tokio::test]
+async fn keep_lets_the_next_delivery_build_on_the_changes() {
+    let d = delivery();
+    let (first, second, code, _, end) = held(&d).await;
+
+    d.h.engine.keep_delivery_changes(&first.id).unwrap();
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.discarded_ref), (TurnState::Kept, None));
+    assert!(turn.decided_at.is_some());
+    assert_holds(&d, &second, "the second starts at once");
+    assert_eq!(code_start(&d, &second), end);
+    assert_eq!(std::fs::read_to_string(code.join("export.csv")).unwrap(), "id,total\n");
+    for task in [&first, &second] {
+        let refused = refusal_of(d.h.engine.keep_delivery_changes(&task.id).unwrap_err());
+        assert_eq!(refused, Refusal::DeliveryTurnNotHeld, "{}", task.title);
+    }
+}
+
+#[tokio::test]
+async fn discard_moves_the_branch_back_to_the_start_and_saves_a_ref() {
+    let d = delivery();
+    let (first, second, code, start, end) = held(&d).await;
+
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+
+    let saved = format!("refs/sonata/discarded/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.discarded_ref.as_deref()), (TurnState::Discarded, Some(saved.as_str())));
+    assert!(turn.decided_at.is_some());
+    assert_eq!(branch_tip(&d), Some(start.clone()), "the branch is back where the delivery started");
+    assert_eq!(tip(&d.repo, &saved), Some(end), "the discarded commit is kept");
+    assert!(!code.join("export.csv").exists(), "the files follow the branch");
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    assert_holds(&d, &second, "the second starts at once");
+    assert_eq!(code_start(&d, &second), start);
+    let refused = refusal_of(d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err());
+    assert_eq!(refused, Refusal::DeliveryTurnNotHeld);
+    assert_eq!(branch_tip(&d), Some(start), "a second Discard changes nothing");
+}
+
+#[tokio::test]
+async fn discard_refuses_when_the_branch_moved_after_the_delivery_stopped() {
+    let d = delivery();
+    let (first, second, code, _, end) = held(&d).await;
+    // Someone commits on the branch after the delivery stopped.
+    let later = commit_on(&code, "late.txt", "Late.\n");
+
+    let refused = refusal_of(d.h.engine.discard_delivery_changes(&first.id).await.unwrap_err());
+
+    assert_eq!(refused, Refusal::DeliveryDiscardMoved);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.end_sha.as_deref(), turn.discarded_ref), (TurnState::Held, Some(end.as_str()), None));
+    assert_eq!(branch_tip(&d), Some(later), "the branch is left as it is");
+    assert_eq!(tip(&d.repo, &format!("refs/sonata/discarded/{}", first.id)), None);
+    assert!(code.join("late.txt").exists());
+    assert_waits(&d, &second).await;
+}
+
+/// The second of two deliveries `one_after_the_other` drops the first's commit, commits its own instead, and its
+/// review passes, while a third waits. Returns the second, the third, the worktree, the first's commit and the
+/// second's.
+async fn rewritten(d: &Delivery) -> (WorkItem, WorkItem, PathBuf, String, String) {
+    let (_, second, dropped) = one_after_the_other(d).await;
+    let third = task(d, &d.code, "Add XML export");
+    settle().await;
+    let code = PathBuf::from(the_branch(d).path);
+    git_in(&code, &["reset", "-q", "--hard", "HEAD~1"]);
+    let rewrite = commit_on(&code, "export.pdf", "%PDF\n");
+    review(d, &second, Verdict::Passed).await;
+    (second, third, code, dropped, rewrite)
+}
+
+#[tokio::test]
+async fn a_delivery_that_rewrote_earlier_commits_is_held_as_rewritten() {
+    let d = delivery();
+    let (second, third, _, dropped, rewrite) = rewritten(&d).await;
+
+    let turn = turn_of(&d.h, &second.id).expect("the second's turn");
+    assert_eq!(
+        (turn.state, turn.hold),
+        (TurnState::Held, Some(TurnHold::Rewritten)),
+        "it passed, but dropped a commit"
+    );
+    assert_eq!(
+        (turn.start_sha.as_deref(), turn.end_sha.as_deref(), turn.commits),
+        (Some(dropped.as_str()), Some(rewrite.as_str()), Some(1))
+    );
+    assert_waits(&d, &third).await;
+}
+
+#[tokio::test]
+async fn discard_puts_back_the_commits_a_rewrite_dropped() {
+    let d = delivery();
+    let (second, third, code, dropped, rewrite) = rewritten(&d).await;
+
+    d.h.engine.discard_delivery_changes(&second.id).await.unwrap();
+
+    assert_eq!(branch_tip(&d), Some(dropped.clone()));
+    assert_eq!(tip(&d.repo, &format!("refs/sonata/discarded/{}", second.id)), Some(rewrite));
+    assert_eq!(std::fs::read_to_string(code.join("export.csv")).unwrap(), "id,total\n");
+    assert!(!code.join("export.pdf").exists());
+    assert_holds(&d, &third, "the third starts at once");
+    assert_eq!(code_start(&d, &third), dropped);
+}
+
+#[tokio::test]
+async fn a_delivery_that_left_head_off_the_branch_is_held_and_its_work_saved() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let start = code_start(&d, &first);
+    let branch = the_branch(&d).branch;
+    git_in(&code, &["checkout", "-q", "--detach"]);
+    let off = commit_on(&code, "export.csv", "id,total\n");
+
+    review(&d, &first, Verdict::Passed).await;
+
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.end_sha.as_deref(), turn.commits, turn.leftovers.as_deref()),
+        (TurnState::Held, Some(TurnHold::Moved), Some(start.as_str()), Some(0), Some(saved.as_str()))
+    );
+    assert_eq!(tip(&d.repo, &saved), Some(off), "the commit made off the branch is kept");
+    assert_eq!(git_in(&code, &["symbolic-ref", "HEAD"]), format!("refs/heads/{branch}"), "back on the branch");
+    assert_eq!(git_in(&code, &["rev-parse", "HEAD"]), start);
+    assert!(!code.join("export.csv").exists());
+    assert_eq!(git_in(&code, &["status", "--porcelain"]), "");
+    assert_waits(&d, &second).await;
+}
+
+#[tokio::test]
+async fn uncommitted_work_at_a_turns_end_is_saved_and_the_worktree_cleaned() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let start = code_start(&d, &first);
+    std::fs::write(code.join("README.md"), "# Shop\n\nChanged.\n").unwrap();
+    std::fs::write(code.join("notes.txt"), "Staged.\n").unwrap();
+    git_in(&code, &["add", "notes.txt"]);
+    write_at(&code, "drafts/plan.md", "A plan.\n");
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.commits, turn.leftovers.as_deref()),
+        (TurnState::Done, None, Some(0), Some(saved.as_str())),
+        "it committed nothing, so it hands on"
+    );
+    assert_eq!(tip(&d.repo, &format!("{saved}^")), Some(start), "saved on top of where the worktree stood");
+    for (file, text) in [("README.md", "# Shop\n\nChanged."), ("notes.txt", "Staged."), ("drafts/plan.md", "A plan.")] {
+        assert_eq!(file_at(&d.repo, &saved, file), text, "{file}");
+    }
+    assert_eq!(git_in(&code, &["status", "--porcelain", "--ignored"]), "", "the worktree is as the branch has it");
+    assert_eq!(std::fs::read_to_string(code.join("README.md")).unwrap(), "# Shop\n");
+    assert_holds(&d, &second, "the second starts on a clean branch");
+}
+
+#[tokio::test]
+async fn uncommitted_work_is_saved_even_when_the_deliverys_folder_is_gone() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    std::fs::write(code.join("draft.txt"), "Half a thought.\n").unwrap();
+    std::fs::remove_dir_all(task_folder(&d, &first)).unwrap();
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    let saved = turn.leftovers.expect("the draft is saved");
+    assert_eq!((turn.state, turn.error), (TurnState::Done, None));
+    assert_eq!(file_at(&d.repo, &saved, "draft.txt"), "Half a thought.");
+    assert!(!task_folder(&d, &first).exists(), "the folder made for the scratch index went too");
+    assert_holds(&d, &second, "the second takes the turn");
+}
+
+#[tokio::test]
+async fn ignored_files_stay_in_the_worktree_between_deliveries() {
+    let d = delivery();
+    std::fs::write(d.repo.path().join(".gitignore"), "node_modules/\n").unwrap();
+    d.repo.git(&["add", ".gitignore"]);
+    d.repo.git(&["commit", "-q", "-m", "Ignore dependencies"]);
+    let (first, second, code) = first_and_second(&d).await;
+    let installed = write_at(&code, "node_modules/left-pad/index.js", "module.exports = pad;\n");
+    std::fs::write(code.join("scratch.txt"), "Scratch.\n").unwrap();
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    assert_holds(&d, &second, "the second takes the turn");
+    assert_eq!(std::fs::read_to_string(installed).unwrap(), "module.exports = pad;\n", "the next delivery has them");
+    assert!(!code.join("scratch.txt").exists(), "an untracked file goes");
+    let saved = turn_of(&d.h, &first.id).and_then(|turn| turn.leftovers).expect("the untracked file is saved");
+    let files = d.repo.git(&["ls-tree", "-r", "--name-only", &saved]);
+    assert!(files.lines().any(|file| file == "scratch.txt"), "{files}");
+    assert!(!files.contains("node_modules"), "an ignored file is not saved: {files}");
+}
+
+#[tokio::test]
+async fn programs_left_by_a_delivery_are_stopped_before_the_next_starts() {
+    let d = delivery();
+    let (first, second, code) = first_and_second(&d).await;
+    let evidence = delivery_code(&d.h, &first.id).expect("the project's branch").evidence;
+    let writer = open_step(&d, &first);
+    let socket = d.h.paths.bridge_socket();
+    let mine = pane(&d.h, &writer);
+    let table = processes::FakeProcesses::new();
+    table.add(4242, fake_program(&code.join("web"), &["npm", "start"], Some(&socket), &mine));
+    table.add(4243, fake_program(&evidence, &["tail", "-f", "server.log"], Some(&socket), &mine));
+    table.add(4244, fake_program(&code, &["vim", "README.md"], None, "w9:p9"));
+    d.h.engine.set_process_table(table.clone());
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    use processes::Signal::Term;
+    assert_eq!(table.signals(), [(4242, Term), (4243, Term)], "in the branch's folder and the delivery's own");
+    assert!(table.running(4244), "the user's program still runs");
+    let chat = task_chat(&d, &first).await;
+    let names = "“npm start”, “tail -f server.log”";
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_STOPPED), [json!({"count": 2, "names": names})]);
+    assert_eq!(notices(&d.h, &chat, COPY_PROGRAMS_LEFT), [json!({"names": "“vim README.md”"})]);
+    assert_holds(&d, &second, "the second starts once they are stopped");
+}
+
+#[tokio::test]
+async fn a_turn_end_that_fails_keeps_the_line_waiting_and_says_why() {
+    let d = delivery();
+    let (first, second, _) = first_and_second(&d).await;
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+    let _no_git = without_git(&d.h);
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    let due = now + Duration::minutes(1);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert!(turn.error.as_deref().is_some_and(|error| error.contains("can't find Git")), "{turn:?}");
+    assert_eq!((turn.state, turn.attempts, turn.retry_at), (TurnState::Holding, 1, Some(stamp(due))));
+    assert_waits(&d, &second).await;
+
+    // Git is back: no pass tries again before its time, and the first after it hands on.
+    with_git(&d.h);
+    reconcile(&d).await;
+    assert_eq!(turn_of(&d.h, &first.id).map(|turn| turn.state), Some(TurnState::Holding));
+    assert_waits(&d, &second).await;
+    at(&d.h, due);
+    reconcile(&d).await;
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.error, turn.attempts, turn.retry_at), (TurnState::Done, None, 0, None));
+    assert_holds(&d, &second, "tried again once its time came");
+}
+
+#[tokio::test]
+async fn a_turn_end_is_retried_at_startup() {
+    let d = delivery();
+    let (first, second, _) = first_and_second(&d).await;
+    let no_git = without_git(&d.h);
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+    let failed = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((failed.state, failed.attempts), (TurnState::Holding, 1));
+    drop(no_git);
+
+    let next = relaunch(&d.h);
+    next.engine.recover().await.unwrap();
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.error, turn.attempts, turn.retry_at), (TurnState::Done, None, 0, None), "at once");
+    assert_holds(&d, &second, "the second starts at launch");
+}
+
+#[tokio::test]
+async fn start_a_new_branch_is_refused_while_a_delivery_works_or_is_held() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let branch = the_branch(&d);
+
+    let refused = refusal_of(d.h.engine.start_new_branch(&branch.id).unwrap_err());
+    assert_eq!(refused, Refusal::ProjectBranchBusy { task: "Add CSV export".into() });
+
+    commit_on(Path::new(&branch.path), "export.csv", "id,total\n");
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+    let refused = refusal_of(d.h.engine.start_new_branch(&branch.id).unwrap_err());
+    assert_eq!(refused, Refusal::ProjectBranchHeld { task: "Add CSV export".into() });
+    assert_eq!(the_branch(&d).status, BranchStatus::Ready, "the branch stays the project's");
+
+    d.h.engine.keep_delivery_changes(&first.id).unwrap();
+    d.h.engine.start_new_branch(&branch.id).unwrap();
+    assert_eq!(the_branch(&d).status, BranchStatus::Retired);
+    let refused = refusal_of(d.h.engine.start_new_branch(&branch.id).unwrap_err());
+    assert_eq!(refused, Refusal::ProjectBranchNone, "it is no longer the project's branch");
+}
+
+#[tokio::test]
+async fn start_a_new_branch_keeps_a_branch_with_work_and_the_next_delivery_starts_from_the_base_tip() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let old = the_branch(&d);
+    let end = commit_on(Path::new(&old.path), "export.csv", "id,total\n");
+    review(&d, &first, Verdict::Passed).await;
+    d.repo.git(&["commit", "-q", "--allow-empty", "-m", "Release"]);
+    let main = d.repo.git(&["rev-parse", "main"]);
+
+    d.h.engine.start_new_branch(&old.id).unwrap();
+
+    let retired = the_branch(&d);
+    assert_eq!((retired.status, retired.leftovers, retired.error), (BranchStatus::Retired, None, None));
+    assert!(retired.retired_at.is_some());
+    assert!(!branch_folder(&old).exists(), "its folder is gone");
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", old.branch)), Some(end), "the branch stays, with its work");
+
+    let next = task(&d, &d.code, "Add PDF export");
+    settle().await;
+
+    assert_holds(&d, &next, "the next delivery makes a new branch");
+    let new = project_branches(&d.h).into_iter().find(|b| b.status == BranchStatus::Ready).expect("a new branch");
+    assert_eq!((new.branch.as_str(), new.base_sha.as_str()), ("sonata/default-2", main.as_str()));
+    assert_eq!(code_start(&d, &next), main);
+    assert!(!Path::new(&new.path).join("export.csv").exists());
+
+    // A branch nothing was committed on goes as it retires.
+    d.h.engine.cancel_work_item(&next.id).await.unwrap();
+    d.h.engine.start_new_branch(&new.id).unwrap();
+    assert_eq!(sonata_branches(&d.repo), [format!("refs/heads/{}", old.branch)]);
+}
+
+#[tokio::test]
+async fn a_retirement_that_fails_does_not_block_new_work() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let old = the_branch(&d);
+    review(&d, &first, Verdict::Passed).await;
+    // A bot left a repository of its own in the branch's folder, with a commit no remote has.
+    let tool = repository_in(Path::new(&old.path), "tools/gen");
+    let now = Utc::now().trunc_subsecs(3);
+    at(&d.h, now);
+
+    d.h.engine.start_new_branch(&old.id).unwrap();
+
+    let retiring = project_branches(&d.h).into_iter().find(|b| b.id == old.id).expect("the old branch");
+    let error = "the branch's folder is kept because a submodule or a repository inside it holds work that Sonata \
+                 can't save: tools/gen";
+    let due = stamp(now + Duration::minutes(1));
+    assert_eq!(
+        (retiring.status, retiring.error.as_deref(), retiring.attempts, retiring.retry_at.as_deref()),
+        (BranchStatus::Retiring, Some(error), 1, Some(due.as_str()))
+    );
+    assert!(tool.join("tool.sh").exists() && worktrees(&d.repo).contains(&old.path), "nothing of it was removed");
+
+    let next = task(&d, &d.code, "Add PDF export");
+    settle().await;
+
+    assert_holds(&d, &next, "a new branch, made without waiting for the old one to go");
+    let new = project_branches(&d.h).into_iter().find(|b| b.status == BranchStatus::Ready).expect("a new branch");
+    assert_eq!(new.branch, "sonata/default-2");
+}
+
+#[tokio::test]
+async fn a_branch_made_when_sonata_stopped_is_undone_and_its_delivery_goes_first() {
+    let d = delivery();
+    let first = waiting_task(&d, &d.code, "Add CSV export");
+    // An earlier run claimed the project's branch for the first delivery, and stopped once Git had added its worktree.
+    let base = d.repo.git(&["rev-parse", "main"]);
+    let project = d.h.paths.data_dir.join("deliveries").join("default");
+    std::fs::create_dir_all(project.join("branch-OLD")).unwrap();
+    let path = project.canonicalize().unwrap().join("branch-OLD").join("code").display().to_string();
+    d.repo.git(&["worktree", "add", "-q", "-b", "sonata/default", &path, &base]);
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO project_branches (id, project_id, repository, path, branch, base_branch, base_sha, status, \
+         created_at) VALUES ('OLD', 'default', ?1, ?2, 'sonata/default', 'main', ?3, 'creating', \
+         '2000-01-01T00:00:00.000Z')",
+        [canonical(d.repo.path()), path.clone(), base.clone()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO delivery_turns (work_item_id, project_id, branch_id, state, asked_at) \
+         VALUES (?1, 'default', 'OLD', 'holding', '2000-01-01T00:00:00.000Z')",
+        [&first.id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE work_items SET manual_start = 0, execution = json_set(execution, '$.spec.manual_start', \
+         json('false')) WHERE id = ?1",
+        [&first.id],
+    )
+    .unwrap();
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    assert_waits(&d, &second).await;
+
+    let next = relaunch(&d.h);
+    next.engine.recover().await.unwrap();
+
+    let branches = project_branches(&d.h);
+    let undone = branches.iter().find(|b| b.id == "OLD").expect("the branch the crash left");
+    assert_eq!(
+        (undone.status, undone.error.as_deref()),
+        (BranchStatus::Failed, Some("Sonata stopped while it made this branch"))
+    );
+    assert!(!project.join("branch-OLD").exists(), "its folder is gone");
+    assert!(!worktrees(&d.repo).contains(&path), "and Git's record of it");
+    assert_eq!(item(&d, &first.id).await.state, "working", "the first keeps its place at the head of the line");
+    assert_holds(&d, &first, "on a branch made again");
+    let made = branches.iter().find(|b| b.status == BranchStatus::Ready).expect("a new branch");
+    assert_eq!((made.branch.as_str(), made.base_sha.as_str()), ("sonata/default-2", base.as_str()));
+    assert_eq!(sonata_branches(&d.repo), ["refs/heads/sonata/default-2"], "the half-made branch is deleted");
+    assert_waits(&d, &second).await;
+}
+
+#[tokio::test]
+async fn deliveries_running_at_the_upgrade_are_adopted_and_hold_the_line() {
+    let d = delivery();
+    choose(&d, roles(&d.writer, &d.reviewer));
+    let older = own_copy_task(&d, "Add CSV export").await;
+    let newer = own_copy_task(&d, "Add PDF export").await;
+    let notes = task(&d, &d.other, "Write the notes");
+    let check = d.h.engine.check_delivery_setup("Check delivery setup").unwrap().check.task_id.expect("a check task");
+    settle().await;
+    for running in [&older.id, &newer.id, &notes.id, &check] {
+        assert_eq!(turn_of(&d.h, running), None, "it started before deliveries took turns");
+    }
+
+    let next = relaunch(&d.h);
+    next.engine.recover().await.unwrap();
+
+    for legacy in [&older, &newer] {
+        let turn = turn_of(&d.h, &legacy.id).expect("an adopted turn");
+        assert_eq!((turn.state, turn.branch_id, turn.start_sha), (TurnState::Adopted, None, None), "{}", legacy.title);
+    }
+    assert_eq!(turn_of(&d.h, &notes.id), None, "it changes no code");
+    assert_eq!(turn_of(&d.h, &check), None, "the setup check never takes a turn");
+
+    let new = next.engine.create_work_item(new_task("Add XML export", run_by(&d.code), None, false)).unwrap();
+    settle().await;
+    assert_waits(&d, &new).await;
+    assert_eq!(project_branches(&d.h), vec![], "no branch while they run");
+
+    next.engine.cancel_work_item(&older.id).await.unwrap();
+    assert_eq!(turn_of(&d.h, &older.id).map(|turn| turn.state), Some(TurnState::Done));
+    assert_removed(&d, &older);
+    assert_waits(&d, &new).await;
+
+    next.engine.cancel_work_item(&newer.id).await.unwrap();
+    assert_eq!(turn_of(&d.h, &newer.id).map(|turn| turn.state), Some(TurnState::Done));
+    assert_eq!(item(&d, &new.id).await.state, "working");
+    assert_holds(&d, &new, "the new delivery starts once both are over");
+}
+
+#[tokio::test]
+async fn drop_empty_branch_never_deletes_a_project_branch() {
+    let d = delivery();
+    let first = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let branch = the_branch(&d);
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+    // The user removed the branch's folder and pruned their worktrees: no worktree has the branch checked out.
+    std::fs::remove_dir_all(branch_folder(&branch)).unwrap();
+    d.repo.git(&["worktree", "prune"]);
+    // A delivery's own copy on record names the same branch, at the same commit.
+    let other = waiting_task(&d, &d.code, "Add PDF export");
+    let root = d.h.paths.data_dir.join("deliveries").canonicalize().unwrap();
+    let path = root.join("default").join(&other.id).join("code").display().to_string();
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO delivery_workspaces (work_item_id, project_id, repository, path, branch, base_branch, base_sha, \
+         status, created_at) VALUES (?1, 'default', ?2, ?3, ?4, 'main', ?5, 'ready', '2026-12-05T00:00:00.000Z')",
+        [&other.id, &branch.repository, &path, &branch.branch, &branch.base_sha],
+    )
+    .unwrap();
+
+    d.h.engine.cancel_work_item(&other.id).await.unwrap();
+
+    assert_eq!(copy_row(&d, &other.id).map(|row| row.status), Some(WorkspaceStatus::Removed));
+    assert_eq!(branch_tip(&d), Some(branch.base_sha.clone()), "only its retirement deletes a project's branch");
+}
+
+#[tokio::test]
+async fn held_and_kept_notices_go_to_the_deliverys_chat() {
+    let d = delivery();
+    let (first, second, _, _, _) = held(&d).await;
+    let chat = task_chat(&d, &first).await;
+    assert_eq!(notices(&d.h, &chat, DELIVERY_HELD), [json!({})]);
+    assert_eq!(notices(&d.h, &chat, DELIVERY_KEPT), Vec::<serde_json::Value>::new());
+
+    d.h.engine.keep_delivery_changes(&first.id).unwrap();
+
+    assert_eq!(notices(&d.h, &chat, DELIVERY_HELD), [json!({})]);
+    assert_eq!(notices(&d.h, &chat, DELIVERY_KEPT), [json!({})]);
+    let other = task_chat(&d, &second).await;
+    for code in [DELIVERY_HELD, DELIVERY_KEPT, DELIVERY_DISCARDED] {
+        assert_eq!(notices(&d.h, &other, code), Vec::<serde_json::Value>::new(), "{code}");
+    }
+}
+
+#[tokio::test]
+async fn a_discard_tells_the_deliverys_chat() {
+    let d = delivery();
+    let (first, _, _, _, _) = held(&d).await;
+
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+
+    let chat = task_chat(&d, &first).await;
+    assert_eq!(notices(&d.h, &chat, DELIVERY_DISCARDED), [json!({})]);
+    assert_eq!(notices(&d.h, &chat, DELIVERY_KEPT), Vec::<serde_json::Value>::new());
+}
+
+/// A delivery that runs `d.code` with a file to read, and waits to be started.
+fn with_a_brief(d: &Delivery, title: &str) -> WorkItem {
+    let brief = write_at(&d.h.paths.data_dir, "brief.md", "The brief.\n");
+    let new = NewWorkItem { files: vec![brief.display().to_string()], ..new_task(title, run_by(&d.code), None, true) };
+    d.h.engine.create_work_item(new).unwrap()
+}
+
+/// Starts `first`, which has a file, while its writer's inbox can't be made: the start fails after the delivery took
+/// its turn, and it waits with it. Returns the commit it started from and the file in the inbox's place.
+async fn start_failing(d: &Delivery, first: &WorkItem) -> (String, PathBuf) {
+    let folder = d.h.paths.bot_dir(&d.writer.handle);
+    std::fs::create_dir_all(&folder).unwrap();
+    let inbox = folder.join("inbox");
+    std::fs::write(&inbox, "").unwrap();
+    d.h.engine.start_work_item(&first.id).unwrap_err();
+    let pending = item(d, &first.id).await;
+    assert_eq!((pending.state.as_str(), pending.session_ids.len()), ("pending", 0));
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(turn.state, TurnState::Holding, "it keeps its turn");
+    (turn.start_sha.expect("it started from the branch's tip"), inbox)
+}
+
+#[tokio::test]
+async fn a_start_that_failed_after_taking_the_turn_is_retried_and_cancelling_it_frees_the_line() {
+    // Retried: the next pass starts it again, on its turn, from where it started.
+    let d = delivery();
+    let first = with_a_brief(&d, "Add CSV export");
+    let (start, inbox) = start_failing(&d, &first).await;
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    assert_waits(&d, &second).await;
+    std::fs::remove_file(inbox).unwrap();
+    reconcile(&d).await;
+    assert_eq!(item(&d, &first.id).await.state, "working");
+    assert_holds(&d, &first, "it starts on its turn");
+    assert_eq!(code_start(&d, &first), start);
+    assert_waits(&d, &second).await;
+
+    // Cancelled while it waits with its turn: the turn ends, and the next delivery starts.
+    let d = delivery();
+    let first = with_a_brief(&d, "Add CSV export");
+    let (start, inbox) = start_failing(&d, &first).await;
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    assert_waits(&d, &second).await;
+    std::fs::remove_file(inbox).unwrap();
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!((turn.state, turn.end_sha.as_deref(), turn.commits), (TurnState::Done, Some(start.as_str()), Some(0)));
+    assert_holds(&d, &second, "the second starts at once");
+}
+
+#[tokio::test]
+async fn copies_off_turn_ends_done_without_git() {
+    let d = delivery_with(false);
+    let first = task(&d, &d.code, "Add CSV export");
+    let second = task(&d, &d.code, "Add PDF export");
+    settle().await;
+    assert_waits(&d, &second).await;
+    let _no_git = without_git(&d.h);
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.end_sha, turn.commits, turn.leftovers, turn.error),
+        (TurnState::Done, None, None, None, None, None)
+    );
+    let started = turn_of(&d.h, &second.id).expect("the second's turn");
+    assert_eq!((started.state, started.branch_id), (TurnState::Holding, None));
+}
+
+#[tokio::test]
+async fn the_users_checkout_is_never_written_while_a_delivery_is_held_and_discarded() {
+    let d = delivery();
+    let before = (checkout(&d.repo), user_refs(&d.repo));
+    let (first, second, code) = first_and_second(&d).await;
+    let start = code_start(&d, &first);
+    let end = commit_on(&code, "export.csv", "id,total\n");
+    // Then off the branch, with work it did not commit.
+    git_in(&code, &["checkout", "-q", "--detach"]);
+    let off = commit_on(&code, "export.pdf", "%PDF\n");
+    std::fs::write(code.join("draft.txt"), "Half a thought.\n").unwrap();
+
+    d.h.engine.cancel_work_item(&first.id).await.unwrap();
+
+    let saved = format!("refs/sonata/leftovers/{}", first.id);
+    let turn = turn_of(&d.h, &first.id).expect("the first's turn");
+    assert_eq!(
+        (turn.state, turn.hold, turn.leftovers.as_deref()),
+        (TurnState::Held, Some(TurnHold::Moved), Some(saved.as_str()))
+    );
+    assert_eq!(
+        tip(&d.repo, &format!("{saved}^")),
+        Some(off),
+        "the uncommitted work, on top of the commit off the branch"
+    );
+    assert_eq!(file_at(&d.repo, &saved, "draft.txt"), "Half a thought.");
+    assert_eq!((checkout(&d.repo), user_refs(&d.repo)), before, "held");
+
+    d.h.engine.discard_delivery_changes(&first.id).await.unwrap();
+
+    assert_eq!(branch_tip(&d), Some(start));
+    assert_eq!(tip(&d.repo, &format!("refs/sonata/discarded/{}", first.id)), Some(end));
+    assert_holds(&d, &second, "the second starts once the changes are discarded");
+    assert_eq!((checkout(&d.repo), user_refs(&d.repo)), before, "discarded");
 }

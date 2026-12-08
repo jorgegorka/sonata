@@ -122,7 +122,7 @@ impl Engine {
     }
 
     pub(super) fn reconcile_work_items(&self) -> Result<()> {
-        // Each pass removes at least one durable result; nesting has no fixed depth limit.
+        // Each pass removes at least one durable result or ends a turn; nesting has no fixed depth limit.
         loop {
             let items = self.store.list_work_items()?;
             let parents: HashSet<_> = items
@@ -156,15 +156,17 @@ impl Engine {
                 }
             }
             let ready = self.store.ready_work_item_results()?;
-            if ready.is_empty() {
-                break;
-            }
+            let finished = !ready.is_empty();
             for (session, body, files, report, receipts) in ready {
                 let message = self.finish_waiting_task(&session, &body, &files, report, &receipts)?;
                 self.emit_message(message);
             }
+            // A delivery whose turn ended hands the project's branch to the next one, which starts on the next round.
+            let handed_on = self.tidy_copies()?;
+            if !finished && !handed_on {
+                break;
+            }
         }
-        self.tidy_copies()?;
         self.emit_work_items();
         Ok(())
     }

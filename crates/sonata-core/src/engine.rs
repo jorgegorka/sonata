@@ -447,6 +447,7 @@ impl Engine {
             }
         }
         self.recover_copies()?;
+        self.recover_branches()?;
         self.recover_publications()?;
         let reopened = self.store.unscoped().reopen_tasks_of_open_runs()?;
         if reopened > 0 {

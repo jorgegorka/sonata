@@ -3640,11 +3640,11 @@ fn deliver(h: &Harness, repo: &GitRepo, wf: &Workflow) {
         .unwrap();
 }
 
-/// Starts a task that runs `wf`: its first step's chat with `bot`, the newest. The turn of the delivery before it ends
-/// first, as it does once that delivery is over.
+/// Starts a task that runs `wf`, once the delivery before it is over (`move_on`): its first step's chat with `bot`,
+/// the newest.
 async fn next_task(h: &Harness, wf: &Workflow, bot: &Bot, title: &str) -> Session {
     use sonata_core::work_items::NewWorkItem;
-    end_turns(h);
+    move_on(h).await;
     let before: Vec<String> = h.engine.sessions_of(&bot.id).unwrap().into_iter().map(|s| s.id).collect();
     h.engine
         .create_work_item(NewWorkItem {

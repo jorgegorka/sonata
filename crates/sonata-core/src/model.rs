@@ -30,6 +30,11 @@ pub const REVIEW_NOT_SKIPPED_CODE_CHANGED: &str = "review_not_skipped_code_chang
 /// the maker's (`bot`) own test run stood in for it; with the params of `workflow_finished` (`name`, `step`,
 /// `outcome`).
 pub const WORKFLOW_FINISHED_REVIEW_SKIPPED: &str = "workflow_finished_review_skipped";
+/// The system codes of the notices in a delivery's chat about its changes on the project's branch: it stopped after
+/// changing the code, and later deliveries wait for the PM; the PM kept them; the PM discarded them. No params.
+pub const DELIVERY_HELD: &str = "delivery_held";
+pub const DELIVERY_KEPT: &str = "delivery_kept";
+pub const DELIVERY_DISCARDED: &str = "delivery_discarded";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -330,6 +330,26 @@ pub enum Refusal {
     /// the record. Both without credentials.
     #[error("Sonata could not open the draft pull request: {program} said {said}")]
     PublicationProgramFailed { program: String, said: String, error: String },
+    /// A delivery, by its title on one line, holds the turn on the project's branch, or was running when the
+    /// project's branch came.
+    #[error("Sonata can't start a new branch while {task} is working on this one. Try again when it's done.")]
+    ProjectBranchBusy { task: String },
+    /// A delivery, by its title on one line, waits for the PM to keep or discard its changes.
+    #[error("Keep or discard the changes of {task} before you start a new branch.")]
+    ProjectBranchHeld { task: String },
+    #[error("Sonata is updating this branch's pull request. Try again when it's done.")]
+    ProjectBranchPublishing,
+    #[error("This project has no branch of Sonata's yet. The next delivery starts one.")]
+    ProjectBranchNone,
+    #[error("These changes no longer wait for you to keep or discard them.")]
+    DeliveryTurnNotHeld,
+    #[error(
+        "The project's branch changed after this delivery stopped, so Sonata didn't discard its changes. Ask whoever \
+         set up this project to look at it."
+    )]
+    DeliveryDiscardMoved,
+    #[error("Sonata could not discard this delivery's changes: {error}")]
+    DeliveryDiscardFailed { error: String },
     #[error("lesson {0} not found")]
     LessonNotFound(String),
     #[error("the lesson is empty")]
@@ -491,6 +511,13 @@ impl Refusal {
             Refusal::PublicationUnderway => "publicationUnderway",
             Refusal::PublicationFailed { .. } => "publicationFailed",
             Refusal::PublicationProgramFailed { .. } => "publicationProgramFailed",
+            Refusal::ProjectBranchBusy { .. } => "projectBranchBusy",
+            Refusal::ProjectBranchHeld { .. } => "projectBranchHeld",
+            Refusal::ProjectBranchPublishing => "projectBranchPublishing",
+            Refusal::ProjectBranchNone => "projectBranchNone",
+            Refusal::DeliveryTurnNotHeld => "deliveryTurnNotHeld",
+            Refusal::DeliveryDiscardMoved => "deliveryDiscardMoved",
+            Refusal::DeliveryDiscardFailed { .. } => "deliveryDiscardFailed",
             Refusal::LessonNotFound(_) => "lessonNotFound",
             Refusal::LessonEmpty => "lessonEmpty",
             Refusal::LessonTooLong { .. } => "lessonTooLong",
@@ -601,7 +628,9 @@ impl Refusal {
             Refusal::DeliveryRemoteUnknown { remote } | Refusal::DeliveryRemoteUnsupported { remote } => {
                 json!({ "remote": remote })
             }
-            Refusal::DeliveryCopyFailed { error } | Refusal::PublicationFailed { error } => json!({ "error": error }),
+            Refusal::DeliveryCopyFailed { error }
+            | Refusal::PublicationFailed { error }
+            | Refusal::DeliveryDiscardFailed { error } => json!({ "error": error }),
             Refusal::DeliveryForgeMissing { cli } => json!({ "cli": cli }),
             Refusal::DeliveryForgeSignedOut { cli, host } => json!({ "cli": cli, "host": host }),
             Refusal::PublicationRemoteChanged { remote } => json!({ "remote": remote }),
@@ -609,6 +638,7 @@ impl Refusal {
             Refusal::PublicationProgramFailed { program, said, error } => {
                 json!({ "program": program, "said": said, "error": error })
             }
+            Refusal::ProjectBranchBusy { task } | Refusal::ProjectBranchHeld { task } => json!({ "task": task }),
             Refusal::LessonTooLong { max } => json!({ "max": max.to_string() }),
             _ => json!({}),
         }
@@ -775,6 +805,13 @@ impl Refusal {
                 said: "“The secret scan found a key”".into(),
                 error: "The secret scan found a key".into(),
             },
+            Refusal::ProjectBranchBusy { task: "Export notes as CSV".into() },
+            Refusal::ProjectBranchHeld { task: "Export notes as CSV".into() },
+            Refusal::ProjectBranchPublishing,
+            Refusal::ProjectBranchNone,
+            Refusal::DeliveryTurnNotHeld,
+            Refusal::DeliveryDiscardMoved,
+            Refusal::DeliveryDiscardFailed { error: "git update-ref failed: cannot lock ref".into() },
             Refusal::LessonNotFound("01JLESSON".into()),
             Refusal::LessonEmpty,
             Refusal::LessonTooLong { max: 200 },
@@ -900,6 +937,33 @@ mod tests {
             ("deliveryProofStartedWithoutCopy", json!({ "workflow": "Dev: Fix a defect" }))
         );
         assert!(Refusal::examples().iter().any(|e| e.code() == "deliveryProofStartedWithoutCopy"));
+    }
+
+    #[test]
+    fn a_branch_refusal_names_the_delivery_and_the_error_the_ui_shows() {
+        let task = "Export notes as CSV";
+        let cases = [
+            (Refusal::ProjectBranchBusy { task: task.into() }, "projectBranchBusy", json!({ "task": task })),
+            (Refusal::ProjectBranchHeld { task: task.into() }, "projectBranchHeld", json!({ "task": task })),
+            (Refusal::ProjectBranchPublishing, "projectBranchPublishing", json!({})),
+            (Refusal::ProjectBranchNone, "projectBranchNone", json!({})),
+            (Refusal::DeliveryTurnNotHeld, "deliveryTurnNotHeld", json!({})),
+            (Refusal::DeliveryDiscardMoved, "deliveryDiscardMoved", json!({})),
+            (Refusal::DeliveryDiscardFailed { error: "x".into() }, "deliveryDiscardFailed", json!({ "error": "x" })),
+        ];
+        let examples = Refusal::examples();
+        for (refusal, code, params) in cases {
+            assert_eq!((refusal.code(), refusal.params()), (code, params));
+            assert!(examples.iter().any(|e| e.code() == code), "{code} has no example for the locale check");
+        }
+        assert_eq!(
+            Refusal::ProjectBranchBusy { task: task.into() }.to_string(),
+            "Sonata can't start a new branch while Export notes as CSV is working on this one. Try again when it's done."
+        );
+        assert_eq!(
+            Refusal::DeliveryDiscardFailed { error: "x".into() }.to_string(),
+            "Sonata could not discard this delivery's changes: x"
+        );
     }
 
     #[test]

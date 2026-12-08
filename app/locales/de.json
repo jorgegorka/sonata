@@ -467,7 +467,10 @@
     "copy_programs_left": "Laufen noch in der Kopie und wurden von keinem Bot gestartet: {{names}}. Sonata hat sie weiterlaufen lassen.",
     "bot_programs_running": "@{{bot}} hat Programme in der Kopie laufen lassen: {{names}}",
     "review_not_skipped": "Die Aufgabe wollte keine Prüfung, aber @{{bot}} hat keinen sauberen, bestandenen Lauf der Projekttests abgegeben, daher prüft @{{reviewer}} die Änderung.",
-    "review_not_skipped_code_changed": "Die Aufgabe wollte keine Prüfung, aber der Code hat sich nach dem Testlauf von @{{bot}} geändert, daher prüft @{{reviewer}} die Änderung."
+    "review_not_skipped_code_changed": "Die Aufgabe wollte keine Prüfung, aber der Code hat sich nach dem Testlauf von @{{bot}} geändert, daher prüft @{{reviewer}} die Änderung.",
+    "delivery_held": "Diese Auslieferung wurde angehalten, nachdem sie den Code geändert hatte. Ihre Änderungen bleiben auf dem Branch des Projekts, und spätere Auslieferungen warten, bis du sie in der Übersicht behältst oder verwirfst.",
+    "delivery_kept": "Du hast die Änderungen dieser Auslieferung behalten. Spätere Auslieferungen bauen darauf auf.",
+    "delivery_discarded": "Du hast die Änderungen dieser Auslieferung verworfen. Sonata hat sie vom Branch des Projekts entfernt."
   },
   "about": {
     "logoAlt": "Das Sonata-Logo",
@@ -914,7 +917,14 @@
     "lessonNotFound": "Diese Lektion gibt es nicht mehr.",
     "lessonEmpty": "Schreibe zuerst die Lektion.",
     "lessonTooLong": "Halte die Lektion auf einer Zeile mit höchstens {{max}} Zeichen.",
-    "reviewSkipNotAllowed": "Diese Aufgabe kann die Prüfung nicht auslassen: Die Auslieferungs-Einrichtung erlaubt es nicht, oder ihr Workflow hat keine Prüfung, die sich auslassen lässt."
+    "reviewSkipNotAllowed": "Diese Aufgabe kann die Prüfung nicht auslassen: Die Auslieferungs-Einrichtung erlaubt es nicht, oder ihr Workflow hat keine Prüfung, die sich auslassen lässt.",
+    "projectBranchBusy": "Sonata kann keinen neuen Branch beginnen, solange {{task}} an diesem arbeitet. Versuche es erneut, wenn sie fertig ist.",
+    "projectBranchHeld": "Behalte oder verwirf die Änderungen von {{task}}, bevor du einen neuen Branch beginnst.",
+    "projectBranchPublishing": "Sonata aktualisiert gerade den Pull Request dieses Branches. Versuche es erneut, wenn das erledigt ist.",
+    "projectBranchNone": "Dieses Projekt hat noch keinen Branch von Sonata. Die nächste Auslieferung beginnt einen.",
+    "deliveryTurnNotHeld": "Diese Änderungen warten nicht mehr darauf, dass du sie behältst oder verwirfst.",
+    "deliveryDiscardMoved": "Der Branch des Projekts hat sich geändert, nachdem diese Auslieferung angehalten wurde, daher hat Sonata ihre Änderungen nicht verworfen. Bitte die Person, die dieses Projekt eingerichtet hat, ihn sich anzusehen.",
+    "deliveryDiscardFailed": "Sonata konnte die Änderungen dieser Auslieferung nicht verwerfen: {{error}}"
   },
   "linux": {
     "skills": {

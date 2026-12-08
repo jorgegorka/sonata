@@ -467,7 +467,10 @@
     "copy_programs_left": "Siguen en marcha en la copia y no los inició un bot: {{names}}. Sonata los dejó en marcha.",
     "bot_programs_running": "@{{bot}} dejó programas en marcha en la copia: {{names}}",
     "review_not_skipped": "La tarea pidió no revisar, pero @{{bot}} no entregó ninguna ejecución limpia y superada de las pruebas del proyecto, así que @{{reviewer}} revisa el cambio.",
-    "review_not_skipped_code_changed": "La tarea pidió no revisar, pero el código cambió después de la ejecución de pruebas de @{{bot}}, así que @{{reviewer}} revisa el cambio."
+    "review_not_skipped_code_changed": "La tarea pidió no revisar, pero el código cambió después de la ejecución de pruebas de @{{bot}}, así que @{{reviewer}} revisa el cambio.",
+    "delivery_held": "Esta entrega se detuvo después de cambiar el código. Sus cambios se quedan en la rama del proyecto, y las entregas siguientes esperan hasta que los conserves o los descartes en el Resumen.",
+    "delivery_kept": "Conservaste los cambios de esta entrega. Las entregas siguientes construyen sobre ellos.",
+    "delivery_discarded": "Descartaste los cambios de esta entrega. Sonata los quitó de la rama del proyecto."
   },
   "about": {
     "logoAlt": "El logotipo de Sonata",
@@ -914,7 +917,14 @@
     "lessonNotFound": "Esta lección ya no existe.",
     "lessonEmpty": "Escribe primero la lección.",
     "lessonTooLong": "Deja la lección en una línea de {{max}} caracteres como máximo.",
-    "reviewSkipNotAllowed": "Esta tarea no puede saltarse la revisión: la configuración de entrega no lo permite, o su flujo de trabajo no tiene una revisión que se pueda omitir."
+    "reviewSkipNotAllowed": "Esta tarea no puede saltarse la revisión: la configuración de entrega no lo permite, o su flujo de trabajo no tiene una revisión que se pueda omitir.",
+    "projectBranchBusy": "Sonata no puede empezar una rama nueva mientras {{task}} trabaja en esta. Vuelve a intentarlo cuando termine.",
+    "projectBranchHeld": "Conserva o descarta los cambios de {{task}} antes de empezar una rama nueva.",
+    "projectBranchPublishing": "Sonata está actualizando la pull request de esta rama. Vuelve a intentarlo cuando termine.",
+    "projectBranchNone": "Este proyecto aún no tiene una rama de Sonata. La siguiente entrega empieza una.",
+    "deliveryTurnNotHeld": "Estos cambios ya no esperan a que los conserves o los descartes.",
+    "deliveryDiscardMoved": "La rama del proyecto cambió después de que esta entrega se detuviera, así que Sonata no descartó sus cambios. Pide a quien configuró este proyecto que la revise.",
+    "deliveryDiscardFailed": "Sonata no pudo descartar los cambios de esta entrega: {{error}}"
   },
   "linux": {
     "skills": {

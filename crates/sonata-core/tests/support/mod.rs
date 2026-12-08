@@ -504,25 +504,15 @@ pub fn turn_of(h: &Harness, task: &str) -> Option<DeliveryTurn> {
     Store::open(&h.paths.db_path()).unwrap().delivery_turn(task).unwrap()
 }
 
-/// Ends the turn the delivery `task` holds, `done` at the tip of its project's branch, as the engine will at the
-/// simplest once a delivery is over (project-branch.md §3.8), so that the next delivery can take the turn.
-pub fn end_turn(h: &Harness, task: &str) {
+/// Ends the delivery that holds the turn on the project's branch as a PM who moves on would: it is cancelled, and
+/// the changes it leaves there are kept, so that the next delivery takes its turn at once.
+pub async fn move_on(h: &Harness) {
     let store = Store::open(&h.paths.db_path()).unwrap();
-    let turn = store.delivery_turn(task).unwrap().expect("the delivery's turn");
-    assert_eq!(turn.state, TurnState::Holding, "{turn:?}");
-    let end_sha = turn.branch_id.map(|id| {
-        let branch = store.project_branch(&id).unwrap().expect("its branch");
-        git_in(std::path::Path::new(&branch.path), &["rev-parse", &branch.branch])
-    });
-    let end = sonata_core::store::TurnEnd { hold: None, end_sha, commits: None, leftovers: None };
-    store.turn_ended(task, &end, &sonata_core::ids::now()).unwrap();
-}
-
-/// Ends every turn a delivery of the project holds on its branch (`end_turn`).
-pub fn end_turns(h: &Harness) {
-    let turns = Store::open(&h.paths.db_path()).unwrap().delivery_turns().unwrap();
-    for turn in turns.into_iter().filter(|turn| turn.state == TurnState::Holding) {
-        end_turn(h, &turn.work_item_id);
+    for turn in store.delivery_turns().unwrap().into_iter().filter(|turn| turn.state == TurnState::Holding) {
+        h.engine.cancel_work_item(&turn.work_item_id).await.unwrap();
+    }
+    for turn in store.delivery_turns().unwrap().into_iter().filter(|turn| turn.state == TurnState::Held) {
+        h.engine.keep_delivery_changes(&turn.work_item_id).unwrap();
     }
 }
 

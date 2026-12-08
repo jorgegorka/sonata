@@ -467,7 +467,10 @@
     "copy_programs_left": "Toujours en cours dans la copie, sans avoir été lancés par un bot : {{names}}. Sonata les a laissés tourner.",
     "bot_programs_running": "@{{bot}} a laissé des programmes tourner dans la copie : {{names}}",
     "review_not_skipped": "La tâche demandait de ne pas relire, mais @{{bot}} n'a remis aucun passage propre et réussi des tests du projet, donc @{{reviewer}} relit la modification.",
-    "review_not_skipped_code_changed": "La tâche demandait de ne pas relire, mais le code a changé après le passage des tests de @{{bot}}, donc @{{reviewer}} relit la modification."
+    "review_not_skipped_code_changed": "La tâche demandait de ne pas relire, mais le code a changé après le passage des tests de @{{bot}}, donc @{{reviewer}} relit la modification.",
+    "delivery_held": "Cette livraison s'est arrêtée après avoir modifié le code. Ses modifications restent sur la branche du projet, et les livraisons suivantes attendent que vous les gardiez ou les écartiez dans la vue d’ensemble.",
+    "delivery_kept": "Vous avez gardé les modifications de cette livraison. Les livraisons suivantes s'appuient dessus.",
+    "delivery_discarded": "Vous avez écarté les modifications de cette livraison. Sonata les a retirées de la branche du projet."
   },
   "about": {
     "logoAlt": "Le logo de Sonata",
@@ -914,7 +917,14 @@
     "lessonNotFound": "Cette leçon n'existe plus.",
     "lessonEmpty": "Écrivez d'abord la leçon.",
     "lessonTooLong": "Gardez la leçon sur une ligne de {{max}} caractères au plus.",
-    "reviewSkipNotAllowed": "Cette tâche ne peut pas sauter sa relecture : la configuration de la livraison ne le permet pas, ou son workflow n'a aucune relecture à sauter."
+    "reviewSkipNotAllowed": "Cette tâche ne peut pas sauter sa relecture : la configuration de la livraison ne le permet pas, ou son workflow n'a aucune relecture à sauter.",
+    "projectBranchBusy": "Sonata ne peut pas commencer une nouvelle branche tant que {{task}} travaille sur celle-ci. Réessayez quand elle sera terminée.",
+    "projectBranchHeld": "Gardez ou écartez les modifications de {{task}} avant de commencer une nouvelle branche.",
+    "projectBranchPublishing": "Sonata met à jour la pull request de cette branche. Réessayez quand ce sera terminé.",
+    "projectBranchNone": "Ce projet n'a pas encore de branche de Sonata. La livraison suivante en commencera une.",
+    "deliveryTurnNotHeld": "Ces modifications n'attendent plus que vous les gardiez ou les écartiez.",
+    "deliveryDiscardMoved": "La branche du projet a changé après l'arrêt de cette livraison, donc Sonata n'a pas écarté ses modifications. Demandez à la personne qui a configuré ce projet de l'examiner.",
+    "deliveryDiscardFailed": "Sonata n'a pas pu écarter les modifications de cette livraison : {{error}}"
   },
   "linux": {
     "skills": {

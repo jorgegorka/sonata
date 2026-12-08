@@ -562,10 +562,13 @@ each turn from `turns_to_end`:
 
 - **Copies off or adopted** (`branch_id` NULL): `turn_ended(done)`. No Git runs.
 - **The branch is still being made**: skip it.
+- **The branch is no longer in use** (`retiring`, `retired` or `failed`): `turn_ended(done)`,
+  logged. No Git runs.
 - **A branch turn**, in this order. Each Git command runs in the worktree, with the ceiling
   `branch-<id>`, hooks off and `-c submodule.recurse=false`.
   1. `branch_folders` passes, and Git lists the worktree. If the folder is gone (deleted
-     outside Sonata), skip steps 2 to 4 and read the tip in the repository.
+     outside Sonata), skip steps 2 and 4 and read the tip in the repository. Step 3 still
+     runs, as `remove_copy` does: programs may still run in the delivery's folder.
   2. `repositories_with_work(folders, start_sha)`. If a submodule or an inner repository
      holds work Sonata can't save, record the error with `turn_end_error` and a backoff, and do
      nothing else. The line waits, and the card says so (§6.1). This is the rule
@@ -573,16 +576,19 @@ each turn from `turns_to_end`:
   3. `stop_programs` in `branch-<id>` and in the delivery's folder. The notices go to the
      delivery's chat (§3.13).
   4. `save_leftovers` (`:1299-1341`) writes `refs/sonata/leftovers/<task>` when the worktree
-     has uncommitted or staged work. The scratch index goes in the delivery's folder.
-     `symbolic-ref -q HEAD` tells whether HEAD is still on `refs/heads/<branch>`. If not,
-     `moved` is set, and the leftovers commit's parent is that HEAD, so the off-branch commits
-     are kept too. Then the worktree is put back:
+     has uncommitted or staged work. The scratch index goes in the delivery's folder, made
+     again if something removed it. `symbolic-ref -q HEAD` tells whether HEAD is still on
+     `refs/heads/<branch>`. If not, `moved` is set, and the leftovers commit's parent is that
+     HEAD, so the off-branch commits are kept too; with no uncommitted work, the ref names that
+     HEAD itself. A ref an earlier pass saved before it failed is found again and recorded.
+     Then, after the reads of step 5, the worktree is put back:
      - `checkout --force <branch>` if HEAD moved;
      - `reset --hard`, with no commit named, so the branch doesn't move;
      - `clean -fd`, which leaves ignored files such as `node_modules`.
   5. `end_sha` = `rev-parse refs/heads/<branch>`. `merge-base --is-ancestor <start_sha>
      <end_sha>` tells whether the start is still below the tip. `commits` = `rev-list --count
-     <start_sha>..<end_sha>`.
+     <start_sha>..<end_sha>`. These reads run before the put-back of step 4, which never moves
+     the branch, so a pass that tries again after a failed put-back reads the same.
   6. The state:
      - `done` when the delivery succeeded, the start is below the tip, and HEAD had not
        moved;
@@ -592,8 +598,8 @@ each turn from `turns_to_end`:
      A `held` turn sends `delivery_held` to the delivery's chat (§5.3).
   7. Remove the delivery's folder (`remove_folder`, `:1759`), only after `branch_folders`
      passed.
-  8. `turn_ended`. On any error from step 3 on: `turn_end_error` with a backoff. The turn stays
-     `holding`, and the next pass tries again.
+  8. `turn_ended`. On any error, from step 1 on: `turn_end_error` with a backoff. The turn
+     stays `holding`, and the next pass after `retry_at` tries again.
 
 `drop_empty_branch` (`:1363-1388`) is never called at a turn's end. It also gains a guard: it
 returns without deleting any branch that a `project_branches` row names. Only retirement
@@ -606,10 +612,14 @@ their turn.
 moves `tidy_copies` into its loop. After the pending-root starts and the ready results, it
 runs `tidy_copies()`. It breaks only when no result was ready and `tidy_copies` ended nothing.
 `tidy_copies_after(change)` (`:804`), called after a cancel and other changes outside
-reconcile, calls `reconcile_work_items` when `tidy_copies` answered true. It releases the
-`tidying` lock first.
+reconcile, calls `reconcile_work_items` when `tidy_copies` answered true, on an engine with no
+project, so the next delivery of any project starts. `tidy_copies` has released the `tidying`
+lock by then.
 
 ### 3.9 Held deliveries: Keep and Discard
+
+Keep and Discard each take the `tidying` lock for their change, so neither runs while a pass
+ends turns, and a Keep and a Discard of one delivery can't both go through.
 
 `Engine::keep_delivery_changes(task)`:
 
@@ -622,12 +632,15 @@ No Git runs. A kept delivery's commits stay where they are.
 `Engine::discard_delivery_changes(task)` runs off the async workers (`spawn_blocking`, as
 `publish_delivery` does at `engine/publication.rs:184`):
 
-1. The turn must be `held` (`deliveryTurnNotHeld`), its branch `ready`, and `branch_folders`
-   must pass.
+1. The turn must be `held` (`deliveryTurnNotHeld`). Its branch must be `ready`,
+   `branch_folders` must pass, and the worktree must be there with HEAD on the branch.
+   Otherwise refuse `deliveryDiscardFailed { error }`, with the reason, and the turn stays
+   `held`.
 2. The tip must still be `end_sha`. Otherwise refuse `deliveryDiscardMoved`: someone moved the
    branch, and Sonata won't guess.
-3. `update-ref refs/sonata/discarded/<task> <end_sha> 0000000000000000000000000000000000000000`:
-   create only, so an existing ref fails the step.
+3. `update-ref refs/sonata/discarded/<task> <end_sha> 0000000000000000000000000000000000000000`
+   (as many zeros as `end_sha` has digits): create only, so an existing ref fails the step,
+   unless it already names `end_sha`, as an earlier Discard that failed at step 4 leaves it.
 4. `update-ref refs/heads/<branch> <start_sha> <end_sha>`: compare-and-swap.
 5. In the worktree (ceiling, hooks off, `-c submodule.recurse=false`): `reset --hard` and
    `clean -fd`. HEAD is the branch, so the files follow it to `start_sha`.
@@ -669,7 +682,8 @@ The retirement pass (`retire_branches()`, in `tidy_copies` after `end_turns`) ta
 4. `save_leftovers` to `refs/sonata/leftovers/branch-<id>`.
 5. `worktree remove --force <path>` (`unregister`, `:1391`), then remove `branch-<id>`.
 6. Delete the branch only if its tip is still `base_sha` and no other worktree has it checked
-   out. That is `drop_empty_branch`'s rule, called here with the branch row: compare-and-delete
+   out. That is `drop_empty_branch`'s rule, `drop_at_base`, called here directly with the
+   branch row, as `drop_empty_branch` itself now keeps every project branch: compare-and-delete
    with `update-ref -d <ref> <base_sha>`.
 7. `branch_retired`.
 
@@ -1135,10 +1149,14 @@ makes a throwaway worktree.
 
 | Command (`app/src-tauri/src/main.rs`) | Engine | `request_project` targets |
 |---|---|---|
-| `keep_delivery_changes(project_id, task_id)` | `keep_delivery_changes` | `("work_items", task_id)` |
+| `keep_delivery_changes(project_id, task_id)` (async) | `keep_delivery_changes` | `("work_items", task_id)` |
 | `discard_delivery_changes(project_id, task_id)` (async) | `discard_delivery_changes` | `("work_items", task_id)` |
-| `start_new_project_branch(project_id, branch_id)` | `start_new_branch` | `("project_branches", branch_id)` |
+| `start_new_project_branch(project_id, branch_id)` (async) | `start_new_branch` | `("project_branches", branch_id)` |
 | `publish_project_branch(project_id, branch_id, confirm_create)` (async) | `publish_branch` | `("project_branches", branch_id)` |
+
+All three are async: each may start the next delivery, which spawns on the async workers,
+and Tauri runs a command that is not async with none. `archive_work_item` becomes async for
+the same reason, as archiving a delivery can end its turn.
 
 `api.ts` adds:
 
@@ -1693,7 +1711,8 @@ Each task is one agent, then validation (read the diff, `cargo test --workspace`
 **T4. Engine: ending the turn, Keep, Discard, Start a new branch.**
 
 - **Files:**
-  - `engine/delivery.rs` (or a new `engine/branch.rs`): `end_turns`, `retire_branches`,
+  - `engine/delivery/branch.rs`, a child module of `engine/delivery.rs` that uses its private
+    helpers: `end_turns`, `retire_branches`,
     `keep_delivery_changes`, `discard_delivery_changes`, `start_new_branch`,
     `recover_branches`, `adopt_running_deliveries`, the `drop_empty_branch` guard, and
     `tidy_copies -> bool`;

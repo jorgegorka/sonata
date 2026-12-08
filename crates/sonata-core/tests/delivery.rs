@@ -1965,10 +1965,10 @@ async fn concurrent_checks_make_one_check_task() {
 // The setup check's word on browser testing, in the Code section of later deliveries.
 
 /// Starts a delivery titled `title` in the ticked workflow and returns the request its writer got, which carries
-/// the Code section. The turn of the delivery before it on the project's branch ends first, as it does once that
-/// delivery is over.
-fn delivery_request(s: &Setup, title: &str) -> String {
-    end_turns(&s.h);
+/// the Code section. The delivery before it is over first (`move_on`), so it takes its turn on the project's branch at
+/// once.
+async fn delivery_request(s: &Setup, title: &str) -> String {
+    move_on(&s.h).await;
     let instructions = format!("{title}, please.");
     let delivery = sonata_core::work_items::NewWorkItem {
         parent_id: None,
@@ -2039,11 +2039,11 @@ fn silent_on_the_browser(request: &str) -> bool {
 async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_for_the_current_settings_only() {
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
-    let before = delivery_request(&s, "Add CSV export");
+    let before = delivery_request(&s, "Add CSV export").await;
     assert!(silent_on_the_browser(&before), "no check yet: {before}");
 
     let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
-    let during = delivery_request(&s, "Add PDF export");
+    let during = delivery_request(&s, "Add PDF export").await;
     assert!(silent_on_the_browser(&during), "the check runs: {during}");
     let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
     report(&s, &id, "passed", &files, json!([tests_passed(), browser_passed()])).await;
@@ -2054,7 +2054,7 @@ async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_fo
         "\nTests: `npm test`\nYou can't use a browser here. If the change needs one, say so in your result.\n\
          {OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: "
     );
-    let after = delivery_request(&s, "Add XML export");
+    let after = delivery_request(&s, "Add XML export").await;
     assert_eq!(after.matches(&line).count(), 1, "{after}");
     writer_hands_in(&s, "Add XML export, please.").await;
     let [reviewed] = &received(&s, &s.reviewer, "Add XML export, please.")[..] else { panic!("one review request") };
@@ -2062,7 +2062,7 @@ async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_fo
 
     let changed = DeliverySettingsInput { test_environment: "Start Redis too.".into(), ..valid(&s) };
     assert_eq!(status(&s.h.engine.save_delivery_settings(changed).unwrap()), "outdated");
-    let outdated = delivery_request(&s, "Add JSON export");
+    let outdated = delivery_request(&s, "Add JSON export").await;
     assert!(outdated.contains("Start Redis too.") && silent_on_the_browser(&outdated), "outdated: {outdated}");
 }
 
@@ -2078,7 +2078,7 @@ async fn deliveries_are_told_browser_testing_did_not_work_after_a_check_failed_i
     report(&s, &id, "failed", &files, json!([tests_passed(), browser_failed])).await;
 
     assert_eq!(word(item(&s.h.engine.delivery_settings().unwrap(), "browser").result), "failed");
-    let request = delivery_request(&s, "Add CSV export");
+    let request = delivery_request(&s, "Add CSV export").await;
     let line = format!(
         "\nTests: `npm test`\nBrowser testing did not work in the setup check.\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\n\
          Test environment: "
@@ -2093,7 +2093,7 @@ async fn deliveries_are_told_nothing_of_the_browser_when_the_check_skipped_it_or
     let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
     report(&s, &id, "passed", &[("tests.log", "All 12 tests passed")], json!([tests_passed()])).await;
     assert!(item(&s.h.engine.delivery_settings().unwrap(), "browser").missing);
-    let unreported = delivery_request(&s, "Add CSV export");
+    let unreported = delivery_request(&s, "Add CSV export").await;
     assert!(silent_on_the_browser(&unreported), "not reported: {unreported}");
 
     s.h.engine.save_delivery_settings(DeliverySettingsInput { browser_qa: false, ..valid(&s) }).unwrap();
@@ -2101,6 +2101,6 @@ async fn deliveries_are_told_nothing_of_the_browser_when_the_check_skipped_it_or
     report(&s, &id, "passed", &[("tests.log", "All 12 tests passed")], json!([tests_passed()])).await;
     let view = s.h.engine.delivery_settings().unwrap();
     assert_eq!((word(item(&view, "browser").result), status(&view)), ("skipped".into(), "passed".into()));
-    let skipped = delivery_request(&s, "Add PDF export");
+    let skipped = delivery_request(&s, "Add PDF export").await;
     assert!(silent_on_the_browser(&skipped), "skipped: {skipped}");
 }

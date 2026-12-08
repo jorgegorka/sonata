@@ -169,6 +169,38 @@ async fn publish_delivery(
     let engine = engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?;
     Ok(engine.publish_delivery(&task_id, confirm_create).await?)
 }
+/// Keeps the changes the held delivery `task_id` left on the project's branch, from the PM's button, and starts the
+/// next delivery: async, as starting it needs the async workers.
+#[tauri::command]
+async fn keep_delivery_changes(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    task_id: String,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?;
+    Ok(engine.keep_delivery_changes(&task_id)?)
+}
+/// Takes the changes of the held delivery `task_id` off the project's branch, from the PM's button. The engine runs
+/// Git off the async workers.
+#[tauri::command]
+async fn discard_delivery_changes(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    task_id: String,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?;
+    Ok(engine.discard_delivery_changes(&task_id).await?)
+}
+/// Leaves the project's branch `branch_id` for a new one, from the PM's button: async, as the next delivery may start.
+#[tauri::command]
+async fn start_new_project_branch(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    branch_id: String,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("project_branches", &branch_id)])?;
+    Ok(engine.start_new_branch(&branch_id)?)
+}
 /// Whether the task `task_id` may offer to open its draft pull request, and what Sonata's last attempt to open it did:
 /// the task view's reading of the Overview's card.
 #[tauri::command]
@@ -261,8 +293,9 @@ async fn start_work_item(
 ) -> Result<(), CommandError> {
     Ok(engine.request_project(project_id.as_deref(), &[("work_items", &task_id)])?.start_work_item(&task_id)?)
 }
+/// Async, as a turn that ends with it starts the next delivery.
 #[tauri::command]
-fn archive_work_item(
+async fn archive_work_item(
     engine: State<'_, Engine>,
     project_id: Option<String>,
     task_id: String,
@@ -1353,6 +1386,9 @@ fn main() {
             save_delivery_settings,
             check_delivery_setup,
             publish_delivery,
+            keep_delivery_changes,
+            discard_delivery_changes,
+            start_new_project_branch,
             get_delivery_publication,
             list_lessons,
             add_lesson,

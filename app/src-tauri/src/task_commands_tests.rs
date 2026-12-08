@@ -1,8 +1,9 @@
 //! Exercise the desktop IPC wrappers from a thread without a Tokio runtime.
 use super::*;
 use serde_json::{json, Value};
-use sonata_core::model::{MessageStatus, NewBot};
+use sonata_core::model::{MessageStatus, NewBot, TurnHold, TurnState};
 use sonata_core::runtime::fake::FakeRuntime;
+use sonata_core::store::TurnEnd;
 use sonata_core::work_items::WorkItem;
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 
@@ -49,7 +50,14 @@ impl Harness {
             .unwrap();
         let app = mock_builder()
             .manage(engine.clone())
-            .invoke_handler(tauri::generate_handler![create_work_item, start_work_item, set_paused])
+            .invoke_handler(tauri::generate_handler![
+                create_work_item,
+                start_work_item,
+                set_paused,
+                keep_delivery_changes,
+                discard_delivery_changes,
+                start_new_project_branch
+            ])
             .build(mock_context(noop_assets()))
             .unwrap();
         let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -229,4 +237,32 @@ fn desktop_crash_queue_recovers_once_with_the_original_task_session_and_message(
     assert_eq!(messages[0].status, MessageStatus::Delivered);
     assert_eq!(runtime.state().prompts.len(), 1);
     assert_eq!(runtime.state().starts.len(), 1);
+}
+
+#[test]
+fn desktop_keep_and_discard_answer_and_keep_starts_the_next_task() {
+    let h = Harness::new();
+    let held = h.create(h.input(true));
+    let next = h.create(h.input(true));
+    // A delivery whose changes wait for the PM, with no branch, and a task released to start once the line is free.
+    let store = h.store();
+    let now = "2026-12-08T00:00:00.000Z";
+    store.ask_turn(&held.id, now).unwrap();
+    store.take_turn(&held.id, None, now).unwrap();
+    let end = TurnEnd { hold: Some(TurnHold::Unfinished), end_sha: None, commits: None, leftovers: None };
+    store.turn_ended(&held.id, &end, now).unwrap();
+    store.release_pending_work_item(&next.id).unwrap();
+    let task = json!({"taskId": held.id, "projectId": "default"});
+
+    let refused = h.invoke("discard_delivery_changes", task.clone()).unwrap_err();
+    assert_eq!(refused["code"], "deliveryDiscardFailed", "{refused}");
+    let refused =
+        h.invoke("start_new_project_branch", json!({"branchId": "none", "projectId": "default"})).unwrap_err();
+    assert_eq!(refused["code"], "projectBranchNone", "{refused}");
+    h.invoke("keep_delivery_changes", task.clone()).unwrap();
+
+    eventually(|| h.runtime.state().prompts.len() == 1);
+    assert_eq!(h.store().delivery_turn(&held.id).unwrap().map(|turn| turn.state), Some(TurnState::Kept));
+    let refused = h.invoke("keep_delivery_changes", task).unwrap_err();
+    assert_eq!(refused["code"], "deliveryTurnNotHeld", "{refused}");
 }

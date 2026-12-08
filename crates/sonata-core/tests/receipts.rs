@@ -1528,10 +1528,10 @@ async fn a_test_that_no_clean_commit_after_the_start_holds_does_not_fail_first()
 async fn a_proof_on_the_project_branch_reads_from_the_delivery_start() {
     let d = defect();
     let (earlier, code) = defect_task(&d).await;
-    // An earlier delivery of the project leaves a commit on its branch, and its turn ends.
+    // An earlier delivery of the project leaves a commit on its branch; cancelled, it waits for the PM, who keeps it.
     commit_in(&code, "src/vat.js", "export const vat = 21;\n", "Add the VAT rate");
     d.h.engine.cancel_work_item(&earlier.id).await.unwrap();
-    end_turn(&d.h, &earlier.id);
+    d.h.engine.keep_delivery_changes(&earlier.id).unwrap();
     let (task, code) = defect_task(&d).await;
     let start = copy_of(&d, &task).start;
     assert_eq!(start, git_in(&code, &["rev-parse", "HEAD"]), "it starts where the earlier delivery ended");

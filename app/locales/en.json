@@ -467,7 +467,10 @@
     "copy_programs_left": "Still running in the copy, not started by a bot: {{names}}. Sonata left them running.",
     "bot_programs_running": "@{{bot}} left programs running in the copy: {{names}}",
     "review_not_skipped": "The task asked for no review, but @{{bot}} handed in no clean, passing run of the project's tests, so @{{reviewer}} reviews the change.",
-    "review_not_skipped_code_changed": "The task asked for no review, but the code changed after @{{bot}}'s test run, so @{{reviewer}} reviews the change."
+    "review_not_skipped_code_changed": "The task asked for no review, but the code changed after @{{bot}}'s test run, so @{{reviewer}} reviews the change.",
+    "delivery_held": "This delivery stopped after changing the code. Its changes stay on the project's branch, and later deliveries wait until you keep or discard them on the Overview.",
+    "delivery_kept": "You kept this delivery's changes. Later deliveries build on them.",
+    "delivery_discarded": "You discarded this delivery's changes. Sonata took them off the project's branch."
   },
   "about": {
     "logoAlt": "The Sonata logo",
@@ -914,7 +917,14 @@
     "lessonNotFound": "This lesson no longer exists.",
     "lessonEmpty": "Write the lesson first.",
     "lessonTooLong": "Keep the lesson to one line of {{max}} characters at most.",
-    "reviewSkipNotAllowed": "This task can't skip its review: Delivery setup doesn't allow it, or its workflow has no review to skip."
+    "reviewSkipNotAllowed": "This task can't skip its review: Delivery setup doesn't allow it, or its workflow has no review to skip.",
+    "projectBranchBusy": "Sonata can't start a new branch while {{task}} is working on this one. Try again when it's done.",
+    "projectBranchHeld": "Keep or discard the changes of {{task}} before you start a new branch.",
+    "projectBranchPublishing": "Sonata is updating this branch's pull request. Try again when it's done.",
+    "projectBranchNone": "This project has no branch of Sonata's yet. The next delivery starts one.",
+    "deliveryTurnNotHeld": "These changes no longer wait for you to keep or discard them.",
+    "deliveryDiscardMoved": "The project's branch changed after this delivery stopped, so Sonata didn't discard its changes. Ask whoever set up this project to look at it.",
+    "deliveryDiscardFailed": "Sonata could not discard this delivery's changes: {{error}}"
   },
   "linux": {
     "skills": {
