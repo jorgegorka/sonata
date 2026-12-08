@@ -569,8 +569,9 @@ impl Engine {
     }
 
     /// The copy of the code a root task in a workflow that changes code works in: made on its first start, found
-    /// again on a later one. With separate copies off, its bots are told the repository and no copy is made. A
-    /// copy that cannot be made is recorded as failed, with nothing of it left in Sonata's folder.
+    /// again on a later one. With separate copies off, no copy is made: its bots are told the repository, or the
+    /// task's ready copy when one was made before separate copies were turned off. A copy that cannot be made is
+    /// recorded as failed, with nothing of it left in Sonata's folder.
     pub(super) fn ensure_copy(&self, item: &WorkItem) -> Result<Workspace> {
         let Some(root) = self.store.root_task(&item.id)?.filter(|root| root.id == item.id) else {
             return Ok(Workspace::None);
@@ -585,7 +586,8 @@ impl Engine {
         let browser = self.browser_check(&root.project_id, &settings)?;
         let failing = self.already_failing(&root.project_id)?;
         if !settings.separate_copies {
-            return Ok(Workspace::Ready(brief(None, &settings, commits, browser, failing)));
+            let copy = self.store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready);
+            return Ok(Workspace::Ready(brief(copy.as_ref(), &settings, commits, browser, failing)));
         }
         let claim = self.copy_claim(item, &settings).map_err(|error| Refusal::DeliveryCopyFailed { error })?;
         let made = match self.store.claim_delivery_copy(&claim)? {
@@ -618,9 +620,9 @@ impl Engine {
     }
 
     /// The commit the branch of the delivery the chat `session` belongs to is at, read in its ready copy when a part
-    /// of the delivery starts (`CodeBrief::part_start`). None without a ready copy: with separate copies off, Sonata
-    /// runs no Git in the user's own checkout for this. None too when Git fails, which is logged; the part's steps then
-    /// name the delivery's base branch, as before.
+    /// of the delivery starts (`CodeBrief::part_start`). None without a ready copy, as for a delivery that started
+    /// with separate copies off: Sonata runs no Git in the user's own checkout for this. None too when Git fails, which
+    /// is logged; the part's steps then name the delivery's base branch, as before.
     pub(super) fn part_start(&self, session: &str) -> Result<Option<String>> {
         let Some((row, folders)) = self.ready_folders(self.store.root_task_of_session(session)?)? else {
             return Ok(None);
@@ -680,9 +682,10 @@ impl Engine {
         self.ready_copy(self.store.root_task_of_session(session)?)
     }
 
-    /// The canonical folder of the root's copy of the code, while the engine may read files in it: the project's
-    /// separate copies are on, the row is ready and names Sonata's own copy (`copy_folders`), and its folder is there.
-    /// None otherwise, so a removed copy never makes an approved file count as removed.
+    /// The canonical folder of the root's copy of the code, while the engine may read files in it: the row is ready
+    /// and names Sonata's own copy (`copy_folders`), and its folder is there. None otherwise, so a removed copy never
+    /// makes an approved file count as removed. Separate copies don't matter here: turning them off only keeps new
+    /// deliveries from getting a copy, and a delivery that has one is still read there until it is over.
     fn ready_copy(&self, root: Option<RootTask>) -> Result<Option<PathBuf>> {
         Ok(self.ready_folders(root)?.map(|(_, folders)| folders.code))
     }
@@ -691,9 +694,6 @@ impl Engine {
     fn ready_folders(&self, root: Option<RootTask>) -> Result<Option<(DeliveryWorkspace, CopyFolders)>> {
         let Some(root) = root else { return Ok(None) };
         let store = self.store.scoped(&root.project_id);
-        if !store.delivery_settings()?.is_some_and(|settings| settings.separate_copies) {
-            return Ok(None);
-        }
         let Some(row) = store.delivery_copy(&root.id)?.filter(|row| row.status == WorkspaceStatus::Ready) else {
             return Ok(None);
         };
@@ -703,9 +703,9 @@ impl Engine {
 
     /// The code a receipt handed in at a step of the run `run_id` is about, as Sonata reads it in the copy the run's
     /// delivery works in (`ready_copy`): the repository, copy, branch and base of the copy's row, and the copy's HEAD
-    /// and whether it has changes no commit holds. None without a ready copy: with separate copies off, Sonata runs no
-    /// Git in the user's own checkout for this. None too when Git fails, which is logged; the bot's result stands
-    /// without it.
+    /// and whether it has changes no commit holds. None without a ready copy, as for a delivery that started with
+    /// separate copies off: Sonata runs no Git in the user's own checkout for this. None too when Git fails, which is
+    /// logged; the bot's result stands without it.
     pub(super) fn run_candidate(&self, run_id: &str) -> Result<Option<Candidate>> {
         let Some((row, folders)) = self.ready_folders(self.store.root_task_of_run(run_id)?)? else { return Ok(None) };
         match self.read_candidate(&row, &folders) {
@@ -1097,8 +1097,8 @@ impl Engine {
 
     /// The programs the bot of the chat `session`, whose handle is `handle`, left running in the copy of the run
     /// `run_id`'s delivery as its step ends, by the panes its CLI ran in (`processes::bot_programs`). None is
-    /// signalled. None without a ready copy: with separate copies off the bots work in the user's own checkout, where
-    /// Sonata does not look.
+    /// signalled. None without a ready copy, as for a delivery that started with separate copies off: its bots work in
+    /// the user's own checkout, where Sonata does not look.
     pub(super) fn programs_left(&self, run_id: &str, session: &str, handle: &str) -> Result<Option<LeftRunning>> {
         let panes: Vec<String> = {
             let panes = self.inner.panes.lock().unwrap();

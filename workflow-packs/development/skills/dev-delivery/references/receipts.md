@@ -165,8 +165,10 @@ receipt, never taken from the bot:
   commit where it failed, and after the fix, the commit where it passes and the
   test's files that the fix changed again.
 
-With separate copies off, Sonata records no candidate: it runs no Git in the
-user's own checkout for this, so no step can prove a defect there. When Git
+For a delivery that started with separate copies off, Sonata records no
+candidate: it runs no Git in the user's own checkout for this, so no step can
+prove a defect there. A delivery that already had its copy when separate copies
+were turned off keeps getting the candidate from that copy. When Git
 fails, Sonata records the receipt without a candidate and logs why; the bot's
 result stands. A receipt handed in outside a
 workflow step has no stamp, and neither do receipts recorded before stamps

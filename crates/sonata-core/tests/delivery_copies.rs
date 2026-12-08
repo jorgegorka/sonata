@@ -2860,3 +2860,184 @@ async fn with_separate_copies_off_no_folder_is_looked_in() {
 
     assert_eq!(table.scans(), 0, "Sonata looks for programs only in its own copies");
 }
+
+/// Saves `d`'s Delivery setup again with separate copies off, as an admin does while deliveries still work.
+fn turn_copies_off(d: &Delivery) {
+    let saved = d.h.engine.delivery_settings().unwrap().settings.expect("saved settings");
+    let input = DeliverySettingsInput {
+        repository: saved.repository,
+        base_branch: saved.base_branch,
+        separate_copies: false,
+        workflows: saved.workflows,
+        test_command: saved.test_command,
+        test_environment: saved.test_environment,
+        browser_qa: saved.browser_qa,
+        roles: saved.roles,
+        publication: None,
+        allow_no_review: saved.allow_no_review,
+    };
+    d.h.engine.save_delivery_settings(input).unwrap();
+    assert!(!d.h.engine.delivery_settings().unwrap().settings.unwrap().separate_copies);
+}
+
+#[tokio::test]
+async fn turning_copies_off_mid_delivery_still_asks_again_about_an_approved_file_changed_in_its_copy() {
+    let d = approving(true);
+    let (started, copy) = specs_approved(&d).await;
+    turn_copies_off(&d);
+    assert!(copy.is_dir(), "the delivery keeps its copy");
+
+    std::fs::write(copy.join("docs/spec.md"), "Spec v2").unwrap();
+    ship(&d, &started).await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Paused, "the run does not finish on a stale approval");
+    let asked = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(asked.artifacts, [approved_file("spec.md", "Spec v2"), approved_file("api.md", "API v1")]);
+    assert_eq!((asked.changed.as_slice(), asked.removed.as_slice()), (&["spec.md".to_string()][..], &[][..]));
+    assert_eq!(statuses(&d, &started), ["outdated", "waiting"]);
+}
+
+#[tokio::test]
+async fn a_file_handed_in_from_the_copy_after_copies_are_turned_off_keeps_its_place_and_is_checked_on_disk() {
+    let d = approving(true);
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let copy = PathBuf::from(copy_row(&d, &started.id).expect("the task's copy").path);
+    turn_copies_off(&d);
+
+    let spec = write_at(&copy, "docs/spec.md", "Spec v1");
+    assert!(hand_in_files(&d.h, &open_step(&d, &started), "The spec.", &[&spec]).await.ok);
+    let asked = waiting_approval(&d, &started).await.expect("Approve asks the user");
+    let [first] = &approvals(&d, &started)[..] else { panic!("one approval") };
+    let places: Vec<Option<&str>> = first.artifacts.iter().map(|a| a.repo_path.as_deref()).collect();
+    assert_eq!(places, [Some("docs/spec.md")], "where Write handed it in from");
+
+    std::fs::write(&spec, "Spec v2").unwrap();
+    approve(&d, &started, &asked);
+    settle().await;
+
+    assert_eq!(run_status(&d, &started), RunStatus::Paused, "Ship does not open on a spec nobody approved");
+    let again = waiting_approval(&d, &started).await.expect("asks again");
+    assert_eq!(again.artifacts, [approved_file("spec.md", "Spec v2")]);
+    assert_eq!(again.changed, ["spec.md"]);
+}
+
+#[tokio::test]
+async fn a_receipt_handed_in_after_copies_are_turned_off_still_names_the_copys_commit() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let row = copy_row(&d, &started.id).expect("the task's copy");
+    turn_copies_off(&d);
+    let copy = Path::new(&row.path);
+    std::fs::write(copy.join("export.csv"), "id,total\n").unwrap();
+    git_in(copy, &["add", "export.csv"]);
+    git_in(copy, &["commit", "-q", "-m", "Export orders"]);
+    let head = git_in(copy, &["rev-parse", "HEAD"]);
+
+    let log = write_at(&d.h.paths.data_dir, "tests.log", "All tests passed");
+    let receipt = serde_json::from_value(json!({
+        "version": 2, "stage": "implement_change", "verdict": "passed", "specs": [],
+        "checks": [{"name": "Tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": [log]}],
+        "coverage": []
+    }))
+    .unwrap();
+    let command = BridgeCommand::Result {
+        receipt: Some(receipt),
+        body: "Wrote it.".into(),
+        files: vec![log.display().to_string()],
+        outcome: None,
+        verdict: None,
+        decision: None,
+        lesson: None,
+    };
+    let handed = hand_in_command(&d.h, &open_step(&d, &started), command).await;
+    assert!(handed.ok, "{handed:?}");
+
+    let id = handed.message_id.expect("the result's message");
+    let message = Store::open(&d.h.paths.db_path()).unwrap().get_message(&id).unwrap().expect("the result");
+    let [recorded] = &message.receipts[..] else { panic!("one receipt") };
+    let candidate = recorded.stamp.as_ref().expect("a stamp").candidate.clone();
+    let expected = bridge_proto::receipt::Candidate {
+        repository: row.repository.clone(),
+        worktree: row.path.clone(),
+        branch: row.branch.clone(),
+        base_sha: row.base_sha.clone(),
+        head_sha: head,
+        dirty: false,
+    };
+    assert_eq!(candidate, Some(expected), "Sonata still reads the copy the delivery works in");
+}
+
+#[tokio::test]
+async fn the_programs_a_bot_left_in_its_copy_are_still_named_after_copies_are_turned_off() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let copy = PathBuf::from(copy_row(&d, &started.id).expect("the task's copy").path);
+    turn_copies_off(&d);
+    let writer = open_step(&d, &started);
+    let table = processes::FakeProcesses::new();
+    let socket = d.h.paths.bridge_socket();
+    table.add(4242, fake_program(&copy, &["npm", "start"], Some(&socket), &pane(&d.h, &writer)));
+    d.h.engine.set_process_table(table.clone());
+
+    assert!(hand_in(&d.h, &writer, "Wrote it.", None).await.ok);
+
+    let names = "“npm start”";
+    assert_eq!(notices(&d.h, &writer.id, BOT_PROGRAMS_RUNNING), [json!({"bot": d.writer.handle, "names": names})]);
+    let told = requests(&d.h, &open_step(&d, &started)).pop().expect("the reviewer was asked");
+    assert!(told.contains(&format!("Programs @{} left running in the copy: {names}.", d.writer.handle)), "{told}");
+}
+
+#[tokio::test]
+async fn a_copy_made_before_copies_were_turned_off_is_removed_once_its_delivery_is_over() {
+    let d = delivery();
+    let started = task(&d, &d.code, "Add CSV export");
+    settle().await;
+    let made = copy_row(&d, &started.id).expect("the task's copy");
+    turn_copies_off(&d);
+    d.h.engine.tidy_copies().unwrap();
+    assert_kept(&d, &started, "the delivery still works in it");
+
+    review(&d, &started, Verdict::Passed).await;
+
+    assert_removed(&d, &started);
+    assert_eq!(worktrees(&d.repo), vec![canonical(d.repo.path())]);
+    assert_eq!(tip(&d.repo, &format!("refs/heads/{}", made.branch)), None, "its branch had nothing on it");
+}
+
+/// Makes the copy of the waiting task `waiting` and records it ready, as a start that made the copy and then could
+/// not open the task's first step leaves it: the task still waits, with its copy.
+fn copy_made_for(d: &Delivery, waiting: &WorkItem) -> DeliveryWorkspace {
+    let folder = task_folder(d, waiting);
+    std::fs::create_dir_all(folder.join("evidence")).unwrap();
+    let code = Path::new(&canonical(&folder)).join("code").display().to_string();
+    let base = d.repo.git(&["rev-parse", "main"]);
+    let branch = format!("sonata/add-csv-export-{}", suffix(&waiting.id));
+    d.repo.git(&["worktree", "add", "-q", "-b", &branch, &code, &base]);
+    let db = rusqlite::Connection::open(d.h.paths.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO delivery_workspaces (work_item_id, project_id, repository, path, branch, base_branch, base_sha, \
+         status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'main', ?6, 'ready', '2026-12-05T00:00:00.000Z')",
+        [&waiting.id, &waiting.project_id, &canonical(d.repo.path()), &code, &branch, &base],
+    )
+    .unwrap();
+    copy_row(d, &waiting.id).expect("the copy is on record")
+}
+
+#[tokio::test]
+async fn a_task_that_waits_with_a_copy_made_before_copies_were_turned_off_is_told_that_copy_when_it_starts() {
+    let d = delivery();
+    let waiting = waiting_task(&d, &d.code, "Add CSV export");
+    let row = copy_made_for(&d, &waiting);
+    turn_copies_off(&d);
+
+    d.h.engine.start_work_item(&waiting.id).unwrap();
+    settle().await;
+
+    let [request] = &requests(&d.h, &only_session(&d.h, &d.writer))[..] else { panic!("one request") };
+    assert!(request.contains(&format!("\n\n{}\n\n", copy_section(&d, &row))), "{request}");
+    assert_eq!(copy_row(&d, &waiting.id), Some(row), "the same copy");
+    assert_eq!(worktrees(&d.repo).len(), 2, "no other copy: {:?}", worktrees(&d.repo));
+}

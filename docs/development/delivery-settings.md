@@ -394,8 +394,9 @@ case-insensitive file systems.
 or, for a bot task, before the first message is written (`:376-391`):
 
 1. If settings are missing or the task is not a delivery, it returns `None`.
-   If separate copies are off, it returns a brief that names the repository, and
-   no row is made.
+   If separate copies are off, no row is made: it returns a brief that names the
+   repository, or the task's `ready` copy when one was made before separate
+   copies were turned off (a start that made the copy and then failed).
 2. `INSERT OR IGNORE` a row with status `creating`. The primary key means only
    one call creates the copy. A call that finds a `ready` row reuses it. A call that
    finds `creating` leaves the task pending until the next pass.
@@ -542,7 +543,11 @@ gone.
 
 **Settings changes.** Running tasks keep their copy and their row's repository
 and base. New tasks use the new settings. Turning separate copies off affects only
-tasks that start afterwards.
+tasks that start afterwards: a delivery whose copy is `ready` keeps working in it,
+the engine keeps reading it for its checks (approved files on disk, the receipt's
+candidate, proofs, the programs bots left running; `ready_copy` asks only for the
+`ready` row, not for the setting), and `tidy_copies` removes it once the delivery
+is over, as before.
 
 **What the engine does to the user's repository** (the only writes):
 
@@ -817,12 +822,12 @@ made in the delivery copy that nobody handed in, and files deleted from it.
 
 1. **Recording where a file came from.** `prepare_evidence` (`engine/evidence.rs`)
    already canonicalizes the source paths. When the session's root task has a
-   `ready` copy, separate copies are on, and a source lies inside the copy's
-   canonical path (and not under `.git`), the snapshot attachment gets `repo_path` =
-   the relative path with `/` separators (`delivery::repo_path`). Approvals copy
-   result attachments (`approval_then`, `deliverables_of` in `engine/approvals.rs`),
-   so `workflow_approvals.artifacts` keeps `repo_path`, and so does an approval
-   asked again.
+   `ready` copy (whatever separate copies are set to now) and a source lies inside
+   the copy's canonical path (and not under `.git`), the snapshot attachment gets
+   `repo_path` = the relative path with `/` separators (`delivery::repo_path`).
+   Approvals copy result attachments (`approval_then`, `deliverables_of` in
+   `engine/approvals.rs`), so `workflow_approvals.artifacts` keeps `repo_path`, and
+   so does an approval asked again.
 2. **Matching.** `gates::same_file(a, b)` compares `repo_path` when both attachments
    have one, and otherwise the name. `stale()` uses it in place of `name ==`, and so
    does the approval view's `changed`. As a result, two approved `mod.rs` files in
@@ -877,13 +882,15 @@ made in the delivery copy that nobody handed in, and files deleted from it.
    (§5.3): the files the replaced approval has that the new one lacks.
 
 When it runs: at every result and every resume of a run whose root task has a
-`ready` copy. That costs one hash per approved place. It does not run when separate
-copies are off, because tasks then share one folder and would cause false alarms
-(Phase 1 Q3); when the run is not part of a delivery; or when the root has no
-`ready` copy. A removed copy, which happens only once the run has finished, means
-"don't check the disk", never "the file was deleted". Snapshots that nothing ends up
-referencing are reclaimed by §3.7. Because a run's last result also passes check 5,
-a run still never finishes on a stale approval.
+`ready` copy. That costs one hash per approved place. It does not run for a
+delivery that started with separate copies off, because tasks then share one folder
+and would cause false alarms (Phase 1 Q3); when the run is not part of a delivery;
+or when the root has no `ready` copy. Turning separate copies off while a delivery
+works in its copy does not stop the check for it. A removed copy, which happens
+only once the run has finished, means "don't check the disk", never "the file was
+deleted". Snapshots that nothing ends up referencing are reclaimed by §3.7. Because
+a run's last result also passes check 5, a run still never finishes on a stale
+approval.
 
 ### 3.7 Evidence ownership and cleanup (E5)
 

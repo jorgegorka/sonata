@@ -22,6 +22,10 @@
   the version you saw. If a bot changed or deleted it while you looked, Sonata
   asks you to approve the new version before the next step starts or the
   delivery finishes.
+- Turning off **Give each task its own copy of the code** in Delivery setup now
+  applies to new deliveries only. Deliveries already working in their own copy
+  keep their checks until they finish, such as asking again when an approved file
+  changes, and Sonata still removes their copy once they are over.
 
 ## 2.0.2 — 2026-12-07
 

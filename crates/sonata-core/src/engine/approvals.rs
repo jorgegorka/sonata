@@ -101,8 +101,8 @@ impl Engine {
     /// link or is too large to snapshot. No snapshot is needed of the version of the last file handed in from the
     /// same place, or, when none was, of a version a standing approval or `handed_in` has. So a file handed in that
     /// the copy no longer holds never outdates the approval of the version it holds now. Each place is read once.
-    /// Nothing is read unless the run's delivery has a ready copy and separate copies are on, and never a place
-    /// that is not a plain path inside the copy.
+    /// Nothing is read unless the run's delivery has a ready copy, whatever separate copies are set to now
+    /// (`ready_copy`), and never a place that is not a plain path inside the copy.
     pub(super) fn on_disk(
         &self,
         run: &WorkflowRun,

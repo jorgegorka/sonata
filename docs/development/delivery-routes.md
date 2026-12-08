@@ -822,9 +822,11 @@ result keeps its stamp), the engine fills `RecordedReceipt.stamp` (`Engine::stam
   and `--no-optional-locks status --porcelain` in the copy, through `engine/git.rs`
   (hooks off, no prompts, timeouts), with `GIT_CEILING_DIRECTORIES` at the task's
   folder as when saving leftovers. Repository, worktree, branch and base come from
-  the `delivery_workspaces` row. With separate copies off, it records no candidate:
-  Sonata doesn't run Git in the user's own checkout for this. A Git failure records
-  no candidate and is logged; the bot's result is not refused.
+  the `delivery_workspaces` row. It reads a copy that is `ready` even after separate
+  copies were turned off. For a delivery without a copy (it started with separate
+  copies off), it records no candidate: Sonata doesn't run Git in the user's own
+  checkout for this. A Git failure records no candidate and is logged; the bot's
+  result is not refused.
 
 Receipts handed in outside a workflow step get no stamp.
 
