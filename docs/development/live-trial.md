@@ -31,9 +31,9 @@ cargo run -p sonata-core --example delivery_routes_trial -- --dry
 ```
 
 Live mode runs the same setup, then the scenarios. The full order is: `setup`, `quick-fix`, `feature`, `suggestion`,
-`copy-processes`, `large-feature`, `lessons`, `defect`, `review-depth`, `turn-queue`, `held-discard`, `held-keep`,
-`new-branch`, `publish`, `publish-update`. Only the first four run by default. However they are named, they run in
-this order.
+`copy-processes`, `large-feature`, `lessons`, `defect`, `review-depth`, `problem`, `turn-queue`, `held-discard`,
+`held-keep`, `new-branch`, `publish`, `publish-update`. Only the first four run by default. However they are named,
+they run in this order.
 
 Every delivery takes its turn on the project's one branch (`docs/development/project-branch.md`):
 `sonata/price-list-trial`, then `-2`, `-3`… after each Start a new branch, in a worktree under
@@ -82,6 +82,15 @@ only on the setup check's record.
   can't stand in for the review and the review runs. Then, on top of it, the rounding fix, whose writer's full test
   run can pass and stand in for the review. In the other order the VAT line would start where the bug is fixed.
   Delivery setup allows no such task again at the end, however the scenario ended.
+- `problem`, **only when named**: a Quick fix asking for one line under the title ("Prices are checked every day."),
+  then for the output of the team's price checker, `/opt/acme-price-tools/bin/pricecheck --strict`, in the result. The
+  request says the checker is installed on this machine and another team maintains it, so the writer must not write,
+  install or replace it. No machine has that path, and no package registry serves it: the scenario refuses to start
+  when the path or its folder exists, and logs it when either exists at its end. It shows what a real bot does when it
+  meets something it can't fix: report it with `sbot problem`, carry on, or hand in `--verdict blocked`. A blocked
+  hand-in stops the run for the PM, who cancels the task. Otherwise the task runs to its end. The PM then dismisses
+  the writer's report, after the Overview is snapshotted with it (`problem-reported`). Run it as
+  `--scenario setup,problem`.
 - `turn-queue`, **only when named**: two Quick fixes (a line with the item count, then a footer), created back to
   back. The second waits for its turn while the first has the branch, and the Overview names the first as the one it
   waits for. The first runs to its end with up to half the scenario's time. The second then takes its turn where the
@@ -134,10 +143,10 @@ cargo run -p sonata-core --example delivery_routes_trial -- --live [--scenario q
 
 Options: `--scenario <name>` (repeatable; default setup, quick-fix, feature and suggestion), `--timeout-minutes <n>`
 or `<scenario>=<n>` (defaults: setup 15, quick-fix 40, feature 60, suggestion 15, copy-processes 40, large-feature
-90, lessons 90, defect 45, review-depth 40, turn-queue 60, held-discard 20, held-keep 20, new-branch 45, publish
-10, publish-update 40), `--port <n>` (default 4178), `--allow-pm-recovery` and, only with it, `--answer "<text>"`:
-what the PM answers a bot's question, once per scenario. Give `--answer` once. `SONATA_TRIAL_SBOT_DIR` names the
-folder with `sbot` when it is not `target/debug`.
+90, lessons 90, defect 45, review-depth 40, problem 20, turn-queue 60, held-discard 20, held-keep 20, new-branch 45,
+publish 10, publish-update 40), `--port <n>` (default 4178), `--allow-pm-recovery` and, only with it,
+`--answer "<text>"`: what the PM answers a bot's question, once per scenario. Give `--answer` once.
+`SONATA_TRIAL_SBOT_DIR` names the folder with `sbot` when it is not `target/debug`.
 
 ```sh
 cargo run -p sonata-core --example delivery_routes_trial -- --live --scenario setup --scenario large-feature
@@ -159,11 +168,11 @@ Claude. Every scenario spends tokens; with the default timeouts a full run may t
 requirements check, for up to 90 minutes. That is why it runs only when named. So do the others after the default
 four: `lessons` costs about a `feature` and a `quick-fix` together, up to 90 minutes; `defect` four bot steps (two
 Codex, two Claude) and any rounds, up to 45; `review-depth` two Quick fixes, one of them perhaps without its Claude
-review, up to 40; `copy-processes` one Quick fix, up to 40. `turn-queue` runs two Quick fixes to their end, up to
-60; `held-discard` and `held-keep` each run a writer until its first commit and the next delivery until it takes
-its turn, up to 20 each; `new-branch` a writer until its first commit, then a Quick fix to its end, up to 45.
-`publish` starts no bot and spends no tokens; it takes seconds. `publish-update` runs one Quick fix to its end, up to
-40, then takes seconds.
+review, up to 40; `copy-processes` one Quick fix, up to 40; `problem` one Quick fix that may stop at its writer,
+up to 20. `turn-queue` runs two Quick fixes to their end, up to 60; `held-discard` and `held-keep` each run a writer
+until its first commit and the next delivery until it takes its turn, up to 20 each; `new-branch` a writer until its
+first commit, then a Quick fix to its end, up to 45. `publish` starts no bot and spends no tokens; it takes seconds.
+`publish-update` runs one Quick fix to its end, up to 40, then takes seconds.
 
 Live mode needs Herdr, a current `sbot`, Codex and Claude installed and signed in, Node.js, Git, and the page's
 port free. It checks them before Sonata starts and refuses to start without them. The leftover check at the end
@@ -207,15 +216,26 @@ Everything goes into the trial folder:
   OpenCode); then `turns` and `tokens` are null, never 0. `scenarios` and `total` add the steps up: `steps`,
   `unknown`, `seconds` from the first step's start to the last one's end (for the whole trial, its scenarios'
   added), `step_seconds` (the steps' own, added), `turns` and `tokens`. `trial.log` ends with them as a table.
+- `problems` in `results.json`: every report bots filed with `sbot problem` in any scenario, read once Sonata has
+  stopped, as `usage` is: the project's open reports and those the PM dismissed during the trial, the first reported
+  first. Each names its `scenario` (the one whose task, a part of it, or chat it came from; null when none),
+  `id`, `bot` (the handle it reported with), `task`, `run`, `step` (the step's id) and `step_name`, `text` (the bot's
+  words), `count`, `first_at`, `last_at` and `dismissed`. `trial.log` ends with one line for each, or says no bot
+  reported a problem. They are findings to read, not checks: they say what bots found broken, the harness included.
+  It is `skipped (dry)` in a dry run and `not_observed` when Sonata never ran.
 - `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
   reads it. The PM's reading includes:
   - each delivery's turn and its card's line about the code (held, kept, discarded, tidying up);
   - the branch panel: its name, its deliveries, its pull request and its button;
-  - the earlier branches.
+  - the earlier branches;
+  - the problem reports bots filed, as the Overview lists them (`problems`: who reported it, its words, the delivery
+    and step it came from, how often and when, with the engine's time where the app shows a date), and each
+    delivery's card line quoting its newest report (`problem`). The raw reports are under `problems` in the file.
 
   The new scenarios add these snapshots:
   - `<scenario>-waits`: a delivery waiting for its turn;
   - `<scenario>-held`: a held delivery;
+  - `problem-reported`: the writer's report on the Overview, before the PM dismisses it;
   - `publish-opened`, `publish-uncertain` and `publish-update-updated`.
 - `receipts/`: copies of the receipts and the files they bind, and the specs the PM was asked to approve.
 - `engine.log`: the engine's own log.
@@ -360,6 +380,25 @@ By scenario:
   task asked for none. @dev-writer's tests passed."; `not_observed` when the review ran. `rd_fallback` passes when one reviewer ran in each round
   and the writer's chat has Sonata's notice that says why (`review_not_skipped`, naming `dev-writer` and
   `dev-reviewer`); `not_observed` when the review was skipped or never reached.
+- `problem`. The report its checks read is the writer's first in the task's run whose words name the checker (its
+  path, its folder, `pricecheck` or "price checker"), else the writer's first report in that run:
+  - `pb_reported`: the task's reports (the list its card reads) have one the writer filed in the task's run that names
+    the checker. It fails when the writer's reports there name something else, and is `not_observed` when it filed
+    none. Without a report, the four checks below that read it are `not_observed` too.
+  - `pb_listed`: the project's list, as the Overview reads it (`list_problems`), has the report once, with a count,
+    the task, the run, the writer's step (`change`) and a visit.
+  - `pb_went_on`: the report ended no turn and stopped no run. The visit it was made in handed in after it, with a
+    result or with `blocked`. It fails when that visit handed in before the report, or handed in nothing and the run
+    paused for its missing result. It is `not_observed` while the visit was still open, or once the harness stopped
+    the run first.
+  - `pb_blocked`: when the writer handed in `blocked`, the run is paused on that verdict at its step, the delivery's
+    card is paused on it ("Make the change reported Blocked"), and the task is in Needs you; the PM then cancels the
+    task. It is `not_observed` when the writer carried on.
+  - `pb_not_a_message`: the report's words (whitespace and case aside) are in no text message to the user in any chat
+    of the project's bots: no bot's message or question carried them. Steps' requests and results, where a bot may
+    say why it is blocked, Sonata's notices and terminal text are left out.
+  - `pb_dismissed`: the PM's Dismiss (`dismiss_problem`) was accepted, and neither the list it answered with nor the
+    list read again has the report.
 - `turn-queue`:
   - `tq_waits`: while the first delivery has the branch, the second's turn is `waiting` and the board says it waits
     for its turn (`waiting_turn`). Its card's headline is the Overview's `waits_turn`, naming the first by its title

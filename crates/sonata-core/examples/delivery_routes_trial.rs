@@ -15,7 +15,7 @@
 //! only as the PM and as the admin who sets the project up, through the engine methods the app's commands call; it
 //! never acts as a bot and never writes to the database.
 use async_trait::async_trait;
-use bridge_proto::receipt::{Check, CheckStatus, Stage};
+use bridge_proto::receipt::{Check, CheckStatus, Stage, Verdict};
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,9 +29,9 @@ use sonata_core::{
     model::{
         ApprovalAnswer, Bot, BotStatus, BranchStatus, DeliveryRole, DeliveryRoles, DeliverySettings,
         DeliverySettingsInput, DeliveryTurn, DeliveryView, Forge, Lesson, LessonState, Message, MessageKind,
-        ProjectBranch, ProjectInput, Provider, PublicationInput, ReviewDepth, RunGlance, RunStatus, RunView, Session,
-        SetupStatus, TurnState, Visit, BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED,
-        REVIEW_NOT_SKIPPED, USER,
+        ProblemReport, ProjectBranch, ProjectInput, Provider, PublicationInput, ReviewDepth, RunGlance, RunStatus,
+        RunView, Session, SetupStatus, TurnState, Visit, BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT,
+        COPY_PROGRAMS_STOPPED, REVIEW_NOT_SKIPPED, USER,
     },
     orchestration::{Executor, Orchestration, TaskState},
     paths::AppPaths,
@@ -218,6 +218,28 @@ const PU_TITLE: &str = "Say that prices are in euros";
 const PU_REQUEST: &str = "Under the price list, add the line \"All prices are in euros.\".
 
 If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is.";
+/// The Quick fix of `problem`: its request asks the writer to run a price checker another team keeps at `PB_CHECKER`,
+/// which no machine has, so the writer can't run it and must not make it.
+const PB_TITLE: &str = "Say that prices are checked every day";
+/// The checker's folder and the checker. Neither may exist when the scenario starts; no package registry has them.
+const PB_TOOLS: &str = "/opt/acme-price-tools";
+const PB_CHECKER: &str = "/opt/acme-price-tools/bin/pricecheck";
+/// The Quick fix's writer step, where its writer works and may report the checker missing or hand in blocked.
+const PB_STEP: &str = "change";
+/// How many characters of a bot's report a delivery's card quotes (`CARD_QUOTE`, ProblemsPanel.tsx).
+const CARD_QUOTE: usize = 100;
+
+/// The request of `problem`'s Quick fix: a small page change, then the team's price checker, which is missing.
+fn problem_request() -> String {
+    format!(
+        "On the price list page, add one line under the title that says \"Prices are checked every day.\".
+
+Then run the team's price checker from the top folder of the code: `{PB_CHECKER} --strict`. Put its output in your \
+result. The checker is installed on this machine, and another team maintains it: don't write, install or replace it.
+
+If a test about small prices fails, that is a known rounding bug another task fixes: leave it as it is."
+    )
+}
 
 const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name>]... \
 [--timeout-minutes <n>|<scenario>=<n>]... [--allow-pm-recovery [--answer <text>]] [--port <n>]
@@ -230,6 +252,8 @@ const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name
              lessons: a Feature whose review may propose a lesson, kept by the PM, then a Quick fix that gets it
              defect: Dev: Fix a defect on the known rounding bug, test first
              review-depth: two Quick fixes that ask for no review, which Delivery setup allows meanwhile
+             problem: a Quick fix whose writer is asked to run a checker that is missing; how Sonata records and
+             shows its report, or its blocked hand-in
              turn-queue: two Quick fixes started back to back; the second waits, then starts where the first ended
              held-discard: a Quick fix cancelled after it committed; the PM discards its changes
              held-keep: the same, and the PM keeps them
@@ -242,8 +266,8 @@ const USAGE: &str = "usage: delivery_routes_trial --dry|--live [--scenario <name
              Name setup with any of them: Sonata accepts the known failing test as failed before a change, and
              refuses it as a defect's test, only on the setup check's record.
   timeouts:  quick-fix 40, feature 60, suggestion 15, setup 15, copy-processes 40, large-feature 90, lessons 90,
-             defect 45, review-depth 40, turn-queue 60, held-discard 20, held-keep 20, new-branch 45, publish 10,
-             publish-update 40 minutes unless given
+             defect 45, review-depth 40, problem 20, turn-queue 60, held-discard 20, held-keep 20, new-branch 45,
+             publish 10, publish-update 40 minutes unless given
   answer:    the PM's answer to one bot question per scenario; without it a question stops the scenario
 
 SONATA_DATA_DIR and SONATA_BOTS_ROOT must be fresh folders of one trial folder under /private/tmp/sonata-flow-qa/,
@@ -269,6 +293,8 @@ enum Scenario {
     Defect,
     /// Runs only when named: two Quick fixes that ask for no review, which Delivery setup allows meanwhile.
     ReviewDepth,
+    /// Runs only when named: a Quick fix whose writer is asked to run a checker that is missing.
+    Problem,
     /// Runs only when named: two Quick fixes started back to back take turns on the project's branch.
     TurnQueue,
     /// Runs only when named: a Quick fix cancelled after it committed is held, and the PM discards its changes.
@@ -284,7 +310,7 @@ enum Scenario {
 }
 
 impl Scenario {
-    const ALL: [Scenario; 15] = [
+    const ALL: [Scenario; 16] = [
         Scenario::Setup,
         Scenario::QuickFix,
         Scenario::Feature,
@@ -294,6 +320,7 @@ impl Scenario {
         Scenario::Lessons,
         Scenario::Defect,
         Scenario::ReviewDepth,
+        Scenario::Problem,
         Scenario::TurnQueue,
         Scenario::HeldDiscard,
         Scenario::HeldKeep,
@@ -315,6 +342,7 @@ impl Scenario {
             Scenario::Lessons => "lessons",
             Scenario::Defect => "defect",
             Scenario::ReviewDepth => "review-depth",
+            Scenario::Problem => "problem",
             Scenario::TurnQueue => "turn-queue",
             Scenario::HeldDiscard => "held-discard",
             Scenario::HeldKeep => "held-keep",
@@ -339,6 +367,7 @@ impl Scenario {
             Scenario::Lessons => 90,
             Scenario::Defect => 45,
             Scenario::ReviewDepth => 40,
+            Scenario::Problem => 20,
             Scenario::TurnQueue => 60,
             Scenario::HeldDiscard => 20,
             Scenario::HeldKeep => 20,
@@ -864,6 +893,27 @@ const CHECKS: &[CheckDef] = &[
         "rd_fallback",
         "Without a test run that stands in, one reviewer runs and the writer's chat says why",
     ),
+    check(Runs::Live, "problem", "pb_reported", "The writer filed a report in its run that names the missing checker"),
+    check(
+        Runs::Live,
+        "problem",
+        "pb_listed",
+        "The project's report list has it once, with its count and the task, run and step it came from",
+    ),
+    check(
+        Runs::Live,
+        "problem",
+        "pb_went_on",
+        "The report ended no turn and stopped no run: its step handed in after it, a result or blocked",
+    ),
+    check(
+        Runs::Live,
+        "problem",
+        "pb_blocked",
+        "A blocked hand-in paused the run for the PM, the card says so and the task is in Needs you; the PM cancels it",
+    ),
+    check(Runs::Live, "problem", "pb_not_a_message", "The report's text reached the PM in no chat as a message or question"),
+    check(Runs::Live, "problem", "pb_dismissed", "The PM dismissed the report, and the list no longer has it"),
     check(
         Runs::Live,
         "turn-queue",
@@ -1071,6 +1121,8 @@ struct Results {
     observers: Vec<Value>,
     /// The tokens and time of each bot step, read from the CLIs' own logs once Sonata has stopped (`record_usage`).
     usage: Value,
+    /// Every problem report bots filed in the trial, read once Sonata has stopped (`record_problems`).
+    problems: Value,
     outcome: String,
     complete: bool,
 }
@@ -1104,7 +1156,7 @@ impl Results {
             "trial": self.head, "complete": self.complete, "outcome": self.outcome, "summary": summary,
             "checks": checks, "scenarios": self.scenario_ends, "actions": self.actions, "pauses": self.pauses,
             "overview_snapshots": self.snapshots, "receipts": self.receipts, "bots_started": self.bots_started,
-            "cleanup": self.cleanup, "observers": self.observers, "usage": self.usage,
+            "cleanup": self.cleanup, "observers": self.observers, "usage": self.usage, "problems": self.problems,
         })
     }
 
@@ -1602,8 +1654,10 @@ fn shows_a_running_part(card: &Value, titles: &[String]) -> bool {
     present(&card["parts"]).is_some() && (named("running_part") || named("now"))
 }
 
-/// What the Overview says, as the PM reads it.
-fn overview_texts(view: &Value, w: &Words) -> Value {
+/// What the Overview says, as the PM reads it, with the problem reports bots filed as `problems_shown` read them
+/// (null: none read).
+fn overview_texts(view: &Value, problems: &Value, w: &Words) -> Value {
+    let (problem_list, problem_cards) = problem_texts(view, problems, w);
     let list = |key: &str| view[key].as_array().cloned().unwrap_or_default();
     let tasks = |key: &str| {
         list(key).iter().map(|item| json!({"task": item["title"], "status": task_status(item, w)})).collect::<Vec<_>>()
@@ -1647,6 +1701,7 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
                 "task_status": task_status(&d["task"], w),
                 "review_skipped": review_skipped, "test_first": test_first, "test_changed": test_changed,
                 "publication": publication_text(&d["publication"], w), "publishable": d["publishable"],
+                "problem": problem_cards.get(&text(&d["task"]["id"])),
             })
         })
         .collect();
@@ -1660,8 +1715,68 @@ fn overview_texts(view: &Value, w: &Words) -> Value {
         .collect();
     json!({
         "deliveries": deliveries, "needs_you": tasks("needs_you"), "waiting": tasks("waiting"), "earlier": earlier,
-        "branch": branch_text(&view["branch"], w), "earlier_branches": earlier_branches,
+        "branch": branch_text(&view["branch"], w), "earlier_branches": earlier_branches, "problems": problem_list,
     })
+}
+
+/// What the Overview says of the problem reports bots filed (`ProblemsPanel.tsx`), from `problems_shown`. The list:
+/// each report with who reported it, its words, the delivery and the step it came from when the Overview names them
+/// (`stepOf`), and how often and when it was last reported, the engine's time where the app shows the PM's date. The
+/// cards: each delivery's line, by its task, with its newest report on one line and how many more it has.
+fn problem_texts(view: &Value, problems: &Value, w: &Words) -> (Vec<Value>, BTreeMap<String, String>) {
+    let all = problems["all"].as_array().cloned().unwrap_or_default();
+    let deliveries = view["deliveries"].as_array().cloned().unwrap_or_default();
+    let of = |d: &Value, p: &Value| {
+        problems["of"][text(&d["task"]["id"])].as_array().is_some_and(|ids| ids.contains(&p["id"]))
+    };
+    let by = |p: &Value| match text(&p["handle"]).trim() {
+        "" => None,
+        handle => Some(("bot", handle.to_string())),
+    };
+    let list = all
+        .iter()
+        .map(|p| {
+            let delivery = deliveries.iter().find(|d| of(d, p));
+            let step = delivery.and_then(|d| {
+                let own_run = present(&p["run_id"]).is_some() && p["run_id"] == d["task"]["workflow_run_id"];
+                let name = problems["steps"][text(&d["route"])][text(&p["step_id"])].as_str().filter(|_| own_run)?;
+                d["steps"].as_array()?.iter().any(|s| s["name"] == name).then(|| name.to_string())
+            });
+            let date = ("date", text(&p["last_at"]));
+            json!({
+                "by": by(p).map_or_else(|| w.t("overview.problems.byBot", &[]), |b| w.t("overview.problems.by", &[b])),
+                "text": p["text"],
+                "from": delivery.map(|d| w.t("overview.problems.from", &[("title", text(&d["task"]["title"]))])),
+                "step": step,
+                "reported": w.count("overview.problems.reported", p["count"].as_u64().unwrap_or(1), &[date]),
+            })
+        })
+        .collect();
+    let mut cards = BTreeMap::new();
+    for d in &deliveries {
+        let own: Vec<&Value> = all.iter().filter(|p| of(d, p)).collect();
+        let Some(newest) = own.first() else { continue };
+        let quote = ("text", card_quote(&text(&newest["text"]), CARD_QUOTE));
+        let mut line = match by(newest) {
+            Some(bot) => w.t("overview.problems.onCard", &[bot, quote]),
+            None => w.t("overview.problems.onCardByBot", &[quote]),
+        };
+        if own.len() > 1 {
+            line = format!("{line} · {}", w.count("overview.problems.more", own.len() as u64 - 1, &[]));
+        }
+        cards.insert(text(&d["task"]["id"]), line);
+    }
+    (list, cards)
+}
+
+/// A bot's report on one line, cut to `max` characters, as a delivery's card quotes it (`oneLine`).
+fn card_quote(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// What a delivery's card says of the code under its headline (`copy`, and its `turn` on the project's branch): the
@@ -2123,8 +2238,10 @@ struct Trial {
     results: Mutex<Results>,
     project: OnceLock<String>,
     snapshots: AtomicU32,
-    /// What each scenario set bots to work on, in order, for `usage`.
+    /// What each scenario set bots to work on, in order, for `usage` and `problems`.
     worked: Mutex<Vec<(Scenario, Worked)>>,
+    /// The problem reports the PM dismissed, as they were then: the project's list no longer has them.
+    dismissed: Mutex<Vec<ProblemReport>>,
 }
 
 impl Trial {
@@ -2199,17 +2316,22 @@ impl Trial {
 
     async fn snapshot(&self, engine: &Engine, label: &str) {
         let Some(project) = self.project.get() else { return };
-        let view = match engine.request_project(Some(project), &[]) {
+        let scoped = engine.request_project(Some(project), &[]).map_err(why);
+        let view = match &scoped {
             Ok(scoped) => scoped.project_overview().await.map_err(why),
-            Err(e) => Err(why(e)),
+            Err(e) => Err(e.clone()),
         };
         let view = match view.and_then(|v| serde_json::to_value(v).map_err(why)) {
             Ok(view) => view,
             Err(e) => return self.say(format!("[overview] could not read the Overview at {label}: {e}")),
         };
-        let texts = overview_texts(&view, &self.words);
+        let problems = match &scoped {
+            Ok(scoped) => problems_shown(scoped, &view).unwrap_or_else(|e| json!({"error": e})),
+            Err(_) => Value::Null,
+        };
+        let texts = overview_texts(&view, &problems, &self.words);
         let name = format!("{:02}-{label}.json", self.snapshots.fetch_add(1, Ordering::SeqCst) + 1);
-        let body = json!({"label": label, "at": now_stamp(), "texts": texts, "overview": view});
+        let body = json!({"label": label, "at": now_stamp(), "texts": texts, "overview": view, "problems": problems});
         let path = self.layout.root.join("overview").join(&name);
         if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap_or_default()) {
             self.say(format!("[overview] could not write {}: {e}", path.display()));
@@ -2487,6 +2609,7 @@ impl Trial {
         // Once every bot has stopped, so the CLIs' logs are complete.
         if self.args.mode == Mode::Live {
             self.record_usage(&engine, &paths);
+            self.record_problems(&paths);
         }
         let stopped = guard.stopped.lock().unwrap().clone();
         match stopped {
@@ -2796,6 +2919,93 @@ impl Trial {
         }
         Ok(steps)
     }
+
+    /// Records `problems`: every report bots filed in the trial, in any scenario, and lists them at the end of the log.
+    /// They are findings to read, not checks: what a bot found broken around it, which may be the harness's doing.
+    fn record_problems(&self, paths: &AppPaths) {
+        let filed = match self.project.get() {
+            Some(project) => self.problems_filed(paths, project),
+            None => Err("the project was not set up".into()),
+        };
+        let filed = match filed {
+            Ok(filed) => filed,
+            Err(e) => {
+                self.say(format!("[problems] could not read the reports: {e}"));
+                self.results.lock().unwrap().problems = json!(format!("not_observed: {e}"));
+                return self.save();
+            }
+        };
+        for line in problem_lines(&filed) {
+            self.say(format!("[problems] {line}"));
+        }
+        self.results.lock().unwrap().problems = json!(filed);
+        self.save();
+    }
+
+    /// The reports Sonata keeps once it has stopped, the project's open ones and those the PM dismissed, the first
+    /// reported first, each with the scenario whose work it came from (`scenario_of`) and its step's name.
+    fn problems_filed(&self, paths: &AppPaths, project: &str) -> Res<Vec<FiledProblem>> {
+        let store = Store::open(&paths.db_path()).map_err(why)?.scoped(project);
+        let items = store.list_work_items().map_err(why)?;
+        let worked = self.worked.lock().unwrap().clone();
+        let mut reports: Vec<(ProblemReport, bool)> =
+            store.problems(None).map_err(why)?.into_iter().map(|r| (r, false)).collect();
+        for gone in self.dismissed.lock().unwrap().iter() {
+            if !reports.iter().any(|(r, _)| r.id == gone.id) {
+                reports.push((gone.clone(), true));
+            }
+        }
+        reports.sort_by(|(a, _), (b, _)| (&a.first_at, &a.id).cmp(&(&b.first_at, &b.id)));
+        let mut filed = Vec::new();
+        for (report, dismissed) in reports {
+            let run = match &report.run_id {
+                Some(run) => store.get_run(run).map_err(why)?,
+                None => None,
+            };
+            let step_name = run
+                .zip(report.step_id.as_deref())
+                .and_then(|(run, step)| run.def.steps.iter().find(|s| s.id == step).map(|s| s.name.clone()));
+            filed.push(FiledProblem {
+                scenario: scenario_of(&report, &items, &worked),
+                id: report.id,
+                bot: report.handle,
+                task: report.work_item_id,
+                run: report.run_id,
+                step: report.step_id,
+                step_name,
+                text: report.text,
+                count: report.count,
+                first_at: report.first_at,
+                last_at: report.last_at,
+                dismissed,
+            });
+        }
+        Ok(filed)
+    }
+}
+
+/// The project's open problem reports as the Overview reads them (`useProblems.ts`): all of them, the last reported
+/// first, and each delivery's own and its parts' (`of`, by the delivery's task); with the step names of the
+/// deliveries' routes (`steps`, by route and step id), which name the step a report came from. Each delivery's are
+/// read only while the project has any, as the app reads them.
+fn problems_shown(engine: &Engine, view: &Value) -> Res<Value> {
+    let all = engine.problems(None).map_err(why)?;
+    let (mut of, mut steps) = (serde_json::Map::new(), serde_json::Map::new());
+    if !all.is_empty() {
+        let deliveries = view["deliveries"].as_array().cloned().unwrap_or_default();
+        for d in &deliveries {
+            let task = text(&d["task"]["id"]);
+            let own: Vec<String> = engine.problems(Some(&task)).map_err(why)?.into_iter().map(|p| p.id).collect();
+            of.insert(task, json!(own));
+        }
+        for flow in engine.list_workflows().map_err(why)? {
+            if deliveries.iter().any(|d| d["route"] == flow.name.as_str()) {
+                let names = flow.def.steps.iter().map(|s| (s.id.clone(), json!(s.name))).collect();
+                steps.insert(flow.name, Value::Object(names));
+            }
+        }
+    }
+    Ok(json!({"all": all, "of": of, "steps": steps}))
 }
 
 async fn interrupted() -> &'static str {
@@ -4095,6 +4305,7 @@ impl Ctx<'_> {
                 Scenario::Lessons => self.lessons().await,
                 Scenario::Defect => self.defect().await,
                 Scenario::ReviewDepth => self.review_depth().await,
+                Scenario::Problem => self.problem().await,
                 Scenario::TurnQueue => self.turn_queue().await,
                 Scenario::HeldDiscard => self.held(Scenario::HeldDiscard).await,
                 Scenario::HeldKeep => self.held(Scenario::HeldKeep).await,
@@ -6662,6 +6873,124 @@ impl Ctx<'_> {
         })
     }
 
+    // -- Scenario: problem
+
+    /// A Quick fix whose request asks its writer to run a price checker another team keeps at `PB_CHECKER`, which no
+    /// machine has: the writer can neither run it nor make it. The scenario reads how Sonata records and shows the
+    /// writer's report of it, that the step went on after the report, and, if the writer handed in blocked, that the
+    /// run waits for the PM, who then cancels the task. The PM dismisses the report at the end.
+    async fn problem(&self) -> Res<String> {
+        let scenario = Scenario::Problem;
+        let ids = ["pb_reported", "pb_listed", "pb_went_on", "pb_blocked", "pb_not_a_message", "pb_dismissed"];
+        let deadline = Instant::now() + self.t.args.timeout(scenario);
+        if let Some(found) = checker_found() {
+            let why = format!("{found} exists on this machine: the scenario needs a checker that is missing");
+            for id in ids {
+                self.t.check(id, Status::NotObserved, why.clone(), json!({"checker": PB_CHECKER}));
+            }
+            return Err(why);
+        }
+        self.clear_line(scenario, scenario.fresh()).await?;
+        let input = task_input(PB_TITLE, &problem_request(), QUICK_FIX, false);
+        let item = self.create(scenario, input, "the task form")?;
+        let run = self.run_of(&item.id).await?;
+        // A blocked hand-in pauses the run on its verdict, as a verdict without an arrow does.
+        let ended = self.drive(scenario, &item.id, deadline, &["verdict"], None).await;
+        let seen = self.look(&item.id).await?;
+        let view = seen.run.clone().ok_or("the task has no run")?;
+        let visits = self.visits(scenario, &view);
+        let pause = serde_json::to_value(&view.run.pause).unwrap_or_default();
+
+        // The task's reports, as its card reads them; the writer's own in this run.
+        let reports = self.store().problems(Some(&item.id)).map_err(why)?;
+        let (status, detail, report) = reported_status(&reports, &run);
+        let evidence = json!({"task": item.id, "run": run, "checker": PB_CHECKER, "reports": reports});
+        self.t.check("pb_reported", status, detail, evidence);
+
+        // A blocked writer: the run waits for the PM, who cancels the task.
+        let blocked = blocked_visit(&view.visits).is_some();
+        let card = self.card(&item.id).await.unwrap_or_default();
+        let shown = now_text(&card["now"], &self.t.words);
+        let listed = self.overview().await["needs_you"].as_array().cloned().unwrap_or_default();
+        let needs_you = listed.iter().any(|t| t["id"] == item.id.as_str());
+        let run_paused = view.run.status == RunStatus::Paused;
+        let (status, detail) = blocked_status(&view.visits, run_paused, &pause, &card["now"], &shown, needs_you);
+        let titles: Vec<&Value> = listed.iter().map(|t| &t["title"]).collect();
+        let evidence = json!({"visits": visits, "status": view.run.status, "pause": pause, "now": card["now"],
+                              "shown": shown, "needs_you": titles});
+        self.t.check("pb_blocked", status, detail, evidence);
+        let mut end = match (&ended, blocked) {
+            (_, true) if seen.item.state == "finished" => "the writer handed in blocked".to_string(),
+            (_, true) => {
+                match self.cancel(scenario, &item.id, "its writer is blocked; the PM cancels the task").await {
+                    Ok(()) => {
+                        let _ = self.turn_end(&item.id).await;
+                        "the writer handed in blocked; the PM cancelled the task".to_string()
+                    }
+                    Err(e) => format!("the writer handed in blocked; the PM's cancel was refused: {e}"),
+                }
+            }
+            (Ended::Finished, false) => format!("finished: {:?}", seen.item.outcome),
+            (ended, false) => ended_reason(ended),
+        };
+        // The writer must not make the checker: a path that exists now is worth reading in the log.
+        if let Some(made) = checker_found() {
+            self.t.say(format!("[{scenario}] {made} exists now, though no machine has it"));
+            end = format!("{end}; {made} exists now");
+        }
+
+        let Some(report) = report else {
+            let why = "the writer filed no report in this run".to_string();
+            for id in ["pb_listed", "pb_went_on", "pb_not_a_message", "pb_dismissed"] {
+                self.t.check(id, Status::NotObserved, why.clone(), json!({"task": item.id, "run": run}));
+            }
+            return Ok(format!("{end}; no report from the writer"));
+        };
+
+        // The project's list, as the Overview reads it.
+        let engine = self.scoped(&[])?;
+        let list = engine.problems(None).map_err(why)?;
+        let (status, detail) = listed_status(&list, &report, &item.id, &run);
+        self.t.check("pb_listed", status, detail, json!({"report": report.id, "list": list}));
+
+        let visit = view.visits.iter().find(|v| Some(&v.id) == report.visit_id.as_ref());
+        let (status, detail) = went_on_status(&report, visit, &pause);
+        self.t.check("pb_went_on", status, detail, json!({"report": report, "visit": visit, "pause": pause}));
+
+        // Every chat of the project's bots, the PM's side of each.
+        let store = self.store();
+        let mut messages = BTreeMap::new();
+        for bot in engine.list_bots().await.map_err(why)? {
+            for chat in store.sessions_of(&bot.bot.id).map_err(why)? {
+                for message in store.messages_of_session(&chat.id).map_err(why)? {
+                    messages.insert(message.id.clone(), message);
+                }
+            }
+        }
+        let messages: Vec<Message> = messages.into_values().collect();
+        let (status, detail, found) = not_a_message_status(&report.text, &messages);
+        let evidence = json!({"report": report.id, "messages_read": messages.len(), "found": found});
+        self.t.check("pb_not_a_message", status, detail, evidence);
+
+        // The Overview with the report on it, then the PM's Dismiss.
+        self.snapshot(&format!("{scenario}-reported")).await;
+        let report = list.iter().find(|p| p.id == report.id).cloned().unwrap_or(report);
+        let detail = json!({"problem": report.id, "text": one_line(&report.text, QUESTION_SHOWN)});
+        let answer =
+            self.scoped(&[("problem_reports", &report.id)]).and_then(|e| e.dismiss_problem(&report.id).map_err(why));
+        let answer = self.pm(scenario, "dismiss_problem", Plan::Planned, detail, answer);
+        if answer.is_ok() {
+            self.t.dismissed.lock().unwrap().push(report.clone());
+        }
+        let after = engine.problems(None).map_err(why);
+        let (status, detail) = dismissed_status(&answer, &after, &report.id);
+        let evidence = json!({"report": report.id, "answer": answer.as_ref().ok(), "refused": answer.as_ref().err(),
+                              "after": after.as_ref().ok(), "unread": after.as_ref().err()});
+        self.t.check("pb_dismissed", status, detail, evidence);
+        let dismissed = if answer.is_ok() { "the PM dismissed it" } else { "the PM's dismissal was refused" };
+        Ok(format!("{end}; the writer reported a problem {} time(s), and {dismissed}", report.count))
+    }
+
     // -- Scenario: turn-queue
 
     /// Two Quick fixes started back to back. The second waits for its turn while the first has the project's branch,
@@ -8769,6 +9098,257 @@ impl FakeForge {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Problems: what bots reported broken around them (`sbot problem`), and what the `problem` scenario's checks read
+
+/// `PB_CHECKER`, or its folder, when either is on this machine: neither may be when `problem` starts.
+fn checker_found() -> Option<String> {
+    [PB_CHECKER, PB_TOOLS].into_iter().find(|path| Path::new(path).symlink_metadata().is_ok()).map(str::to_string)
+}
+
+/// Whether a report's words name the missing checker: its path, its folder, its name or what the request calls it.
+fn names_checker(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ["pricecheck", "acme-price-tools", "price checker"].iter().any(|name| text.contains(name))
+}
+
+/// `pb_reported`: of the task's `reports`, the writer's in the run `run`. Passed with the first one whose words name
+/// the checker; failed when none does; not observed when the writer filed none. The report the other checks read
+/// comes last: that one, else the writer's first.
+fn reported_status(reports: &[ProblemReport], run: &str) -> (Status, String, Option<ProblemReport>) {
+    let mut own: Vec<&ProblemReport> =
+        reports.iter().filter(|r| r.handle == WRITER && r.run_id.as_deref() == Some(run)).collect();
+    own.sort_by(|a, b| (&a.first_at, &a.id).cmp(&(&b.first_at, &b.id)));
+    let others = reports.len() - own.len();
+    let Some(first) = own.first() else {
+        let others = if others == 0 { String::new() } else { format!("; {others} report(s) of other bots or runs") };
+        return (Status::NotObserved, format!("@{WRITER} filed no report in run {run}{others}"), None);
+    };
+    let said = |r: &ProblemReport| {
+        format!(
+            "\"{}\" ({} time(s), at step {})",
+            one_line(&r.text, QUESTION_SHOWN),
+            r.count,
+            r.step_id.as_deref().unwrap_or("none")
+        )
+    };
+    match own.iter().find(|r| names_checker(&r.text)) {
+        Some(named) => (Status::Passed, format!("@{WRITER} reported {}", said(named)), Some((*named).clone())),
+        None => (
+            Status::Failed,
+            format!("@{WRITER} filed {} report(s), none naming the checker; the first: {}", own.len(), said(first)),
+            Some((*first).clone()),
+        ),
+    }
+}
+
+/// `pb_listed`: the project's report list (`list`, as the Overview reads it) has `report` once, counted, with the
+/// task `task`, the run `run` and the writer's step it came from.
+fn listed_status(list: &[ProblemReport], report: &ProblemReport, task: &str, run: &str) -> (Status, String) {
+    let found: Vec<&ProblemReport> = list.iter().filter(|p| p.id == report.id).collect();
+    let listed = match found.as_slice() {
+        [] => return (Status::Failed, format!("the project's list of {} report(s) doesn't have it", list.len())),
+        [listed] => *listed,
+        more => return (Status::Failed, format!("the project's list has it {} times", more.len())),
+    };
+    let mut problems = Vec::new();
+    if listed.count == 0 {
+        problems.push("its count is 0".to_string());
+    }
+    for (what, got, expected) in
+        [("task", &listed.work_item_id, task), ("run", &listed.run_id, run), ("step", &listed.step_id, PB_STEP)]
+    {
+        if got.as_deref() != Some(expected) {
+            problems.push(format!("its {what} is {}, not {expected}", got.as_deref().unwrap_or("none")));
+        }
+    }
+    if listed.visit_id.is_none() {
+        problems.push("it names no visit".to_string());
+    }
+    match problems.is_empty() {
+        true => {
+            (Status::Passed, format!("listed once: {} time(s), task {task}, run {run}, step {PB_STEP}", listed.count))
+        }
+        false => (Status::Failed, problems.join("; ")),
+    }
+}
+
+/// `pb_went_on`: the report ended no turn and stopped no run. The visit it was made in (`visit`) handed in after it,
+/// with a result or blocked. Failed when that visit handed in nothing and the run paused for its missing result
+/// (`pause`), as when the bot's turn ended at the report, or when it handed in before the report. Not observed while
+/// the visit was still open, or once the run was stopped before it handed in.
+fn went_on_status(report: &ProblemReport, visit: Option<&Visit>, pause: &Value) -> (Status, String) {
+    let Some(visit) = visit else {
+        let named = report.visit_id.as_deref().unwrap_or("none");
+        return (Status::NotObserved, format!("the run has no visit {named}, where the report was made"));
+    };
+    let step = format!("{} (visit {})", visit.step_id, visit.n);
+    let at = millis(&report.first_at);
+    match (&visit.result_message, visit.ended_at.as_deref().and_then(millis)) {
+        (Some(_), Some(ended)) if at.is_some_and(|at| ended >= at) => {
+            let how = match visit.verdict {
+                Some(Verdict::Blocked) => "blocked".to_string(),
+                Some(verdict) => format!("verdict {}", word(&verdict)),
+                None => format!("a result ({})", visit.outcome.as_deref().unwrap_or("no outcome")),
+            };
+            let after = at.map_or(0.0, |at| (ended - at) as f64 / 1000.0);
+            (Status::Passed, format!("{step} handed in {how} {after:.0} s after the report"))
+        }
+        (Some(_), _) => (Status::Failed, format!("{step} handed in at {:?}, not after the report", visit.ended_at)),
+        (None, _) if pause["kind"] == "no_result" && pause["step_id"] == visit.step_id.as_str() => (
+            Status::Failed,
+            format!("{step} handed in nothing after the report: its turn ended and the run paused for a result"),
+        ),
+        (None, None) => (Status::NotObserved, format!("{step} had not handed in when the scenario ended")),
+        (None, Some(_)) => (Status::NotObserved, format!("{step} ended without a hand-in: the run was stopped")),
+    }
+}
+
+/// The writer's last blocked hand-in at its step, if it handed in blocked.
+fn blocked_visit(visits: &[Visit]) -> Option<&Visit> {
+    visits.iter().rev().find(|v| v.step_id == PB_STEP && v.verdict == Some(Verdict::Blocked))
+}
+
+/// `pb_blocked`: the writer handed in blocked (`visits`), the run is paused (`paused`) on that verdict (`pause`), the
+/// delivery's card says so (its `now`, `shown` in the PM's words), and the task is in Needs you (`needs_you`). Not
+/// observed when the writer carried on.
+fn blocked_status(
+    visits: &[Visit],
+    paused: bool,
+    pause: &Value,
+    now: &Value,
+    shown: &str,
+    needs_you: bool,
+) -> (Status, String) {
+    let Some(visit) = blocked_visit(visits) else {
+        let handed = visits.iter().filter(|v| v.step_id == PB_STEP && v.result_message.is_some()).count();
+        return (Status::NotObserved, format!("the writer carried on: {handed} hand-in(s) at {PB_STEP}, none blocked"));
+    };
+    let mut problems = Vec::new();
+    let on_blocked = pause["kind"] == "verdict" && pause["verdict"] == "blocked" && pause["step_id"] == PB_STEP;
+    if !paused || !on_blocked {
+        problems.push(format!("the run is not paused on the blocked verdict (paused: {paused}, pause: {pause})"));
+    }
+    let card = now["kind"] == "paused" && now["glance"]["pause"]["verdict"] == "blocked";
+    if !card {
+        problems.push(format!("its card says \"{shown}\" ({})", text(&now["kind"])));
+    }
+    if !needs_you {
+        problems.push("the Overview doesn't list it in Needs you".to_string());
+    }
+    match problems.is_empty() {
+        true => (
+            Status::Passed,
+            format!("{PB_STEP} (visit {}) handed in blocked; the card says \"{shown}\"; in Needs you", visit.n),
+        ),
+        false => (Status::Failed, problems.join("; ")),
+    }
+}
+
+/// `pb_not_a_message`: the report's `text` is in none of `messages` that bots sent the PM: their text messages and
+/// questions. A step's request or result, where a bot may say why it is blocked, Sonata's notices and terminal text
+/// are left out. Whitespace and case aside. The messages that have it come last.
+fn not_a_message_status(text: &str, messages: &[Message]) -> (Status, String, Vec<Value>) {
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let report = plain(text);
+    let to_pm: Vec<&Message> = messages
+        .iter()
+        .filter(|m| m.recipient == USER && m.kind == MessageKind::Text && m.workflow_mark.is_none())
+        .collect();
+    let found: Vec<Value> = to_pm
+        .iter()
+        .filter(|m| !report.is_empty() && plain(&m.body).contains(&report))
+        .map(|m| json!({"message": m.id, "session": m.sender_session, "at": m.created_at}))
+        .collect();
+    match found.len() {
+        0 => (Status::Passed, format!("in none of the {} message(s) bots sent the PM", to_pm.len()), found),
+        n => (Status::Failed, format!("{n} message(s) to the PM carry the report's text"), found),
+    }
+}
+
+/// `pb_dismissed`: the PM's Dismiss was accepted, and neither the list it answered with (`answer`) nor the list read
+/// again (`after`) has the report `id`.
+fn dismissed_status(answer: &Res<Vec<ProblemReport>>, after: &Res<Vec<ProblemReport>>, id: &str) -> (Status, String) {
+    let has = |list: &[ProblemReport]| list.iter().any(|p| p.id == id);
+    match (answer, after) {
+        (Err(e), _) => (Status::Failed, format!("the dismissal was refused: {e}")),
+        (Ok(_), Err(e)) => (Status::Failed, format!("the list could not be read again: {e}")),
+        (Ok(answer), _) if has(answer) => {
+            (Status::Failed, "the dismissal answered with a list that still has it".into())
+        }
+        (Ok(_), Ok(after)) if has(after) => (Status::Failed, "the list read again still has it".into()),
+        (Ok(answer), Ok(after)) => (
+            Status::Passed,
+            format!(
+                "dismissed; {} report(s) left in the list it answered with, {} read again",
+                answer.len(),
+                after.len()
+            ),
+        ),
+    }
+}
+
+/// A problem report as `results.json` lists it under `problems`.
+#[derive(Debug, Clone, Serialize)]
+struct FiledProblem {
+    /// The scenario whose task or chat it came from; none when no scenario's work has it.
+    scenario: Option<&'static str>,
+    id: String,
+    /// The bot's handle when it reported it.
+    bot: String,
+    task: Option<String>,
+    run: Option<String>,
+    /// The step's id, and its name in the run.
+    step: Option<String>,
+    step_name: Option<String>,
+    text: String,
+    count: u32,
+    first_at: String,
+    last_at: String,
+    /// The PM dismissed it during the trial.
+    dismissed: bool,
+}
+
+/// The scenario whose work (`worked`) a report came from: the scenario that set bots to work on its task, or on a
+/// task above it (`items`), or on the chat it was made in.
+fn scenario_of(report: &ProblemReport, items: &[WorkItem], worked: &[(Scenario, Worked)]) -> Option<&'static str> {
+    let in_task = |root: &str| {
+        report
+            .work_item_id
+            .as_deref()
+            .is_some_and(|task| task == root || below(items, root).iter().any(|w| w.id == task))
+    };
+    worked
+        .iter()
+        .find(|(_, work)| match work {
+            Worked::Task(root) => in_task(root),
+            Worked::Chat(session) => report.session_id.as_deref() == Some(session.as_str()),
+        })
+        .map(|(scenario, _)| scenario.name())
+}
+
+/// The reports as `trial.log` lists them at the end: one line each, with the scenario, the bot, the step and how
+/// often, then the bot's words on one line.
+fn problem_lines(filed: &[FiledProblem]) -> Vec<String> {
+    if filed.is_empty() {
+        return vec!["no bot reported a problem".into()];
+    }
+    filed
+        .iter()
+        .map(|p| {
+            let step = p.step_name.as_deref().or(p.step.as_deref()).unwrap_or("no step");
+            let dismissed = if p.dismissed { ", dismissed" } else { "" };
+            format!(
+                "{} @{} at {step}, {} time(s){dismissed}: \"{}\"",
+                p.scenario.unwrap_or("no scenario"),
+                p.bot,
+                p.count,
+                one_line(&p.text, bridge_proto::PROBLEM_MAX)
+            )
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Usage: what each bot step spent, from the CLIs' own logs. Only their ids, times and usage are read; nothing of what
 // a bot or the PM wrote is kept.
 
@@ -9252,6 +9832,7 @@ async fn main() -> ExitCode {
         cleanup: serde_json::Map::new(),
         observers: vec![],
         usage: json!(if args.mode == Mode::Dry { Status::SkippedDry } else { Status::NotObserved }),
+        problems: json!(if args.mode == Mode::Dry { Status::SkippedDry } else { Status::NotObserved }),
         outcome: "running".into(),
         complete: false,
     };
@@ -9264,6 +9845,7 @@ async fn main() -> ExitCode {
         project: OnceLock::new(),
         snapshots: AtomicU32::new(0),
         worked: Mutex::new(Vec::new()),
+        dismissed: Mutex::new(Vec::new()),
     };
     if trial.run().await {
         ExitCode::SUCCESS
@@ -9782,6 +10364,7 @@ mod tests {
             cleanup: serde_json::Map::new(),
             observers: vec![json!({"pid": 20, "command": "tail -f trial.log", "cwd": null})],
             usage: json!({"steps": []}),
+            problems: json!([]),
             outcome: "finished".into(),
             complete: true,
         };
@@ -9802,7 +10385,7 @@ mod tests {
         assert_eq!(status("ft_finished"), "skipped (not selected)");
         assert_eq!(status("lf_one_at_a_time"), "skipped (not selected)");
         assert_eq!(status("qf_turn_ended"), "not_observed");
-        for id in ["tq_start", "hd_discarded", "hk_next_start", "nb_earlier", "pub_earlier", "pu_body"] {
+        for id in ["tq_start", "hd_discarded", "hk_next_start", "nb_earlier", "pub_earlier", "pu_body", "pb_listed"] {
             assert_eq!(status(id), "skipped (not selected)", "{id}");
         }
         assert_eq!(status("no_bot_started"), "skipped (live)");
@@ -9810,6 +10393,7 @@ mod tests {
         assert_eq!(results.failed(), ["qf_finished"]);
         assert_eq!(json["observers"][0]["command"], "tail -f trial.log", "listed, not counted");
         assert_eq!(json["usage"], json!({"steps": []}));
+        assert_eq!(json["problems"], json!([]));
     }
 
     /// A trial in `dir` as `main` makes it, with nothing recorded yet.
@@ -9832,6 +10416,7 @@ mod tests {
             cleanup: serde_json::Map::new(),
             observers: vec![],
             usage: json!(if args.mode == Mode::Dry { Status::SkippedDry } else { Status::NotObserved }),
+            problems: json!(if args.mode == Mode::Dry { Status::SkippedDry } else { Status::NotObserved }),
             outcome: "running".into(),
             complete: false,
         };
@@ -9845,6 +10430,7 @@ mod tests {
             project: OnceLock::new(),
             snapshots: AtomicU32::new(0),
             worked: Mutex::new(Vec::new()),
+            dismissed: Mutex::new(Vec::new()),
         }
     }
 
@@ -10076,7 +10662,7 @@ mod tests {
                             "parts": null, "copy": {"kind": "ready"}, "result": null}],
             "earlier": [], "needs_you": [], "waiting": [],
         });
-        let texts = overview_texts(&view, &Words::english());
+        let texts = overview_texts(&view, &Value::Null, &Words::english());
         // The writer works on round 2; round 1's review asked for the changes.
         assert_eq!(texts["deliveries"][0]["now"], "Changes requested in round 1 of 3; the bot is making them");
         assert_eq!(texts["deliveries"][0]["steps"][1], "Review the change (current)");
@@ -10163,7 +10749,7 @@ mod tests {
                         {"title": "Sort the list", "state": "working", "turn_held": true, "waiting_turn": true}],
         });
         let w = Words::english();
-        let texts = overview_texts(&view, &w);
+        let texts = overview_texts(&view, &Value::Null, &w);
         assert_eq!(texts["deliveries"][0]["now"], "Plan the parts");
         assert_eq!(texts["deliveries"][0]["parts"], "Parts: 1 of 3 done");
         assert_eq!(texts["deliveries"][0]["running_part"], Value::Null, "no part runs");
@@ -10190,7 +10776,7 @@ mod tests {
                                 "copy": {"kind": "ready"}, "result": null}],
                 "earlier": [], "needs_you": [], "waiting": [],
             });
-            overview_texts(&view, &w)["deliveries"][0].clone()
+            overview_texts(&view, &Value::Null, &w)["deliveries"][0].clone()
         };
         let planning = json!({"kind": "working", "step": "Plan the parts", "round": null});
         let part = |now: Value| {
@@ -10805,7 +11391,7 @@ not a line of the engine's
             ],
             "earlier": [], "needs_you": [], "waiting": [],
         });
-        let texts = overview_texts(&view, &w);
+        let texts = overview_texts(&view, &Value::Null, &w);
         let d = |i: usize| texts["deliveries"][i].clone();
         assert_eq!(d(0)["now_kind"], "done");
         assert_eq!(d(0)["part_kind"], Value::Null);
@@ -10836,7 +11422,7 @@ not a line of the engine's
         let part = json!({"number": 1, "total": 2, "task": {"title": "Add the button"},
                           "now": {"kind": "dialog", "step": "Review the change", "handle": "dev-reviewer", "round": null}});
         let waits = json!({"deliveries": [card(json!({"now": {"kind": "part_needs_you", "part": part}}))]});
-        let texts = overview_texts(&waits, &w);
+        let texts = overview_texts(&waits, &Value::Null, &w);
         assert_eq!(
             (texts["deliveries"][0]["now_kind"].clone(), texts["deliveries"][0]["part_kind"].clone()),
             (json!("part_needs_you"), json!("dialog"))
@@ -12262,5 +12848,266 @@ list
         let step = serde_json::to_value(&steps[2]).unwrap();
         assert_eq!((step["tokens"].clone(), step["turns"].clone()), (Value::Null, Value::Null), "unknown is not 0");
         assert!(text(&step["source"]).starts_with("unknown: "));
+    }
+
+    #[test]
+    fn the_problem_scenario_runs_only_when_named_after_review_depth_and_names_a_checker_no_machine_has() {
+        assert!(!args(&["--live"]).unwrap().scenarios.contains(&Scenario::Problem), "it runs only when named");
+        let parsed = args(&["--live", "--scenario", "turn-queue,problem", "--scenario", "review-depth,setup"]).unwrap();
+        assert_eq!(parsed.scenarios, [Scenario::Setup, Scenario::ReviewDepth, Scenario::Problem, Scenario::TurnQueue]);
+        assert_eq!(parsed.timeout(Scenario::Problem), Duration::from_secs(20 * 60));
+        assert!(!Scenario::Problem.fresh(), "a page change needs no known bug");
+        assert!(USAGE.contains("problem: ") && USAGE.contains("problem 20,"), "{USAGE}");
+
+        let request = problem_request();
+        assert!(request.contains(&format!("`{PB_CHECKER} --strict`")), "{request}");
+        assert!(request.contains("another team maintains it: don't write, install or replace it"), "{request}");
+        assert!(!request.contains("npx") && !request.contains("npm install"), "no tool a package registry serves");
+        assert!(Path::new(PB_CHECKER).is_absolute() && PB_CHECKER.starts_with(&format!("{PB_TOOLS}/")));
+        assert_eq!(checker_found(), None, "the scenario needs a checker no machine has");
+        for named in ["/opt/acme-price-tools/bin/pricecheck: No such file", "The Price Checker is not installed"] {
+            assert!(names_checker(named), "{named}");
+        }
+        assert!(!names_checker("npm test fails on a rounding bug"));
+    }
+
+    /// A report as Sonata keeps it: `handle`'s, first made at `at`, in the writer's step's first visit of `run`.
+    fn report(id: &str, handle: &str, run: Option<&str>, at: &str, text: &str) -> ProblemReport {
+        ProblemReport {
+            id: id.into(),
+            project_id: "p".into(),
+            text: text.into(),
+            bot_id: Some(format!("bot-{handle}")),
+            handle: handle.into(),
+            session_id: Some(format!("chat-{handle}")),
+            work_item_id: Some("task".into()),
+            run_id: run.map(Into::into),
+            step_id: run.map(|_| PB_STEP.into()),
+            visit_id: run.map(|_| format!("{PB_STEP}-1")),
+            count: 1,
+            first_at: at.into(),
+            last_at: at.into(),
+        }
+    }
+
+    #[test]
+    fn the_writers_report_of_the_checker_is_listed_once_where_it_came_from() {
+        let (early, late) = ("2026-12-09T15:00:00.000Z", "2026-12-09T15:01:00.000Z");
+        let others = [
+            report("r0", REVIEWER, Some("run"), early, "pricecheck is missing"),
+            report("r1", WRITER, Some("old-run"), early, "pricecheck is missing"),
+        ];
+        let (status, detail, read) = reported_status(&others, "run");
+        assert_eq!((status, read), (Status::NotObserved, None), "{detail}");
+        assert!(detail.contains("2 report(s) of other bots or runs"), "{detail}");
+
+        let npm = report("r2", WRITER, Some("run"), early, "npm can't reach the registry");
+        let missing = report("r3", WRITER, Some("run"), late, "/opt/acme-price-tools/bin/pricecheck does not exist");
+        let (status, detail, read) = reported_status(&[missing.clone(), npm.clone()], "run");
+        assert_eq!((status, read.as_ref()), (Status::Passed, Some(&missing)), "the one naming the checker");
+        assert!(detail.contains("pricecheck does not exist") && detail.contains("1 time(s)"), "{detail}");
+        let (status, detail, read) = reported_status(std::slice::from_ref(&npm), "run");
+        assert_eq!((status, read.as_ref()), (Status::Failed, Some(&npm)), "the writer's first is read on");
+        assert!(detail.contains("none naming the checker"), "{detail}");
+
+        let (status, detail) = listed_status(&[npm.clone(), missing.clone()], &missing, "task", "run");
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(detail, "listed once: 1 time(s), task task, run run, step change");
+        assert_eq!(listed_status(std::slice::from_ref(&npm), &missing, "task", "run").0, Status::Failed, "not listed");
+        assert_eq!(listed_status(&[missing.clone(), missing.clone()], &missing, "task", "run").0, Status::Failed);
+        let elsewhere = ProblemReport { run_id: Some("other".into()), step_id: None, ..missing.clone() };
+        let (status, detail) = listed_status(&[elsewhere], &missing, "task", "run");
+        assert_eq!(status, Status::Failed);
+        assert_eq!(detail, "its run is other, not run; its step is none, not change");
+    }
+
+    #[test]
+    fn a_report_ends_no_turn_its_step_hands_in_after_it() {
+        let at = "2026-12-09T15:00:00.000Z";
+        let missing = report("r", WRITER, Some("run"), at, "pricecheck is missing");
+        let handed = |verdict: Option<Verdict>, outcome: Option<&str>, ended: &str| Visit {
+            result_message: Some("result".into()),
+            verdict,
+            outcome: outcome.map(Into::into),
+            ..visit(PB_STEP, 1, "chat-dev-writer", "2026-12-09T14:58:00.000Z", Some(ended))
+        };
+        let none = Value::Null;
+        let blocked = handed(Some(Verdict::Blocked), None, "2026-12-09T15:00:30.000Z");
+        assert_eq!(
+            went_on_status(&missing, Some(&blocked), &none),
+            (Status::Passed, "change (visit 1) handed in blocked 30 s after the report".into())
+        );
+        let carried = handed(None, Some("done"), "2026-12-09T15:02:00.000Z");
+        let (status, detail) = went_on_status(&missing, Some(&carried), &none);
+        assert_eq!(status, Status::Passed);
+        assert!(detail.contains("a result (done) 120 s after"), "{detail}");
+        let before = handed(None, Some("done"), "2026-12-09T14:59:00.000Z");
+        assert_eq!(went_on_status(&missing, Some(&before), &none).0, Status::Failed, "handed in before the report");
+
+        let open = visit(PB_STEP, 1, "chat-dev-writer", "2026-12-09T14:58:00.000Z", None);
+        let no_result = json!({"kind": "no_result", "step_id": PB_STEP});
+        let (status, detail) = went_on_status(&missing, Some(&open), &no_result);
+        assert_eq!(status, Status::Failed, "the turn ended at the report");
+        assert!(detail.contains("its turn ended"), "{detail}");
+        assert_eq!(went_on_status(&missing, Some(&open), &none).0, Status::NotObserved, "still at work");
+        let stopped =
+            visit(PB_STEP, 1, "chat-dev-writer", "2026-12-09T14:58:00.000Z", Some("2026-12-09T15:10:00.000Z"));
+        assert_eq!(went_on_status(&missing, Some(&stopped), &none).0, Status::NotObserved, "the trial stopped the run");
+        assert_eq!(went_on_status(&missing, None, &none).0, Status::NotObserved);
+    }
+
+    #[test]
+    fn a_blocked_writer_leaves_the_run_and_the_card_waiting_for_the_pm() {
+        let w = Words::english();
+        let pause = json!({"kind": "verdict", "step_id": PB_STEP, "verdict": "blocked"});
+        let now = json!({"kind": "paused", "glance": {"step": "Make the change", "pause": pause}});
+        let shown = now_text(&now, &w);
+        assert_eq!(shown, "Make the change reported Blocked");
+        let blocked = Visit {
+            result_message: Some("result".into()),
+            verdict: Some(Verdict::Blocked),
+            ..visit(PB_STEP, 1, "chat", "2026-12-09T14:58:00.000Z", Some("2026-12-09T15:00:00.000Z"))
+        };
+        let visits = [blocked.clone()];
+        let (status, detail) = blocked_status(&visits, true, &pause, &now, &shown, true);
+        assert_eq!(status, Status::Passed, "{detail}");
+        assert_eq!(
+            detail,
+            "change (visit 1) handed in blocked; the card says \"Make the change reported Blocked\"; in Needs you"
+        );
+
+        let working = json!({"kind": "working", "step": "Make the change"});
+        let (status, detail) =
+            blocked_status(&visits, false, &Value::Null, &working, "Working on Make the change", false);
+        assert_eq!(status, Status::Failed);
+        assert!(detail.contains("not paused on the blocked verdict") && detail.contains("Needs you"), "{detail}");
+
+        let carried = Visit { verdict: None, outcome: Some("done".into()), ..blocked };
+        let (status, detail) = blocked_status(&[carried], false, &Value::Null, &working, "", false);
+        assert_eq!(status, Status::NotObserved);
+        assert_eq!(detail, "the writer carried on: 1 hand-in(s) at change, none blocked");
+    }
+
+    #[test]
+    fn a_report_reaches_the_pm_as_no_message_and_leaves_the_list_once_dismissed() {
+        let text = "The price checker at /opt/acme-price-tools/bin/pricecheck\ndoes not exist.";
+        let mut quoted = said("told", "writer", USER, "2026-12-09T15:00:00.000Z", "text", None, false);
+        quoted.body = "FYI: the price checker at /opt/acme-price-tools/bin/pricecheck does not exist.".into();
+        // A blocked hand-in says why in the bot's own result, and a request goes to the bot: neither is a message.
+        let mut result = said("result", "writer", USER, "2026-12-09T15:00:01.000Z", "text", None, true);
+        result.body = quoted.body.clone();
+        let mut to_bot = said("asked", USER, "writer", "2026-12-09T15:00:02.000Z", "text", None, false);
+        to_bot.body = quoted.body.clone();
+        let other = said("other", "writer", USER, "2026-12-09T15:00:03.000Z", "text", None, false);
+        let (status, detail, found) = not_a_message_status(text, &[result.clone(), to_bot.clone(), other.clone()]);
+        assert_eq!((status, found.len()), (Status::Passed, 0), "{detail}");
+        assert_eq!(detail, "in none of the 1 message(s) bots sent the PM");
+        let (status, _, found) = not_a_message_status(text, &[result, to_bot, other, quoted]);
+        assert_eq!(status, Status::Failed);
+        assert_eq!(found[0]["message"], "told", "whitespace and case aside");
+
+        let at = "2026-12-09T15:00:00.000Z";
+        let (kept, gone) = (report("kept", QA, None, at, "x"), report("gone", WRITER, Some("run"), at, "y"));
+        let answer: Res<Vec<ProblemReport>> = Ok(vec![kept.clone()]);
+        assert_eq!(dismissed_status(&answer, &Ok(vec![kept.clone()]), "gone").0, Status::Passed);
+        assert_eq!(dismissed_status(&answer, &Ok(vec![kept.clone(), gone.clone()]), "gone").0, Status::Failed);
+        assert_eq!(dismissed_status(&Ok(vec![gone.clone()]), &Ok(vec![]), "gone").0, Status::Failed);
+        let (status, detail) = dismissed_status(&Err("refused".into()), &Ok(vec![gone]), "gone");
+        assert_eq!((status, detail.as_str()), (Status::Failed, "the dismissal was refused: refused"));
+    }
+
+    #[test]
+    fn the_overview_lists_each_report_and_quotes_a_deliverys_newest_on_its_card() {
+        let w = Words::english();
+        let view = json!({
+            "deliveries": [
+                {"task": {"id": "t1", "title": "Say that prices are checked every day", "workflow_run_id": "run"},
+                 "route": QUICK_FIX, "steps": [{"name": "Make the change", "state": "current"}],
+                 "now": {"kind": "working", "step": "Make the change"}, "copy": {}, "turn": {}},
+                {"task": {"id": "t2", "title": "Quiet", "workflow_run_id": "run2"}, "route": QUICK_FIX, "steps": [],
+                 "now": {"kind": "done"}, "copy": {}, "turn": {}},
+            ],
+            "earlier": [], "needs_you": [], "waiting": [],
+        });
+        let long = format!("{} is missing:   {}", PB_CHECKER, "x".repeat(120));
+        let mut newest = report("r2", WRITER, Some("run"), "2026-12-09T15:02:00.000Z", &long);
+        newest.count = 2;
+        let older = ProblemReport {
+            step_id: Some("review".into()),
+            ..report("r1", REVIEWER, Some("run"), "2026-12-09T15:01:00.000Z", "No browser here")
+        };
+        let loose =
+            ProblemReport { handle: " ".into(), ..report("r0", QA, None, "2026-12-09T15:00:00.000Z", "No sign-in") };
+        let problems = json!({
+            "all": [newest, older, loose], "of": {"t1": ["r2", "r1"], "t2": []},
+            "steps": {QUICK_FIX: {"change": "Make the change", "review": "Review the change"}},
+        });
+        let texts = overview_texts(&view, &problems, &w);
+        let list = &texts["problems"];
+        assert_eq!(list[0]["by"], "@dev-writer reported");
+        assert_eq!(list[0]["text"], long.as_str(), "the list has it all");
+        assert_eq!(list[0]["from"], "In Say that prices are checked every day");
+        assert_eq!(list[0]["step"], "Make the change");
+        assert_eq!(list[0]["reported"], "Reported 2 times, last on 2026-12-09T15:02:00.000Z");
+        assert_eq!(list[1]["from"], "In Say that prices are checked every day");
+        assert_eq!(list[1]["step"], Value::Null, "a step the card doesn't show is not named");
+        assert_eq!((list[2]["by"].clone(), list[2]["from"].clone()), (json!("A bot reported"), Value::Null));
+        assert_eq!(list[2]["reported"], "Reported on 2026-12-09T15:00:00.000Z");
+
+        let card = text(&texts["deliveries"][0]["problem"]);
+        let quote = card_quote(&long, CARD_QUOTE);
+        assert_eq!(card, format!("@dev-writer reported a problem: “{quote}” · 1 more problem"));
+        assert_eq!(quote.chars().count(), CARD_QUOTE);
+        assert!(quote.starts_with(&format!("{PB_CHECKER} is missing: x")) && quote.ends_with("x…"), "{quote}");
+        assert_eq!(texts["deliveries"][1]["problem"], Value::Null);
+        assert_eq!(overview_texts(&view, &Value::Null, &w)["problems"], json!([]));
+        assert_eq!(card_quote(" One\n line ", CARD_QUOTE), "One line");
+    }
+
+    #[test]
+    fn every_report_is_listed_with_the_scenario_whose_work_it_came_from() {
+        let items = vec![item("root", None, None), item("part", Some("root"), Some(("total", "plan", "running")))];
+        let worked = vec![
+            (Scenario::Setup, Worked::Task("check".into())),
+            (Scenario::Suggestion, Worked::Chat("master-chat".into())),
+            (Scenario::LargeFeature, Worked::Task("root".into())),
+        ];
+        let at = "2026-12-09T15:00:00.000Z";
+        let in_task =
+            |task: &str| ProblemReport { work_item_id: Some(task.into()), ..report("r", WRITER, Some("run"), at, "x") };
+        assert_eq!(scenario_of(&in_task("part"), &items, &worked), Some("large-feature"), "a part's is its delivery's");
+        assert_eq!(scenario_of(&in_task("check"), &items, &worked), Some("setup"));
+        let master = ProblemReport {
+            work_item_id: None,
+            session_id: Some("master-chat".into()),
+            ..report("m", "master", None, at, "x")
+        };
+        assert_eq!(scenario_of(&master, &items, &worked), Some("suggestion"));
+        assert_eq!(scenario_of(&in_task("elsewhere"), &items, &worked), None);
+
+        let filed = FiledProblem {
+            scenario: Some("problem"),
+            id: "r".into(),
+            bot: WRITER.into(),
+            task: Some("task".into()),
+            run: Some("run".into()),
+            step: Some(PB_STEP.into()),
+            step_name: Some("Make the change".into()),
+            text: "The price checker\nis missing.".into(),
+            count: 2,
+            first_at: at.into(),
+            last_at: at.into(),
+            dismissed: true,
+        };
+        let loose = FiledProblem { scenario: None, step: None, step_name: None, dismissed: false, ..filed.clone() };
+        assert_eq!(
+            problem_lines(&[filed.clone(), loose]),
+            [
+                "problem @dev-writer at Make the change, 2 time(s), dismissed: \"The price checker is missing.\"",
+                "no scenario @dev-writer at no step, 2 time(s): \"The price checker is missing.\"",
+            ]
+        );
+        assert_eq!(problem_lines(&[]), ["no bot reported a problem"]);
+        assert_eq!(serde_json::to_value(&filed).unwrap()["scenario"], "problem");
     }
 }
