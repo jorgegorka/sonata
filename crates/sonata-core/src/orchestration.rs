@@ -30,6 +30,9 @@ pub struct TaskSpec {
     pub files: Vec<String>,
     #[serde(default)]
     pub manual_start: bool,
+    /// The failed task of the same orchestration that this task tries again (`check_retries`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -221,6 +224,30 @@ pub fn validate_graph(tasks: &[Task]) -> Result<()> {
             return Err(invalid("Task dependencies contain a cycle."));
         }
     }
+}
+
+/// Refuses a task that tries again a task that has not failed, a task that is itself a second try, or a task that
+/// another task already tries again: Sonata allows one more try per task. The failed task keeps its result and review.
+pub fn check_retries(tasks: &[Task]) -> Result<()> {
+    for task in tasks {
+        let Some(key) = &task.spec.retry_of else { continue };
+        let failed = tasks
+            .iter()
+            .find(|t| t.spec.key == *key)
+            .ok_or_else(|| invalid(format!("Task to try again not found: {key}.")))?;
+        if let Some(first) = &failed.spec.retry_of {
+            return Err(invalid(format!(
+                "Sonata allows one more try per task: {key} is already the second try of {first}."
+            )));
+        }
+        if tasks.iter().filter(|t| t.spec.retry_of.as_ref() == Some(key)).count() > 1 {
+            return Err(invalid(format!("Sonata allows one more try per task: {key} was already tried again.")));
+        }
+        if failed.state != TaskState::Failed {
+            return Err(invalid(format!("Only a failed task can be tried again, and {key} has not failed.")));
+        }
+    }
+    Ok(())
 }
 
 pub fn block_dependents(run: &mut Orchestration) {

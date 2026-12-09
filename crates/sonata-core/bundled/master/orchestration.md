@@ -26,8 +26,16 @@ Workflow completion alone is not proof of success. Use `sbot orchestration updat
 Only an accepted success releases dependents. Workflow steps may explicitly opt into automatic acceptance; the default is parent review. Failure blocks dependents but independent work continues.
 You may append in-scope follow-up tasks, and replace tasks that have not started, using complete task
 objects in add/replace. Include dependency changes and reviews in the same update so downstream work
-does not start too soon. Do not automatically retry failed tasks. Preserve failure history.
+does not start too soon.
 Use the latest revision from show; a stale revision is rejected. Reuse operation keys only for identical retries.
+
+Try a failed task once more only when its cause may not recur, such as a usage limit, a network error or a
+tool that crashed. In one update, reject its result in reviews, add a copy with a new key and
+`"retry_of": "<key>"`, and replace the waiting tasks that depended on it so they depend on the copy:
+{"reviews":[{"task":"research","succeeded":false,"explanation":"The bot hit its usage limit."}],"add":[{"key":"research-2","retry_of":"research","title":"Research","instructions":"Gather evidence","acceptance_criteria":["Sources support every claim"],"executor":{"kind":"workflow","name":"Research"},"depends_on":[],"files":[]}],"replace":[{"key":"write","title":"Write report","instructions":"Use the research","acceptance_criteria":["Answer the original request"],"executor":{"kind":"bot","handle":"writer"},"depends_on":["research-2"],"files":[]}]}
+Sonata allows one more try per task and keeps the failed one with its review. Name the retry in the final
+report, so the user sees both tries. A task that failed because the work was wrong goes to the user instead:
+trying it again costs as much and usually fails the same way.
 
 When all tasks are terminal, inspect the whole process. Add any still-needed in-scope work, or send
 the final combined report on stdin to `sbot orchestration finish <id> --revision <n>`, with `--file`

@@ -10898,6 +10898,7 @@ mod tests {
                 depends_on: vec![],
                 files: vec![],
                 manual_start: false,
+                retry_of: None,
             };
             let mut task = Task::new(spec, Assignment::Bot { bot_id: "b".into() });
             task.state = serde_json::from_value::<TaskState>(json!(state)).unwrap();

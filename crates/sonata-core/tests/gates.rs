@@ -566,6 +566,7 @@ fn spec(key: &str, executor: Executor) -> TaskSpec {
         title: format!("Task {key}"),
         instructions: format!("Do {key}"),
         manual_start: false,
+        retry_of: None,
         acceptance_criteria: vec!["Reviewed".into()],
         executor,
         depends_on: vec![],

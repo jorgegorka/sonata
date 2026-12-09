@@ -19,6 +19,12 @@
   the task finished. Its instructions said both to answer with a plain reply and
   to hand in a result, so a card could stay running after the answer.
 
+### Tasks
+
+- When a task that Master coordinates fails for a reason that may not happen
+  again, such as a usage limit or a network error, Master may try it once more,
+  and its report names both tries. Sonata allows one more try per task, no more.
+
 ## 2.0.4 — 2026-12-10
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

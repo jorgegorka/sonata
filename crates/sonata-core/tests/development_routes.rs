@@ -1233,6 +1233,7 @@ async fn held_while_a_subtask_works(p: &Project, title: &str, work: impl FnOnce(
         depends_on: vec![],
         files: vec![],
         manual_start: false,
+        retry_of: None,
     };
     let plan = Plan { title: "The export".into(), goal: "Finish the export button".into(), tasks: vec![child] };
     let plan = p.h.engine.start_orchestration(&change.id, &request, "child", plan).unwrap();
@@ -1756,6 +1757,7 @@ fn defect_part() -> sonata_core::orchestration::Plan {
             depends_on: vec![],
             files: vec![],
             manual_start: false,
+            retry_of: None,
         }],
     }
 }

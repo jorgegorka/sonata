@@ -436,6 +436,12 @@ impl Store {
             ));
         }
         orch::validate_graph(&work_items::dependency_context(&tx, run)?.tasks)?;
+        if run.tasks.iter().any(|t| t.spec.retry_of.is_some()) {
+            return Err(invalid(
+                "A new orchestration has no failed task, so none of its tasks can set retry_of. \
+                 Add the retry with update.",
+            ));
+        }
         tx.execute(
             "INSERT INTO orchestrations VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
             params![run.id, run.project_id, run.session_id, run.request_message_id, serde_json::to_string(run)?],
@@ -508,6 +514,8 @@ impl Store {
             task.state = if review.succeeded { TaskState::Succeeded } else { TaskState::Failed };
             task.review = Some(review.explanation.clone());
         }
+        // After the reviews, so that one update can reject a result and try its task again.
+        orch::check_retries(&run.tasks)?;
         orch::block_dependents(&mut run);
         run.revision += 1;
         save(&tx, &run)?;

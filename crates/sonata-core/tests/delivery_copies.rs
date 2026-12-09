@@ -2819,6 +2819,7 @@ fn part(workflow: &Workflow) -> sonata_core::orchestration::TaskSpec {
         depends_on: vec![],
         files: vec![],
         manual_start: false,
+        retry_of: None,
     }
 }
 
@@ -2880,6 +2881,7 @@ fn bot_part(key: &str, bot: &Bot) -> TaskSpec {
         depends_on: vec![],
         files: vec![],
         manual_start: false,
+        retry_of: None,
     }
 }
 

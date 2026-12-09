@@ -277,6 +277,7 @@ impl Engine {
             depends_on: vec![],
             files: vec![],
             manual_start: input.manual_start,
+            retry_of: None,
         };
         if let Some(parent) = parent {
             if parent.archived_at.is_some() {

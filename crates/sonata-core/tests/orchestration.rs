@@ -12,6 +12,7 @@ fn spec(key: &str, executor: Executor, deps: &[&str]) -> TaskSpec {
         title: format!("Task {key}"),
         instructions: format!("Do {key}"),
         manual_start: false,
+        retry_of: None,
         acceptance_criteria: vec!["Evidence supports the result".into()],
         executor,
         depends_on: deps.iter().map(|s| (*s).into()).collect(),
@@ -246,6 +247,178 @@ async fn failures_block_dependents_and_independent_work_continues() {
             None,
         )
         .unwrap();
+}
+
+fn state_of(run: &Orchestration, key: &str) -> TaskState {
+    run.tasks.iter().find(|t| t.spec.key == key).unwrap().state
+}
+
+fn retry_spec(key: &str, bot: &Bot, of: &str, deps: &[&str]) -> TaskSpec {
+    TaskSpec { retry_of: Some(of.into()), ..bot_spec(key, bot, deps) }
+}
+
+fn rejected(key: &str) -> Review {
+    Review { task: key.into(), succeeded: false, explanation: "The bot hit its usage limit.".into() }
+}
+
+/// Master tries a failed task once more in one update: it rejects the result, adds a copy that names the task in
+/// `retry_of`, and points the waiting dependents at the copy. The failed task keeps its result and review, `show`
+/// names the copy's first try, and the dependents start only once the copy succeeds.
+#[tokio::test]
+async fn a_failed_task_is_tried_once_more_and_its_dependents_wait_for_the_copy() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("a", &bot, &[]), bot_spec("b", &bot, &["a"])]);
+    result_of(&h, &run, "a", "Stopped: usage limit reached").await;
+    let retry = Update {
+        reviews: vec![rejected("a")],
+        add: vec![retry_spec("a-2", &bot, "a", &[])],
+        replace: vec![bot_spec("b", &bot, &["a-2"])],
+    };
+    let updated = h.engine.update_orchestration(&run.id, current(&h, &run).revision, "retry-a", retry, None).unwrap();
+    assert_eq!(
+        ["a", "b", "a-2"].map(|key| state_of(&updated, key)),
+        [TaskState::Failed, TaskState::Waiting, TaskState::Running]
+    );
+    let failed = &updated.tasks[0];
+    assert_eq!(failed.result.as_deref(), Some("Stopped: usage limit reached"));
+    assert_eq!(failed.review.as_deref(), Some("The bot hit its usage limit."));
+
+    let shown = serde_json::to_value(h.engine.orchestration_view(&run.id).unwrap()).unwrap();
+    let tried = |key: &str| {
+        let execution = shown["executions"].as_array().unwrap().iter().find(|t| t["spec"]["key"] == key).unwrap();
+        execution["spec"].get("retry_of").cloned()
+    };
+    assert_eq!((tried("a"), tried("a-2")), (None, Some(serde_json::json!("a"))));
+
+    result_of(&h, &run, "a-2", "Evidence gathered").await;
+    assert_eq!(state_of(&current(&h, &run), "b"), TaskState::Waiting, "the copy waits for its review");
+    let accepted = review(&h, &run, "a-2", true);
+    assert_eq!(state_of(&accepted, "b"), TaskState::Running);
+    h.engine.pump_session(accepted.tasks[1].session_id.as_deref().unwrap()).await;
+    assert!(h.rt.state().prompts.iter().any(|(_, body)| body.contains("Evidence gathered")));
+    result_of(&h, &run, "b", "Report").await;
+    let done = review(&h, &run, "b", true);
+    let report = "Done. a stopped on a usage limit; a-2 tried it again and succeeded.";
+    h.engine.finish_orchestration(&run.id, done.revision, report, &[], None).unwrap();
+}
+
+/// Sonata allows one more try per task: a second try of the same task, two tries at once, and a try of a try are
+/// refused, and a refused update changes nothing, not even the review it carries.
+#[tokio::test]
+async fn sonata_allows_one_more_try_per_task() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("a", &bot, &[]), bot_spec("b", &bot, &[])]);
+    result_of(&h, &run, "a", "Network error").await;
+    let first =
+        Update { reviews: vec![rejected("a")], add: vec![retry_spec("a-2", &bot, "a", &[])], ..Update::default() };
+    h.engine.update_orchestration(&run.id, current(&h, &run).revision, "retry-a", first, None).unwrap();
+
+    let before = current(&h, &run);
+    let again = Update { add: vec![retry_spec("a-3", &bot, "a", &[])], ..Update::default() };
+    let refused = h.engine.update_orchestration(&run.id, before.revision, "again", again, None).unwrap_err();
+    assert_eq!(refused.to_string(), "Sonata allows one more try per task: a was already tried again.");
+    assert_eq!(current(&h, &run), before);
+
+    result_of(&h, &run, "b", "Network error").await;
+    let before = current(&h, &run);
+    let twice = Update {
+        reviews: vec![rejected("b")],
+        add: vec![retry_spec("b-2", &bot, "b", &[]), retry_spec("b-3", &bot, "b", &[])],
+        ..Update::default()
+    };
+    let refused = h.engine.update_orchestration(&run.id, before.revision, "twice", twice, None).unwrap_err();
+    assert_eq!(refused.to_string(), "Sonata allows one more try per task: b was already tried again.");
+    assert_eq!(current(&h, &run), before);
+    assert_eq!(state_of(&before, "b"), TaskState::AwaitingReview, "the refused review did not apply");
+
+    result_of(&h, &run, "a-2", "Network error again").await;
+    let before = current(&h, &run);
+    let of_retry =
+        Update { reviews: vec![rejected("a-2")], add: vec![retry_spec("a-3", &bot, "a-2", &[])], ..Update::default() };
+    let refused = h.engine.update_orchestration(&run.id, before.revision, "retry-a-2", of_retry, None).unwrap_err();
+    assert_eq!(refused.to_string(), "Sonata allows one more try per task: a-2 is already the second try of a.");
+    assert_eq!(current(&h, &run), before);
+    assert_eq!(state_of(&before, "a-2"), TaskState::AwaitingReview);
+}
+
+/// Only a failed task can be tried again: not one that succeeded, runs, waits to start, or waits for a review that
+/// the same update does not reject, nor a task that does not exist. A refused update keeps its operation key free. A
+/// new orchestration has no failed task, so it can try none again.
+#[tokio::test]
+async fn only_a_failed_task_can_be_tried_again() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(
+        &h,
+        vec![
+            bot_spec("done", &bot, &[]),
+            bot_spec("running", &bot, &[]),
+            bot_spec("waiting", &bot, &["running"]),
+            bot_spec("checked", &bot, &[]),
+        ],
+    );
+    result_of(&h, &run, "done", "Done").await;
+    review(&h, &run, "done", true);
+    result_of(&h, &run, "checked", "Ready for review").await;
+    let before = current(&h, &run);
+    assert_eq!(
+        ["done", "running", "waiting", "checked"].map(|key| state_of(&before, key)),
+        [TaskState::Succeeded, TaskState::Running, TaskState::Waiting, TaskState::AwaitingReview]
+    );
+    for key in ["done", "running", "waiting", "checked"] {
+        let edit = Update { add: vec![retry_spec("copy", &bot, key, &[])], ..Update::default() };
+        let refused =
+            h.engine.update_orchestration(&run.id, before.revision, &format!("retry-{key}"), edit, None).unwrap_err();
+        assert_eq!(refused.to_string(), format!("Only a failed task can be tried again, and {key} has not failed."));
+        assert_eq!(current(&h, &run), before);
+    }
+    let edit = Update { add: vec![retry_spec("copy", &bot, "missing", &[])], ..Update::default() };
+    let refused = h.engine.update_orchestration(&run.id, before.revision, "retry-missing", edit, None).unwrap_err();
+    assert_eq!(refused.to_string(), "Task to try again not found: missing.");
+    assert_eq!(current(&h, &run), before);
+
+    let edit = Update {
+        reviews: vec![rejected("checked")],
+        add: vec![retry_spec("copy", &bot, "checked", &[])],
+        ..Update::default()
+    };
+    let tried = h.engine.update_orchestration(&run.id, before.revision, "retry-checked", edit, None).unwrap();
+    assert_eq!(state_of(&tried, "checked"), TaskState::Failed);
+    assert_eq!(state_of(&tried, "copy"), TaskState::Running);
+
+    let master = h.engine.master_id().unwrap().unwrap();
+    let (session, message) = h.engine.start_session_with_message(&master, "Try it again", &[]).unwrap();
+    let plan = Plan { title: "Again".into(), goal: message.body.clone(), tasks: vec![retry_spec("b", &bot, "a", &[])] };
+    let refused = h.engine.start_orchestration(&session.id, &message.id, "again", plan).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "A new orchestration has no failed task, so none of its tasks can set retry_of. Add the retry with update."
+    );
+}
+
+/// The retry example in Master's notes parses, and does what the notes say on the plan of their start example.
+#[tokio::test]
+async fn the_retry_example_in_masters_notes_runs_as_written() {
+    let h = harness();
+    let researcher = h.engine.create_bot(claude_bot("Researcher")).unwrap();
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    assert_eq!(writer.handle, "writer");
+    workflow(&h, "Research", &[&researcher]);
+    let notes = include_str!("../bundled/master/orchestration.md");
+    let example = |part: &str| notes.lines().find(|l| l.starts_with('{') && l.contains(part)).unwrap();
+    let plan: Plan = serde_json::from_str(example("\"goal\"")).unwrap();
+    let run = start(&h, plan.tasks);
+    result_of(&h, &run, "research", "Stopped: usage limit reached").await;
+    let retry: Update = serde_json::from_str(example("\"retry_of\"")).unwrap();
+    let updated = h.engine.update_orchestration(&run.id, current(&h, &run).revision, "retry", retry, None).unwrap();
+    assert_eq!(
+        ["research", "write", "research-2"].map(|key| state_of(&updated, key)),
+        [TaskState::Failed, TaskState::Waiting, TaskState::Running]
+    );
+    let write = updated.tasks.iter().find(|t| t.spec.key == "write").unwrap();
+    assert_eq!(write.spec.depends_on, ["research-2"]);
 }
 
 #[tokio::test]

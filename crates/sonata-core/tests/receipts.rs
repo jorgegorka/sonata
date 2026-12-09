@@ -31,6 +31,7 @@ fn task(bot: &Bot) -> TaskSpec {
         depends_on: vec![],
         files: vec![],
         manual_start: false,
+        retry_of: None,
     }
 }
 async fn root(h: &Harness, bot: &Bot) -> Session {

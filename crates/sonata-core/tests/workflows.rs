@@ -1505,6 +1505,7 @@ async fn a_parts_turn_without_a_result_posts_the_notice_to_the_pm_and_its_planne
         title: "Add the button".into(),
         instructions: "Add the export button.".into(),
         manual_start: false,
+        retry_of: None,
         acceptance_criteria: vec!["The button is there".into()],
         executor: Executor::Bot { handle: worker.handle.clone() },
         depends_on: vec![],

@@ -220,10 +220,11 @@ Each task has a `key`, `title`, `instructions`, `acceptance_criteria`, `executor
 or workflow `name`), optional `depends_on` task keys, optional `files`, and optional `manual_start`.
 Use `show ID` to read
 results and the current revision, `update ID --revision N --key KEY` to submit `reviews`, `add`,
-or `replace`, and `finish ID --revision N` with the final report on stdin. Stable operation keys
-make identical retries safe; stale revisions are rejected. The parent conversation owns its
-orchestration commands; child bots report with `sbot result`. Existing approval rules still apply to new
-bots/workflows and actions outside the authorized scope.
+or `replace`, and `finish ID --revision N` with the final report on stdin. A task that `update` adds
+may set `retry_of` to the key of a failed task it tries again; Sonata allows one more try per task.
+Stable operation keys make identical retries safe; stale revisions are rejected. The parent
+conversation owns its orchestration commands; child bots report with `sbot result`. Existing
+approval rules still apply to new bots/workflows and actions outside the authorized scope.
 
 `sbot board propose --workflow NAME --title TITLE --why REASON` suggests a task instead of starting it, with
 the request on stdin and optional `--file`s. The user sees a card in the chat, reviews and changes the task in
