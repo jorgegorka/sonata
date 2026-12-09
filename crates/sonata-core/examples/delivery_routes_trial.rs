@@ -2756,15 +2756,17 @@ impl Trial {
                 chat_answers(bot.provider, chat.provider_session_id.as_deref(), &cwd, &logs)
             });
             let start = millis(&f.started_at);
-            let (turns, tokens, source) = match (&*read, start) {
+            let (turns, tokens, (model, effort), source) = match (&*read, start) {
                 (Ok((all, source)), Some(start)) => {
                     let zero =
                         Tokens { cache_write: (bot.provider == Provider::Claude).then_some(0), ..Tokens::default() };
                     let (turns, tokens) = answers_between(all, start, until, zero);
-                    (Some(turns), Some(tokens), source.clone())
+                    (Some(turns), Some(tokens), ran_between(all, start, until), source.clone())
                 }
-                (Ok(_), None) => (None, None, format!("unknown: the step's start {} is not a time", f.started_at)),
-                (Err(e), _) => (None, None, format!("unknown: {e}")),
+                (Ok(_), None) => {
+                    (None, None, (None, None), format!("unknown: the step's start {} is not a time", f.started_at))
+                }
+                (Err(e), _) => (None, None, (None, None), format!("unknown: {e}")),
             };
             let end = f.ended_at.as_deref().and_then(millis);
             let handed =
@@ -2780,8 +2782,9 @@ impl Trial {
                 visit: f.visit,
                 bot: bot.handle,
                 provider: bot.provider.as_str(),
-                model: bot.model,
-                effort: None,
+                // What the CLI's log says ran; what the bot is set to when the log names nothing.
+                model: model.or(bot.model),
+                effort,
                 started_at: f.started_at,
                 handed_in_at: handed.and_then(stamp_millis),
                 ended_at: f.ended_at,
@@ -8816,11 +8819,14 @@ impl Tokens {
     }
 }
 
-/// One answer of the model: when it came, in milliseconds, and what it spent.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One answer of the model: when it came, in milliseconds, what it spent, and the model and effort the log names for
+/// it.
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Answer {
     at: i64,
     tokens: Tokens,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 /// A bot step's time and tokens, as `usage` lists it.
@@ -8922,12 +8928,31 @@ fn token_windows(steps: &[(&str, i64)]) -> Vec<Option<i64>> {
         .collect()
 }
 
+fn within(answers: &[Answer], from: i64, to: Option<i64>) -> impl Iterator<Item = &Answer> {
+    answers.iter().filter(move |a| a.at >= from && to.is_none_or(|to| a.at < to))
+}
+
 /// How many of `answers` came from `from` until `to` (none: no end), and their tokens added to `zero`.
 fn answers_between(answers: &[Answer], from: i64, to: Option<i64>, zero: Tokens) -> (u64, Tokens) {
-    answers.iter().filter(|a| a.at >= from && to.is_none_or(|to| a.at < to)).fold((0, zero), |(n, mut sum), a| {
+    within(answers, from, to).fold((0, zero), |(n, mut sum), a| {
         sum.add(&a.tokens);
         (n + 1, sum)
     })
+}
+
+/// The models and the efforts the answers from `from` until `to` ran with, each kind's names in the order they first
+/// came and joined by ", "; none where the log names none. A sub-agent on another model adds its model's name.
+fn ran_between(answers: &[Answer], from: i64, to: Option<i64>) -> (Option<String>, Option<String>) {
+    let names = |pick: fn(&Answer) -> Option<&str>| {
+        let mut seen: Vec<&str> = Vec::new();
+        for name in within(answers, from, to).filter_map(pick) {
+            if !seen.contains(&name) {
+                seen.push(name);
+            }
+        }
+        (!seen.is_empty()).then(|| seen.join(", "))
+    };
+    (names(|a| a.model.as_deref()), names(|a| a.effort.as_deref()))
 }
 
 /// The answers in a Claude Code transcript. One answer can fill several lines, each with its id and the same usage:
@@ -8950,20 +8975,32 @@ fn claude_answers(text: &str, seen: &mut BTreeSet<String>) -> Vec<Answer> {
                 output: n("output_tokens")?,
                 reasoning: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
             };
-            seen.insert(id.to_string()).then_some(Answer { at, tokens })
+            // Claude Code writes `<synthetic>` for the answers it makes up itself, as when a turn is interrupted.
+            let model = entry["message"]["model"].as_str().filter(|m| *m != "<synthetic>").map(str::to_string);
+            let effort = entry["effort"].as_str().map(str::to_string);
+            seen.insert(id.to_string()).then_some(Answer { at, tokens, model, effort })
         })
         .collect()
 }
 
 /// The answers in a Codex rollout. Its `token_count` events carry the session's running totals, with the cached input
 /// inside the input and the reasoning inside the output: each answer is the difference from the last total. The same
-/// total again is the same answer; a smaller one means the count started over.
+/// total again is the same answer; a smaller one means the count started over. Each answer ran with the model and
+/// effort of the last `turn_context` before it.
 fn codex_answers(text: &str) -> Vec<Answer> {
     let mut last: Option<[u64; 4]> = None;
+    let mut ran: (Option<String>, Option<String>) = (None, None);
     let mut answers = Vec::new();
-    for entry in
-        text.lines().filter(|l| l.contains("token_count")).filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    for entry in text
+        .lines()
+        .filter(|l| l.contains("token_count") || l.contains("turn_context"))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
     {
+        if entry["type"] == "turn_context" {
+            let name = |key: &str| entry["payload"][key].as_str().map(str::to_string);
+            ran = (name("model"), name("effort"));
+            continue;
+        }
         if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
             continue;
         }
@@ -8993,7 +9030,7 @@ fn codex_answers(text: &str) -> Vec<Answer> {
             output: spent[2],
             reasoning: reasoning.map(|_| spent[3]),
         };
-        answers.push(Answer { at, tokens });
+        answers.push(Answer { at, tokens, model: ran.0.clone(), effort: ran.1.clone() });
     }
     answers
 }
@@ -11961,14 +11998,31 @@ list
     #[test]
     fn a_claude_transcript_counts_each_answer_once_at_its_first_line() {
         let at = |t: &str| millis(t).unwrap();
+        // The model and the effort, as Claude Code names them on each answer's line.
+        let ran = |line: String, model: &str, effort: Option<&str>| {
+            let mut entry: Value = serde_json::from_str(&line).unwrap();
+            entry["message"]["model"] = json!(model);
+            if let Some(effort) = effort {
+                entry["effort"] = json!(effort);
+            }
+            entry.to_string()
+        };
         let text = [
             json!({"type": "user", "timestamp": "2026-12-08T17:35:00.000Z", "message": {"role": "user"}}).to_string(),
-            claude_line("msg_1", "2026-12-08T17:35:12.963Z", claude_usage(2, 24317, 19617, 211, 27)),
+            ran(
+                claude_line("msg_1", "2026-12-08T17:35:12.963Z", claude_usage(2, 24317, 19617, 211, 27)),
+                "claude-opus-5-5",
+                Some("xhigh"),
+            ),
             claude_line("msg_1", "2026-12-08T17:35:14.165Z", claude_usage(2, 24317, 19617, 211, 27)),
             "{\"type\":\"assistant\", cut off".to_string(),
             json!({"type": "assistant", "timestamp": "2026-12-08T17:35:15.000Z", "message": {"id": "msg_x"}})
                 .to_string(),
-            claude_line("msg_2", "2026-12-08T17:35:15.750Z", json!({"input_tokens": 2, "output_tokens": 137})),
+            ran(
+                claude_line("msg_2", "2026-12-08T17:35:15.750Z", json!({"input_tokens": 2, "output_tokens": 137})),
+                "<synthetic>",
+                None,
+            ),
         ]
         .join("\n");
         let mut seen = BTreeSet::new();
@@ -11978,8 +12032,13 @@ list
         assert_eq!(
             answers,
             [
-                Answer { at: at("2026-12-08T17:35:12.963Z"), tokens: first },
-                Answer { at: at("2026-12-08T17:35:15.750Z"), tokens: second }
+                Answer {
+                    at: at("2026-12-08T17:35:12.963Z"),
+                    tokens: first,
+                    model: Some("claude-opus-5-5".into()),
+                    effort: Some("xhigh".into())
+                },
+                Answer { at: at("2026-12-08T17:35:15.750Z"), tokens: second, ..Answer::default() }
             ]
         );
         // A sub-agent's transcript read after it counts only answers not seen yet.
@@ -12005,6 +12064,9 @@ list
             .to_string(),
             codex_line("2026-12-08T17:15:31.769Z", 18132, 11904, 223, 0),
             codex_line("2026-12-08T17:15:31.800Z", 18132, 11904, 223, 0),
+            json!({"timestamp": "2026-12-08T17:16:00.000Z", "type": "turn_context",
+                   "payload": {"model": "gpt-6-astra", "effort": "xhigh", "cwd": "/x"}})
+            .to_string(),
             codex_line("2026-12-08T17:16:31.908Z", 79533, 69888, 2699, 1034),
             // The count started over, as a new process's might.
             codex_line("2026-12-08T17:20:00.000Z", 1000, 400, 50, 10),
@@ -12021,12 +12083,23 @@ list
         assert_eq!(
             answers,
             [
-                Answer { at: at("2026-12-08T17:15:31.769Z"), tokens: tokens(18132 - 11904, 11904, 223, 0) },
+                Answer {
+                    at: at("2026-12-08T17:15:31.769Z"),
+                    tokens: tokens(18132 - 11904, 11904, 223, 0),
+                    ..Answer::default()
+                },
                 Answer {
                     at: at("2026-12-08T17:16:31.908Z"),
-                    tokens: tokens((79533 - 18132) - (69888 - 11904), 69888 - 11904, 2699 - 223, 1034)
+                    tokens: tokens((79533 - 18132) - (69888 - 11904), 69888 - 11904, 2699 - 223, 1034),
+                    model: Some("gpt-6-astra".into()),
+                    effort: Some("xhigh".into()),
                 },
-                Answer { at: at("2026-12-08T17:20:00.000Z"), tokens: tokens(600, 400, 50, 10) },
+                Answer {
+                    at: at("2026-12-08T17:20:00.000Z"),
+                    tokens: tokens(600, 400, 50, 10),
+                    model: Some("gpt-6-astra".into()),
+                    effort: Some("xhigh".into()),
+                },
             ]
         );
     }
@@ -12103,7 +12176,8 @@ list
         assert_eq!(token_windows(&steps), [Some(change), None, None, None]);
         assert_eq!(token_windows(&[("a", spec), ("a", spec)]), [Some(spec), None], "the same start: the later one");
 
-        let answer = |t: &str, output| Answer { at: at(t), tokens: Tokens { output, ..Tokens::default() } };
+        let answer =
+            |t: &str, output| Answer { at: at(t), tokens: Tokens { output, ..Tokens::default() }, ..Answer::default() };
         let writer = [
             answer("2026-12-08T17:01:00Z", 10),
             // After the spec's hand-in, before the change starts: still the spec's.
@@ -12117,6 +12191,26 @@ list
         let (turns, tokens) = answers_between(&writer, change, None, Tokens::default());
         assert_eq!((turns, tokens.output, tokens.cache_write), (2, 1100, None));
         assert_eq!(answers_between(&writer, at("2026-12-08T18:00:00Z"), None, zero), (0, zero), "none spent");
+
+        // What a step ran with: its own answers' model and effort, each name once, in the order they came.
+        let ran = |t: &str, model: &str, effort: Option<&str>| Answer {
+            at: at(t),
+            model: Some(model.into()),
+            effort: effort.map(str::to_string),
+            ..Answer::default()
+        };
+        let chat = [
+            ran("2026-12-08T17:01:00Z", "claude-opus-5-5", Some("high")),
+            ran("2026-12-08T17:02:00Z", "claude-haiku-5-5", None),
+            ran("2026-12-08T17:03:00Z", "claude-opus-5-5", Some("high")),
+            ran("2026-12-08T17:11:00Z", "claude-opus-5-5", Some("xhigh")),
+        ];
+        assert_eq!(
+            ran_between(&chat, spec, Some(change)),
+            (Some("claude-opus-5-5, claude-haiku-5-5".into()), Some("high".into()))
+        );
+        assert_eq!(ran_between(&chat, change, None), (Some("claude-opus-5-5".into()), Some("xhigh".into())));
+        assert_eq!(ran_between(&chat, at("2026-12-08T18:00:00Z"), None), (None, None));
     }
 
     fn step_usage(scenario: &'static str, start: &str, seconds: f64, tokens: Option<Tokens>) -> StepUsage {

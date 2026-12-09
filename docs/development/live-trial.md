@@ -190,8 +190,10 @@ Everything goes into the trial folder:
   which only ids, times and usage are read. It is `skipped (dry)` in a dry run and `not_observed` when Sonata never
   ran. A step is a visit of a workflow's bot step (a part's too), the setup check's task (`step` is `task`) or the
   PM's chat with Master (`chat`). Each names its `scenario`, `delivery` (the task the scenario created), `task` (that
-  task or its part), `workflow`, `run`, `step` (the step's id), `visit`, `bot`, `provider`, `model` (none: the CLI's
-  own) and `effort` (none for now). `started_at` is when the engine handed the step to the bot, `handed_in_at` the
+  task or its part), `workflow`, `run`, `step` (the step's id), `visit`, `bot`, `provider`, `model` and `effort`. The
+  model and effort are what the CLI's log names for the step's answers (Claude Code on each answer, Codex in each
+  turn's `turn_context`), several joined by ", " when a sub-agent ran on another; with no answer read, the model is
+  the bot's own setting and the effort none. `started_at` is when the engine handed the step to the bot, `handed_in_at` the
   last hand-in the engine logged in it, and `seconds` runs from the start to that hand-in, else to `ended_at`.
   `turns` counts the model's answers. `tokens` has `input` (what no cache served), `cache_write` (none for Codex,
   whose log has no such class), `cache_read`, `output`, and `reasoning`, the part of `output` the log names as
@@ -1939,3 +1941,97 @@ fixed in f810e47:
   app's accent, as do the links of the current branch and the delivery cards.
 
 Links in chat messages and results still have no style of their own. That predates this work.
+
+## Results, seventh run (baseline for the harness changes), 2026-12-09
+
+The seventh live run is the baseline for the changes that follow "Unhobbling agent harnesses"
+(https://claude.dev/blog/unhobbling-agent-harnesses/): a problem channel for bots, an effort setting per bot, and
+bot-facing text that gives reasons, criteria and limits. It is the first run that records what each bot step spent
+(`usage`). It ran on master at 1324fe9, with the sixth run's four batches, one after another, each in its own trial
+folder: Codex writes, Claude reviews and tests, Master runs on Claude, and the forge is the trial's fakes. Herdr 0.9.3
+(protocol 22), codex-cli 0.175.0, Claude Code 2.1.340. No bot had a model or an effort set, so every step ran on its
+CLI's default: Claude steps on `claude-opus-5-5` and Codex steps on `gpt-6-astra`, all at effort `xhigh`, as each
+step's log names them. Times are local (CET).
+
+| Batch | Folder | Scenarios | Time | Passed | Failed | Not observed |
+|---|---|---|---|---|---|---|
+| A | `live7a-20261209-113014` | setup, quick-fix, feature, suggestion, copy-processes, publish | 20 min 39 s | 68 | 0 | 3 |
+| B | `live7b-20261209-115054` | setup, lessons, defect, review-depth | 33 min 26 s | 39 | 0 | 4 |
+| C | `live7c-20261209-122420` | setup, large-feature | 24 min 17 s | 54 | 0 | 1 |
+| D | `live7d-20261209-124838` | setup, turn-queue, held-discard, held-keep, new-branch, publish, publish-update | 18 min 17 s | 59 | 0 | 2 |
+
+The folders are under `/private/tmp/sonata-flow-qa/`. In all: 220 passed, none failed, 10 not observed, as in the
+sixth run. Every batch finished with `pauses` empty. Not observed: the code reviews of quick-fix, feature and
+large-feature passed in round 1 (`qf_correction_round`, `ft_correction_round`, `lf_correction_round`), as did the
+lessons Feature's, so no lesson was proposed (`ls_proposed`, `ls_kept`); no bot recorded the command the setup check
+saw fail (`df_setup_refused`); no step went to `dev-qa` in batch D (`setup_browser_line`); and no dialog in batches A,
+B and D (`nd_dialog`).
+
+### What the steps spent
+
+Tokens are the CLIs' own counts. `Input` is what no cache served; Codex's log has no class for cache writes, so its
+steps add none. Cache reads are billed at a fraction of input, so `Input`, `Cache write` and `Output` carry most of
+the cost. Minutes are the steps' span, from the first step's start to the last one's hand-in.
+
+| Batch | Scenario | Steps | Minutes | Input | Cache write | Cache read | Output | Unknown |
+|---|---|---|---|---|---|---|---|---|
+| A | setup | 1 | 1.1 | 32 | 44,096 | 771,788 | 6,861 | 0 |
+| A | quick-fix | 2 | 3.1 | 13,338 | 47,443 | 897,466 | 12,146 | 0 |
+| A | feature | 7 | 12.7 | 41,566 | 163,334 | 4,295,484 | 61,871 | 0 |
+| A | suggestion | 2 | 0.5 | 18 | 33,449 | 364,751 | 2,494 | 1 |
+| A | copy-processes | 2 | 2.7 | 11,636 | 44,706 | 674,508 | 10,636 | 0 |
+| B | setup | 1 | 1.4 | 38 | 46,894 | 959,629 | 9,042 | 0 |
+| B | lessons | 11 | 18.7 | 77,186 | 242,596 | 6,177,583 | 90,188 | 0 |
+| B | defect | 4 | 4.3 | 25,737 | 58,305 | 1,241,316 | 18,438 | 0 |
+| B | review-depth | 5 | 8.8 | 42,936 | 77,674 | 2,069,960 | 33,545 | 0 |
+| C | setup | 1 | 1.6 | 42 | 46,067 | 1,005,236 | 8,888 | 0 |
+| C | large-feature | 8 | 22.5 | 70,703 | 249,941 | 5,599,509 | 85,737 | 0 |
+| D | setup | 1 | 1.8 | 40 | 48,331 | 1,018,724 | 10,389 | 0 |
+| D | turn-queue | 4 | 6.3 | 28,146 | 87,575 | 1,589,402 | 23,080 | 0 |
+| D | held-discard | 2 | 1.3 | — | — | — | — | 2 |
+| D | held-keep | 2 | 1.1 | — | — | — | — | 2 |
+| D | new-branch | 3 | 4.8 | 35,169 | 43,607 | 962,059 | 14,926 | 0 |
+| D | publish-update | 2 | 2.5 | 8,577 | 41,516 | 531,818 | 9,236 | 0 |
+| **All** | | **58** | **95.1** | **355,164** | **1,275,534** | **28,159,233** | **397,477** | **5** |
+
+`publish` runs no bot. 5 of the 58 steps have no tokens:
+- 3 visits that ended before a bot started, in 0.02 to 0.04 s: the suggestion's change, which the scenario cancels,
+  and the second deliveries of held-discard and held-keep, which it stops once they show where they start.
+- The two held changes, 76 s and 66 s of Codex. The PM cancels each as soon as the writer commits, before the
+  writer's first `sbot` call, which is what reports a Codex thread, so Sonata has no thread id to read.
+
+The same steps will be unknown in any rerun, so comparisons use the 53 known steps.
+
+Per step, the mean of its visits:
+
+| Provider | Step | Visits | Minutes | Turns | Input | Cache write | Cache read | Output |
+|---|---|---|---|---|---|---|---|---|
+| Claude | review | 15 | 1.5 | 11 | 22 | 39,748 | 692,146 | 9,687 |
+| Claude | spec_review | 5 | 1.8 | 8 | 18 | 35,761 | 507,964 | 11,362 |
+| Claude | task (setup check) | 4 | 1.5 | 18 | 38 | 46,347 | 938,844 | 8,795 |
+| Claude | check (final check) | 3 | 3.3 | 24 | 50 | 79,052 | 1,804,730 | 16,934 |
+| Claude | confirm | 1 | 1.2 | 10 | 20 | 44,510 | 515,191 | 7,631 |
+| Claude | chat (Master) | 1 | 0.5 | 8 | 18 | 33,449 | 364,751 | 2,494 |
+| Codex | change | 16 | 2.1 | 9 | 14,576 | — | 240,128 | 4,649 |
+| Codex | spec | 5 | 1.4 | 6 | 16,438 | — | 154,957 | 3,269 |
+| Codex | reproduce | 1 | 1.2 | 7 | 17,416 | — | 153,856 | 2,635 |
+| Codex | fix | 1 | 1.2 | 6 | 8,289 | — | 211,584 | 2,950 |
+| Codex | plan | 1 | 1.3 | 6 | 13,287 | — | 205,440 | 2,943 |
+
+What this baseline shows:
+- **Checking costs more than making.** The 29 Claude steps (reviews, the final check, the setup check and Master)
+  took 48 minutes and wrote 298,223 output tokens; the 24 Codex steps that made the changes took 44 minutes and wrote
+  99,254. The two providers count differently, so the comparison is across steps of one provider, run against run.
+- **The Feature's checks.** Of the Feature's 12.7 minutes, the spec review's two rounds took 3.5, the code review
+  1.1 and the final check 3.1. The final check is the dearest single step: 24 turns and 1.8 million cache reads.
+- **Reviews caught real problems three times.** 3 of the 20 review visits asked for changes, all in batch B, and
+  each passed in round 2 (receipts in `live7b-20261209-115054/receipts`):
+  - the lessons Feature's spec review: the spec's tie and empty-list criteria could not be checked, since the items
+    are fixed and `server.js` listens as soon as it loads;
+  - the lessons Quick fix's code review: adding the VAT line, the writer had weakened the earlier delivery's
+    empty-list test, so an empty `<p>` after the list passed every test;
+  - review-depth's code review: the new test started the app on its own port, 4178, so `npm test` failed whenever
+    the app ran.
+
+  The two code-review catches were in Quick fixes, which have no final check. An experiment that drops a review has
+  to keep tasks like these, and count what the remaining checks still catch.
