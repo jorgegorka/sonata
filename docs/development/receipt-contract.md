@@ -30,13 +30,6 @@ Leave scope_key and review_round out of a version 2 receipt." Stages are
 Successfully reporting findings is a completed review execution; it does not mean
 the reviewed code was accepted.
 
-Version 1 is still accepted, with its own rules. A version 1 receipt must give its
-`candidate`. Review stages also require `scope_key` and `review_round` (1 or
-more); only `review_spec`, `review_change`, and `verify_completion` accept a
-`review_round`, and other stages must omit it. Batches started with the earlier
-Development pack (`Dev: Deliver batch`) keep sending version 1: their coordinator
-checks a child's candidate, scope and round itself.
-
 Candidate identity contains the original `repository`, canonical `worktree`,
 `branch`, `base_sha`, `head_sha`, and reported `dirty` state. These are agent
 claims. The parent checks the actual repository before acceptance and rejects a
@@ -46,12 +39,11 @@ code: the project's branch that deliveries take turns on, and the copy of its
 own that the setup check, or a delivery started with an earlier version of
 Sonata, works in. It also runs Git to read a copy's commit for a receipt's
 stamp.
-When a receipt gives a candidate, in either version, both paths must be absolute
-and commit hashes contain exactly 40 or 64 hexadecimal characters. The CLI uses
-bridge protocol 2 for a version 1 receipt and protocol 4 for a version 2 receipt,
-so an older app refuses them instead of silently dropping the evidence or
-misreading a receipt without a candidate; calls without a receipt remain on
-protocol 1.
+When a receipt gives a candidate, both paths must be absolute and commit hashes
+contain exactly 40 or 64 hexadecimal characters. The CLI uses bridge protocol 4
+for a version 2 receipt, so an older app refuses it instead of silently dropping
+the evidence or misreading a receipt without a candidate; calls without a
+receipt remain on protocol 1.
 
 Each spec reference contains an `id` and the attached `file` path. A check records
 `name`, optional `command` and `exit_code`, `status` (`passed`, `failed`, `skipped`,
@@ -200,12 +192,9 @@ it for a verdict that has an arrow: that verdict moves the work on only with a
 valid receipt.
 
 The engine, not the receipt, counts review rounds, from the run's history. A
-version 1 receipt's `review_round` is therefore any whole number from 1 and does
-not limit the rounds; an earlier batch's coordinator caps its own review loops
-(see "Earlier Deliver batches"). A result with `--verdict`, `--decision` or
-`--lesson` uses bridge protocol 3, so an older app refuses it instead of routing it
-as a plain result. A result needs the newest protocol any of its parts needs: with a
-version 2 receipt, protocol 4.
+result with `--verdict`, `--decision` or `--lesson` uses bridge protocol 3, so an
+older app refuses it instead of routing it as a plain result. A result needs the
+newest protocol any of its parts needs: with a version 2 receipt, protocol 4.
 
 ## Snapshot and storage
 
@@ -260,3 +249,14 @@ and branch, schedules review loops with its own scope keys and at most three
 rounds, checks that the writer and the reviewer use different model families,
 and requires complete final coverage before it reports success. Their receipts
 read as before.
+
+Version 1 is still accepted, with its own rules. A version 1 receipt must give its
+`candidate`. Review stages also require `scope_key` and `review_round` (1 or
+more); only `review_spec`, `review_change`, and `verify_completion` accept a
+`review_round`, and other stages must omit it. These batches keep sending
+version 1: their coordinator checks a child's candidate, scope and round itself.
+Since the engine counts review rounds from the run's history (see "Workflow
+verdict steps"), a version 1 receipt's `review_round` is any whole number from 1
+and does not limit the rounds; the coordinator caps its own review loops. The
+CLI uses bridge protocol 2 for a version 1 receipt, so an older app refuses it
+instead of silently dropping the evidence.

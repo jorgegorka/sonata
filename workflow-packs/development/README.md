@@ -185,5 +185,6 @@ python3 workflow-packs/development/build.py --output workflow-packs/development/
 
 `cargo test -p sonata-core --test development_pack --test development_routes`
 checks the bundle and runs each route with stub bots.
-`skills/dev-delivery/references/receipts.md` must stay identical to
-`docs/development/receipt-contract.md`.
+The build also writes `skills/dev-delivery/references/receipts.md` from
+`docs/development/receipt-contract.md`, without its "Snapshot and storage" and
+"Earlier Deliver batches" sections: edit the doc, not the reference.

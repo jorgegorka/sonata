@@ -378,14 +378,46 @@ fn the_examples_in_the_step_instructions_are_what_sonata_accepts() {
     assert!(parts.tasks.iter().any(|t| !t.depends_on.is_empty()), "the example orders its parts");
 }
 
+/// The text cut before each `## ` heading: what comes before the first heading, then one section per heading.
+fn sections(text: &str) -> Vec<&str> {
+    let mut cuts = vec![0];
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if at > 0 && line.starts_with("## ") {
+            cuts.push(at);
+        }
+        at += line.len();
+    }
+    cuts.push(text.len());
+    cuts.windows(2).map(|cut| &text[cut[0]..cut[1]]).collect()
+}
+
+/// Bots read the receipt contract of the docs as the skill's format, without the section for the engine's implementer
+/// and the one for batches of the retired coordinator. Every section the reference keeps is the doc's, byte for byte.
 #[test]
 fn the_skill_carries_the_receipt_contract_of_the_docs() {
     let docs = std::fs::read_to_string(root().join("docs/development/receipt-contract.md")).unwrap();
     let pack = root().join("workflow-packs/development/skills/dev-delivery/references/receipts.md");
-    assert_eq!(std::fs::read_to_string(pack).unwrap(), docs);
+    let pack = std::fs::read_to_string(pack).unwrap();
     let file = bundle();
     let bundled = file.skills[0].files.iter().find(|f| f.path == "references/receipts.md").unwrap();
-    assert_eq!(bundled.text.as_deref(), Some(docs.as_str()));
+    for (place, reference) in [("skill folder", pack.as_str()), ("bundle", bundled.text.as_deref().unwrap())] {
+        let mut kept = sections(reference).into_iter().peekable();
+        let mut left_out = vec![];
+        for section in sections(&docs) {
+            if kept.next_if_eq(&section).is_none() {
+                left_out.push(section.lines().next().unwrap_or_default());
+            }
+        }
+        assert_eq!(kept.next(), None, "{place}: a section that is not the doc's, or not in the doc's order");
+        assert_eq!(left_out, ["## Snapshot and storage", "## Earlier Deliver batches"], "{place}");
+        // Nothing the reference keeps points at a section it leaves out.
+        let words = reference.split_whitespace().collect::<Vec<_>>().join(" ");
+        for rest in words.split("see \"").skip(1) {
+            let name = rest.split('"').next().unwrap();
+            assert!(reference.lines().any(|l| l.strip_prefix("## ") == Some(name)), "{place} points at \"{name}\"");
+        }
+    }
 }
 
 #[test]

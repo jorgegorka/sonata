@@ -2,6 +2,7 @@
 """Build the portable Sonata config from the pack's reviewed source files (JSON is YAML)."""
 import argparse
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -17,6 +18,21 @@ BOTS = {
                      "since your verdict is on the writer's work as they left it."),
     "dev-qa": ("Dev QA", "#15803d", "Check finished work against the approved requirements, with evidence you observed."),
 }
+# The skill's receipt format is the receipt contract of the docs without the sections bots don't act on: the one for
+# the engine's implementer and the one for batches of the retired coordinator.
+CONTRACT = ROOT.parents[1] / "docs" / "development" / "receipt-contract.md"
+RECEIPTS = ROOT / "skills" / SKILL / "references" / "receipts.md"
+LEFT_OUT = ("## Snapshot and storage", "## Earlier Deliver batches")
+
+
+def receipts_reference():
+    """The contract cut before each `## ` heading, without the left-out sections; every other byte as it is."""
+    sections = re.split(r"(?m)^(?=## )", CONTRACT.read_text())
+    headings = [section.partition("\n")[0] for section in sections]
+    missing = [heading for heading in LEFT_OUT if heading not in headings]
+    if missing:
+        raise SystemExit(f"{CONTRACT} has no section {', '.join(missing)}")
+    return "".join(section for section, heading in zip(sections, headings) if heading not in LEFT_OUT)
 
 
 def skill_files():
@@ -64,4 +80,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    reference = receipts_reference()
+    # Only a change is written, so a test that runs the build leaves the file as it is.
+    if not RECEIPTS.is_file() or RECEIPTS.read_text() != reference:
+        RECEIPTS.write_text(reference)
     args.output.write_text(json.dumps(build(), ensure_ascii=False, indent=2) + "\n")
