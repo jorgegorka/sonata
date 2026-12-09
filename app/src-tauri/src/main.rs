@@ -30,8 +30,8 @@ use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingPr
 use sonata_core::engine::{WorkflowFileEntry, WorkflowImportOutcome, WorkflowImportPreview, WorkflowImportRequest};
 use sonata_core::model::{
     ApprovalAnswer, Bot, BotView, BranchPublication, DeliveryPublication, DeliverySettingsInput, DeliveryView, Glance,
-    Lesson, Message, NewSkill, NewTask, NewWorkflow, Project, ProjectInput, Provider, PublicationView, RunView,
-    SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
+    Lesson, Message, NewSkill, NewTask, NewWorkflow, ProblemReport, Project, ProjectInput, Provider, PublicationView,
+    RunView, SessionActivity, SessionView, Skill, SkillView, Task, ThreadSummary, UsageLimitView, Workflow,
 };
 use sonata_core::paths::{resolve_bots_root, AppPaths};
 use sonata_core::runtime::herdr::{EnvSource, HerdrRuntime};
@@ -280,6 +280,29 @@ fn delete_lesson(
     lesson_id: String,
 ) -> Result<Vec<Lesson>, CommandError> {
     Ok(engine.request_project(project_id.as_deref(), &[("lessons", &lesson_id)])?.delete_lesson(&lesson_id)?)
+}
+
+/// The project's open problem reports, the last reported first: all of them, or with `task_id` those of that task and
+/// its subtasks. Dismissing one answers with the project's open reports, and tells the project's views with
+/// `problems_changed`, as a bot's new report does.
+#[tauri::command]
+fn list_problems(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    task_id: Option<String>,
+) -> Result<Vec<ProblemReport>, CommandError> {
+    let targets: Vec<(&str, &str)> = task_id.iter().map(|id| ("work_items", id.as_str())).collect();
+    Ok(engine.request_project(project_id.as_deref(), &targets)?.problems(task_id.as_deref())?)
+}
+#[tauri::command]
+fn dismiss_problem(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    problem_id: String,
+) -> Result<Vec<ProblemReport>, CommandError> {
+    Ok(engine
+        .request_project(project_id.as_deref(), &[("problem_reports", &problem_id)])?
+        .dismiss_problem(&problem_id)?)
 }
 
 #[tauri::command]
@@ -1410,6 +1433,8 @@ fn main() {
             retire_lesson,
             edit_lesson,
             delete_lesson,
+            list_problems,
+            dismiss_problem,
             list_work_items,
             create_work_item,
             start_work_item,

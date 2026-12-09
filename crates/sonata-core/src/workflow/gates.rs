@@ -424,10 +424,14 @@ pub fn loop_round<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<(&'a Ste
     Some((review, round(run, visits, review)?))
 }
 
-/// Checks 2 and 3: where `report` leads from `step`; None is Done.
+/// Checks 2 and 3: where `report` leads from `step`; None is Done. A step without a verdict that handed in blocked
+/// (`report`) stops the run for the user, as a verdict without an arrow does.
 fn arrow<'a>(step: &'a Step, report: &StepReport) -> Result<Option<&'a str>, PauseReason> {
     let no_result = || PauseReason::NoResult { step_id: step.id.clone() };
     if !reports_verdict(step) {
+        if let Some(verdict) = report.verdict {
+            return Err(PauseReason::Verdict { step_id: step.id.clone(), verdict });
+        }
         let arrow = super::follow(step, report.outcome.as_deref()).map_err(|_| no_result())?;
         return Ok(arrow.map(|a| a.to.as_str()));
     }
@@ -440,7 +444,8 @@ fn arrow<'a>(step: &'a Step, report: &StepReport) -> Result<Option<&'a str>, Pau
 
 /// The submission checks a step's result passes before the run can hold or route it. `flag` is the
 /// verdict the bot sent with `--verdict`; `receipt` is the verdict of the step's own receipt in this
-/// submission. Err is the English refusal the bot fixes in its turn.
+/// submission. A step without a verdict takes blocked alone, which stops the run for the user (`arrow`), and no
+/// other verdict. Err is the English refusal the bot fixes in its turn.
 pub fn report(
     step: &Step,
     outcome: Option<String>,
@@ -449,9 +454,23 @@ pub fn report(
 ) -> Result<StepReport, String> {
     let name = step.name.trim();
     if !reports_verdict(step) {
+        if flag == Some(Verdict::Blocked) {
+            if outcome.is_some() {
+                return Err(format!("Step \"{name}\" stops with --verdict blocked alone. Leave out --outcome."));
+            }
+            if let Some(receipt) = receipt.filter(|v| *v != Verdict::Blocked) {
+                let receipt = verdict_word(receipt);
+                return Err(format!(
+                    "--verdict blocked differs from the receipt's verdict {receipt}. Send one verdict."
+                ));
+            }
+            return Ok(StepReport { outcome: None, verdict: flag, decision: None, lesson: None });
+        }
         if flag.is_some() {
             let finish = super::prompts::finish_line(&super::outcomes(step));
-            return Err(format!("Step \"{name}\" does not report a verdict. {finish}"));
+            return Err(format!(
+                "Step \"{name}\" does not report a verdict; blocked is the only one it takes. {finish}"
+            ));
         }
         super::follow(step, outcome.as_deref())?;
         return Ok(StepReport { outcome, verdict: None, decision: None, lesson: None });
@@ -933,11 +952,15 @@ fn stem(name: &str) -> String {
 }
 
 /// The outcome a visit of `step` records for `report`: the verdict word when a labeled arrow takes the
-/// verdict, else the label of the arrow a step with several arrows takes. Err: the outcome names no arrow.
+/// verdict, else the label of the arrow a step with several arrows takes. A step without a verdict that handed in
+/// blocked takes no arrow, so it records none. Err: the outcome names no arrow.
 pub fn visit_outcome(step: &Step, report: &StepReport) -> Result<Option<String>, String> {
     if reports_verdict(step) {
         let word = report.verdict.map(verdict_word).filter(|word| step.arrows.iter().any(|a| labeled(a, word)));
         return Ok(word.map(str::to_string));
+    }
+    if report.verdict.is_some() {
+        return Ok(None);
     }
     let arrow = super::follow(step, report.outcome.as_deref())?;
     Ok(arrow.filter(|_| step.arrows.len() > 1).and_then(|a| a.outcome.as_deref()).map(|o| o.trim().to_string()))
@@ -1550,15 +1573,47 @@ mod tests {
             report(&plan, Some("maybe".into()), None, None),
             Err(super::super::follow(&plan, Some("maybe")).unwrap_err())
         );
-        assert_eq!(
-            report(&plan, None, Some(Verdict::Passed), None),
-            Err(format!(
-                "Step \"Plan\" does not report a verdict. {}",
-                crate::workflow::prompts::finish_line(&super::super::outcomes(&plan))
-            ))
-        );
+        for v in [Verdict::Passed, Verdict::ChangesNeeded, Verdict::Failed] {
+            assert_eq!(
+                report(&plan, None, Some(v), None),
+                Err(format!(
+                    "Step \"Plan\" does not report a verdict; blocked is the only one it takes. {}",
+                    crate::workflow::prompts::finish_line(&super::super::outcomes(&plan))
+                )),
+                "{v:?}"
+            );
+        }
         let unpicked = super::super::follow(&plan, None).unwrap_err();
         assert_eq!(report(&plan, None, None, Some(Verdict::Passed)), Err(unpicked), "a receipt is no outcome");
+    }
+
+    #[test]
+    fn a_step_without_a_verdict_takes_blocked_alone_and_stops_the_run_for_the_user() {
+        let mut plan = Step::bot("plan", "Plan", "b");
+        plan.arrows = vec![arrow("write", Some("ready")), arrow("ask", Some("unclear"))];
+        let blocked = verdict(Verdict::Blocked);
+        assert_eq!(report(&plan, None, Some(Verdict::Blocked), None), Ok(blocked.clone()));
+        assert_eq!(report(&plan, None, Some(Verdict::Blocked), Some(Verdict::Blocked)), Ok(blocked.clone()));
+        assert_eq!(
+            report(&plan, Some("ready".into()), Some(Verdict::Blocked), None),
+            Err("Step \"Plan\" stops with --verdict blocked alone. Leave out --outcome.".into())
+        );
+        assert_eq!(
+            report(&plan, None, Some(Verdict::Blocked), Some(Verdict::Passed)),
+            Err("--verdict blocked differs from the receipt's verdict passed. Send one verdict.".into())
+        );
+        assert_eq!(visit_outcome(&plan, &blocked), Ok(None), "no arrow takes it");
+
+        let run = gated_run();
+        assert_eq!(
+            after(&run, "write", blocked.clone(), &["write"], &ALL),
+            Next::Pause(PauseReason::Verdict { step_id: "write".into(), verdict: Verdict::Blocked })
+        );
+        assert_eq!(
+            after(&run, "ship", blocked, &["write", "review", "ship"], &ALL),
+            Next::Pause(PauseReason::Verdict { step_id: "ship".into(), verdict: Verdict::Blocked }),
+            "wherever its arrow leads"
+        );
     }
 
     #[test]

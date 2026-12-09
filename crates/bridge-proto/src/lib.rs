@@ -244,7 +244,15 @@ pub enum BridgeCommand {
     WorkflowDelete {
         name: String,
     },
+    /// Reports what is broken in the bot's environment, for the user to see later. Nobody answers it: it never ends
+    /// the bot's turn or stops a run. At most `PROBLEM_MAX` characters.
+    Problem {
+        text: String,
+    },
 }
+
+/// The most characters a problem `sbot problem` reports takes.
+pub const PROBLEM_MAX: usize = 500;
 
 /// How much review a suggested task needs: none, where the writer's own test run stands in for the review, or one
 /// reviewer.

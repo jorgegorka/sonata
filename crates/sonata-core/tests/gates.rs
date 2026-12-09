@@ -209,7 +209,10 @@ async fn each_refusal_leaves_the_run_where_it_was() {
     let flagged = h.engine.handle_bridge(result_of(&ship_pane, "Shipped", None, Some(Verdict::Passed))).await;
     assert_eq!(
         refused(flagged),
-        (ErrorCode::BadRequest, format!("Step \"Ship\" does not report a verdict. {}", finish_line(&[])),)
+        (
+            ErrorCode::BadRequest,
+            format!("Step \"Ship\" does not report a verdict; blocked is the only one it takes. {}", finish_line(&[]))
+        )
     );
     unmoved(&h, &root, 3, "Shipped");
 }
@@ -378,6 +381,76 @@ async fn blocked_without_an_arrow_pauses_and_retry_opens_the_next_visit_with_the
     );
     assert!(hand_in(&h, &review, "Good.", Some(Verdict::Passed)).await.ok);
     assert_eq!(run_of(&h, &root).1.last().map(|v| v.step_id.clone()), Some("ship".into()));
+}
+
+#[tokio::test]
+async fn a_step_without_a_verdict_that_hands_in_blocked_pauses_and_retry_asks_it_again() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = reviewed(&h, &t);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &root);
+    assert!(
+        prompt.contains(
+            "When the step is done, send its result with `sbot result`. If the step can't be done because a tool, \
+             file or access is missing, hand in `sbot result --verdict blocked` and say why; the run then stops for \
+             the user."
+        ),
+        "{prompt}"
+    );
+    let root_pane = pane(&h, &root);
+    for v in [Verdict::Passed, Verdict::ChangesNeeded, Verdict::Failed] {
+        let other = h.engine.handle_bridge(result_of(&root_pane, "No notes.", None, Some(v))).await;
+        assert_eq!(
+            refused(other),
+            (
+                ErrorCode::BadRequest,
+                format!(
+                    "Step \"Write\" does not report a verdict; blocked is the only one it takes. {}",
+                    finish_line(&[])
+                )
+            ),
+            "{v:?}"
+        );
+    }
+    unmoved(&h, &root, 1, "No notes.");
+
+    let response = hand_in(&h, &root, "The changelog file is missing from the copy.", Some(Verdict::Blocked)).await;
+    assert_eq!(
+        response.output.as_deref(),
+        Some("Result recorded for step \"Write\" (verdict \"blocked\"). The workflow is paused for the user. End your turn.")
+    );
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!(run.status, RunStatus::Paused);
+    assert_eq!(run.pause, Some(PauseReason::Verdict { step_id: "write".into(), verdict: Verdict::Blocked }));
+    assert_eq!((visits.len(), visits[0].verdict, visits[0].outcome.as_deref()), (1, Some(Verdict::Blocked), None));
+    assert!(visits[0].ended_at.is_some());
+    assert!(h.engine.sessions_of(&t.reviewer.id).unwrap().is_empty(), "the review did not start");
+    let glance = h.engine.session_activity(std::slice::from_ref(&root.id)).await.unwrap().remove(0).workflow.unwrap();
+    assert_eq!(
+        (glance.step.as_deref(), glance.gated, glance.handle.as_deref()),
+        (Some("Write"), false, Some("writer"))
+    );
+    assert_eq!(glance.holder.as_deref(), Some(root.id.as_str()));
+    let result = h
+        .engine
+        .session_messages(&root.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.body == "The changelog file is missing from the copy.")
+        .unwrap();
+    assert_eq!(result.workflow_mark.unwrap().verdict, Some(Verdict::Blocked));
+
+    h.engine.retry_step(&run.id, Some("I added CHANGELOG.md; try again.".into())).unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!((run.status, run.pause), (RunStatus::Running, None));
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("write", 2, true)));
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains("> I added CHANGELOG.md; try again."), "{prompt}");
+    assert!(hand_in(&h, &root, "The notes.", None).await.ok);
+    assert_eq!(run_of(&h, &root).1.last().map(|v| v.step_id.clone()), Some("review".into()));
 }
 
 #[tokio::test]

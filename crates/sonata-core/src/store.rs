@@ -7,12 +7,14 @@ mod development;
 mod gates;
 mod lessons;
 mod orchestration;
+mod problems;
 mod projects;
 mod publication;
 mod work_items;
 pub use branch::{BranchClaim, BranchRetire, Taken, TurnDecision, TurnEnd, TurnToEnd, Wait};
 pub use delivery::RootTask;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
+pub use problems::ProblemAt;
 pub use projects::DEFAULT_PROJECT;
 pub use work_items::{EVIDENCE_DOCUMENTS, RESULT_HELD, TASK_STAYS_OPEN};
 
@@ -211,6 +213,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Code(work_items::review_depth),
     Migration::Sql(branch::SCHEMA),
     Migration::Sql(publication::BRANCH_SCHEMA),
+    Migration::Sql(problems::SCHEMA),
 ];
 
 const GATES_SCHEMA: &str = "

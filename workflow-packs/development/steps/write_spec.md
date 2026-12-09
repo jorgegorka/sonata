@@ -8,4 +8,4 @@ Write a spec for the request: the user approves it before any code changes.
 
 When this step comes back to you, read the review or the user's request for changes, edit the same file and commit it again.
 
-Hand in: start the result with two or three plain sentences for the user on what the spec proposes, then list the requirement IDs. Attach the spec with `--file <full path of the spec>`. No receipt and no verdict here: the next step reviews the spec.
+Hand in: start the result with two or three plain sentences for the user on what the spec proposes, then list the requirement IDs. Attach the spec with `--file <full path of the spec>`. No receipt here, and no verdict unless you are blocked: the next step reviews the spec.

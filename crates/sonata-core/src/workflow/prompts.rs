@@ -19,10 +19,15 @@ const ON_YOUR_OWN: &str =
 const DECISION: &str = "If only the user can settle a product question, add `--decision \"<question>\"` with up to 4 \
                         `--option` choices; the run waits for their answer.";
 
+/// How a step without a verdict stops when it can't be done (`gates::report` takes blocked alone there).
+const BLOCKED: &str = "If the step can't be done because a tool, file or access is missing, hand in `sbot result \
+                       --verdict blocked` and say why; the run then stops for the user.";
+
 /// How a step is finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
-    /// With an outcome when the step has several arrows, else with a plain result.
+    /// With an outcome when the step has several arrows, else with a plain result; with blocked alone when it can't
+    /// be done.
     Outcomes(Vec<String>),
     /// With a verdict. `arrows` names the step each verdict leads to, None for Done; a verdict
     /// left out stops the run for the user. A review step is in `round`. `lessons`: the step's review loop keeps
@@ -69,12 +74,12 @@ fn send_line(finish: Finish) -> String {
         }
     };
     if outcomes.is_empty() {
-        return "When the step is done, send its result with `sbot result`.".to_string();
+        return format!("When the step is done, send its result with `sbot result`. {BLOCKED}");
     }
     let list = outcomes.iter().map(|o| format!("\"{}\"", flat(o))).collect::<Vec<_>>().join(", ");
     format!(
         "When the step is done, send its result with `sbot result --outcome \"<outcome>\"`, where <outcome> is one \
-         of: {list}. The next step depends on it."
+         of: {list}. The next step depends on it. {BLOCKED}"
     )
 }
 
@@ -708,14 +713,32 @@ mod tests {
 
     #[test]
     fn the_finish_line_names_the_outcomes_when_there_are_some() {
-        assert_eq!(finish_line(&[]), format!("When the step is done, send its result with `sbot result`. {DECISION}"));
+        assert_eq!(
+            finish_line(&[]),
+            format!("When the step is done, send its result with `sbot result`. {BLOCKED_LINE} {DECISION}")
+        );
         assert_eq!(
             finish_line(&outcomes()),
             format!(
                 "When the step is done, send its result with `sbot result --outcome \"<outcome>\"`, where <outcome> \
-                 is one of: \"approved\", \"changes requested\". The next step depends on it. {DECISION}"
+                 is one of: \"approved\", \"changes requested\". The next step depends on it. {BLOCKED_LINE} {DECISION}"
             )
         );
+    }
+
+    const BLOCKED_LINE: &str = "If the step can't be done because a tool, file or access is missing, hand in `sbot \
+                                result --verdict blocked` and say why; the run then stops for the user.";
+
+    #[test]
+    fn only_a_step_without_a_verdict_is_told_to_hand_in_blocked_when_a_tool_file_or_access_is_missing() {
+        for finish in [Finish::from(&[]), Finish::from(&outcomes())] {
+            let line = finish_line(finish);
+            assert_eq!(line.matches(BLOCKED_LINE).count(), 1, "{line}");
+        }
+        for finish in [review(Evidence::None), review(Evidence::Receipt)] {
+            let line = finish_line(finish);
+            assert!(!line.contains("a tool, file or access is missing"), "{line}");
+        }
     }
 
     #[test]
@@ -740,7 +763,7 @@ mod tests {
             reminder_body("Plan", &[]),
             format!(
                 "Step \"Plan\" is still open: your turn ended without its result. When the step is done, send its \
-                 result with `sbot result`. {DECISION}"
+                 result with `sbot result`. {BLOCKED_LINE} {DECISION}"
             )
         );
     }
@@ -758,7 +781,7 @@ mod tests {
             open_step_line("Flow", "Step 1", &[]),
             format!(
                 "You are still working on step \"Step 1\" of the workflow \"Flow\". When the step is done, send \
-                 its result with `sbot result`. {DECISION}"
+                 its result with `sbot result`. {BLOCKED_LINE} {DECISION}"
             )
         );
     }
@@ -1306,7 +1329,7 @@ mod tests {
             format!(
                 "Your step:\nDo step 1.\n\n\
                  Work on your own. Ask the user with `sbot ask` only what you cannot settle yourself; they answer in \
-                 this chat.\nWhen the step is done, send its result with `sbot result`. {DECISION}"
+                 this chat.\nWhen the step is done, send its result with `sbot result`. {BLOCKED_LINE} {DECISION}"
             )
         );
         assert_eq!(

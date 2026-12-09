@@ -48,6 +48,7 @@ mod master;
 mod messaging;
 mod orchestration;
 mod overview;
+mod problems;
 pub mod processes;
 mod projects;
 mod proofs;
@@ -138,6 +139,11 @@ pub enum UiEvent {
     /// The project's lessons changed: a bot proposed one, or the user added, kept, discarded, edited, retired or
     /// deleted one (`Engine::lessons` lists them).
     LessonsChanged {
+        project_id: String,
+    },
+    /// The project's open problem reports changed: a bot reported a problem, again or for the first time, or the user
+    /// dismissed one (`Engine::problems` lists them).
+    ProblemsChanged {
         project_id: String,
     },
     WorkflowRunChanged {

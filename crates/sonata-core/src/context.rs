@@ -103,7 +103,12 @@ pub fn agents_md(bot: &Bot, language_name: &str, skills: &[SkillCopy], adapter: 
   An early final result is saved until children and required reviews finish; end your turn instead of polling.
   Review child results against their acceptance criteria before accepting them. Subtasks set
   `manual_start: true` only when the user wants to start them manually.
-- If `sbot` prints an error, read it, fix the problem, and try again.
+- When something around you is broken and you can't fix it, such as a missing tool or file, a
+  credential that doesn't work or a command that fails without an error, report it with
+  `sbot problem \"<what is broken>\"`, without secret values or file contents. Nobody answers it;
+  carry on if you can.
+- If `sbot` prints an error, read it, fix the problem, and try again. If you can't fix it, report
+  it with `sbot problem`.
 - The user's preferred language is {language}. Write to the user in {language} unless they write
   to you in another language.
 
@@ -318,6 +323,19 @@ mod tests {
              - In a workflow step (your message's header starts with \"[Workflow\"), finish the step with\n  \
              `sbot result`, adding `--outcome \"<outcome>\"` when the step names outcomes, or `--verdict` when\n  \
              the step reports a verdict. The app then moves the work to the next step.\n"
+        ));
+    }
+
+    #[test]
+    fn agents_md_tells_the_bot_to_report_what_is_broken_and_an_sbot_error_it_cannot_fix() {
+        let md = agents_md(&test_bot("", None), "English", &[], &ClaudeAdapter);
+        assert!(md.contains(
+            "- When something around you is broken and you can't fix it, such as a missing tool or file, a\n  \
+             credential that doesn't work or a command that fails without an error, report it with\n  \
+             `sbot problem \"<what is broken>\"`, without secret values or file contents. Nobody answers it;\n  \
+             carry on if you can.\n\
+             - If `sbot` prints an error, read it, fix the problem, and try again. If you can't fix it, report\n  \
+             it with `sbot problem`.\n"
         ));
     }
 

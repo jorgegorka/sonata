@@ -471,6 +471,7 @@ export type UiEvent = { project_id?: string | null } & (
   | { type: "work_items_changed"; project_id: string | null }
   | { type: "orchestration_changed"; project_id: string; run_id: string }
   | { type: "lessons_changed"; project_id: string }
+  | { type: "problems_changed"; project_id: string }
   | {
       type: "workflow_run_changed";
       project_id: string | null;

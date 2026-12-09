@@ -7,4 +7,4 @@ Fix the defect the new test shows, in the code the Code section points to.
 - Open a browser only when the Code section says browser testing works here. Otherwise say in your result what still needs one.
 - Commit your work if the Code section tells you to commit. Never push.
 
-Hand in: start the result with two or three plain sentences for the user on what was wrong and what changed, then say what you tested. Attach the test output with `--file`. No verdict and no receipt here: the next step reviews the fix and runs the test again.
+Hand in: start the result with two or three plain sentences for the user on what was wrong and what changed, then say what you tested. Attach the test output with `--file`. No receipt here, and no verdict unless you are blocked: the next step reviews the fix and runs the test again.

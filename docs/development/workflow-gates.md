@@ -626,6 +626,37 @@ A note given with "try again" reaches the bot as an extra `Seen` entry from
   definition snapshot. Actions on archived projects are refused by
   `require_active` (`store/projects.rs:122`).
 
+### 3.9 When a bot can't go on
+
+Added 2026-12-09. Two ways out for a bot whose environment is broken.
+
+- **A step without a verdict may hand in blocked.** A writer step (Write the spec,
+  Make the change, Fix the defect) finishes with `sbot result` or `--outcome`. It
+  now also takes `--verdict blocked`, alone (`gates::report`): the visit records
+  the verdict and no outcome, and the run pauses `Verdict` on the step
+  (`gates::arrow`), as a verdict without an arrow does at a verdict step. The
+  existing ways out apply (§3.7): **Ask @bot to try again**, with an optional note,
+  or **Stop**. Any other verdict at such a step is still refused. The finish line
+  those steps get (`prompts::finish_line`) says: "If the step can't be done
+  because a tool, file or access is missing, hand in `sbot result --verdict
+  blocked` and say why; the run then stops for the user."
+- **`sbot problem "<what is broken>"`** reports a missing tool or file, a
+  credential that doesn't work, a command that fails without an error, or an
+  `sbot` error the bot can't fix. Any bot can use it, in a step or not; onboarding
+  chats can't. It sends no message, ends no turn and moves no run: it always
+  answers "Recorded. Nobody will answer during this run; carry on if you can, or
+  hand in blocked." Empty text and text over 500 characters
+  (`bridge_proto::PROBLEM_MAX`, trimmed) are refused. Sonata stores the report
+  per project (`problem_reports`, migration 29) with the bot, the chat, and the
+  task, run, step and visit it was in. The same bot reporting the same text
+  (trimmed, case aside) in the same run, or in the same chat outside a run, counts
+  again on the open report (`count`, `last_at`). The user dismisses a report; the
+  same problem reported after that opens a new one. `Engine::problems` lists a
+  project's open reports, or a task's and its subtasks'; `Engine::dismiss_problem`
+  dismisses one (Tauri `list_problems`, `dismiss_problem`). Each change emits
+  `problems_changed` with the project. AGENTS.md tells bots when to use it, and to
+  use it for an `sbot` error they can't fix.
+
 ## 4. Validation rules and messages
 
 ### 4.1 Save, import and install (`Refusal`, `refusal.rs:89-138`; UI key `errors.<code>`)
@@ -658,7 +689,7 @@ approval step, a bot on an approval step) reuse `workflowBadDefinition`.
 - No verdict: `Step "Review" needs a verdict. Add --verdict with one of: passed, changes_needed, blocked, failed.`
 - Evidence missing: `Step "Implement" moves on only with an evidence receipt. Attach it with --receipt <file> and its --file attachments; its verdict is the step's verdict.`
 - Disagreement: `--verdict changes_needed differs from the receipt's verdict passed. Send one verdict.`
-- `--verdict` on a step without a verdict: `Step "Plan" does not report a verdict. Finish it with sbot result` + today's outcome hint (`prompts::finish_line`).
+- `--verdict` on a step without a verdict: `Step "Plan" does not report a verdict. Finish it with sbot result` + today's outcome hint (`prompts::finish_line`). Since 2026-12-09 (§3.9) the step takes `--verdict blocked`, and any other verdict reads `Step "Plan" does not report a verdict; blocked is the only one it takes.` + the finish line. Blocked with `--outcome`: `Step "Plan" stops with --verdict blocked alone. Leave out --outcome.`; against its own receipt's verdict: `--verdict blocked differs from the receipt's verdict passed. Send one verdict.`
 - `--decision` outside a workflow step: `--decision is only for a workflow step. Ask the user with sbot ask instead.`
 - Option errors reuse `ask_options`.
 - `--lesson` (`gates::lesson`, after the step's own checks and coverage). Each but the last ends with `Hand in again without --lesson.`:

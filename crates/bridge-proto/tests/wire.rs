@@ -671,3 +671,16 @@ fn a_suggested_tasks_review_is_a_word_and_left_out_when_the_bot_suggests_none() 
         .unwrap();
     assert_eq!(none, command(Some(ReviewDepth::None)));
 }
+
+#[test]
+fn a_problem_report_carries_its_text_and_needs_no_newer_protocol() {
+    let command = BridgeCommand::Problem { text: "`npm` is not installed in the copy.".into() };
+    assert_eq!(command.protocol_version(), PROTOCOL_VERSION);
+    let request = BridgeRequest { v: PROTOCOL_VERSION, pane_id: "p1".into(), cli_session_id: None, command };
+    let value = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        value,
+        json!({"v": 1, "pane_id": "p1", "cmd": "problem", "text": "`npm` is not installed in the copy."})
+    );
+    assert_eq!(serde_json::from_value::<BridgeRequest>(value).unwrap(), request);
+}

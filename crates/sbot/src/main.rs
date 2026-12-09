@@ -93,6 +93,16 @@ enum Command {
         #[arg(long, value_name = "TEXT")]
         lesson: Option<String>,
     },
+    #[command(
+        about = "Report what is broken around you: a missing tool or file, a credential that doesn't work, a command that fails without an error, an sbot error you can't fix. The user sees it later; nobody answers it, and your turn goes on"
+    )]
+    Problem {
+        #[arg(
+            help = "What is broken, named in at most 500 characters. Never include a secret value or a file's contents"
+        )]
+        #[arg(value_name = "WHAT IS BROKEN")]
+        text: String,
+    },
     #[command(about = "List the recurring tasks")]
     Tasks,
     #[command(about = "Create, change or delete recurring tasks")]
@@ -534,6 +544,7 @@ fn run(cli: Cli) -> Result<String, CliError> {
             decision: decision.map(|question| DecisionRequest { question, options }),
             lesson,
         },
+        Command::Problem { text } => BridgeCommand::Problem { text },
         Command::Bot { command } => bot_command(command, read_body)?,
         Command::Tasks => BridgeCommand::Tasks,
         Command::Task { command: TaskCommand::Create { name, bot, every, at, from, recreate } } => {
@@ -894,6 +905,18 @@ mod tests {
             format_skills(&skills, Some("/bots/master/skill-drafts/session-1")),
             "seo — SEO: SEO. · unused\nDrafts for this conversation go in /bots/master/skill-drafts/session-1/<name>/."
         );
+    }
+
+    #[test]
+    fn a_problem_is_one_argument_and_its_help_names_the_limit_and_what_to_leave_out() {
+        let cli = Cli::try_parse_from(["sbot", "problem", "`npm` is not installed."]).unwrap();
+        assert!(matches!(cli.command, Command::Problem { text } if text == "`npm` is not installed."));
+        assert!(Cli::try_parse_from(["sbot", "problem"]).is_err(), "the text is required");
+        let mut command = <Cli as clap::CommandFactory>::command();
+        let help = command.find_subcommand_mut("problem").unwrap().render_long_help().to_string();
+        assert!(help.contains(&format!("at most {} characters", bridge_proto::PROBLEM_MAX)), "{help}");
+        assert!(help.contains("Never include a secret value or a file's contents"), "{help}");
+        assert!(help.contains("nobody answers it, and your turn goes on"), "{help}");
     }
 
     #[test]

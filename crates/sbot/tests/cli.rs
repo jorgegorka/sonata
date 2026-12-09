@@ -491,6 +491,24 @@ async fn app_errors_exit_nonzero_with_the_message() {
 }
 
 #[tokio::test]
+async fn problem_prints_the_apps_fixed_answer_and_an_empty_one_is_refused() {
+    let s = setup().await;
+    let (ok, stdout, stderr) = sbot(&["problem", "`node` is not installed."], Some("w1:p1"), &s.socket, None).await;
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        stdout.trim_end(),
+        "Recorded. Nobody will answer during this run; carry on if you can, or hand in blocked."
+    );
+    assert_eq!(s.engine.problems(None).unwrap()[0].text, "`node` is not installed.");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sbot"));
+    cmd.args(["problem", " "]).env("HERDR_PANE_ID", "w1:p1").env("SBOT_SOCKET", &s.socket);
+    let out = cmd.env_remove("CODEX_THREAD_ID").stdin(Stdio::null()).output().await.unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(stderr.contains("The problem is empty."), "{stderr}");
+}
+
+#[tokio::test]
 async fn empty_stdin_is_rejected_locally() {
     let s = setup().await;
     let (ok, _, stderr) = sbot(&["reply"], Some("w1:p1"), &s.socket, Some("  \n")).await;

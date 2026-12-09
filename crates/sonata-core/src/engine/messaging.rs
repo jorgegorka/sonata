@@ -235,6 +235,7 @@ impl Engine {
                 self.bridge_workflow_edit(&req.pane_id, &name, &definition).await
             }
             BridgeCommand::WorkflowDelete { name } => self.bridge_workflow_delete(&req.pane_id, &name).await,
+            BridgeCommand::Problem { text } => self.bridge_problem(&req.pane_id, &text).await,
         };
         if let Some(e) = &response.error {
             tracing::info!(pane = %req.pane_id, code = ?e.code, "sbot request refused: {}", e.message);

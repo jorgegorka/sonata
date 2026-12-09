@@ -1995,6 +1995,32 @@ pub struct Lesson {
     pub sent: bool,
 }
 
+/// What a bot reported broken in its environment with `sbot problem`: a missing tool or file, a credential that
+/// doesn't work, an `sbot` error it can't fix. Nobody answers it; the user reads the project's open reports and
+/// dismisses them. The same bot reporting the same text again (trimmed, case aside) in the same run, or in the same
+/// chat outside a run, counts again on the open report instead of adding one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProblemReport {
+    pub id: String,
+    pub project_id: String,
+    /// The bot's words as it first reported them, trimmed: at most `bridge_proto::PROBLEM_MAX` characters.
+    pub text: String,
+    /// The bot that reported it, and its handle then. `bot_id` is None once the bot is deleted.
+    pub bot_id: Option<String>,
+    pub handle: String,
+    /// Where the bot first reported it: its chat, and the task, the run, the step and the visit when it worked in
+    /// one. Each is None outside one, and once it is deleted.
+    pub session_id: Option<String>,
+    pub work_item_id: Option<String>,
+    pub run_id: Option<String>,
+    pub step_id: Option<String>,
+    pub visit_id: Option<String>,
+    /// How often it was reported, first and last.
+    pub count: u32,
+    pub first_at: String,
+    pub last_at: String,
+}
+
 /// A delivery's draft pull request, as Sonata's last attempt to open it left it. The engine writes every field; no
 /// bot's words are in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

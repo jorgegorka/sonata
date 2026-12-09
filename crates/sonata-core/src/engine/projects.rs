@@ -242,9 +242,9 @@ impl Engine {
 
     pub fn event_project(&self, event: &UiEvent) -> Option<String> {
         let target = match event {
-            UiEvent::OrchestrationChanged { project_id, .. } | UiEvent::LessonsChanged { project_id } => {
-                return Some(project_id.clone())
-            }
+            UiEvent::OrchestrationChanged { project_id, .. }
+            | UiEvent::LessonsChanged { project_id }
+            | UiEvent::ProblemsChanged { project_id } => return Some(project_id.clone()),
             UiEvent::WorkItemsChanged { project_id } | UiEvent::WorkflowRunChanged { project_id, .. } => {
                 return project_id.clone()
             }
