@@ -359,8 +359,10 @@ function BotControls({ bot, edit, available, labelled, company, onEdit }: {
         {selectable(p) ? t(`providers.${p}`) : t("createBot.notInstalled", { name: t(`providers.${p}`) })}
       </option>)}
     </select>
+    {/* The column is narrow: a short placeholder, with the bot form's full hint on hover. */}
     <input className="delivery-model" aria-labelledby={labelled("model")} value={edit.model} spellCheck={false}
-      placeholder={t(modelPlaceholderKey(edit.provider))} onChange={(e) => onEdit({ model: e.target.value })} />
+      placeholder={edit.provider === "opencode" ? "provider/model" : t("createBot.effortDefault")}
+      title={t(modelPlaceholderKey(edit.provider))} onChange={(e) => onEdit({ model: e.target.value })} />
     {hasEffort
       ? <select className="delivery-effort" aria-labelledby={labelled("effort")} value={edit.effort}
         onChange={(e) => onEdit({ effort: e.target.value })}>

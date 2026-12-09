@@ -284,7 +284,8 @@ describe("the Delivery setup screen", () => {
     await render();
     expect([...host.querySelectorAll(".delivery-jobs-head span")].map((s) => s.textContent)).toEqual(["Job", "Bot", "Coding tool", "Model", "Effort", "AI company"]);
     const writer = job("Writes the code");
-    expect([writer.tool?.value, writer.model?.value, writer.model?.placeholder, writer.company]).toEqual(["claude", "", "Leave empty to use the default", "Anthropic"]);
+    expect([writer.tool?.value, writer.model?.value, writer.model?.placeholder, writer.company]).toEqual(["claude", "", "Default", "Anthropic"]);
+    expect(writer.model?.title).toBe("Leave empty to use the default");
     expect(writer.does).toBe("Does: Make the change, Reproduce the defect, Fix the defect, Write the spec, Plan the parts");
     expect([...writer.tool!.options].map((o) => [o.textContent, o.disabled])).toEqual([
       ["Claude Code", false], ["Codex", false], ["Grok", false], ["OpenCode", false]]);
@@ -295,7 +296,8 @@ describe("the Delivery setup screen", () => {
     expect(named(reviewer.model!.getAttribute("aria-labelledby"))).toEqual(["Reviews the code", "Model"]);
     const tester = job("Tests the result");
     expect([tester.tool?.value, tester.model?.value, tester.company]).toEqual(["opencode", "llama-3", "AI company unknown"]);
-    expect(tester.model?.placeholder).toBe("provider/model, e.g. opencode-go/kimi-k3. Leave empty to use OpenCode's default");
+    expect(tester.model?.placeholder).toBe("provider/model");
+    expect(tester.model?.title).toBe("provider/model, e.g. opencode-go/kimi-k3. Leave empty to use OpenCode's default");
     expect(tester.does).toBe("Does: Check the requirements");
     await choose(select("Tests the result"), "");
     expect([job("Tests the result").tool, job("Tests the result").model, job("Tests the result").company]).toEqual([null, null, undefined]);
