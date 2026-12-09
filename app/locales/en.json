@@ -1392,6 +1392,20 @@
     "noPending": "No pending tasks.",
     "loadFailed": "Could not refresh project status. Displayed information may be out of date.",
     "loading": "Loading project progress…",
+    "problems": {
+      "title": "Problems bots reported",
+      "intro": "What bots found broken while they worked, such as a missing tool, file or sign-in. Dismiss a problem once it's dealt with.",
+      "by": "@{{bot}} reported",
+      "byBot": "A bot reported",
+      "from": "In {{title}}",
+      "reported_one": "Reported on {{date}}",
+      "reported_other": "Reported {{count}} times, last on {{date}}",
+      "dismiss": "Dismiss",
+      "onCard": "@{{bot}} reported a problem: “{{text}}”",
+      "onCardByBot": "A bot reported a problem: “{{text}}”",
+      "more_one": "{{count}} more problem",
+      "more_other": "{{count}} more problems"
+    },
     "taskStatus": {
       "pending": "Pending",
       "working": "In progress",

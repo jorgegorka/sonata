@@ -4,8 +4,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ask } from "@tauri-apps/plugin-dialog";
 import type {
-  BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, RecordedReceipt, RoundView, RunGlance, TurnHold, TurnWaitsFor,
-  WorkItem, Workflow,
+  BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, ProblemReport, RecordedReceipt, RoundView, RunGlance, TurnHold,
+  TurnWaitsFor, WorkItem, Workflow,
 } from "../api";
 import { hasRoutes } from "../delivery";
 import { errorMessage } from "../errors";
@@ -14,10 +14,12 @@ import { useProject, useProjectApi } from "../projectContext";
 import type { Translate } from "../state";
 import { pauseText } from "../workflows";
 import { useLessons } from "./useLessons";
+import { useProblems, type ProblemsOf } from "./useProblems";
 import { useProjectOverview } from "./useProjectOverview";
 import { Button, Icon, PageHeader, withCode, withNode } from "./ui";
 import { MessageLink } from "./MessageLink";
 import LessonsPanel, { SuggestedLessons } from "./LessonsPanel";
+import ProblemsPanel, { DeliveryProblems } from "./ProblemsPanel";
 import ProjectBranchPanel from "./ProjectBranchPanel";
 import PublicationPanel from "./PublicationPanel";
 import ReceiptDetails from "./ReceiptDetails";
@@ -152,6 +154,7 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
   const { t } = useTranslation(); const project = useProject(); const api = useProjectApi();
   const { data, error, reload } = useProjectOverview();
   const { lessons, answered: lessonsAnswered } = useLessons(onError);
+  const { problems, of: problemsOf, answered: problemsAnswered } = useProblems(data?.deliveries.map(d => d.task.id) ?? null, onError);
   const setUp = useSetUp(onError);
   const [opened, setOpened] = useState<Opened | null>(null);
   const shown = opened?.api === api ? opened : null;
@@ -197,8 +200,9 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
           {data.deliveries.length === 0
             ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p>{primary}</div>
             : <ul className="delivery-list">{data.deliveries.map(d =>
-              <DeliveryCard key={d.task.id} delivery={d} lessons={lessons} onLessons={lessonsAnswered} onOpenTask={onOpenTask}
-                onResult={openResult} onChanged={reload} onError={onError} />)}</ul>}
+              <DeliveryCard key={d.task.id} delivery={d} lessons={lessons} onLessons={lessonsAnswered}
+                problems={ownProblems(problems, problemsOf, d)} onOpenTask={onOpenTask} onResult={openResult} onChanged={reload}
+                onError={onError} />)}</ul>}
           {data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
             <p className="muted">{t("overview.earlierHint")}</p>
             <ul className="overview-task-list">{data.earlier.map(earlier => {
@@ -230,16 +234,26 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
         {shown.message !== undefined && <ReceiptDetails receipts={shown.receipts} messageId={shown.delivery.result?.message_id} onError={onError} />}
         <Button onClick={() => onOpenTask(shown.delivery.task)}>{t("overview.openConversation")}</Button>
       </section>}
+      <ProblemsPanel problems={problems} of={problemsOf} deliveries={data.deliveries} workflows={workflows} onAnswer={problemsAnswered}
+        onOpenTask={onOpenTask} onError={onError} />
       <LessonsPanel lessons={lessons} onAnswer={lessonsAnswered} onError={onError} />
     </>}
   </section>;
 }
 
+/** The open problem reports of `delivery`, its own and its parts', the last reported first. A report the user dismissed
+ * leaves at once: `problems` is the list the dismissal answered with. */
+function ownProblems(problems: ProblemReport[] | null, of: ProblemsOf, delivery: DeliveryGlance): ProblemReport[] {
+  const own = of.get(delivery.task.id);
+  return own?.size ? problems?.filter(p => own.has(p.id)) ?? [] : [];
+}
+
 /** A delivery: its route's steps, where it stands, and what it waits for the user to answer. `lessons` is the project's
- * Lessons list, which says which of the lessons its reviews suggested still wait for the user. */
-function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onChanged, onError }: {
-  delivery: DeliveryGlance; lessons: Lesson[] | null; onLessons: (lessons: Lesson[]) => void; onOpenTask: (item: WorkItem) => void;
-  onResult: (d: DeliveryGlance) => void; onChanged: () => void; onError: (e: unknown) => void;
+ * Lessons list, which says which of the lessons its reviews suggested still wait for the user. `problems`: what its bots,
+ * and its parts' bots, reported broken and the user hasn't dismissed. */
+function DeliveryCard({ delivery, lessons, onLessons, problems, onOpenTask, onResult, onChanged, onError }: {
+  delivery: DeliveryGlance; lessons: Lesson[] | null; onLessons: (lessons: Lesson[]) => void; problems: ProblemReport[];
+  onOpenTask: (item: WorkItem) => void; onResult: (d: DeliveryGlance) => void; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const { t } = useTranslation();
   const api = useProjectApi();
@@ -283,6 +297,8 @@ function DeliveryCard({ delivery, lessons, onLessons, onOpenTask, onResult, onCh
       {parts.waiting?.pause && parts.waiting.run_id !== asks?.run_id && <WorkflowPause key={parts.waiting.run_id} glance={parts.waiting}
         onError={onError} headline={running?.task.workflow_run_id !== parts.waiting.run_id} />}
     </div>}
+    {/* What a bot reported broken is its words: quoted under its handle, cut to one line; the Overview's list has it all. */}
+    <DeliveryProblems problems={problems} />
     {copy.kind === "failed" && <>
       <p className="error">{t("overview.copyFailed")}</p>
       {/* Sonata's own error names folders and Git; it stays for whoever sets up the project to read. */}

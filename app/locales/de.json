@@ -1392,6 +1392,20 @@
     "noPending": "Keine ausstehenden Aufgaben.",
     "loadFailed": "Der Status konnte nicht aktualisiert werden. Die angezeigten Informationen können veraltet sein.",
     "loading": "Projektfortschritt wird geladen…",
+    "problems": {
+      "title": "Von Bots gemeldete Probleme",
+      "intro": "Was Bots bei der Arbeit kaputt vorfanden, etwa ein fehlendes Werkzeug, eine fehlende Datei oder einen fehlenden Zugang. Blenden Sie ein Problem aus, sobald es behoben ist.",
+      "by": "@{{bot}} meldete",
+      "byBot": "Ein Bot meldete",
+      "from": "In {{title}}",
+      "reported_one": "Gemeldet am {{date}}",
+      "reported_other": "{{count}}-mal gemeldet, zuletzt am {{date}}",
+      "dismiss": "Ausblenden",
+      "onCard": "@{{bot}} meldete ein Problem: „{{text}}“",
+      "onCardByBot": "Ein Bot meldete ein Problem: „{{text}}“",
+      "more_one": "{{count}} weiteres Problem",
+      "more_other": "{{count}} weitere Probleme"
+    },
     "taskStatus": {
       "pending": "Ausstehend",
       "working": "In Bearbeitung",

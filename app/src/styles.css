@@ -802,6 +802,21 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .lesson-edit .error-text, .overview-lessons > .error-text { margin: 6px 0 0; font-size: 12px; }
 .lesson-add { margin-top: 12px; display: flex; gap: 8px; max-width: 720px; }
 .lesson-add input { flex: 1; }
+/* What bots reported broken: their words quoted under their handles, as a lesson is. */
+.overview-problems { margin-top: 32px; }
+.overview-problems .overview-section-heading { margin-bottom: 4px; }
+.overview-problems > p { font-size: 12px; margin: 0; max-width: 65ch; }
+.problem-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.problem { border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; font-size: 13px; overflow-wrap: anywhere; }
+.problem-quote { margin: 0; }
+.problem-quote figcaption { font-size: 12px; color: var(--muted); }
+.problem-quote blockquote { margin: 4px 0 0; padding-left: 10px; border-left: 2px solid var(--border); white-space: pre-wrap; unicode-bidi: isolate; }
+.problem-meta { margin: 6px 0 0; font-size: 12px; }
+.problem-meta .link-button { text-align: left; overflow-wrap: anywhere; }
+.problem .actions { margin-top: 8px; }
+/* The card's line: the sentence carries the quote marks of the UI's language, so the quote adds none. */
+.delivery-problem { margin: 12px 0 0; font-size: 13px; color: var(--waits); overflow-wrap: anywhere; }
+.delivery-problem q { quotes: none; color: var(--text); unicode-bidi: isolate; }
 .delivery-lessons { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .delivery-lessons-title { margin: 0; font-weight: 550; }
 .delivery-lesson { margin-top: 6px; }

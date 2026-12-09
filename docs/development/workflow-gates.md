@@ -655,7 +655,12 @@ Added 2026-12-09. Two ways out for a bot whose environment is broken.
   project's open reports, or a task's and its subtasks'; `Engine::dismiss_problem`
   dismisses one (Tauri `list_problems`, `dismiss_problem`). Each change emits
   `problems_changed` with the project. AGENTS.md tells bots when to use it, and to
-  use it for an `sbot` error they can't fix.
+  use it for an `sbot` error they can't fix. The Overview lists the open reports
+  under **Problems bots reported** (`ProblemsPanel.tsx`, `useProblems.ts`): each
+  quoted as plain text under its bot's handle, with its count, when it was last
+  reported, the delivery it came from (a link to its task) and, for the delivery's
+  own run, the step, and a **Dismiss** button; a delivery's card quotes the newest
+  of its own and its parts' on one line, cut to 100 characters.
 
 ## 4. Validation rules and messages
 

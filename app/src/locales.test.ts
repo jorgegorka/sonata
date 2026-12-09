@@ -367,6 +367,27 @@ describe("en.json", () => {
     expect(en.workflowEditor.keepsLessons).toBe("The reviewer may suggest lessons for later work");
   });
 
+  it("has the strings of the problems bots reported, which quote the bot's words in each language's marks", async () => {
+    expect(en.overview.problems).toMatchObject({
+      title: "Problems bots reported",
+      by: "@{{bot}} reported",
+      onCard: "@{{bot}} reported a problem: “{{text}}”",
+      dismiss: "Dismiss",
+    });
+    expect([es, fr, de].map(file => file.overview.problems.onCard.match(/.\s?\{\{text\}\}\s?.$/)?.[0])).toEqual([
+      "«{{text}}»", "« {{text}} »", "„{{text}}“",
+    ]);
+    const t = await i18next.createInstance().init({
+      lng: "en",
+      resources: { en: { translation: en }, de: { translation: de } },
+      interpolation: { escapeValue: false },
+    });
+    expect(t("overview.problems.reported", { count: 1, date: "today" })).toBe("Reported on today");
+    expect(t("overview.problems.reported", { count: 3, date: "today" })).toBe("Reported 3 times, last on today");
+    expect(t("overview.problems.more", { count: 2 })).toBe("2 more problems");
+    expect(t("overview.problems.more", { count: 1, lng: "de" })).toBe("1 weiteres Problem");
+  });
+
   it("has the strings of a task's review depth", () => {
     expect([en.work.reviewDepth, en.work.reviewDepth_one, en.work.reviewDepth_none]).toEqual([
       "Review", "One reviewer", "No review",

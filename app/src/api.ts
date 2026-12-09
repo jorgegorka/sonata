@@ -341,6 +341,16 @@ export interface Lesson {
 }
 /** The most kept lessons that reach a delivery's bots, the newest (`LESSONS_SENT` in the engine's `model.rs`). */
 export const LESSONS_SENT = 10;
+/** What a bot reported broken around it with `sbot problem`, until the user dismisses it. `text` is the bot's words, at
+ * most 500 characters; `handle` the bot's handle then, and `bot_id` null once the bot is deleted. The `session_id` to
+ * `visit_id` fields say where it was first reported: the chat, and the task, run, step (its id in the run's definition)
+ * and visit it worked in; each null outside one. `count`: how often the same bot reported the same text in that run or
+ * chat. */
+export interface ProblemReport {
+  id: string; project_id: string; text: string; bot_id: string | null; handle: string;
+  session_id: string | null; work_item_id: string | null; run_id: string | null; step_id: string | null;
+  visit_id: string | null; count: number; first_at: string; last_at: string;
+}
 /** Where Sonata's attempt to open a delivery's draft pull request stands. `pushing` and `creating`: an attempt is under
  * way. `created`: Sonata opened it. `found`: an open one was there already, and Sonata pushed nothing. `uncertain`: Sonata
  * can't tell whether it was opened. `failed`: the attempt stopped before it opened anything. */
@@ -1048,6 +1058,11 @@ export function projectApi(projectId?: string) {
   /** Gives lesson `lessonId` the user's `text`: from then on it is the user's. */
   editLesson: (lessonId: string, text: string) => invoke<Lesson[]>("edit_lesson", { lessonId, text }),
   deleteLesson: (lessonId: string) => invoke<Lesson[]>("delete_lesson", { lessonId }),
+  /** The project's open problem reports, the last reported first: all of them, or with `taskId` those of that task and
+   * its subtasks. */
+  problems: (taskId?: string) => invoke<ProblemReport[]>("list_problems", { taskId: taskId ?? null }),
+  /** Dismisses the open problem report `problemId`; answers with the project's open reports. */
+  dismissProblem: (problemId: string) => invoke<ProblemReport[]>("dismiss_problem", { problemId }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),

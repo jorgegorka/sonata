@@ -107,8 +107,10 @@ no longer opens a draft pull request of its own.
   writes, such as **Make the change**, can now stop the run and say why, as a
   review step already could. The task waits in **Needs you**, where you ask the
   bot to try again or stop the run. Any bot can also report what is broken
-  around it without stopping its work, and Sonata keeps these reports for each
-  project.
+  around it without stopping its work. The Overview lists these reports under
+  **Problems bots reported**, in the bot's own words, with the delivery each
+  came from, how often it was reported and when. A delivery's card quotes the
+  newest of its own. **Dismiss** one once it's dealt with.
 - Updating the built-in Development pack now backs up the earlier workflows it
   removes, such as **Dev: Review change**, in the same file as the rest of what
   it replaces, so your changes to them can be imported back.

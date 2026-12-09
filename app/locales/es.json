@@ -1392,6 +1392,20 @@
     "noPending": "No hay tareas pendientes.",
     "loadFailed": "No se ha podido actualizar el estado. La información mostrada puede estar desactualizada.",
     "loading": "Cargando progreso del proyecto…",
+    "problems": {
+      "title": "Problemas que informaron los bots",
+      "intro": "Lo que los bots encontraron roto mientras trabajaban, como una herramienta, un archivo o un acceso que falta. Descarta un problema cuando esté resuelto.",
+      "by": "@{{bot}} informó",
+      "byBot": "Un bot informó",
+      "from": "En {{title}}",
+      "reported_one": "Informado el {{date}}",
+      "reported_other": "Informado {{count}} veces, la última el {{date}}",
+      "dismiss": "Descartar",
+      "onCard": "@{{bot}} informó de un problema: «{{text}}»",
+      "onCardByBot": "Un bot informó de un problema: «{{text}}»",
+      "more_one": "{{count}} problema más",
+      "more_other": "{{count}} problemas más"
+    },
     "taskStatus": {
       "pending": "Pendiente",
       "working": "En curso",

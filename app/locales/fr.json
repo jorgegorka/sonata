@@ -1392,6 +1392,20 @@
     "noPending": "Aucune tâche en attente.",
     "loadFailed": "Impossible d’actualiser l’état. Les informations affichées peuvent être obsolètes.",
     "loading": "Chargement de l’avancement du projet…",
+    "problems": {
+      "title": "Problèmes signalés par les bots",
+      "intro": "Ce que les bots ont trouvé cassé pendant leur travail, comme un outil, un fichier ou un accès manquant. Écartez un problème une fois qu’il est réglé.",
+      "by": "@{{bot}} a signalé",
+      "byBot": "Un bot a signalé",
+      "from": "Dans {{title}}",
+      "reported_one": "Signalé le {{date}}",
+      "reported_other": "Signalé {{count}} fois, la dernière le {{date}}",
+      "dismiss": "Écarter",
+      "onCard": "@{{bot}} a signalé un problème : « {{text}} »",
+      "onCardByBot": "Un bot a signalé un problème : « {{text}} »",
+      "more_one": "{{count}} autre problème",
+      "more_other": "{{count}} autres problèmes"
+    },
     "taskStatus": {
       "pending": "En attente",
       "working": "En cours",

@@ -33,8 +33,8 @@ your approval.
 - **Board** — follow every request from the moment you send it to its result, including the work
   bots handed to each other on the way. Hover over a card title to read it in full, including
   the original first line when Sonata generated a shortened title.
-- **Project Overview** — each delivery's steps and where it stands, what needs you, and the
-  lessons your bots get.
+- **Project Overview** — each delivery's steps and where it stands, what needs you, what your
+  bots reported broken, and the lessons they get.
 - **Skills** — a shared library of `SKILL.md` folders, copied into each bot that uses them.
 - **Workflows** — hand a request from bot to bot, one step at a time, branching on each step's
   outcome until it reaches `Done`. Steps can wait for your approval, repeat a review a limited
@@ -246,7 +246,9 @@ Sonata remembers your selection. Work continues in the other projects when you s
 
 Projects open on **Overview**. It lists each delivery with its route, the step it has
 reached and anything it needs from you, the tasks that need you or wait to start, and the
-project's lessons. **New delivery** starts a change to the project's code; see
+project's lessons. Under **Problems bots reported** it quotes what bots found broken while they
+worked, such as a missing tool or sign-in, with the delivery each came from; **Dismiss** one once
+it's dealt with. **New delivery** starts a change to the project's code; see
 [Development workflows](#development-workflows-optional). The task board remains available
 in the sidebar.
 
