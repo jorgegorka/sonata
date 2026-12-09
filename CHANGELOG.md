@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.0.3 — 2026-12-09
+
+x86_64 Omarchy package. The signed Apple Silicon download on the homepage
+remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
+The first launch upgrades the database. Sonata 2.0.2 and earlier cannot open
+that upgraded database. AppImage and DEB packages are still pending.
+
 ### One branch per project
 
 Deliveries of a project now take turns on one branch that Sonata keeps for the
