@@ -27,10 +27,11 @@ use sonata_core::{
     },
     envelope::code_span,
     model::{
-        ApprovalAnswer, BotStatus, BranchStatus, DeliveryRole, DeliveryRoles, DeliverySettings, DeliverySettingsInput,
-        DeliveryTurn, DeliveryView, Forge, Lesson, LessonState, Message, MessageKind, ProjectBranch, ProjectInput,
-        Provider, PublicationInput, ReviewDepth, RunGlance, RunStatus, RunView, Session, SetupStatus, TurnState, Visit,
-        BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED, REVIEW_NOT_SKIPPED, USER,
+        ApprovalAnswer, Bot, BotStatus, BranchStatus, DeliveryRole, DeliveryRoles, DeliverySettings,
+        DeliverySettingsInput, DeliveryTurn, DeliveryView, Forge, Lesson, LessonState, Message, MessageKind,
+        ProjectBranch, ProjectInput, Provider, PublicationInput, ReviewDepth, RunGlance, RunStatus, RunView, Session,
+        SetupStatus, TurnState, Visit, BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT, COPY_PROGRAMS_STOPPED,
+        REVIEW_NOT_SKIPPED, USER,
     },
     orchestration::{Executor, Orchestration, TaskState},
     paths::AppPaths,
@@ -1068,6 +1069,8 @@ struct Results {
     cleanup: serde_json::Map<String, Value>,
     /// Processes that only name the trial folder, such as someone watching its log: listed, never counted or stopped.
     observers: Vec<Value>,
+    /// The tokens and time of each bot step, read from the CLIs' own logs once Sonata has stopped (`record_usage`).
+    usage: Value,
     outcome: String,
     complete: bool,
 }
@@ -1101,7 +1104,7 @@ impl Results {
             "trial": self.head, "complete": self.complete, "outcome": self.outcome, "summary": summary,
             "checks": checks, "scenarios": self.scenario_ends, "actions": self.actions, "pauses": self.pauses,
             "overview_snapshots": self.snapshots, "receipts": self.receipts, "bots_started": self.bots_started,
-            "cleanup": self.cleanup, "observers": self.observers,
+            "cleanup": self.cleanup, "observers": self.observers, "usage": self.usage,
         })
     }
 
@@ -2120,6 +2123,8 @@ struct Trial {
     results: Mutex<Results>,
     project: OnceLock<String>,
     snapshots: AtomicU32,
+    /// What each scenario set bots to work on, in order, for `usage`.
+    worked: Mutex<Vec<(Scenario, Worked)>>,
 }
 
 impl Trial {
@@ -2479,6 +2484,10 @@ impl Trial {
         engine.shutdown().await;
         events.abort();
         watchdog.abort();
+        // Once every bot has stopped, so the CLIs' logs are complete.
+        if self.args.mode == Mode::Live {
+            self.record_usage(&engine, &paths);
+        }
         let stopped = guard.stopped.lock().unwrap().clone();
         match stopped {
             Some(Ok(())) => self.check("runtime_stopped", Status::Passed, "the Herdr session stopped", Value::Null),
@@ -2608,6 +2617,181 @@ impl Trial {
             format!("port {port}: {listeners:?}"),
             json!({"port": port, "listeners": listeners}),
         );
+    }
+
+    /// Records `usage`: each bot step the scenarios saw, with its time and the tokens its CLI's own log counts in it,
+    /// totals per scenario and for the trial, and a table at the end of the log. Of the logs, only the ids, times and
+    /// usage are read.
+    fn record_usage(&self, engine: &Engine, paths: &AppPaths) {
+        let steps = match self.project.get() {
+            Some(project) => self.usage_steps(engine, paths, project),
+            None => Err("the project was not set up".into()),
+        };
+        let steps = match steps {
+            Ok(steps) => steps,
+            Err(e) => {
+                self.say(format!("[usage] could not read the steps: {e}"));
+                self.results.lock().unwrap().usage = json!(format!("not_observed: {e}"));
+                return self.save();
+            }
+        };
+        let rows: Vec<(&str, UsageTotal)> = self
+            .args
+            .scenarios
+            .iter()
+            .map(|s| (s.name(), usage_total(&steps.iter().filter(|u| u.scenario == s.name()).collect::<Vec<_>>())))
+            .collect();
+        // The trial's time is its scenarios' own, without the harness's waits between them.
+        let total = UsageTotal {
+            seconds: rows.iter().map(|(_, t)| t.seconds).sum(),
+            ..usage_total(&steps.iter().collect::<Vec<_>>())
+        };
+        for line in usage_lines(&rows, &total) {
+            self.say(format!("[usage] {line}"));
+        }
+        let scenarios: Vec<Value> = rows
+            .iter()
+            .map(|(name, t)| {
+                let mut row = json!(t);
+                row["scenario"] = json!(name);
+                row
+            })
+            .collect();
+        self.results.lock().unwrap().usage =
+            json!({"read_at": now_stamp(), "steps": steps, "scenarios": scenarios, "total": total});
+        self.save();
+    }
+
+    /// Each bot step of what the scenarios set bots to work on (`worked`): the visits of the bot steps of each task's
+    /// run and its parts' runs, a task a bot works on with no workflow, and the chat with Master. Each with its time,
+    /// from its start to its hand-in (or its end), and the tokens its chat's CLI logged in the step's window
+    /// (`token_windows`).
+    fn usage_steps(&self, engine: &Engine, paths: &AppPaths, project: &str) -> Res<Vec<StepUsage>> {
+        let store = Store::open(&paths.db_path()).map_err(why)?.scoped(project);
+        let scoped = engine.request_project(Some(project), &[]).map_err(why)?;
+        let items = store.list_work_items().map_err(why)?;
+        let log = std::fs::read_to_string(self.layout.root.join("engine.log")).unwrap_or_default();
+        let worked = self.worked.lock().unwrap().clone();
+        let mut found: Vec<Found> = Vec::new();
+        for (scenario, work) in &worked {
+            let scenario = scenario.name();
+            match work {
+                Worked::Task(root) => {
+                    for item in items.iter().filter(|w| w.id == *root).chain(below(&items, root)) {
+                        let Some(run_id) = &item.workflow_run_id else {
+                            if let Some(session) = &item.primary_session_id {
+                                found.push(Found {
+                                    scenario,
+                                    delivery: Some(root.clone()),
+                                    task: Some(item.id.clone()),
+                                    workflow: None,
+                                    run: None,
+                                    step: "task".into(),
+                                    visit: 1,
+                                    session: session.clone(),
+                                    started_at: item.created_at.clone(),
+                                    ended_at: item.finished_at.clone(),
+                                });
+                            }
+                            continue;
+                        };
+                        let Some(run) = store.get_run(run_id).map_err(why)? else { continue };
+                        for visit in store.run_visits(run_id).map_err(why)? {
+                            let bot_step = run.def.steps.iter().any(|s| s.id == visit.step_id && s.kind.is_bot());
+                            let Some(session) = visit.session_id.filter(|_| bot_step) else { continue };
+                            found.push(Found {
+                                scenario,
+                                delivery: Some(root.clone()),
+                                task: Some(item.id.clone()),
+                                workflow: Some(run.name.clone()),
+                                run: Some(run.id.clone()),
+                                step: visit.step_id,
+                                visit: visit.n,
+                                session,
+                                started_at: visit.started_at,
+                                ended_at: visit.ended_at,
+                            });
+                        }
+                    }
+                }
+                // Master hands nothing in: the chat lasts until Master's last message in it.
+                Worked::Chat(session) => {
+                    let Some(chat) = store.get_session(session).map_err(why)? else { continue };
+                    let messages = store.messages_of_session(session).map_err(why)?;
+                    let last = messages.into_iter().filter(|m| m.sender == chat.bot_id).map(|m| m.created_at).max();
+                    found.push(Found {
+                        scenario,
+                        delivery: None,
+                        task: None,
+                        workflow: None,
+                        run: None,
+                        step: "chat".into(),
+                        visit: 1,
+                        session: session.clone(),
+                        started_at: chat.created_at,
+                        ended_at: last,
+                    });
+                }
+            }
+        }
+        let starts: Vec<(&str, i64)> =
+            found.iter().map(|f| (f.session.as_str(), millis(&f.started_at).unwrap_or_default())).collect();
+        let windows = token_windows(&starts);
+        let (claude, codex_sessions) = cli_log_dirs();
+        let now = chrono::Utc::now().timestamp_millis();
+        let earliest = found.iter().filter_map(|f| millis(&f.started_at)).min().unwrap_or(now);
+        let mut rollouts: Option<Vec<Rollout>> = None;
+        let mut answers: BTreeMap<String, Result<(Vec<Answer>, String), String>> = BTreeMap::new();
+        let mut steps = Vec::new();
+        for (f, until) in found.into_iter().zip(windows) {
+            let Some(chat) = store.get_session(&f.session).map_err(why)? else { continue };
+            let Some(bot) = store.get_bot(&chat.bot_id).map_err(why)? else { continue };
+            let read = answers.entry(f.session.clone()).or_insert_with(|| {
+                let codex: &[Rollout] = match bot.provider {
+                    Provider::Codex => rollouts.get_or_insert_with(|| codex_rollouts(&codex_sessions, earliest, now)),
+                    _ => &[],
+                };
+                let cwd = scoped.bot_folder(&bot.id).unwrap_or_else(|_| paths.bot_dir(&bot.handle));
+                let logs = CliLogs { claude: &claude, codex_sessions: &codex_sessions, rollouts: codex };
+                chat_answers(bot.provider, chat.provider_session_id.as_deref(), &cwd, &logs)
+            });
+            let start = millis(&f.started_at);
+            let (turns, tokens, source) = match (&*read, start) {
+                (Ok((all, source)), Some(start)) => {
+                    let zero =
+                        Tokens { cache_write: (bot.provider == Provider::Claude).then_some(0), ..Tokens::default() };
+                    let (turns, tokens) = answers_between(all, start, until, zero);
+                    (Some(turns), Some(tokens), source.clone())
+                }
+                (Ok(_), None) => (None, None, format!("unknown: the step's start {} is not a time", f.started_at)),
+                (Err(e), _) => (None, None, format!("unknown: {e}")),
+            };
+            let end = f.ended_at.as_deref().and_then(millis);
+            let handed =
+                start.and_then(|start| hand_ins(&log, &bot.handle, chat.number, start, end.map(|e| e + 1)).pop());
+            let seconds = start.map(|start| (handed.or(end).unwrap_or(now) - start) as f64 / 1000.0);
+            steps.push(StepUsage {
+                scenario: f.scenario,
+                delivery: f.delivery,
+                task: f.task,
+                workflow: f.workflow,
+                run: f.run,
+                step: f.step,
+                visit: f.visit,
+                bot: bot.handle,
+                provider: bot.provider.as_str(),
+                model: bot.model,
+                effort: None,
+                started_at: f.started_at,
+                handed_in_at: handed.and_then(stamp_millis),
+                ended_at: f.ended_at,
+                seconds,
+                turns,
+                tokens,
+                source,
+            });
+        }
+        Ok(steps)
     }
 }
 
@@ -3755,6 +3939,13 @@ impl Ctx<'_> {
         let shown: Vec<String> =
             seen.iter().map(|(handle, bot)| format!("{handle} on {}", text(&bot["provider"]))).collect();
         self.t.passed_if("bot_providers", ok, shown.join(", "), json!(seen));
+        // Each role's bot in the header, with the model Sonata starts it with (none: the CLI's own).
+        let role = |b: Option<&Bot>| b.map(|b| json!({"bot": b.handle, "provider": b.provider, "model": b.model}));
+        self.t.results.lock().unwrap().head["providers"] = json!({
+            "writer": role(bot(WRITER)), "reviewer": role(bot(REVIEWER)), "qa": role(bot(QA)),
+            "master": role(master.as_ref()),
+        });
+        self.t.save();
         if ids.len() != 3 {
             return Err("the bundle's bots are missing".into());
         }
@@ -4242,6 +4433,7 @@ impl Ctx<'_> {
         let created = self.scoped(&[]).and_then(|engine| engine.create_work_item(input).map_err(why));
         let item = self.pm(scenario, "create_work_item", Plan::Planned, detail, created)?;
         self.tasks.lock().unwrap().push(item.id.clone());
+        self.t.worked.lock().unwrap().push((scenario, Worked::Task(item.id.clone())));
         Ok(item)
     }
 
@@ -4542,6 +4734,9 @@ impl Ctx<'_> {
         .and_then(|r| r.map_err(why));
         let view = self.pm(scenario, "check_delivery_setup", Plan::Planned, json!({"title": title}), started)?;
         let task = view.check.task_id.clone();
+        if let Some(id) = &task {
+            self.t.worked.lock().unwrap().push((scenario, Worked::Task(id.clone())));
+        }
         let (since, mut beat) = (Instant::now(), Instant::now());
         let view = loop {
             let view = engine.delivery_settings().map_err(why)?;
@@ -5221,6 +5416,7 @@ impl Ctx<'_> {
         let sent = engine.start_session_with_message(&master.id, MASTER_MESSAGE, &[]).map_err(why);
         let detail = json!({"to": master.handle, "body": MASTER_MESSAGE});
         let (session, asked) = self.pm(scenario, "send_message", Plan::Planned, detail, sent)?;
+        self.t.worked.lock().unwrap().push((scenario, Worked::Chat(session.id.clone())));
         tokio::spawn(engine.pump_session(&session.id));
 
         let (since, mut beat, mut heard, mut quiet) = (Instant::now(), Instant::now(), 0, Instant::now());
@@ -8570,6 +8766,377 @@ impl FakeForge {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Usage: what each bot step spent, from the CLIs' own logs. Only their ids, times and usage are read; nothing of what
+// a bot or the PM wrote is kept.
+
+/// What a scenario set bots to work on.
+#[derive(Debug, Clone)]
+enum Worked {
+    /// A task the scenario created or started: the bot steps of its run and of its parts' runs, or the task itself
+    /// when a bot works on it with no workflow (the setup check).
+    Task(String),
+    /// The PM's chat with Master, by its id.
+    Chat(String),
+}
+
+/// A bot step as Sonata recorded it, before its tokens are read.
+struct Found {
+    scenario: &'static str,
+    delivery: Option<String>,
+    task: Option<String>,
+    workflow: Option<String>,
+    run: Option<String>,
+    step: String,
+    visit: u32,
+    /// The chat the bot worked in.
+    session: String,
+    started_at: String,
+    ended_at: Option<String>,
+}
+
+/// Tokens by class, as a CLI's log counts them. `input` is the input no cache served. `output` includes `reasoning`,
+/// which is there when the log names it. Codex's log has no class for cache writes, so it has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+struct Tokens {
+    input: u64,
+    cache_write: Option<u64>,
+    cache_read: u64,
+    output: u64,
+    reasoning: Option<u64>,
+}
+
+impl Tokens {
+    fn add(&mut self, more: &Tokens) {
+        let plus = |a: Option<u64>, b: Option<u64>| a.or(b).map(|_| a.unwrap_or(0) + b.unwrap_or(0));
+        self.input += more.input;
+        self.cache_write = plus(self.cache_write, more.cache_write);
+        self.cache_read += more.cache_read;
+        self.output += more.output;
+        self.reasoning = plus(self.reasoning, more.reasoning);
+    }
+}
+
+/// One answer of the model: when it came, in milliseconds, and what it spent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Answer {
+    at: i64,
+    tokens: Tokens,
+}
+
+/// A bot step's time and tokens, as `usage` lists it.
+#[derive(Debug, Clone, Serialize)]
+struct StepUsage {
+    scenario: &'static str,
+    /// The task the scenario created; none for the chat with Master.
+    delivery: Option<String>,
+    /// The task whose run it is: the delivery or one of its parts.
+    task: Option<String>,
+    workflow: Option<String>,
+    run: Option<String>,
+    step: String,
+    visit: u32,
+    bot: String,
+    provider: &'static str,
+    model: Option<String>,
+    effort: Option<String>,
+    started_at: String,
+    handed_in_at: Option<String>,
+    ended_at: Option<String>,
+    seconds: Option<f64>,
+    turns: Option<u64>,
+    tokens: Option<Tokens>,
+    source: String,
+}
+
+/// The totals of some steps. A step whose tokens are unknown counts in `unknown`, and its tokens as none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+struct UsageTotal {
+    steps: usize,
+    unknown: usize,
+    /// From the first step's start to the last step's hand-in or end; for the whole trial, its scenarios' summed.
+    seconds: f64,
+    /// The steps' own times summed: more than `seconds` when steps overlap, as a planner's visit spans its parts'.
+    step_seconds: f64,
+    turns: u64,
+    tokens: Tokens,
+}
+
+fn usage_total(steps: &[&StepUsage]) -> UsageTotal {
+    let mut total = UsageTotal { steps: steps.len(), ..UsageTotal::default() };
+    let mut span: Option<(i64, i64)> = None;
+    for step in steps {
+        total.unknown += usize::from(step.tokens.is_none());
+        total.turns += step.turns.unwrap_or(0);
+        if let Some(tokens) = &step.tokens {
+            total.tokens.add(tokens);
+        }
+        if let (Some(start), Some(seconds)) = (millis(&step.started_at), step.seconds) {
+            total.step_seconds += seconds;
+            let end = start + (seconds * 1000.0) as i64;
+            span = Some(span.map_or((start, end), |(first, last)| (first.min(start), last.max(end))));
+        }
+    }
+    total.seconds = span.map_or(0.0, |(first, last)| (last - first) as f64 / 1000.0);
+    total
+}
+
+/// The table at the end of the log: per scenario and for the trial, its steps, minutes and tokens by class.
+fn usage_lines(rows: &[(&str, UsageTotal)], total: &UsageTotal) -> Vec<String> {
+    let line = |name: &str, t: &UsageTotal| {
+        let tokens = &t.tokens;
+        format!(
+            "{name:<16} {:>5} {:>7.1} {:>10} {:>12} {:>12} {:>9} {:>7}",
+            t.steps,
+            t.seconds / 60.0,
+            tokens.input,
+            tokens.cache_write.unwrap_or(0),
+            tokens.cache_read,
+            tokens.output,
+            t.unknown
+        )
+    };
+    let head = format!(
+        "{:<16} {:>5} {:>7} {:>10} {:>12} {:>12} {:>9} {:>7}",
+        "scenario", "steps", "minutes", "input", "cache write", "cache read", "output", "unknown"
+    );
+    std::iter::once(head).chain(rows.iter().map(|(name, t)| line(name, t))).chain([line("trial", total)]).collect()
+}
+
+/// Where each step's tokens end, for steps given as (chat, start in milliseconds): when the next step in the same chat
+/// starts, none for a chat's last step. A step's tokens are its chat's from its start until then, so what a bot
+/// writes after its hand-in counts for its step. Steps of one bot in different chats (a Large feature's planner and
+/// its parts) are in different logs and never share tokens. If two steps of one chat overlapped, each token would go
+/// to the one that started last before it.
+fn token_windows(steps: &[(&str, i64)]) -> Vec<Option<i64>> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, (chat, start))| {
+            steps
+                .iter()
+                .enumerate()
+                .filter(|(j, (other, at))| other == chat && (at > start || (at == start && *j > i)))
+                .map(|(_, (_, at))| *at)
+                .min()
+        })
+        .collect()
+}
+
+/// How many of `answers` came from `from` until `to` (none: no end), and their tokens added to `zero`.
+fn answers_between(answers: &[Answer], from: i64, to: Option<i64>, zero: Tokens) -> (u64, Tokens) {
+    answers.iter().filter(|a| a.at >= from && to.is_none_or(|to| a.at < to)).fold((0, zero), |(n, mut sum), a| {
+        sum.add(&a.tokens);
+        (n + 1, sum)
+    })
+}
+
+/// The answers in a Claude Code transcript. One answer can fill several lines, each with its id and the same usage:
+/// it counts once, at its first line. `seen` holds the ids already counted, across a session's transcript and its
+/// sub-agents'.
+fn claude_answers(text: &str, seen: &mut BTreeSet<String>) -> Vec<Answer> {
+    text.lines()
+        .filter(|line| line.contains("\"assistant\""))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|entry| entry["type"] == "assistant")
+        .filter_map(|entry| {
+            let usage = &entry["message"]["usage"];
+            let id = entry["message"]["id"].as_str()?;
+            let at = millis(entry["timestamp"].as_str()?)?;
+            let n = |key: &str| usage[key].as_u64();
+            let tokens = Tokens {
+                input: n("input_tokens")?,
+                cache_write: Some(n("cache_creation_input_tokens").unwrap_or(0)),
+                cache_read: n("cache_read_input_tokens").unwrap_or(0),
+                output: n("output_tokens")?,
+                reasoning: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
+            };
+            seen.insert(id.to_string()).then_some(Answer { at, tokens })
+        })
+        .collect()
+}
+
+/// The answers in a Codex rollout. Its `token_count` events carry the session's running totals, with the cached input
+/// inside the input and the reasoning inside the output: each answer is the difference from the last total. The same
+/// total again is the same answer; a smaller one means the count started over.
+fn codex_answers(text: &str) -> Vec<Answer> {
+    let mut last: Option<[u64; 4]> = None;
+    let mut answers = Vec::new();
+    for entry in
+        text.lines().filter(|l| l.contains("token_count")).filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
+            continue;
+        }
+        let total = &entry["payload"]["info"]["total_token_usage"];
+        let n = |key: &str| total[key].as_u64();
+        let (Some(at), Some(input), Some(cached), Some(output)) = (
+            entry["timestamp"].as_str().and_then(millis),
+            n("input_tokens"),
+            n("cached_input_tokens"),
+            n("output_tokens"),
+        ) else {
+            continue;
+        };
+        let reasoning = n("reasoning_output_tokens");
+        let now = [input, cached, output, reasoning.unwrap_or(0)];
+        let before = match last {
+            Some(before) if before == now => continue,
+            Some(before) if now.iter().zip(before).all(|(now, before)| *now >= before) => before,
+            _ => [0; 4],
+        };
+        last = Some(now);
+        let spent = [0, 1, 2, 3].map(|i| now[i] - before[i]);
+        let tokens = Tokens {
+            input: spent[0].saturating_sub(spent[1]),
+            cache_write: None,
+            cache_read: spent[1],
+            output: spent[2],
+            reasoning: reasoning.map(|_| spent[3]),
+        };
+        answers.push(Answer { at, tokens });
+    }
+    answers
+}
+
+/// The folder Claude Code keeps a working folder's sessions in: its path with every character but ASCII letters and
+/// digits turned into `-`.
+fn claude_folder(cwd: &Path) -> String {
+    cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// A Claude session's transcript, then its sub-agents' (`<id>/subagents/*.jsonl` beside it). It is looked for in the
+/// folder of the bot's working folder `cwd`, then in any folder under `projects`.
+fn claude_transcripts(projects: &Path, cwd: &Path, id: &str) -> Option<Vec<PathBuf>> {
+    let name = format!("{id}.jsonl");
+    let dir = Some(projects.join(claude_folder(cwd))).filter(|dir| dir.join(&name).is_file()).or_else(|| {
+        std::fs::read_dir(projects).ok()?.flatten().map(|e| e.path()).find(|dir| dir.join(&name).is_file())
+    })?;
+    let mut agents: Vec<PathBuf> = std::fs::read_dir(dir.join(id).join("subagents"))
+        .map(|found| {
+            found.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect()
+        })
+        .unwrap_or_default();
+    agents.sort();
+    Some(std::iter::once(dir.join(&name)).chain(agents).collect())
+}
+
+/// A Codex rollout file, with its own thread id and the id of the session it belongs to, which for a sub-agent's
+/// rollout is the thread that started it.
+#[derive(Debug, Clone, PartialEq)]
+struct Rollout {
+    path: PathBuf,
+    id: String,
+    session: String,
+}
+
+/// The ids in a rollout's first line, its `session_meta`.
+fn rollout_ids(first: &str) -> Option<(String, String)> {
+    let meta: Value = serde_json::from_str(first).ok()?;
+    let payload = (meta["type"] == "session_meta").then_some(&meta["payload"])?;
+    let id = payload["id"].as_str()?.to_string();
+    let session = payload["session_id"].as_str().map_or_else(|| id.clone(), str::to_string);
+    Some((id, session))
+}
+
+/// The rollouts Codex filed under `sessions/YYYY/MM/DD` for the local days from `from` to `to` (milliseconds), a day
+/// either side.
+fn codex_rollouts(sessions: &Path, from: i64, to: i64) -> Vec<Rollout> {
+    use std::io::BufRead;
+    let day =
+        |at: i64| chrono::DateTime::from_timestamp_millis(at).map(|t| t.with_timezone(&chrono::Local).date_naive());
+    let (Some(first), Some(last)) = (day(from).and_then(|d| d.pred_opt()), day(to).and_then(|d| d.succ_opt())) else {
+        return vec![];
+    };
+    let mut found = Vec::new();
+    for date in first.iter_days().take_while(|d| *d <= last) {
+        let Ok(files) = std::fs::read_dir(sessions.join(date.format("%Y/%m/%d").to_string())) else { continue };
+        for path in files.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")) {
+            let mut first_line = String::new();
+            let read = std::fs::File::open(&path).map(std::io::BufReader::new);
+            if read.and_then(|mut r| r.read_line(&mut first_line)).is_err() {
+                continue;
+            }
+            if let Some((id, session)) = rollout_ids(&first_line) {
+                found.push(Rollout { path, id, session });
+            }
+        }
+    }
+    found
+}
+
+/// A Codex thread's rollout, then its sub-agents'.
+fn codex_thread_files(rollouts: &[Rollout], thread: &str) -> Vec<PathBuf> {
+    let own = rollouts.iter().filter(|r| r.id == thread);
+    let agents = rollouts.iter().filter(|r| r.session == thread && r.id != thread);
+    own.chain(agents).map(|r| r.path.clone()).collect()
+}
+
+/// Where the CLIs keep their logs, read only: Claude Code's transcripts under `CLAUDE_CONFIG_DIR` or `~/.claude`,
+/// Codex's rollouts under `CODEX_HOME` or `~/.codex`.
+fn cli_log_dirs() -> (PathBuf, PathBuf) {
+    let home = dirs::home_dir().unwrap_or_default();
+    let dir = |var: &str, default: &str| std::env::var_os(var).map_or_else(|| home.join(default), PathBuf::from);
+    (dir("CLAUDE_CONFIG_DIR", ".claude").join("projects"), dir("CODEX_HOME", ".codex").join("sessions"))
+}
+
+struct CliLogs<'a> {
+    claude: &'a Path,
+    codex_sessions: &'a Path,
+    rollouts: &'a [Rollout],
+}
+
+/// The model's answers in the chat whose CLI session is `id`, from the CLI's own log, with where they were read; or
+/// why they could not be. A log with no answer at all is not read as none spent.
+fn chat_answers(
+    provider: Provider,
+    id: Option<&str>,
+    cwd: &Path,
+    logs: &CliLogs,
+) -> Result<(Vec<Answer>, String), String> {
+    let id = id.ok_or("Sonata has no CLI session id for the chat")?;
+    let (files, what) = match provider {
+        Provider::Claude => {
+            let files = claude_transcripts(logs.claude, cwd, id);
+            (
+                files.ok_or_else(|| format!("no transcript {id}.jsonl under {}", logs.claude.display()))?,
+                "Claude transcript",
+            )
+        }
+        Provider::Codex => {
+            let files = codex_thread_files(logs.rollouts, id);
+            if files.is_empty() {
+                return Err(format!("no rollout of thread {id} under {}", logs.codex_sessions.display()));
+            }
+            (files, "Codex rollout")
+        }
+        other => return Err(format!("the trial reads no usage from {}", other.as_str())),
+    };
+    let mut seen = BTreeSet::new();
+    let mut answers = Vec::new();
+    for file in &files {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("could not read {}: {e}", file.display()))?;
+        answers.extend(match provider {
+            Provider::Claude => claude_answers(&text, &mut seen),
+            _ => codex_answers(&text),
+        });
+    }
+    if answers.is_empty() {
+        return Err(format!("no answer with usage in {}", files[0].display()));
+    }
+    answers.sort_by_key(|a| a.at);
+    let agents = match files.len() - 1 {
+        0 => String::new(),
+        n => format!(" and {n} sub-agent log(s)"),
+    };
+    Ok((answers, format!("{what} {}{agents}", files[0].display())))
+}
+
+/// A time in milliseconds as the engine writes times.
+fn stamp_millis(at: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp_millis(at).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -8623,7 +9190,13 @@ async fn main() -> ExitCode {
         "timeout_minutes": args.minutes.iter().map(|(s, m)| (s.name(), *m)).collect::<BTreeMap<_, _>>(),
         "allow_pm_recovery": args.allow_pm_recovery, "answer": args.answer, "port": args.port,
         "root": layout.root, "data_dir": layout.data, "bots_root": layout.bots, "fixture": layout.fixture(),
-        "providers": {"writer": "codex", "reviewer": "claude", "qa": "claude", "master": "claude", "model": null},
+        // As the trial sets the bots up, with no model (the CLI's own); `set_up` records them as Sonata holds them.
+        "providers": {
+            "writer": {"bot": WRITER, "provider": "codex", "model": null},
+            "reviewer": {"bot": REVIEWER, "provider": "claude", "model": null},
+            "qa": {"bot": QA, "provider": "claude", "model": null},
+            "master": {"bot": null, "provider": "claude", "model": null},
+        },
         "started_at": now_stamp(),
     });
     let results = Results {
@@ -8641,6 +9214,7 @@ async fn main() -> ExitCode {
         bots_started: vec![],
         cleanup: serde_json::Map::new(),
         observers: vec![],
+        usage: json!(if args.mode == Mode::Dry { Status::SkippedDry } else { Status::NotObserved }),
         outcome: "running".into(),
         complete: false,
     };
@@ -8652,6 +9226,7 @@ async fn main() -> ExitCode {
         results: Mutex::new(results),
         project: OnceLock::new(),
         snapshots: AtomicU32::new(0),
+        worked: Mutex::new(Vec::new()),
     };
     if trial.run().await {
         ExitCode::SUCCESS
@@ -9169,6 +9744,7 @@ mod tests {
             bots_started: vec![],
             cleanup: serde_json::Map::new(),
             observers: vec![json!({"pid": 20, "command": "tail -f trial.log", "cwd": null})],
+            usage: json!({"steps": []}),
             outcome: "finished".into(),
             complete: true,
         };
@@ -9196,6 +9772,7 @@ mod tests {
         assert_eq!(json["summary"]["failed"], 1);
         assert_eq!(results.failed(), ["qf_finished"]);
         assert_eq!(json["observers"][0]["command"], "tail -f trial.log", "listed, not counted");
+        assert_eq!(json["usage"], json!({"steps": []}));
     }
 
     /// A trial in `dir` as `main` makes it, with nothing recorded yet.
@@ -9217,6 +9794,7 @@ mod tests {
             bots_started: vec![],
             cleanup: serde_json::Map::new(),
             observers: vec![],
+            usage: json!(if args.mode == Mode::Dry { Status::SkippedDry } else { Status::NotObserved }),
             outcome: "running".into(),
             complete: false,
         };
@@ -9229,6 +9807,7 @@ mod tests {
             results: Mutex::new(results),
             project: OnceLock::new(),
             snapshots: AtomicU32::new(0),
+            worked: Mutex::new(Vec::new()),
         }
     }
 
@@ -9260,6 +9839,7 @@ mod tests {
         assert_eq!(saved["outcome"], error.as_str());
         assert_eq!(saved["complete"], true);
         assert_eq!(saved["summary"]["failed"], 1);
+        assert_eq!(saved["usage"], "skipped (dry)");
     }
 
     #[test]
@@ -9276,6 +9856,7 @@ mod tests {
         assert_eq!(results.records["trial_outcome"].detail, refused);
         assert_eq!(results.outcome, refused);
         assert!(results.complete);
+        assert_eq!(results.json()["usage"], "not_observed", "no step was seen, which is not none spent");
     }
 
     #[test]
@@ -11353,5 +11934,239 @@ list
         assert_eq!(nothing_new_status(&again, (0, 0, 1), Some(&shown), &up).0, Status::Failed, "edited");
         assert_eq!(nothing_new_status(&again, (0, 0, 0), Some("Pull request updated"), &up).0, Status::Failed);
         assert_eq!(nothing_new_status(&Err("no".into()), (0, 0, 0), Some(&shown), &up).0, Status::Failed);
+    }
+
+    /// A Claude Code transcript line of the model's: its id, time and usage, with no words.
+    fn claude_line(id: &str, at: &str, usage: Value) -> String {
+        json!({"type": "assistant", "timestamp": at, "isSidechain": false,
+               "message": {"id": id, "role": "assistant", "content": [], "usage": usage}})
+        .to_string()
+    }
+
+    fn claude_usage(input: u64, write: u64, read: u64, output: u64, thinking: u64) -> Value {
+        json!({"input_tokens": input, "cache_creation_input_tokens": write, "cache_read_input_tokens": read,
+               "output_tokens": output, "output_tokens_details": {"thinking_tokens": thinking}})
+    }
+
+    /// A Codex `token_count` event with the session's running totals.
+    fn codex_line(at: &str, input: u64, cached: u64, output: u64, reasoning: u64) -> String {
+        json!({"timestamp": at, "type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": input, "cached_input_tokens": cached,
+                                  "cache_write_input_tokens": 0, "output_tokens": output,
+                                  "reasoning_output_tokens": reasoning, "total_tokens": input + output},
+            "last_token_usage": {}}}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_claude_transcript_counts_each_answer_once_at_its_first_line() {
+        let at = |t: &str| millis(t).unwrap();
+        let text = [
+            json!({"type": "user", "timestamp": "2026-12-08T17:35:00.000Z", "message": {"role": "user"}}).to_string(),
+            claude_line("msg_1", "2026-12-08T17:35:12.963Z", claude_usage(2, 24317, 19617, 211, 27)),
+            claude_line("msg_1", "2026-12-08T17:35:14.165Z", claude_usage(2, 24317, 19617, 211, 27)),
+            "{\"type\":\"assistant\", cut off".to_string(),
+            json!({"type": "assistant", "timestamp": "2026-12-08T17:35:15.000Z", "message": {"id": "msg_x"}})
+                .to_string(),
+            claude_line("msg_2", "2026-12-08T17:35:15.750Z", json!({"input_tokens": 2, "output_tokens": 137})),
+        ]
+        .join("\n");
+        let mut seen = BTreeSet::new();
+        let answers = claude_answers(&text, &mut seen);
+        let first = Tokens { input: 2, cache_write: Some(24317), cache_read: 19617, output: 211, reasoning: Some(27) };
+        let second = Tokens { input: 2, cache_write: Some(0), cache_read: 0, output: 137, reasoning: None };
+        assert_eq!(
+            answers,
+            [
+                Answer { at: at("2026-12-08T17:35:12.963Z"), tokens: first },
+                Answer { at: at("2026-12-08T17:35:15.750Z"), tokens: second }
+            ]
+        );
+        // A sub-agent's transcript read after it counts only answers not seen yet.
+        let agent = [
+            claude_line("msg_2", "2026-12-08T17:35:15.750Z", claude_usage(2, 0, 0, 137, 0)),
+            claude_line("msg_3", "2026-12-08T17:36:00.000Z", claude_usage(3, 10, 20, 30, 0)),
+        ]
+        .join("\n");
+        let more = claude_answers(&agent, &mut seen);
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].tokens.cache_read, 20);
+    }
+
+    #[test]
+    fn a_codex_rollout_spends_the_difference_of_its_running_totals() {
+        let at = |t: &str| millis(t).unwrap();
+        let text = [
+            json!({"timestamp": "2026-12-08T17:15:24.470Z", "type": "session_meta",
+                   "payload": {"id": "t1", "session_id": "t1"}})
+            .to_string(),
+            json!({"timestamp": "2026-12-08T17:15:25.000Z", "type": "event_msg",
+                   "payload": {"type": "token_count", "info": null}})
+            .to_string(),
+            codex_line("2026-12-08T17:15:31.769Z", 18132, 11904, 223, 0),
+            codex_line("2026-12-08T17:15:31.800Z", 18132, 11904, 223, 0),
+            codex_line("2026-12-08T17:16:31.908Z", 79533, 69888, 2699, 1034),
+            // The count started over, as a new process's might.
+            codex_line("2026-12-08T17:20:00.000Z", 1000, 400, 50, 10),
+        ]
+        .join("\n");
+        let answers = codex_answers(&text);
+        let tokens = |input, read, output, reasoning| Tokens {
+            input,
+            cache_write: None,
+            cache_read: read,
+            output,
+            reasoning: Some(reasoning),
+        };
+        assert_eq!(
+            answers,
+            [
+                Answer { at: at("2026-12-08T17:15:31.769Z"), tokens: tokens(18132 - 11904, 11904, 223, 0) },
+                Answer {
+                    at: at("2026-12-08T17:16:31.908Z"),
+                    tokens: tokens((79533 - 18132) - (69888 - 11904), 69888 - 11904, 2699 - 223, 1034)
+                },
+                Answer { at: at("2026-12-08T17:20:00.000Z"), tokens: tokens(600, 400, 50, 10) },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_codex_threads_files_are_its_rollout_and_its_sub_agents() {
+        let meta = |id: &str, session: &str| {
+            json!({"type": "session_meta", "payload": {"id": id, "session_id": session, "cwd": "/x"}}).to_string()
+        };
+        assert_eq!(rollout_ids(&meta("a", "a")), Some(("a".into(), "a".into())));
+        assert_eq!(rollout_ids(&meta("b", "a")), Some(("b".into(), "a".into())));
+        assert_eq!(rollout_ids(&codex_line("2026-12-08T17:15:31.769Z", 1, 0, 1, 0)), None);
+        let rollout = |path: &str, id: &str, session: &str| Rollout {
+            path: PathBuf::from(path),
+            id: id.into(),
+            session: session.into(),
+        };
+        let all = [
+            rollout("/s/agent.jsonl", "b", "a"),
+            rollout("/s/main.jsonl", "a", "a"),
+            rollout("/s/other.jsonl", "c", "c"),
+        ];
+        assert_eq!(codex_thread_files(&all, "a"), [PathBuf::from("/s/main.jsonl"), PathBuf::from("/s/agent.jsonl")]);
+        assert!(codex_thread_files(&all, "z").is_empty());
+    }
+
+    #[test]
+    fn a_claude_sessions_files_are_found_by_its_id_with_its_sub_agents() {
+        let cwd = Path::new("/private/tmp/sonata-flow-qa/live6a-20261208-183201/bots/.projects/p1/dev-qa");
+        assert_eq!(claude_folder(cwd), "-private-tmp-sonata-flow-qa-live6a-20261208-183201-bots--projects-p1-dev-qa");
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path();
+        let own = projects.join(claude_folder(cwd));
+        std::fs::create_dir_all(own.join("s1").join("subagents")).unwrap();
+        std::fs::write(own.join("s1.jsonl"), "").unwrap();
+        std::fs::write(own.join("s1").join("subagents").join("agent-b.jsonl"), "").unwrap();
+        std::fs::write(own.join("s1").join("subagents").join("agent-b.meta.json"), "{}").unwrap();
+        std::fs::write(own.join("s1").join("subagents").join("agent-a.jsonl"), "").unwrap();
+        let found = claude_transcripts(projects, cwd, "s1").unwrap();
+        let names: Vec<String> = found.iter().map(|p| p.strip_prefix(&own).unwrap().display().to_string()).collect();
+        assert_eq!(names, ["s1.jsonl", "s1/subagents/agent-a.jsonl", "s1/subagents/agent-b.jsonl"]);
+        // Kept in another folder: found there.
+        std::fs::create_dir_all(projects.join("elsewhere")).unwrap();
+        std::fs::write(projects.join("elsewhere").join("s2.jsonl"), "").unwrap();
+        assert_eq!(claude_transcripts(projects, cwd, "s2").unwrap(), [projects.join("elsewhere").join("s2.jsonl")]);
+        assert_eq!(claude_transcripts(projects, cwd, "s3"), None);
+
+        // What a chat's log gives, or why it gives nothing.
+        let logs = CliLogs { claude: projects, codex_sessions: projects, rollouts: &[] };
+        let line = claude_line("msg_1", "2026-12-08T17:35:12.963Z", claude_usage(2, 10, 20, 30, 0));
+        std::fs::write(own.join("s1.jsonl"), format!("{line}\n")).unwrap();
+        let (answers, source) = chat_answers(Provider::Claude, Some("s1"), cwd, &logs).unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(source.starts_with("Claude transcript ") && source.ends_with(" and 2 sub-agent log(s)"), "{source}");
+        let unknown = |provider, id| chat_answers(provider, id, cwd, &logs).unwrap_err();
+        assert!(unknown(Provider::Claude, Some("s2")).starts_with("no answer with usage in "), "an empty log is not 0");
+        assert!(unknown(Provider::Claude, Some("s3")).starts_with("no transcript s3.jsonl under "));
+        assert!(unknown(Provider::Claude, None).contains("no CLI session id"));
+        assert!(unknown(Provider::Codex, Some("t1")).starts_with("no rollout of thread t1 under "));
+        assert_eq!(unknown(Provider::Grok, Some("g1")), "the trial reads no usage from grok");
+    }
+
+    #[test]
+    fn a_steps_tokens_are_its_chats_from_its_start_until_the_next_step_in_that_chat() {
+        let at = |t: &str| millis(t).unwrap();
+        let (spec, change, review, part) = (
+            at("2026-12-08T17:00:00Z"),
+            at("2026-12-08T17:10:00Z"),
+            at("2026-12-08T17:05:00Z"),
+            at("2026-12-08T17:12:00Z"),
+        );
+        // The writer's chat has the spec then the change; the reviewer's and a part's are other chats, at the same time.
+        let steps = [("writer", spec), ("reviewer", review), ("writer", change), ("part", part)];
+        assert_eq!(token_windows(&steps), [Some(change), None, None, None]);
+        assert_eq!(token_windows(&[("a", spec), ("a", spec)]), [Some(spec), None], "the same start: the later one");
+
+        let answer = |t: &str, output| Answer { at: at(t), tokens: Tokens { output, ..Tokens::default() } };
+        let writer = [
+            answer("2026-12-08T17:01:00Z", 10),
+            // After the spec's hand-in, before the change starts: still the spec's.
+            answer("2026-12-08T17:09:59Z", 1),
+            answer("2026-12-08T17:10:00Z", 100),
+            answer("2026-12-08T17:30:00Z", 1000),
+        ];
+        let zero = Tokens { cache_write: Some(0), ..Tokens::default() };
+        let (turns, tokens) = answers_between(&writer, spec, Some(change), zero);
+        assert_eq!((turns, tokens.output, tokens.cache_write), (2, 11, Some(0)));
+        let (turns, tokens) = answers_between(&writer, change, None, Tokens::default());
+        assert_eq!((turns, tokens.output, tokens.cache_write), (2, 1100, None));
+        assert_eq!(answers_between(&writer, at("2026-12-08T18:00:00Z"), None, zero), (0, zero), "none spent");
+    }
+
+    fn step_usage(scenario: &'static str, start: &str, seconds: f64, tokens: Option<Tokens>) -> StepUsage {
+        StepUsage {
+            scenario,
+            delivery: Some("t1".into()),
+            task: Some("t1".into()),
+            workflow: Some(QUICK_FIX.into()),
+            run: Some("r1".into()),
+            step: "change".into(),
+            visit: 1,
+            bot: WRITER.into(),
+            provider: "codex",
+            model: None,
+            effort: None,
+            started_at: start.into(),
+            handed_in_at: None,
+            ended_at: None,
+            seconds: Some(seconds),
+            turns: tokens.map(|_| 2),
+            tokens,
+            source: if tokens.is_some() { "Codex rollout /r.jsonl".into() } else { "unknown: no rollout".into() },
+        }
+    }
+
+    #[test]
+    fn usage_totals_span_their_steps_and_count_the_unknown_apart() {
+        let codex = Tokens { input: 100, cache_write: None, cache_read: 1000, output: 50, reasoning: Some(20) };
+        let claude = Tokens { input: 3, cache_write: Some(500), cache_read: 4000, output: 70, reasoning: Some(5) };
+        // A planner's visit spans its part's: the steps' own times add up to more than the scenario took.
+        let steps = [
+            step_usage("large-feature", "2026-12-08T17:00:00.000Z", 600.0, Some(codex)),
+            step_usage("large-feature", "2026-12-08T17:02:00.000Z", 120.0, Some(claude)),
+            step_usage("large-feature", "2026-12-08T17:04:00.000Z", 60.0, None),
+        ];
+        let total = usage_total(&steps.iter().collect::<Vec<_>>());
+        let tokens = Tokens { input: 103, cache_write: Some(500), cache_read: 5000, output: 120, reasoning: Some(25) };
+        assert_eq!(total, UsageTotal { steps: 3, unknown: 1, seconds: 600.0, step_seconds: 780.0, turns: 4, tokens });
+        let only_codex = usage_total(&[&steps[0]]);
+        assert_eq!(only_codex.tokens.cache_write, None, "Codex logs no cache writes");
+        assert_eq!(usage_total(&[]), UsageTotal::default());
+
+        let lines = usage_lines(&[("large-feature", total.clone()), ("quick-fix", UsageTotal::default())], &total);
+        assert_eq!(lines.len(), 4);
+        let cells = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(cells(&lines[1]), ["large-feature", "3", "10.0", "103", "500", "5000", "120", "1"]);
+        assert_eq!(cells(&lines[2]), ["quick-fix", "0", "0.0", "0", "0", "0", "0", "0"]);
+        assert_eq!(cells(&lines[3])[0], "trial");
+        let step = serde_json::to_value(&steps[2]).unwrap();
+        assert_eq!((step["tokens"].clone(), step["turns"].clone()), (Value::Null, Value::Null), "unknown is not 0");
+        assert!(text(&step["source"]).starts_with("unknown: "));
     }
 }

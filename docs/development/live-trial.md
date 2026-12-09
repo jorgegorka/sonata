@@ -185,7 +185,26 @@ Everything goes into the trial folder:
   with that text whenever the trial did not finish, whatever the other checks saw. `pauses` lists every stop by its
   `kind`; `observers` lists the processes the leftover check left alone. `bots_started` lists every bot start with
   its pane, its CLI's kind (`claude`, `codex`), the arguments it was started with and the environment Sonata set
-  for it.
+  for it. The header's `providers` names each role's bot with its provider and model (none: the CLI's own).
+- `usage` in `results.json`: what each bot step spent, read once Sonata has stopped from the CLIs' own logs, of
+  which only ids, times and usage are read. It is `skipped (dry)` in a dry run and `not_observed` when Sonata never
+  ran. A step is a visit of a workflow's bot step (a part's too), the setup check's task (`step` is `task`) or the
+  PM's chat with Master (`chat`). Each names its `scenario`, `delivery` (the task the scenario created), `task` (that
+  task or its part), `workflow`, `run`, `step` (the step's id), `visit`, `bot`, `provider`, `model` (none: the CLI's
+  own) and `effort` (none for now). `started_at` is when the engine handed the step to the bot, `handed_in_at` the
+  last hand-in the engine logged in it, and `seconds` runs from the start to that hand-in, else to `ended_at`.
+  `turns` counts the model's answers. `tokens` has `input` (what no cache served), `cache_write` (none for Codex,
+  whose log has no such class), `cache_read`, `output`, and `reasoning`, the part of `output` the log names as
+  reasoning. Claude's numbers come from the session's transcript,
+  `~/.claude/projects/<the bot folder, with / and . as ->/<session id>.jsonl`, and its sub-agents', each answer
+  once by its id. Codex's come from the rollout of the thread `sbot` reported, under `~/.codex/sessions`, and its
+  sub-agents', as the differences of its running totals. A step's tokens are what its chat logged from its start
+  until the next step in that chat starts, so what a bot writes after its hand-in counts for its step; a bot's steps
+  in other chats, such as a Large feature's planner and its parts, are in other logs. `source` names the log, or
+  says `unknown:` and why (no session id, no log found, or a provider the trial does not read, such as Grok or
+  OpenCode); then `turns` and `tokens` are null, never 0. `scenarios` and `total` add the steps up: `steps`,
+  `unknown`, `seconds` from the first step's start to the last one's end (for the whole trial, its scenarios'
+  added), `step_seconds` (the steps' own, added), `turns` and `tokens`. `trial.log` ends with them as a table.
 - `overview/*.json`: the Overview at each pause and question and at the end of each scenario, raw and as the PM
   reads it. The PM's reading includes:
   - each delivery's turn and its card's line about the code (held, kept, discarded, tidying up);
