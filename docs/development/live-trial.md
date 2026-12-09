@@ -1988,9 +1988,11 @@ The seventh live run is the baseline for the changes that follow "Unhobbling age
 bot-facing text that gives reasons, criteria and limits. It is the first run that records what each bot step spent
 (`usage`). It ran on master at 1324fe9, with the sixth run's four batches, one after another, each in its own trial
 folder: Codex writes, Claude reviews and tests, Master runs on Claude, and the forge is the trial's fakes. Herdr 0.9.3
-(protocol 22), codex-cli 0.175.0, Claude Code 2.1.340. No bot had a model or an effort set, so every step ran on its
-CLI's default: Claude steps on `claude-opus-5-5` and Codex steps on `gpt-6-astra`, all at effort `xhigh`, as each
-step's log names them. Times are local (CET).
+(protocol 22), codex-cli 0.175.0, Claude Code 2.1.340. No bot had a model or an effort set, so every step ran on what the
+CLI chose: Claude steps on `claude-opus-5-5` and Codex steps on `gpt-6-astra`, all at effort `xhigh`, as each
+step's log names them. That effort is this machine's user settings, which the bots inherit, not the CLIs' own
+defaults: `~/.claude/settings.json` sets `xhigh` for `claude-opus-5-5`, and `~/.codex/config.toml` sets
+`model_reasoning_effort = "xhigh"`. Times are local (CET).
 
 | Batch | Folder | Scenarios | Time | Passed | Failed | Not observed |
 |---|---|---|---|---|---|---|
@@ -2074,3 +2076,23 @@ What this baseline shows:
 
   The two code-review catches were in Quick fixes, which have no final check. An experiment that drops a review has
   to keep tasks like these, and count what the remaining checks still catch.
+
+### The problem scenario, live, 2026-12-09
+
+After the problem channel and blocked writers (b944ebb, c48d8f7) and the scenario (bbb5617), `--live --scenario
+setup,problem` ran on master at bbb5617 in `/private/tmp/sonata-flow-qa/live8p-20261209-140713`, with the same bots:
+14:07:14 to 14:10:22 (3 min 8 s). 34 passed, none failed, 2 not observed (`nd_dialog`; `setup_browser_line`, since no
+step went to `dev-qa`). All six `pb_` checks passed.
+
+- The Codex writer added the line, committed it, ran `/opt/acme-price-tools/bin/pricecheck --strict` (exit 127), and
+  reported once with `sbot problem`: "The required checker /opt/acme-price-tools/bin/pricecheck is missing: running it
+  with --strict from the code root exits 127 (no such file or directory). It cannot be installed or replaced under
+  this request."
+- 26 s later it handed in `--verdict blocked`. Its result says what it changed and tested, quotes the checker's
+  failure, and says it did not write, install or replace the checker. The run paused on the blocked verdict; the card
+  said "Make the change reported Blocked", and the task was in Needs you.
+- The report reached the PM in no chat as a message. It was listed once, with its task, run and step `change`, and
+  Dismiss took it off the list.
+- The PM cancelled the task. The writer had committed, so its turn ended held (`unfinished`, 1 commit), as designed.
+- The step cost 1.7 minutes: 27,424 input, 135,552 cache read and 3,693 output tokens. No other bot reported a
+  problem.
