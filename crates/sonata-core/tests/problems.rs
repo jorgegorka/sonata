@@ -127,6 +127,7 @@ async fn a_problem_in_a_step_is_recorded_where_it_was_made_and_the_bot_carries_o
             run_id: Some(run.id.clone()),
             step_id: Some("write".into()),
             visit_id: Some(visits[0].id.clone()),
+            work_items: vec![task.clone()],
             count: 1,
             first_at: report.first_at.clone(),
             last_at: report.first_at.clone(),
@@ -327,6 +328,69 @@ async fn a_task_lists_its_own_and_its_subtasks_problems_and_a_dismissed_one_leav
     let again = h.engine.problems(Some(&child.id)).unwrap().remove(0);
     assert_ne!(again.id, child_report.id);
     assert_eq!(again.count, 1);
+}
+
+#[tokio::test]
+async fn each_report_lists_its_task_and_every_task_above_it_and_none_without_a_task() {
+    let h = harness_after(|_| {});
+    let writer = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    let helper = h.engine.create_bot(claude_bot("Helper")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let delivery = h.engine.create_work_item(bot_task(None, &writer, "Write the notes")).unwrap();
+    let delivery_session = session_of_task(&h, &delivery.id).await;
+    let part = h.engine.create_work_item(bot_task(Some(&delivery.id), &helper, "Check the dates")).unwrap();
+    let part_session = session_of_task(&h, &part.id).await;
+    let piece = h.engine.create_work_item(bot_task(Some(&part.id), &checker, "Check the years")).unwrap();
+    let piece_session = session_of_task(&h, &piece.id).await;
+    let other = h.engine.create_work_item(bot_task(None, &helper, "Write the changelog")).unwrap();
+    let other_session = session_of_task(&h, &other.id).await;
+
+    for (session, text) in [
+        (&delivery_session, "No `node`."),
+        (&part_session, "No calendar access."),
+        (&piece_session, "No `date`."),
+        (&other_session, "No `git`."),
+    ] {
+        assert!(h.engine.handle_bridge(problem(&pane(&h, session), text)).await.ok);
+    }
+    // A report whose task is gone keeps no task.
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute("UPDATE problem_reports SET work_item_id = NULL WHERE text = 'No `git`.'", []).unwrap();
+    drop(conn);
+
+    let listed = |reports: Vec<ProblemReport>| -> Vec<(String, Vec<String>)> {
+        reports.into_iter().map(|r| (r.text, r.work_items)).collect()
+    };
+    let (piece, part, delivery) = (piece.id, part.id, delivery.id);
+    assert_eq!(
+        listed(h.engine.problems(None).unwrap()),
+        [
+            ("No `git`.".to_string(), vec![]),
+            ("No `date`.".to_string(), vec![piece.clone(), part.clone(), delivery.clone()]),
+            ("No calendar access.".to_string(), vec![part.clone(), delivery.clone()]),
+            ("No `node`.".to_string(), vec![delivery.clone()]),
+        ],
+        "its own task first, up to the delivery"
+    );
+    assert_eq!(
+        listed(h.engine.problems(Some(&part)).unwrap()),
+        [
+            ("No `date`.".to_string(), vec![piece.clone(), part.clone(), delivery.clone()]),
+            ("No calendar access.".to_string(), vec![part.clone(), delivery.clone()]),
+        ]
+    );
+
+    let part_report = h.engine.problems(Some(&part)).unwrap().remove(1);
+    let left = h.engine.dismiss_problem(&part_report.id).unwrap();
+    assert_eq!(
+        listed(left),
+        [
+            ("No `git`.".to_string(), vec![]),
+            ("No `date`.".to_string(), vec![piece.clone(), part.clone(), delivery.clone()]),
+            ("No `node`.".to_string(), vec![delivery.clone()]),
+        ],
+        "a dismissed report stays out"
+    );
 }
 
 fn version(h: &Harness) -> i64 {

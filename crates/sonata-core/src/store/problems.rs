@@ -1,4 +1,6 @@
 //! Problem reports: what bots reported broken in their environment with `sbot problem`, for the user to read.
+use std::collections::HashMap;
+
 use super::*;
 
 /// Migration 29 only adds the problem reports. A database rewound to an older version may have them already, so it
@@ -102,7 +104,9 @@ impl Store {
                 (id, false)
             }
         };
-        let report = tx.query_row(&format!("SELECT {COLUMNS} FROM problem_reports WHERE id = ?1"), [&id], from_row)?;
+        let mut report =
+            tx.query_row(&format!("SELECT {COLUMNS} FROM problem_reports WHERE id = ?1"), [&id], from_row)?;
+        tasks_above(&tx, std::slice::from_mut(&mut report))?;
         tx.commit()?;
         Ok((report, again))
     }
@@ -117,8 +121,9 @@ impl Store {
              AND (?2 IS NULL OR work_item_id IN (SELECT id FROM tree)) ORDER BY last_at DESC, id DESC"
         );
         let mut rows = conn.prepare(&sql)?;
-        let found =
+        let mut found: Vec<ProblemReport> =
             rows.query_map(params![self.project_key(), work_item], from_row)?.collect::<rusqlite::Result<_>>()?;
+        tasks_above(&conn, &mut found)?;
         Ok(found)
     }
 
@@ -130,6 +135,31 @@ impl Store {
         )?;
         Ok(dismissed > 0)
     }
+}
+
+/// Gives each of `reports` its task and the tasks above it (`ProblemReport::work_items`): one walk up `parent_id` from
+/// all their tasks at once.
+fn tasks_above(conn: &Connection, reports: &mut [ProblemReport]) -> Result<()> {
+    let starts: Vec<&str> = reports.iter().filter_map(|r| r.work_item_id.as_deref()).collect();
+    if starts.is_empty() {
+        return Ok(());
+    }
+    let mut rows = conn.prepare(
+        "WITH RECURSIVE up(start, id, depth) AS (SELECT id, id, 0 FROM work_items WHERE id IN \
+         (SELECT value FROM json_each(?1)) \
+         UNION SELECT up.start, w.parent_id, up.depth + 1 FROM up JOIN work_items w ON w.id = up.id \
+         WHERE w.parent_id IS NOT NULL) \
+         SELECT start, id FROM up ORDER BY start, depth",
+    )?;
+    let mut above: HashMap<String, Vec<String>> = HashMap::new();
+    for row in rows.query_map([serde_json::to_string(&starts)?], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+        let (start, id) = row?;
+        above.entry(start).or_default().push(id);
+    }
+    for report in reports {
+        report.work_items = report.work_item_id.as_ref().and_then(|task| above.get(task)).cloned().unwrap_or_default();
+    }
+    Ok(())
 }
 
 fn from_row(r: &Row<'_>) -> rusqlite::Result<ProblemReport> {
@@ -144,6 +174,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ProblemReport> {
         run_id: r.get(7)?,
         step_id: r.get(8)?,
         visit_id: r.get(9)?,
+        work_items: Vec::new(),
         count: r.get(10)?,
         first_at: r.get(11)?,
         last_at: r.get(12)?,

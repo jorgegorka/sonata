@@ -26,11 +26,10 @@ export function useProblems(deliveries: string[] | null, onError: (e: unknown) =
     read.current = () => {
       if (key === null) return;
       const at = ++latest.current;
-      api.problems().then(async list => {
+      api.problems().then(list => {
         if (!Array.isArray(list)) return;
-        // With no open report, no delivery has one: each delivery's own are read only when there are some.
-        const own = list.length > 0 ? await Promise.all(roots.map(id => api.problems(id))) : [];
-        const of = new Map(roots.map((id, i) => [id, new Set((own[i] ?? []).map(p => p.id))]));
+        // Each report lists its task and the tasks above it: a delivery's are those that list its task.
+        const of = new Map(roots.map(id => [id, new Set(list.filter(p => p.work_items.includes(id)).map(p => p.id))]));
         if (live && at === latest.current) setState({ api, problems: list, of });
       }).catch((e: unknown) => { if (live) errorRef.current(e); });
     };

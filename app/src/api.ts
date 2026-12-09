@@ -346,12 +346,13 @@ export const LESSONS_SENT = 10;
 /** What a bot reported broken around it with `sbot problem`, until the user dismisses it. `text` is the bot's words, at
  * most 500 characters; `handle` the bot's handle then, and `bot_id` null once the bot is deleted. The `session_id` to
  * `visit_id` fields say where it was first reported: the chat, and the task, run, step (its id in the run's definition)
- * and visit it worked in; each null outside one. `count`: how often the same bot reported the same text in that run or
- * chat. */
+ * and visit it worked in; each null outside one. `work_items`: that task, then each task above it up to the one with no
+ * parent, so a delivery has the reports that list its task; empty without a task. `count`: how often the same bot
+ * reported the same text in that run or chat. */
 export interface ProblemReport {
   id: string; project_id: string; text: string; bot_id: string | null; handle: string;
   session_id: string | null; work_item_id: string | null; run_id: string | null; step_id: string | null;
-  visit_id: string | null; count: number; first_at: string; last_at: string;
+  visit_id: string | null; work_items: string[]; count: number; first_at: string; last_at: string;
 }
 /** Where Sonata's attempt to open a delivery's draft pull request stands. `pushing` and `creating`: an attempt is under
  * way. `created`: Sonata opened it. `found`: an open one was there already, and Sonata pushed nothing. `uncertain`: Sonata

@@ -2995,9 +2995,9 @@ impl Trial {
 }
 
 /// The project's open problem reports as the Overview reads them (`useProblems.ts`): all of them, the last reported
-/// first, and each delivery's own and its parts' (`of`, by the delivery's task); with the step names of the
-/// deliveries' routes (`steps`, by route and step id), which name the step a report came from. Each delivery's are
-/// read only while the project has any, as the app reads them.
+/// first, and each delivery's own and its parts' (`of`, by the delivery's task: the reports that list its task in
+/// `work_items`); with the step names of the deliveries' routes (`steps`, by route and step id), which name the step a
+/// report came from.
 fn problems_shown(engine: &Engine, view: &Value) -> Res<Value> {
     let all = engine.problems(None).map_err(why)?;
     let (mut of, mut steps) = (serde_json::Map::new(), serde_json::Map::new());
@@ -3005,7 +3005,7 @@ fn problems_shown(engine: &Engine, view: &Value) -> Res<Value> {
         let deliveries = view["deliveries"].as_array().cloned().unwrap_or_default();
         for d in &deliveries {
             let task = text(&d["task"]["id"]);
-            let own: Vec<String> = engine.problems(Some(&task)).map_err(why)?.into_iter().map(|p| p.id).collect();
+            let own: Vec<&str> = all.iter().filter(|p| p.work_items.contains(&task)).map(|p| p.id.as_str()).collect();
             of.insert(task, json!(own));
         }
         for flow in engine.list_workflows().map_err(why)? {
@@ -12964,6 +12964,7 @@ list
             run_id: run.map(Into::into),
             step_id: run.map(|_| PB_STEP.into()),
             visit_id: run.map(|_| format!("{PB_STEP}-1")),
+            work_items: vec!["task".into()],
             count: 1,
             first_at: at.into(),
             last_at: at.into(),

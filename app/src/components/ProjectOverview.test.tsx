@@ -67,10 +67,12 @@ const branchCalls = { keepDeliveryChanges: vi.fn(), discardDeliveryChanges: vi.f
 const lessonCalls = { lessons: vi.fn(), keepLesson: vi.fn(), discardLesson: vi.fn(), retireLesson: vi.fn(), editLesson: vi.fn(),
   deleteLesson: vi.fn(), addLesson: vi.fn() };
 /** The problem report calls, answering as the engine does: the project's open reports, or a task's and its parts'
- * (`PARENTS`); a dismissal answers with the project's open reports. */
+ * (those that list the task in `work_items`); a dismissal answers with the project's open reports. */
 const problemCalls = { problems: vi.fn(), dismissProblem: vi.fn() };
 /** The delivery of each part the tests' reports come from. */
 const PARENTS: Record<string, string> = { note: "large" };
+/** The task `task` and each task above it (`PARENTS`), as a report lists them in `work_items`. */
+const above = (task: string | null): string[] => task === null ? [] : [task, ...above(PARENTS[task] ?? null)];
 const onOpen = vi.fn(), onNew = vi.fn(), onWorkflows = vi.fn(), onSetup = vi.fn(), onBoard = vi.fn();
 const buttons = (text: string, within: ParentNode = host) =>
   [...within.querySelectorAll("button")].filter(b => b.textContent?.trim() === text);
@@ -91,7 +93,7 @@ beforeEach(async () => {
   for (const fn of Object.values(branchCalls)) fn.mockReset().mockResolvedValue(undefined);
   reports = [];
   problemCalls.problems.mockReset().mockImplementation(async (taskId?: string) => reports.filter(p => !taskId
-    || p.work_item_id === taskId || PARENTS[p.work_item_id ?? ""] === taskId));
+    || p.work_items.includes(taskId)));
   problemCalls.dismissProblem.mockReset().mockImplementation(async (id: string) => reports = reports.filter(p => p.id !== id));
   scoped = { ...api, projectId: "default", projectOverview: read, getDeliverySettings: settings, answerApproval: approve,
     getSessionMessages: messages, receiptRecords: async () => [], publishDelivery: publish, ...lessonCalls, ...branchCalls, ...problemCalls,
@@ -1317,9 +1319,13 @@ describe("the project's lessons", () => {
 });
 
 describe("the problems bots reported", () => {
-  const report = (id: string, extra: Partial<ProblemReport> = {}): ProblemReport => ({ id, project_id: "default", text: `Problem ${id}.`,
-    bot_id: "b-writer", handle: "dev-writer", session_id: "s-fix", work_item_id: "fix", run_id: "r-fix", step_id: "change", visit_id: "v1",
-    count: 1, first_at: "2026-12-09T10:00:00.000Z", last_at: "2026-12-09T10:00:00.000Z", ...extra });
+  /** A report as the engine lists it: with its task and the tasks above it, unless `extra` gives them. */
+  const report = (id: string, extra: Partial<ProblemReport> = {}): ProblemReport => {
+    const made: ProblemReport = { id, project_id: "default", text: `Problem ${id}.`, bot_id: "b-writer", handle: "dev-writer",
+      session_id: "s-fix", work_item_id: "fix", run_id: "r-fix", step_id: "change", visit_id: "v1", work_items: [], count: 1,
+      first_at: "2026-12-09T10:00:00.000Z", last_at: "2026-12-09T10:00:00.000Z", ...extra };
+    return { ...made, work_items: extra.work_items ?? above(made.work_item_id) };
+  };
   /** Dev: Feature with the step the reports name, as the project's workflows give it. */
   const feature = (): Workflow[] => routes.map(w => w.name !== "Dev: Feature" ? w : { ...w, def: { ...w.def, steps: [
     { id: "change", name: "Make the change", bot_id: "b-writer", instructions: "", arrows: [], pos: null },
@@ -1335,6 +1341,24 @@ describe("the problems bots reported", () => {
     expect(section()).toBeNull();
     expect(cards()[0].querySelector(".delivery-problem")).toBeNull();
     expect(asked()).toEqual(["all"]);
+  });
+
+  it("reads the reports in one call however many deliveries there are, and gives each delivery its own and its parts'", async () => {
+    reports = [
+      report("part", { handle: "dev-reviewer", work_item_id: "note", run_id: "r-note", text: "No calendar access." }),
+      report("own", { text: "No node." }),
+      report("chat", { work_item_id: null, run_id: null, step_id: null, text: "No network." }),
+    ];
+    data.deliveries = [large("large", null), delivery("fix"), delivery("docs"), delivery("tests")];
+    await render();
+    expect(asked()).toEqual(["all"]);
+    const quoted = () => cards().map(card => card.querySelector(".delivery-problem q")?.textContent ?? null);
+    expect(quoted()).toEqual(["No calendar access.", "No node.", null, null]);
+    expect(rows().map(row => row.querySelector(".link-button")?.textContent ?? null)).toEqual(["Delivery large", "Delivery fix", null]);
+    reports = [report("docs", { work_item_id: "docs", run_id: "r-docs", text: "No spell checker." }), ...reports];
+    await act(async () => { listener({ type: "problems_changed", project_id: "default" }); });
+    expect(asked()).toEqual(["all", "all"]);
+    expect(quoted()).toEqual(["No calendar access.", "No node.", "No spell checker.", null]);
   });
 
   it("lists each report, the last reported first, quoted as its bot's words, with how often and when, and where it came from", async () => {
@@ -1366,7 +1390,7 @@ describe("the problems bots reported", () => {
     expect(onOpen).toHaveBeenCalledWith(data.deliveries[0].task);
     await click(buttons("Delivery large", part)[0]);
     expect(onOpen).toHaveBeenLastCalledWith(data.deliveries[1].task);
-    expect(asked()).toEqual(["all", "fix", "large"]);
+    expect(asked()).toEqual(["all"]);
   });
 
   it("names no step once the delivery's route no longer has it, nor for a report from another run", async () => {
@@ -1440,13 +1464,13 @@ describe("the problems bots reported", () => {
     expect(asked()).toEqual(["all"]);
     expect(section()).toBeNull();
     await act(async () => { listener({ type: "problems_changed", project_id: "default" }); });
-    expect(asked()).toEqual(["all", "all", "fix"]);
+    expect(asked()).toEqual(["all", "all"]);
     expect(rows().map(row => row.querySelector("blockquote")?.textContent)).toEqual(["The browser tool is missing."]);
     expect(cards()[0].querySelector(".delivery-problem q")?.textContent).toBe("The browser tool is missing.");
     expect(read, "the Overview itself is not read again").toHaveBeenCalledTimes(1);
   });
 
-  it("reads each delivery's reports again when a new delivery shows", async () => {
+  it("reads the reports again when a new delivery shows", async () => {
     reports = [report("new", { work_item_id: "next", run_id: "r-next" })];
     data.deliveries = [delivery("fix")];
     await render();
@@ -1454,7 +1478,7 @@ describe("the problems bots reported", () => {
     data = { ...data, deliveries: [delivery("fix"), delivery("next")] };
     vi.useFakeTimers();
     await act(async () => { listener({ type: "work_items_changed", project_id: "default" }); await vi.advanceTimersByTimeAsync(300); });
-    expect(asked()).toEqual(["all", "fix", "all", "fix", "next"]);
+    expect(asked()).toEqual(["all", "all"]);
     expect(rows()[0].querySelector(".link-button")?.textContent).toBe("Delivery next");
     expect(cards()[1].querySelector(".delivery-problem")).not.toBeNull();
   });

@@ -2023,6 +2023,9 @@ pub struct ProblemReport {
     pub run_id: Option<String>,
     pub step_id: Option<String>,
     pub visit_id: Option<String>,
+    /// The task `work_item_id`, then each task above it up to the one with no parent: a delivery has the reports that
+    /// list its task. Empty when the report has no task.
+    pub work_items: Vec<String>,
     /// How often it was reported, first and last.
     pub count: u32,
     pub first_at: String,
