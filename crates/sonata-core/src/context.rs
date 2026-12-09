@@ -47,7 +47,7 @@ pub fn agents_md(bot: &Bot, language_name: &str, skills: &[SkillCopy], adapter: 
 
 - Nobody can see your terminal: the user and the other bots only read what you send with `sbot`.
 - Messages arrive as prompts that start with `[Message from …]`, from the user or from another bot.
-- When you finish a request, always send your answer to the sender with `sbot reply`, passing the
+- When you finish what the user asked you in a chat, send your answer with `sbot reply`, passing the
   text on stdin with a quoted heredoc:
 
       sbot reply <<'EOF'
@@ -55,7 +55,8 @@ pub fn agents_md(bot: &Bot, language_name: &str, skills: &[SkillCopy], adapter: 
       EOF
 
 - Send one reply per request, after the work is done. Make it self-contained: the sender only sees
-  what you send.
+  what you send. A task from the board, a workflow step and a request another bot sent you end with
+  `sbot result` instead (see below); there, `sbot reply` is only a progress update.
 {background}
 - To message anyone else, use `sbot send @handle` for another bot or `sbot send user` for the user,
   with the text on stdin the same way:
@@ -343,6 +344,17 @@ mod tests {
              - If `sbot` prints an error, read it, fix the problem, and try again. If you can't fix it, report\n  \
              it with `sbot problem`.\n"
         ));
+    }
+
+    #[test]
+    fn agents_md_says_a_chat_ends_with_reply_and_a_task_step_or_bot_request_with_result() {
+        let md = agents_md(&test_bot("", None), "English", &[], &ClaudeAdapter);
+        assert!(md.contains("- When you finish what the user asked you in a chat, send your answer with `sbot reply`,"));
+        assert!(md.contains(
+            "A task from the board, a workflow step and a request another bot sent you end with\n  \
+             `sbot result` instead (see below); there, `sbot reply` is only a progress update.\n"
+        ));
+        assert!(!md.contains("always send your answer to the sender with `sbot reply`"), "it contradicted sbot result");
     }
 
     #[test]

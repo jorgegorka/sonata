@@ -13,7 +13,8 @@ DESCRIPTION = ("Judgment for the Dev routes of Sonata. How to write a spec a pro
 # gives the writer another AI company than the reviewer and the tester.
 BOTS = {
     "dev-writer": ("Dev Writer", "#2563eb", "Write specs, make code changes and plan the parts of large features."),
-    "dev-reviewer": ("Dev Reviewer", "#7c3aed", "Independently review specs and code changes; do not make fixes during review."),
+    "dev-reviewer": ("Dev Reviewer", "#7c3aed", "Independently review specs and code changes; leave fixes to the writer, "
+                     "since your verdict is on the writer's work as they left it."),
     "dev-qa": ("Dev QA", "#15803d", "Check finished work against the approved requirements, with evidence you observed."),
 }
 

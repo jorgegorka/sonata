@@ -118,7 +118,9 @@ no longer opens a draft pull request of its own.
   that the delivery waits for you if the review still asks for changes after the
   last one, as the reviewer already did. Bots are also told why their rules hold,
   such as never pushing, and **Write the spec** asks only for the sections a
-  change needs. Update the Development pack from **Workflows** to get its new
+  change needs. Bots are no longer told both to finish every request with
+  `sbot reply` and that a task ends only with `sbot result`: a chat ends with
+  a reply, a task, a step or another bot's request with a result. Update the Development pack from **Workflows** to get its new
   step texts.
 
 ### Bots

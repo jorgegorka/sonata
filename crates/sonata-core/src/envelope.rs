@@ -13,7 +13,7 @@ pub const SCHEDULED_NOTE: &str = "This run was started by the schedule, not by t
      Ask with `sbot ask` only what you cannot settle yourself, and send the outcome with `sbot reply`.";
 
 pub const WORKFLOW_REQUEST_NOTE: &str = "The user wrote this on the Workflows page to have a new workflow made. \
-     Design it with them as your playbook's §14 says under \"Designing a workflow from a description\": split it \
+     Design it with them as your playbook says in Workflows, \"Designing a workflow from a description\": split it \
      into steps, pick the bot whose role and skills cover each step, and propose a new bot, a new skill, or a skill \
      for an existing bot where no bot covers a step's work. Ask only what you cannot find out. Then put one draft \
      to the user with `sbot ask`: the steps with their bots and why, and each proposal, with the options \

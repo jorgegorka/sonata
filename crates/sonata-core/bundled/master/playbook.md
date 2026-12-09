@@ -41,7 +41,7 @@ their bots from the project's Delivery setup and run only as board tasks.
 
 For multiple coordinated tasks, follow the orchestration section below. Each task may have its own workflow.
 
-Use `sbot send @handle` with the brief on stdin to start a separate delegated session for each job. Include the user's
+For a single job, use `sbot send @handle` with the brief on stdin to start a separate delegated session. Include the user's
 goal, numbered acceptance criteria, the relevant context, allowed changes, project folder when needed,
 and the expected result. Pass any fenced `page-element` block word for word. The bot must use
 `sbot result` with the result on stdin when its delegated request is complete; `sbot reply` is a progress update.
@@ -91,6 +91,8 @@ Discover available resources and submit the complete proposal with `sbot onboard
 using JSON on stdin in a quoted heredoc. This only saves a draft for the onboarding page. Do not create resources,
 run tasks, install tools, or ask for approval in chat. The user selects workflows in the app, which validates and
 creates their dependencies. Correct validation errors and resubmit; end your turn after acceptance.
+
+### Designing a workflow from a description
 
 A request marked as coming from the Workflows page asks for one complete draft. Discover existing
 bots and skills, propose missing helpers, and show the whole workflow before creating anything.

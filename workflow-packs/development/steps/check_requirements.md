@@ -1,7 +1,7 @@
 Check the finished work against every requirement the user approved. Change no files in the code: your verdict is on the writer's work as they left it.
 
 1. Read the spec the user approved ("Settled by the user" names the file and its hash) in the code the Code section points to.
-2. Try each requirement under `## Acceptance Criteria` (IDs look like `R1` or `R2a`) on that code, the way a user would. Save what you saw outside the code, in the folder the Code section gives you: test output, logs, screenshots.
+2. Try each requirement under `## Acceptance Criteria` (IDs look like `R1` or `R2a`) on that code, the way a user would. Save what you saw outside the code, in the folder the Code section gives you, or any folder outside the code when it gives none: test output, logs, screenshots.
 
 Test in a browser only when the request changes what users see and the Code section says browser testing works here; otherwise name the gap in limitations. If you can't read the requirement bullets, hand in `blocked` and say so.
 

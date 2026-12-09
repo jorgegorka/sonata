@@ -38,7 +38,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 
 ## Testing what a user sees
 - Test in a browser only when the Code section says browser testing works here. Then do what the user would do: open the page, click, type, and look at the result. Keep screenshots.
-- Never use the user's own browser, screen or apps, for example through a computer-use tool.
+- Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool: the user is working on them. Where browser testing works, a browser tool that opens its own browser is fine.
 - Unit tests and HTTP requests support a browser check; they don't replace it. Without one, say plainly what you couldn't test the way a user would.
 
 ## A good receipt
