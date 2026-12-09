@@ -28,6 +28,7 @@ import Board, { markDone, type DrawerTaskContent } from "./components/Board";
 import BrowserPanel from "./components/BrowserPanel";
 import Chat from "./components/Chat";
 import BotForm from "./components/BotForm";
+import BotsView from "./components/BotsView";
 import Rail from "./components/Rail";
 import SettingsPage, { type SettingsTab } from "./components/SettingsPage";
 import SettingsView from "./components/SettingsView";
@@ -74,6 +75,7 @@ import {
 type Page =
   | { kind: "board" }
   | { kind: "overview" }
+  | { kind: "bots" }
   | { kind: "projects"; adding: boolean; creationId?: number }
   | { kind: "delivery"; projectId: string }
   | Selection
@@ -399,7 +401,7 @@ export default function App() {
   const archivedSession = showsArchived(session, archiving) ? session : null;
   const archivedThread = thread && hasArchivedEnd(thread, state.sessions) ? thread : null;
   const archiveOpen = page?.kind === "archive" || archivedSession !== null || archivedThread !== null;
-  const home = (_bots = state.bots): Page => ({ kind: "overview" });
+  const home = (): Page => ({ kind: "overview" });
   const createTask = (parent?: WorkItem, executor?: TaskCreation["executor"]) => {
     if (projectRef.current !== projectId) return;
     navigate({ kind: "board" });
@@ -575,9 +577,8 @@ export default function App() {
       {page?.kind !== "onboarding" && <UpdatePrompt state={update} onError={fail} />}
       <div className="app" style={panelShown ? { gridTemplateColumns: gridColumns(browser.width) } : undefined}>
         <Rail
-          bots={state.bots}
-          sessions={state.sessions}
           boardOpen={page?.kind === "board"}
+          botsOpen={page?.kind === "bots" || page?.kind === "new" || page?.kind === "edit"}
           overviewOpen={page?.kind === "overview"}
           onOverview={() => navigate({ kind: "overview" })}
           workflowsOpen={page?.kind === "workflows" || page?.kind === "newWorkflow" || page?.kind === "editWorkflow"}
@@ -585,8 +586,7 @@ export default function App() {
           archiveOpen={archiveOpen}
           settingsOpen={page?.kind === "settings" || page?.kind === "newSkill" || page?.kind === "editSkill"}
           onBoard={() => navigate({ kind: "board" })}
-          onBot={(botId) => navigate({ kind: "edit", id: botId })}
-          onNewBot={() => navigate({ kind: "new" })}
+          onBots={() => navigate({ kind: "bots" })}
           onWorkflows={() => navigate({ kind: "workflows" })}
           onTasks={() => navigate({ kind: "tasks" })}
           onArchive={() => navigate({ kind: "archive" })}
@@ -653,16 +653,20 @@ export default function App() {
               onError={fail}
               drawer={drawer ? drawerOver(drawer) : undefined}
             />
+          ) : page?.kind === "bots" ? (
+            <BotsView bots={state.bots} sessions={state.sessions}
+              onOpen={(id) => navigate({ kind: "edit", id })}
+              onNew={() => navigate({ kind: "new" })} />
           ) : page?.kind === "new" ? (
             <BotForm
               onError={fail}
               providers={providers}
               skills={state.skills}
-              onCancel={state.bots.length > 0 ? () => navigate(home()) : undefined}
+              onCancel={() => navigate({ kind: "bots" })}
               onSaved={(created) => {
                 dispatch({ type: "bot_created", bot: created });
                 refreshSkills();
-                createTask(undefined, { kind: "bot", id: created.id });
+                navigate({ kind: "bots" });
               }}
             />
           ) : editing ? (
@@ -674,18 +678,18 @@ export default function App() {
               providers={providers}
               skills={state.skills}
               taskCount={tasks.filter((task) => task.bot_id === editing.id).length}
-              onCancel={() => navigate(home())}
+              onCancel={() => navigate({ kind: "bots" })}
               onSaved={(saved) => {
                 dispatch({ type: "bot_updated", bot: saved });
                 refreshSkills();
-                navigate(home());
+                navigate({ kind: "bots" });
               }}
               onDeleted={(botId) => {
                 dispatch({ type: "bot_deleted", botId });
                 refreshSkills();
                 refreshTasks();
                 for (const s of state.sessions) if (s.bot_id === botId) updateDraft(s.id, () => EMPTY_DRAFT);
-                navigate(home(state.bots.filter((b) => b.id !== botId)));
+                navigate({ kind: "bots" });
               }}
             />
           ) : page?.kind === "workflows" ? (

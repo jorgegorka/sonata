@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotView, NewWorkItem, UiEvent, WorkItem } from "./api";
+import type { BotView, NewWorkItem, SessionView, UiEvent, WorkItem } from "./api";
 import App from "./App";
 
 const bridge = vi.hoisted(() => ({
@@ -47,6 +47,11 @@ function button(text: string): HTMLButtonElement {
   expect(found, text).toBeDefined(); return found!;
 }
 const click = (element: HTMLElement) => act(async () => element.click());
+const cards = () => [...host.querySelectorAll<HTMLButtonElement>(".bot-card")];
+const card = (name: string) => cards().find((button) => button.querySelector("strong")?.textContent === name)!;
+const botForm = () => host.querySelector<HTMLFormElement>("form.editor-page")!;
+const submitBot = () => act(async () => botForm().dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+const emit = (event: UiEvent) => act(async () => { bridge.listeners.forEach((fn) => fn({ payload: event })); });
 const mount = async () => { await act(async () => root.render(<App />)); await click(button("Task board")); };
 async function fill(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
@@ -83,6 +88,113 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
+describe("bot management", () => {
+  it("opens each bot's existing editor from its card and returns to the directory", async () => {
+    await mount(); await click(button("Bots"));
+    expect(cards().map((button) => button.querySelector("strong")?.textContent)).toEqual(["master", "worker"]);
+    for (const name of ["worker", "master"]) {
+      await click(card(name));
+      expect(botForm().querySelector("input")?.value).toBe(name);
+      expect(button("Bots").getAttribute("aria-current")).toBe("page");
+      expect(dialog()).toBeNull();
+      await click(button("Cancel"));
+      expect(card(name)).toBeDefined();
+    }
+    expect(calls("create_work_item")).toEqual([]);
+    expect(calls("send_message")).toEqual([]);
+  });
+
+  it("creates a bot from the directory and returns to its card without starting a task", async () => {
+    await mount(); await click(button("Bots")); await click(button("New bot"));
+    expect(button("Bots").getAttribute("aria-current")).toBe("page");
+    await fill(botForm().querySelector("input")!, "new-bot");
+    await submitBot();
+    expect(card("new-bot")).toBeDefined();
+    expect(calls("create_bot")).toMatchObject([{ projectId: "default", input: { display_name: "new-bot" } }]);
+    expect(dialog()).toBeNull();
+    expect(calls("create_work_item")).toEqual([]);
+    expect(calls("send_message")).toEqual([]);
+  });
+
+  it("updates a bot's card after saving its settings", async () => {
+    bridge.answers.update_bot = ({ botId, input }) => ({ ...bot(botId), ...input });
+    await mount(); await click(button("Bots")); await click(card("worker"));
+    await fill(botForm().querySelector("input")!, "Renamed worker");
+    await click(button("Save changes"));
+    expect(card("Renamed worker")?.textContent).toContain("@worker");
+    expect(calls("update_bot")).toMatchObject([{ projectId: "default", botId: "worker", input: { display_name: "Renamed worker" } }]);
+  });
+
+  it("supports cancelling first-bot creation and deleting the last bot", async () => {
+    bridge.answers.list_bots = () => [];
+    await mount(); await click(button("Bots"));
+    expect(host.textContent).toContain("No bots in this project yet.");
+    await click(button("New bot")); await click(button("Cancel"));
+    expect(host.textContent).toContain("No bots in this project yet.");
+    await click(button("New bot")); await fill(botForm().querySelector("input")!, "new-bot"); await submitBot();
+    await click(card("new-bot"));
+    bridge.ask.mockResolvedValueOnce(false);
+    await click(button("Delete bot"));
+    expect(botForm()).not.toBeNull();
+    expect(calls("delete_bot")).toEqual([]);
+    await click(button("Delete bot"));
+    expect(calls("delete_bot")).toEqual([{ projectId: "default", botId: "new-bot" }]);
+    expect(host.textContent).toContain("No bots in this project yet.");
+    expect(button("New bot")).toBeDefined();
+  });
+
+  it.each(["create_bot", "update_bot", "delete_bot"])("keeps the form open after a failed %s", async (command) => {
+    bridge.answers[command] = () => { throw new Error("Operation failed"); };
+    await mount(); await click(button("Bots"));
+    if (command === "create_bot") {
+      await click(button("New bot")); await fill(botForm().querySelector("input")!, "Draft bot");
+    } else await click(card("worker"));
+    if (command === "delete_bot") await click(button("Delete bot"));
+    else await submitBot();
+    expect(botForm().querySelector('[role="alert"]')?.textContent).toContain("Operation failed");
+    expect(botForm().querySelector("input")?.value).toBe(command === "create_bot" ? "Draft bot" : "worker");
+    await click(button("Cancel"));
+    expect(card("worker")).toBeDefined();
+  });
+
+  it("shows only the current project's bots and ignores late navigation from another project's save", async () => {
+    const saving = deferred<BotView>(); bridge.answers.update_bot = () => saving.promise;
+    await mount(); await click(button("Bots")); await click(card("worker")); await submitBot();
+    await project("second");
+    expect(host.querySelector(".project-overview")).not.toBeNull();
+    await click(button("Bots"));
+    expect(cards().map((button) => button.querySelector("strong")?.textContent)).toEqual(["second-worker"]);
+    await click(card("second-worker"));
+    await act(async () => saving.resolve({ ...bot("worker"), display_name: "Updated worker" }));
+    expect(botForm().querySelector("input")?.value).toBe("second-worker");
+    await project("default"); await click(button("Bots"));
+    expect(card("Updated worker")).toBeDefined();
+    expect(card("second-worker")).toBeUndefined();
+  });
+
+  it("updates configuration and status on cards and excludes archived waiting sessions", async () => {
+    const waiting: SessionView = { id: "waiting", project_id: "default", bot_id: "worker", number: 1, title: null,
+      provider_session_id: null, session_config_version: null, opened_by: null, created_at: "t", last_activity_at: "t",
+      archived_at: null, waiting_question_id: "q", waiting_options: [], waiting_since: "t", open_request_id: null,
+      seen_at: null, status: "idle" };
+    bridge.answers.list_sessions = () => [{ ...waiting, id: "archived", bot_id: "master", archived_at: "t" }];
+    await mount(); await click(button("Bots"));
+    expect(card("worker").textContent).toContain("Claude Code");
+    expect(card("worker").textContent).toContain("Default model");
+    expect(card("master").textContent).not.toContain("Waiting for your answer");
+    await emit({ type: "bot_status", bot_id: "worker", status: "working" });
+    await emit({ type: "session_added", session: waiting });
+    expect(card("worker").textContent).toContain("Working…");
+    expect(card("worker").textContent).toContain("Waiting for your answer");
+    await emit({ type: "bot_updated", bot: { ...bot("worker"), provider: "codex", model: "custom-model" } });
+    expect(card("worker").textContent).toContain("Codex");
+    expect(card("worker").textContent).toContain("custom-model");
+    expect(card("worker").textContent).toContain("Working…");
+    await emit({ type: "session_updated", session: { ...waiting, archived_at: "t" } });
+    expect(card("worker").textContent).not.toContain("Waiting for your answer");
+  });
+});
+
 describe("one task creation interface", () => {
   it("opens the project overview by default and prepares a delivery on the Feature route without starting it", async () => {
     bridge.answers.list_workflows = () => ["Dev: Quick fix", "Dev: Feature", "Dev: Large feature"].map((name, i) => ({ ...workflow, id: `route-${i}`, name }));
@@ -97,7 +209,7 @@ describe("one task creation interface", () => {
     expect(form().querySelector("textarea")?.value).toBe("");
   });
 
-  it("opens bot settings from the rail and the shared task form from the board, workflow Run, and a newly created bot", async () => {
+  it("opens the shared task form from the board and workflow Run", async () => {
     await mount(); await click(button("New task"));
     expect(dialog().open).toBe(true);
     expect(host.querySelector("aside.drawer")).toBeNull();
@@ -105,13 +217,6 @@ describe("one task creation interface", () => {
     expect(form().textContent).toContain("Title (optional)");
     expect(form().querySelector("select")?.value).toBe("bot:master");
     await click(button("Close"));
-    await click(host.querySelector<HTMLButtonElement>('button[aria-label^="worker ·"]')!);
-    expect(dialog()).toBeNull();
-    expect(host.querySelector<HTMLInputElement>('form.editor-page input')?.value).toBe("worker");
-    await click(host.querySelector<HTMLButtonElement>('button[aria-label^="master ·"]')!);
-    expect(host.querySelector<HTMLInputElement>('form.editor-page input')?.value).toBe("master");
-    await click(button("Cancel"));
-    expect(dialog()).toBeNull();
     await click(button("Workflows")); await click(button("Run"));
     expect(dialog().open).toBe(true);
     expect(form().querySelector("select")?.value).toBe("workflow:flow");
@@ -120,10 +225,6 @@ describe("one task creation interface", () => {
     expect(calls("create_work_item")).toEqual([{ projectId: "default", input: {
       parent_id: null, title: "", instructions: "Review the change", executor: { kind: "workflow", name: "Review" }, manual_start: false, depends_on: [], files: [],
     } }]);
-    await click(button("New bot"));
-    await fill(host.querySelector<HTMLInputElement>('form.editor-page input')!, "new-bot");
-    await act(async () => host.querySelector("form.editor-page")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-    expect(form().querySelector("select")?.value).toBe("bot:new-bot");
     expect(calls("send_message")).toEqual([]);
   });
 

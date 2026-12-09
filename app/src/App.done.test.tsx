@@ -363,7 +363,7 @@ describe("project selection", () => {
     expect(titles(host)).toContain("Background card");
   });
   it("uses the selected project's provider by default when creating a bot", async () => {
-    await mount(); await select("second"); await click(button("New bot"));
+    await mount(); await select("second"); await click(button("Bots")); await click(button("New bot"));
     const provider = host.querySelector<HTMLSelectElement>('form.editor-page select')!;
     expect(provider.value).toBe("default");
     expect(provider.selectedOptions[0].textContent).toBe("Project default (codex)");

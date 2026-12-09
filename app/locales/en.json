@@ -59,6 +59,12 @@
     "resume": "Resume bots",
     "quit": "Quit {{app}}"
   },
+  "bots": {
+    "title": "Bots",
+    "intro": "Manage the bots in this project.",
+    "empty": "No bots in this project yet.",
+    "defaultModel": "Default model"
+  },
   "sidebar": {
     "board": "Tasks",
     "newBot": "New bot",
