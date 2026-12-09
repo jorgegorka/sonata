@@ -357,14 +357,18 @@ impl Engine {
                     normalized.name = s.new.display_name.clone();
                     normalized.color = s.new.color.clone();
                     normalized.model = s.new.model.clone();
+                    normalized.effort = s.new.effort.clone();
                     normalized.instructions = s.new.instructions.clone();
                     normalized.skills = s.skills.clone();
                     if let Some((range, _)) = find_checkout_paragraph(&normalized.instructions) {
                         normalized.instructions.replace_range(range, &checkout_paragraph(None));
                     }
                 }
-                entry.changed_fields =
-                    fields(before, &normalized, &["name", "color", "provider", "model", "instructions", "skills"]);
+                entry.changed_fields = fields(
+                    before,
+                    &normalized,
+                    &["name", "color", "provider", "model", "effort", "instructions", "skills"],
+                );
             }
             let use_local = entry.action == WorkflowImportAction::Reuse && local_file.is_some();
             let chosen = if use_local { local_file.as_ref().unwrap() } else { input };

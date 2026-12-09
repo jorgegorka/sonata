@@ -398,6 +398,7 @@ fn file_bot(handle: &str) -> FileBot {
         color: "#3b82f6".into(),
         provider: Some("claude".into()),
         model: None,
+        effort: None,
         checkout: false,
         master: false,
         skills: vec![],
@@ -790,6 +791,45 @@ async fn an_import_takes_a_workflow_whatever_ai_companies_the_bots_it_leaves_use
     assert_eq!(b.engine.list_workflows().unwrap()[0].name, "Gated");
 }
 
+#[tokio::test]
+async fn a_bots_effort_travels_and_a_file_without_one_leaves_it_to_the_cli() {
+    use sonata_core::engine::{ImportProvider, ImportProviders};
+    let a = harness();
+    a.engine.create_bot(NewBot { effort: Some("xhigh".into()), ..codex_bot("Writer") }).unwrap();
+    a.engine.create_bot(claude_bot("Checker")).unwrap();
+    let (_dir, path, _) = exported(&a);
+    let file = read(&path);
+    let effort_in_file = |handle: &str| file.bots.iter().find(|b| b.handle == handle).unwrap().effort.clone();
+    assert_eq!((effort_in_file("writer").as_deref(), effort_in_file("checker")), (Some("xhigh"), None));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("effort:").count(), 1, "none is left out of the file: {text}");
+    assert_eq!(status_of(&previewed_after(&a, |_| {}).unwrap().bots, "writer"), &ItemStatus::Unchanged);
+    edit_bot(&a, "writer", |e| e.effort = Some("low".into())).await;
+    assert_eq!(status_of(&a.engine.preview_config_import(&path).unwrap().bots, "writer"), &ItemStatus::Different);
+
+    let b = harness();
+    assert_eq!(import(&b, &path, ImportMode::AddNew).error, None);
+    assert_eq!((bot(&b, "writer").await.effort.as_deref(), bot(&b, "checker").await.effort), (Some("xhigh"), None));
+
+    // A level its tool doesn't take can't import; a tool the admin picks for the bot keeps the effort if it takes it.
+    rewrite(&path, |f| bot_mut(f, "writer").effort = Some("turbo".into()));
+    let levels = "low, medium, high, xhigh, max";
+    assert_eq!(
+        status_of(&harness().engine.preview_config_import(&path).unwrap().bots, "writer"),
+        &invalid("effortUnknown", json!({ "provider": "codex", "effort": "turbo", "levels": levels }))
+    );
+    rewrite(&path, |f| bot_mut(f, "writer").effort = Some("max".into()));
+    let pick = |provider| ImportProviders::from([("writer".into(), ImportProvider { provider, model: None })]);
+    for (provider, effort) in [(Provider::Claude, Some("max")), (Provider::Grok, None), (Provider::Opencode, None)] {
+        let c = harness();
+        let preview = c.engine.preview_config_import_with_providers(&path, &pick(provider)).unwrap();
+        assert_eq!(status_of(&preview.bots, "writer"), &ItemStatus::New, "{provider:?}");
+        let done = c.engine.import_config_with_providers(&path, ImportMode::AddNew, &preview.token, &pick(provider));
+        assert!(matches!(done, Ok(ImportOutcome::Done { .. })), "{provider:?}: {done:?}");
+        assert_eq!(bot(&c, "writer").await.effort.as_deref(), effort, "{provider:?}");
+    }
+}
+
 fn trash_bin(h: &Harness) -> (tempfile::TempDir, Arc<Mutex<Vec<PathBuf>>>) {
     let bin = tempfile::tempdir().unwrap();
     let into = bin.path().to_path_buf();
@@ -832,6 +872,7 @@ async fn edit_bot(h: &Harness, handle: &str, change: impl FnOnce(&mut NewBot)) {
         color: bot.color,
         provider: bot.provider,
         model: bot.model,
+        effort: bot.effort,
         instructions: bot.instructions,
         skill_ids: bot.skill_ids,
     };

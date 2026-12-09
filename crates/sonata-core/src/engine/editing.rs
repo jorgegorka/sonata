@@ -13,7 +13,18 @@ pub(super) fn checked_bot(new: NewBot) -> Result<NewBot> {
             return Err(Refusal::ModelFormat(model.to_string()).into());
         }
     }
-    Ok(NewBot { display_name, ..new })
+    let effort = new.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
+    if let Some(effort) = &effort {
+        let levels = effort_levels(new.provider);
+        let provider = new.provider.as_str().to_string();
+        if levels.is_empty() {
+            return Err(Refusal::EffortNotOffered { provider }.into());
+        }
+        if !levels.contains(&effort.as_str()) {
+            return Err(Refusal::EffortUnknown { provider, effort: effort.clone(), levels: levels.join(", ") }.into());
+        }
+    }
+    Ok(NewBot { display_name, effort, ..new })
 }
 
 fn names_its_provider(model: &str) -> bool {

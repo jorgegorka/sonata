@@ -306,6 +306,7 @@ mod tests {
                 color: "#3b82f6".into(),
                 provider: Provider::Claude,
                 model: None,
+                effort: None,
                 instructions: String::new(),
                 skill_ids: vec![],
             })

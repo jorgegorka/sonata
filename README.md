@@ -102,11 +102,12 @@ than the writer are recommended, not required: bots of one company work too. The
    up and asks before replacing it.
 2. **Set up delivery, once per project.** Whoever looks after the code opens **Manage projects
    → Delivery setup** and chooses the code folder and base branch, whether the bots work in a
-   separate copy of the code, the bots that write, review and test, with each one's coding tool
-   and model, the test command and what the tests need, and whether tasks may need browser
-   testing. Two options are off until you turn them on: skipping the review of small changes,
-   and draft pull requests. Then choose **Check setup**: a bot runs the tests and, if asked,
-   tries a browser, and each item is reported in plain words.
+   separate copy of the code, the bots that write, review and test, with each one's coding tool,
+   model and effort, the test command and what the tests need, and whether tasks may need browser
+   testing. Effort is how hard a bot's model works on each answer; **Default** leaves it to the
+   coding tool's own settings on this computer. Two options are off until you turn them on:
+   skipping the review of small changes, and draft pull requests. Then choose **Check setup**: a
+   bot runs the tests and, if asked, tries a browser, and each item is reported in plain words.
 3. **Start a delivery.** On the project's **Overview**, choose **New delivery** (Dev: Feature is
    selected), or pick another route in **New task**, and describe what you need. Master can
    also suggest a route as a card for you to review and create.

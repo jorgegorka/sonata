@@ -497,6 +497,7 @@ async fn create_bot(h: &Harness, pane: &str) -> BridgeResponse {
         instructions: "Manages SEO.".into(),
         recreate: false,
         model: None,
+        effort: None,
     };
     h.engine.handle_bridge(request(pane, command)).await
 }

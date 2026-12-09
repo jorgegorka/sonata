@@ -42,8 +42,11 @@ setup** and chooses:
   keeps one copy for the project on a branch of its own, deliveries take turns
   and add their commits to it, and your own folder stays as you left it;
 - the bots that write the code, review the code and test the result, with each
-  bot's coding tool and model. A tool or model you change there is saved to that
-  bot with **Save**; a new tool starts on its default model. The pack's helpers
+  bot's coding tool, model and effort. A tool, model or effort you change there is
+  saved to that bot with **Save**; a new tool starts on its default model. Effort
+  is how hard the bot's model works on each answer: **Default**, where the pack's
+  helpers start, leaves it to the tool's own settings on this computer, and
+  OpenCode has none. The pack's helpers
   are a good start. A reviewer and a tester from another AI company than the
   writer are recommended; one company works too, and the screen shows it as
   advice. Each job lists the steps it does, and **Steps by workflow** shows every

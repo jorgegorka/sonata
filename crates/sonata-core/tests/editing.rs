@@ -119,6 +119,99 @@ async fn an_edit_is_checked_like_a_new_bot() {
     assert_eq!((trimmed.display_name.as_str(), trimmed.handle.as_str()), ("Scout", "researcher"));
 }
 
+#[tokio::test]
+async fn an_effort_is_saved_only_when_its_tool_takes_it() {
+    let h = harness();
+    let effort = |level: &str| Some(level.to_string());
+    let bot = h.engine.create_bot(NewBot { effort: effort(" max "), ..claude_bot("Researcher") }).unwrap();
+    assert_eq!(bot.effort.as_deref(), Some("max"));
+    let plain = h.engine.create_bot(NewBot { effort: effort("  "), ..claude_bot("Plain") }).unwrap();
+    assert_eq!(plain.effort, None, "an empty one is the CLI's own setting");
+
+    let err = h.engine.update_bot(&bot.id, NewBot { effort: effort("turbo"), ..claude_bot("Researcher") }).unwrap_err();
+    let unknown = Refusal::EffortUnknown {
+        provider: "claude".into(),
+        effort: "turbo".into(),
+        levels: "low, medium, high, xhigh, max".into(),
+    };
+    assert!(matches!(&err, CoreError::Refused(r) if *r == unknown), "{err}");
+    let err = h.engine.update_bot(&bot.id, NewBot { effort: effort("max"), ..grok_bot("Researcher") }).unwrap_err();
+    assert!(matches!(&err, CoreError::Refused(Refusal::EffortUnknown { provider, .. }) if provider == "grok"), "{err}");
+    let opencode = NewBot {
+        provider: Provider::Opencode,
+        model: Some("opencode-go/kimi-k3".into()),
+        effort: effort("high"),
+        ..claude_bot("Open")
+    };
+    let err = h.engine.create_bot(opencode).unwrap_err();
+    assert!(matches!(&err, CoreError::Refused(Refusal::EffortNotOffered { provider }) if provider == "opencode"));
+    assert_eq!(h.engine.list_bots().await.unwrap().len(), 2, "a refused bot is not made");
+    assert_eq!(saved_bot(&h, &bot.id).await.effort.as_deref(), Some("max"));
+}
+
+#[tokio::test]
+async fn a_new_effort_restarts_the_cli_with_it_and_keeps_its_conversation() {
+    let h = harness();
+    h.rt.state().help.insert("claude".into(), "  --effort <level>  Effort level for the current session\n".into());
+    let (bot, _) = bot_with_delivered(&h, "first").await;
+    assert!(!has_arg(&h.rt.state().starts[0].args, "--effort"), "none set: the CLI's own setting");
+    h.engine.handle_bridge(reply("w1:p1", "done")).await;
+    finish_turn(&h, "w1:p1").await;
+
+    let set = NewBot { effort: Some("high".into()), ..claude_bot("Researcher") };
+    let edited = h.engine.update_bot(&bot.id, set).unwrap();
+    assert_eq!((edited.effort.as_deref(), edited.config_version), (Some("high"), 2));
+    h.engine.queue_user_message(&bot.id, "second").unwrap();
+    h.engine.pump(&bot.id).await;
+    {
+        let s = h.rt.state();
+        assert_eq!(s.stopped, vec!["w1:p1".to_string()], "the old CLI was closed");
+        let args = &s.starts[1].args;
+        assert!(args.windows(2).any(|w| w == ["--effort", "high"]), "{args:?}");
+        assert!(has_arg(args, "--resume"), "claude keeps its conversation: {args:?}");
+    }
+    h.engine.handle_bridge(reply("w1:p2", "done")).await;
+    finish_turn(&h, "w1:p2").await;
+
+    let back = h.engine.update_bot(&bot.id, claude_bot("Researcher")).unwrap();
+    assert_eq!((back.effort, back.config_version), (None, 3));
+    h.engine.queue_user_message(&bot.id, "third").unwrap();
+    h.engine.pump(&bot.id).await;
+    let args = h.rt.state().starts[2].args.clone();
+    assert!(!has_arg(&args, "--effort") && has_arg(&args, "--resume"), "{args:?}");
+}
+
+async fn saved_bot(h: &Harness, id: &str) -> Bot {
+    h.engine.list_bots().await.unwrap().into_iter().find(|v| v.bot.id == id).expect("the bot exists").bot
+}
+
+fn version(h: &Harness) -> i64 {
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap()
+}
+
+/// Migration 30 adds each bot's effort: a version 29 database gains it with every bot on its CLI's own setting, and one
+/// rewound to version 29 that has it still opens, and keeps it.
+#[tokio::test]
+async fn a_version_29_database_gains_the_effort_with_every_bot_on_its_clis_own_setting() {
+    let h = harness_after(|_| {});
+    let bot = h.engine.create_bot(claude_bot("Researcher")).unwrap();
+    let conn = rusqlite::Connection::open(h.paths.db_path()).unwrap();
+    conn.execute_batch("ALTER TABLE bots DROP COLUMN effort; PRAGMA user_version=29;").unwrap();
+    drop(conn);
+
+    let next = relaunch(&h);
+    assert_eq!(version(&next), LATEST);
+    let kept = saved_bot(&next, &bot.id).await;
+    assert_eq!((kept.effort, kept.config_version), (None, 1));
+    next.engine.update_bot(&bot.id, NewBot { effort: Some("low".into()), ..claude_bot("Researcher") }).unwrap();
+    rusqlite::Connection::open(next.paths.db_path()).unwrap().execute_batch("PRAGMA user_version=29;").unwrap();
+
+    let rewound = relaunch(&next);
+    assert_eq!(version(&rewound), LATEST);
+    assert_eq!(saved_bot(&rewound, &bot.id).await.effort.as_deref(), Some("low"));
+}
+
 #[tokio::test(start_paused = true)]
 async fn switching_provider_while_the_bot_starts_never_resumes_the_old_session() {
     let h = harness();

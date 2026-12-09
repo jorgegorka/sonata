@@ -144,6 +144,7 @@ fn new_commands_round_trip_and_default_their_fields() {
             instructions: "SEO.\n".into(),
             recreate: false,
             model: None,
+            effort: None,
         }
     );
     for (cmd, json) in [
@@ -243,6 +244,7 @@ fn task_session_skill_update_and_bot_edit_commands_round_trip() {
                 add_skills: vec!["seo".into()],
                 remove_skills: vec![],
                 model: None,
+                effort: None,
             },
             r#""cmd":"bot_edit""#,
         ),
@@ -280,7 +282,8 @@ fn optional_fields_of_the_new_commands_default() {
             instructions: None,
             add_skills: vec![],
             remove_skills: vec![],
-            model: None
+            model: None,
+            effort: None
         }
     );
 }
@@ -575,6 +578,7 @@ fn bot_create_and_edit_carry_a_model_only_when_given() {
                 instructions: "Scouts.".into(),
                 recreate: false,
                 model: Some("opencode-go/kimi-k3".into()),
+                effort: None,
             },
             r#""model":"opencode-go/kimi-k3""#,
         ),
@@ -585,6 +589,7 @@ fn bot_create_and_edit_carry_a_model_only_when_given() {
                 add_skills: vec![],
                 remove_skills: vec![],
                 model: Some(String::new()),
+                effort: None,
             },
             r#""model":"""#,
         ),
@@ -600,11 +605,50 @@ fn bot_create_and_edit_carry_a_model_only_when_given() {
         add_skills: vec![],
         remove_skills: vec![],
         model: None,
+        effort: None,
     };
     assert!(!serde_json::to_string(&edit).unwrap().contains("model"), "an older app gets the request it knows");
     let old: BridgeCommand =
         serde_json::from_str(r##"{"cmd":"bot_create","name":"S","color":"#111111","instructions":"S."}"##).unwrap();
     assert!(matches!(old, BridgeCommand::BotCreate { model: None, .. }), "{old:?}");
+}
+
+#[test]
+fn bot_create_and_edit_carry_an_effort_only_when_given() {
+    for (cmd, json) in [
+        (
+            BridgeCommand::BotCreate {
+                name: "Scout".into(),
+                color: "#111111".into(),
+                provider: "codex".into(),
+                skills: vec![],
+                instructions: "Scouts.".into(),
+                recreate: false,
+                model: None,
+                effort: Some("high".into()),
+            },
+            r#""effort":"high""#,
+        ),
+        (
+            BridgeCommand::BotEdit {
+                handle: "@scout".into(),
+                instructions: None,
+                add_skills: vec![],
+                remove_skills: vec![],
+                model: None,
+                effort: Some("default".into()),
+            },
+            r#""effort":"default""#,
+        ),
+    ] {
+        let req = BridgeRequest { v: 1, pane_id: "p".into(), cli_session_id: None, command: cmd };
+        let text = serde_json::to_string(&req).unwrap();
+        assert!(text.contains(json), "{text}");
+        assert_eq!(serde_json::from_str::<BridgeRequest>(&text).unwrap(), req);
+    }
+    let edit: BridgeCommand = serde_json::from_str(r#"{"cmd":"bot_edit","handle":"@a"}"#).unwrap();
+    assert!(matches!(edit, BridgeCommand::BotEdit { effort: None, .. }), "{edit:?}");
+    assert!(!serde_json::to_string(&edit).unwrap().contains("effort"), "an older app gets the request it knows");
 }
 
 #[test]
@@ -618,11 +662,17 @@ fn a_bot_detail_names_its_model_only_when_it_has_one() {
         instructions: "Scouts.".into(),
         skills: vec![],
         model: None,
+        effort: None,
     };
     assert!(!serde_json::to_string(&detail).unwrap().contains("model"));
+    assert!(!serde_json::to_string(&detail).unwrap().contains("effort"));
     let with = BotDetail { model: Some("opencode-go/kimi-k3".into()), ..detail };
     let text = serde_json::to_string(&with).unwrap();
     assert!(text.contains(r#""model":"opencode-go/kimi-k3""#), "{text}");
+    assert_eq!(serde_json::from_str::<BotDetail>(&text).unwrap(), with);
+    let with = BotDetail { effort: Some("high".into()), ..with };
+    let text = serde_json::to_string(&with).unwrap();
+    assert!(text.contains(r#""effort":"high""#), "{text}");
     assert_eq!(serde_json::from_str::<BotDetail>(&text).unwrap(), with);
 }
 

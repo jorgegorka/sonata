@@ -247,6 +247,11 @@ enum BotCommand {
         )]
         #[arg(long)]
         model: Option<String>,
+        #[arg(
+            help = "How hard the bot's model works: a level its provider's CLI takes, e.g. high (a level it doesn't take is refused, with the ones it does; opencode takes none). default puts it back on the CLI's own setting"
+        )]
+        #[arg(long, value_name = "LEVEL|default")]
+        effort: Option<String>,
     },
 }
 
@@ -375,6 +380,11 @@ struct CreateBot {
     )]
     #[arg(long)]
     model: Option<String>,
+    #[arg(
+        help = "How hard the model works: a level the provider's CLI takes, e.g. high (a level it doesn't take is refused, with the ones it does; opencode takes none). Leave it out for the CLI's own setting"
+    )]
+    #[arg(long, value_name = "LEVEL|default")]
+    effort: Option<String>,
     #[arg(help = "Give the bot a skill by slug; repeat for several")]
     #[arg(long = "skill", value_name = "SLUG")]
     skills: Vec<String>,
@@ -706,13 +716,15 @@ fn bot_command(command: BotCommand, body: impl FnOnce() -> Result<String, String
             instructions: body()?,
             recreate: c.recreate,
             model: c.model,
+            effort: c.effort,
         },
-        BotCommand::Edit { handle, instructions, add_skills, remove_skills, model } => BridgeCommand::BotEdit {
+        BotCommand::Edit { handle, instructions, add_skills, remove_skills, model, effort } => BridgeCommand::BotEdit {
             handle,
             instructions: if instructions { Some(body()?) } else { None },
             add_skills,
             remove_skills,
             model,
+            effort,
         },
     })
 }
@@ -721,6 +733,9 @@ fn format_bot_detail(bot: &BotDetail) -> String {
     let mut out = format!("@{} ({}) · {} · {}", bot.handle, bot.display_name, bot.provider, bot.status);
     if let Some(model) = &bot.model {
         out.push_str(&format!("\nModel: {model}"));
+    }
+    if let Some(effort) = &bot.effort {
+        out.push_str(&format!("\nEffort: {effort}"));
     }
     out.push_str(&format!("\nRole: {}\nSkills:", bot.role));
     if bot.skills.is_empty() {
@@ -821,6 +836,7 @@ mod tests {
                 instructions: "Role.".into(),
                 recreate: false,
                 model: Some("opencode-go/kimi-k3".into()),
+                effort: None,
             }
         );
         assert!(matches!(bot_request(&create), BridgeCommand::BotCreate { model: None, .. }));
@@ -833,9 +849,26 @@ mod tests {
                 add_skills: vec![],
                 remove_skills: vec![],
                 model: Some(String::new()),
+                effort: None,
             }
         );
         assert!(matches!(bot_request(&["bot", "edit", "@scout"]), BridgeCommand::BotEdit { model: None, .. }));
+    }
+
+    #[test]
+    fn bot_create_and_edit_pass_the_effort() {
+        let create = ["bot", "create", "--name", "Scout", "--color", "#123456", "--provider", "codex"];
+        let with_effort = [&create[..], &["--effort", "high"]].concat();
+        assert!(matches!(
+            bot_request(&with_effort),
+            BridgeCommand::BotCreate { effort: Some(effort), model: None, .. } if effort == "high"
+        ));
+        assert!(matches!(bot_request(&create), BridgeCommand::BotCreate { effort: None, .. }));
+        assert!(matches!(
+            bot_request(&["bot", "edit", "@scout", "--effort", "default"]),
+            BridgeCommand::BotEdit { effort: Some(effort), model: None, .. } if effort == "default"
+        ));
+        assert!(matches!(bot_request(&["bot", "edit", "@scout"]), BridgeCommand::BotEdit { effort: None, .. }));
     }
 
     #[test]
@@ -849,10 +882,30 @@ mod tests {
             instructions: "Scouts.".into(),
             skills: vec![],
             model: Some("opencode-go/kimi-k3".into()),
+            effort: None,
         };
         assert_eq!(
             format_bot_detail(&detail),
             "@scout (Scout) · opencode · idle\nModel: opencode-go/kimi-k3\nRole: Scouts.\nSkills: none\nInstructions:\nScouts."
+        );
+    }
+
+    #[test]
+    fn a_bot_detail_names_its_effort() {
+        let detail = BotDetail {
+            handle: "scout".into(),
+            display_name: "Scout".into(),
+            provider: "codex".into(),
+            status: "idle".into(),
+            role: "Scouts.".into(),
+            instructions: "Scouts.".into(),
+            skills: vec![],
+            model: None,
+            effort: Some("xhigh".into()),
+        };
+        assert_eq!(
+            format_bot_detail(&detail),
+            "@scout (Scout) · codex · idle\nEffort: xhigh\nRole: Scouts.\nSkills: none\nInstructions:\nScouts."
         );
     }
 
@@ -866,6 +919,7 @@ mod tests {
             role: "Plans.".into(),
             instructions: "Plans.\n\nMore.".into(),
             model: None,
+            effort: None,
             skills: vec![SkillSummary {
                 slug: "sonata".into(),
                 name: "sonata".into(),

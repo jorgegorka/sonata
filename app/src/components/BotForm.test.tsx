@@ -77,7 +77,8 @@ describe("the bot editor's AI company warnings", () => {
 
     await act(async () => save().click());
     expect(calls("update_bot")).toEqual([{ projectId: "shop", botId: "critic",
-      input: { display_name: "Critic", color: "#2563eb", provider: "claude", model: null, instructions: "Do it.", skill_ids: [] } }]);
+      input: { display_name: "Critic", color: "#2563eb", provider: "claude", model: null, effort: null, instructions: "Do it.",
+        skill_ids: [] } }]);
     expect(onSaved).toHaveBeenCalledOnce();
   });
 
@@ -100,5 +101,35 @@ describe("the bot editor's AI company warnings", () => {
     expect(calls("list_workflows")).toEqual([]);
     expect(calls("get_delivery_settings")).toEqual([]);
     expect(warnings()).toEqual([]);
+  });
+});
+
+describe("the bot editor's effort", () => {
+  const effort = () => [...host.querySelectorAll("label")].find((l) => l.firstChild?.textContent === "Effort")?.querySelector("select");
+  const choose = (select: HTMLSelectElement, value: string) =>
+    act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+
+  it("offers Default, which follows the tool's own settings, and the levels the tool's CLI takes", async () => {
+    await render({ ...bots[1], effort: "xhigh" });
+    expect([...effort()!.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["", "Default"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"]]);
+    expect(effort()!.value).toBe("xhigh");
+    expect(host.textContent).toContain("Default follows Codex's own settings on this computer.");
+  });
+
+  it("keeps an effort the new tool takes, puts one it doesn't back to Default, and shows none for OpenCode", async () => {
+    await render({ ...bots[1], effort: "max" });
+    await runOn("claude");
+    expect(effort()!.value).toBe("max");
+    await runOn("grok");
+    expect(effort()!.value).toBe("");
+    await choose(effort()!, "low");
+    await runOn("opencode");
+    expect(effort(), "OpenCode has no effort setting").toBeUndefined();
+    await runOn("codex");
+    expect(effort()!.value).toBe("");
+    await choose(effort()!, "high");
+    await act(async () => save().click());
+    expect(calls("update_bot")[0].input).toMatchObject({ provider: "codex", effort: "high" });
   });
 });

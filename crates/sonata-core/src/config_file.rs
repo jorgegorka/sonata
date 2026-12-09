@@ -39,6 +39,9 @@ pub struct FileBot {
     pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The effort level; a file without one leaves it to the CLI's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default)]
     pub checkout: bool,
     #[serde(default)]
@@ -342,6 +345,7 @@ mod tests {
             color: "blue".into(),
             provider: Some("claude".into()),
             model: None,
+            effort: None,
             checkout: false,
             master: false,
             skills: vec![],

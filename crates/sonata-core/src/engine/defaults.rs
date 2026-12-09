@@ -50,6 +50,7 @@ impl Engine {
                 color: bot.color,
                 provider: bot.provider,
                 model: bot.model,
+                effort: bot.effort,
                 instructions,
                 skill_ids: bot.skill_ids,
             };

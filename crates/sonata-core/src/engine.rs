@@ -18,7 +18,7 @@ use crate::ids::new_id;
 use crate::limits::Skip;
 use crate::model::*;
 use crate::paths::AppPaths;
-use crate::provider::{adapter_for, CliHelp, ProviderAdapter};
+use crate::provider::{adapter_for, effort_levels, CliHelp, ProviderAdapter};
 use crate::runtime::{AgentState, BotRuntime, LaunchSpec, RuntimeBot, RuntimeError, RuntimeEvent};
 use crate::schedule::local_minute;
 use crate::store::{Route, Routed, Store};

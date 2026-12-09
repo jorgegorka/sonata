@@ -58,6 +58,10 @@ fn with_providers(mut file: ConfigFile, providers: &ImportProviders) -> Result<C
             .ok_or_else(|| Refusal::ImportProviderSource(handle.clone()))?;
         bot.provider = Some(selection.provider.as_str().into());
         bot.model = trimmed_model(selection.model.as_deref());
+        // As when the admin changes a bot's tool: an effort the chosen tool doesn't take goes back to its default.
+        if !bot.effort.as_deref().is_some_and(|effort| effort_levels(selection.provider).contains(&effort.trim())) {
+            bot.effort = None;
+        }
     }
     Ok(file)
 }
@@ -231,6 +235,7 @@ fn checked_file_bot(
         color: bot.color.clone(),
         provider,
         model: trimmed_model(bot.model.as_deref()),
+        effort: bot.effort.clone(),
         instructions,
         skill_ids: Vec::new(),
     })?;
@@ -338,6 +343,7 @@ fn file_bot(bot: &Bot, mut slugs: Vec<String>, master: bool) -> FileBot {
         color: bot.color.clone(),
         provider: Some(bot.provider.as_str().to_string()),
         model: bot.model.clone(),
+        effort: bot.effort.clone(),
         checkout,
         master,
         skills: slugs,
@@ -860,6 +866,7 @@ impl Engine {
                         && here.color == new.color
                         && here.provider == new.provider
                         && trimmed_model(here.model.as_deref()) == new.model
+                        && here.effort == new.effort
                         && here_skills == skills
                         && here.instructions == new.instructions;
                     if same {

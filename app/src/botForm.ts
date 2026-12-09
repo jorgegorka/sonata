@@ -4,6 +4,20 @@ import { sameIds } from "./skills";
 
 export const PROVIDERS: Provider[] = ["claude", "codex", "grok", "opencode"];
 
+/** The effort levels each tool's CLI takes, lowest first; a tool with none has no effort setting. The engine checks
+ * its own list (`EFFORT_LEVELS` in `provider.rs`), and a test keeps this one the same. */
+export const EFFORT_LEVELS: Record<Provider, string[]> = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["low", "medium", "high", "xhigh", "max"],
+  cursor: [],
+  grok: ["low", "medium", "high", "xhigh"],
+  opencode: [],
+};
+
+/** `effort` if `provider`'s CLI takes it, else "": Default, the CLI's own setting. */
+export const effortFor = (provider: Provider, effort: string): string =>
+  EFFORT_LEVELS[provider]?.includes(effort) ? effort : "";
+
 export function modelPlaceholderKey(provider: Provider): string {
   return provider === "opencode" ? "createBot.modelPlaceholderOpencode" : "createBot.modelPlaceholder";
 }
@@ -13,6 +27,8 @@ export interface BotDraft {
   color: string;
   provider: Provider;
   model: string;
+  /** "": Default, the CLI's own setting. */
+  effort: string;
   instructions: string;
   skill_ids: string[];
 }
@@ -23,6 +39,7 @@ export function draftOf(bot: Bot): BotDraft {
     color: bot.color,
     provider: bot.provider,
     model: bot.model ?? "",
+    effort: bot.effort ?? "",
     instructions: bot.instructions,
     skill_ids: bot.skill_ids,
   };
@@ -33,6 +50,7 @@ export function editNotes(bot: Bot, draft: BotDraft): string[] {
     draft.display_name.trim() !== bot.display_name ||
     draft.provider !== bot.provider ||
     (draft.model.trim() || null) !== bot.model ||
+    (draft.effort || null) !== (bot.effort ?? null) ||
     draft.instructions !== bot.instructions ||
     !sameIds(draft.skill_ids, bot.skill_ids);
   if (!reachesCli) return [];

@@ -102,6 +102,7 @@ async fn claude_bot_answers_through_sbot() {
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })
@@ -290,6 +291,7 @@ async fn claude_bot_resumes_after_restart() {
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })
@@ -358,6 +360,7 @@ async fn claude_bot_with_a_lost_session_starts_fresh() {
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })
@@ -480,6 +483,7 @@ async fn untrusted_folder_with_a_lost_session_recovers_without_touching_the_shel
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })
@@ -562,6 +566,7 @@ async fn answers_and_resumes_with(provider: Provider, check_resume: bool, wrap: 
             color: "#3b82f6".into(),
             provider,
             model: live_model(provider),
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })
@@ -707,6 +712,7 @@ async fn three_bots_on_claude_and_grok_pass_work_from_one_request() {
                 color: "#3b82f6".into(),
                 provider,
                 model: None,
+                effort: None,
                 instructions: instructions.into(),
                 skill_ids: vec![],
             })
@@ -884,6 +890,7 @@ async fn answers_under_finder_conditions(provider: Provider) {
             color: "#3b82f6".into(),
             provider,
             model: live_model(provider),
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })
@@ -928,6 +935,7 @@ async fn uses_an_attached_skill(provider: Provider) {
             color: "#3b82f6".into(),
             provider,
             model: live_model(provider),
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![skill.id.clone()],
         })
@@ -1069,6 +1077,7 @@ async fn two_sessions_keep_and_resume_their_own_conversations(provider: Provider
             color: "#3b82f6".into(),
             provider,
             model: live_model(provider),
+            effort: None,
             instructions: "Answer in one short sentence. Never write to MEMORY.md or to any other file.".into(),
             skill_ids: vec![],
         })
@@ -1169,6 +1178,7 @@ async fn claude_bot_reports_when_its_background_work_ends() {
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: "Follow the user's steps exactly.".into(),
             skill_ids: vec![],
         })
@@ -1229,6 +1239,7 @@ async fn start_codex(
         color: "#3b82f6".into(),
         provider: Provider::Codex,
         model: None,
+        effort: None,
         instructions: String::new(),
         config_version: 1,
         skill_ids: vec![],
@@ -1329,6 +1340,7 @@ async fn a_delegated_bot_asks_the_user_and_returns_its_result() {
                 color: "#3b82f6".into(),
                 provider: Provider::Claude,
                 model: None,
+                effort: None,
                 instructions: instructions.into(),
                 skill_ids: vec![],
             })
@@ -1463,6 +1475,7 @@ async fn a_workflow_step_picks_an_outcome_and_the_next_step_gets_its_result() {
                 color: "#3b82f6".into(),
                 provider: Provider::Claude,
                 model: None,
+                effort: None,
                 instructions: "You take part in workflow steps. Do what the step says.".into(),
                 skill_ids: vec![],
             })
@@ -1597,6 +1610,7 @@ async fn opencode_bot_with(body: &str) -> (Engine, Bot, Session, Held) {
             color: "#3b82f6".into(),
             provider: Provider::Opencode,
             model: live_model(Provider::Opencode),
+            effort: None,
             instructions: "Answer in one short sentence.".into(),
             skill_ids: vec![],
         })

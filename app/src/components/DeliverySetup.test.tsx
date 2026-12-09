@@ -129,13 +129,15 @@ const row = (label: string) => {
 };
 const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
 const warnings = () => [...host.querySelectorAll('.delivery-roles-problems [role="status"]')].map((node) => node.textContent);
-/** The row of the job `label`: its bot's tool and model controls, its AI company, the steps it does and its advice. */
+/** The row of the job `label`: its bot's tool, model and effort controls, its AI company, the steps it does and its
+ * advice. */
 function job(label: string) {
   const found = [...host.querySelectorAll<HTMLElement>(".delivery-job")].find((row) => row.querySelector(".delivery-job-name")?.textContent === label);
   expect(found, label).toBeDefined();
   const row = found!;
   return {
     row, tool: row.querySelector<HTMLSelectElement>("select.delivery-tool"), model: row.querySelector<HTMLInputElement>("input.delivery-model"),
+    effort: row.querySelector<HTMLSelectElement>("select.delivery-effort"),
     company: row.querySelector(".delivery-company")?.textContent, does: row.querySelector(".delivery-does")?.textContent,
     advice: [...row.querySelectorAll('.delivery-roles-problems [role="status"]')].map((node) => node.textContent),
   };
@@ -279,7 +281,7 @@ describe("the Delivery setup screen", () => {
     bots = [bot("coder", "claude"), bot("critic", "codex", "gpt-5.1-codex"), bot("mystery", "opencode", "llama-3")];
     current = view({ ...saved, roles: { writer: "coder", reviewer: "critic", qa: "mystery" } });
     await render();
-    expect([...host.querySelectorAll(".delivery-jobs-head span")].map((s) => s.textContent)).toEqual(["Job", "Bot", "Coding tool", "Model", "AI company"]);
+    expect([...host.querySelectorAll(".delivery-jobs-head span")].map((s) => s.textContent)).toEqual(["Job", "Bot", "Coding tool", "Model", "Effort", "AI company"]);
     const writer = job("Writes the code");
     expect([writer.tool?.value, writer.model?.value, writer.model?.placeholder, writer.company]).toEqual(["claude", "", "Leave empty to use the default", "Anthropic"]);
     expect(writer.does).toBe("Does: Make the change, Reproduce the defect, Fix the defect, Write the spec, Plan the parts");
@@ -321,6 +323,41 @@ describe("the Delivery setup screen", () => {
     expect(botSaves().map(({ botId, input }) => [botId, input.provider, input.model])).toEqual([["critic", "claude", null]]);
   });
 
+  it("offers the efforts each tool's CLI takes after Default, which follows the tool's own settings, and none for OpenCode", async () => {
+    workflows = devRoutes();
+    bots = [bot("coder", "claude"), { ...bot("critic", "codex"), effort: "xhigh" }, bot("mystery", "opencode", "llama-3")];
+    current = view({ ...saved, roles: { writer: "coder", reviewer: "critic", qa: "mystery" } });
+    await render();
+    const writer = job("Writes the code");
+    expect([...writer.effort!.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["", "Default"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"]]);
+    expect(writer.effort!.value).toBe("");
+    expect(named(writer.effort!.getAttribute("aria-labelledby"))).toEqual(["Writes the code", "Effort"]);
+    expect(job("Reviews the code").effort!.value).toBe("xhigh");
+    expect(job("Tests the result").effort, "OpenCode has no effort setting").toBeNull();
+    expect(host.textContent).toContain("Default follows each tool's own settings on this computer. OpenCode has no effort setting.");
+  });
+
+  it("keeps an effort the new tool takes, puts one it doesn't back to Default, and saves the effort to its bot", async () => {
+    bots = bots.map((b) => (b.id === "critic" ? { ...b, effort: "max" } : b));
+    await render();
+    await choose(job("Reviews the code").tool!, "claude");
+    expect(job("Reviews the code").effort!.value, "Claude Code takes max").toBe("max");
+    await choose(job("Reviews the code").tool!, "grok");
+    expect(job("Reviews the code").effort!.value, "Grok doesn't").toBe("");
+    expect([...job("Reviews the code").effort!.options].map((o) => o.value)).toEqual(["", "low", "medium", "high", "xhigh"]);
+    await choose(job("Reviews the code").tool!, "codex");
+    expect(job("Reviews the code").effort!.value, "the bot's own tool gets its effort back").toBe("max");
+    expect(button("Check setup").disabled, "switching back leaves no edit").toBe(false);
+
+    await choose(job("Reviews the code").effort!, "");
+    await choose(job("Writes the code").effort!, "high");
+    expect(button("Check setup").disabled).toBe(true);
+    await click(button("Save"));
+    expect(botSaves().map(({ botId, input }) => [botId, input.provider, input.effort])).toEqual([
+      ["coder", "claude", "high"], ["critic", "codex", null]]);
+  });
+
   it("offers only the coding tools installed, and the one a bot uses already, like the bot editor", async () => {
     const found = (provider: ProviderStatus["provider"], path: string | null): ProviderStatus => ({ provider, path, version: null, logged_in: null });
     providers = [found("claude", "/bin/claude"), found("codex", null), found("grok", null), found("opencode", "/bin/opencode")];
@@ -339,7 +376,8 @@ describe("the Delivery setup screen", () => {
     expect(bridge.calls.map(([command]) => command).filter((c) => c === "update_bot" || c === "save_delivery_settings"))
       .toEqual(["update_bot", "save_delivery_settings"]);
     expect(botSaves()).toEqual([{ projectId: "shop", botId: "critic", input: {
-      display_name: "Critic", color: "#123456", provider: "codex", model: "gpt-5.1", instructions: "Review the diff.", skill_ids: ["checklist"],
+      display_name: "Critic", color: "#123456", provider: "codex", model: "gpt-5.1", effort: null, instructions: "Review the diff.",
+      skill_ids: ["checklist"],
     } }]);
     expect(onBotSaved).toHaveBeenCalledTimes(1);
     expect(onBotSaved.mock.calls[0][0]).toMatchObject({ id: "critic", model: "gpt-5.1", instructions: "Review the diff." });

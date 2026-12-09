@@ -97,6 +97,10 @@ pub struct Bot {
     pub color: String,
     pub provider: Provider,
     pub model: Option<String>,
+    /// How hard the model works, as its CLI names the level (`provider::effort_levels`); none leaves it to the CLI's
+    /// own settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub instructions: String,
     pub config_version: i64,
     #[serde(default)]
@@ -132,6 +136,8 @@ pub struct NewBot {
     pub color: String,
     pub provider: Provider,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub instructions: String,
     #[serde(default)]
     pub skill_ids: Vec<String>,
@@ -394,6 +400,7 @@ pub(crate) fn test_bot(instructions: &str, model: Option<&str>) -> Bot {
         color: "#3b82f6".into(),
         provider: Provider::Claude,
         model: model.map(str::to_string),
+        effort: None,
         instructions: instructions.into(),
         config_version: 1,
         skill_ids: vec![],
@@ -716,6 +723,7 @@ mod tests {
                 color: "#3b82f6".into(),
                 provider: Provider::Claude,
                 model: None,
+                effort: None,
                 instructions: "Find things.".into(),
                 config_version: 1,
                 skill_ids: vec![],

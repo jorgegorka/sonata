@@ -66,6 +66,7 @@ fn edit_of(bot: &Bot, instructions: &str) -> NewBot {
         color: bot.color.clone(),
         provider: bot.provider,
         model: bot.model.clone(),
+        effort: bot.effort.clone(),
         instructions: instructions.to_string(),
         skill_ids: bot.skill_ids.clone(),
     }
@@ -707,6 +708,7 @@ async fn create(
         instructions: instructions.into(),
         recreate,
         model: None,
+        effort: None,
     };
     h.engine.handle_bridge(request(pane, command)).await
 }
@@ -720,6 +722,7 @@ async fn create_on(h: &Harness, pane: &str, name: &str, provider: &str, model: O
         instructions: "Scouts.".into(),
         recreate: false,
         model: model.map(String::from),
+        effort: None,
     };
     h.engine.handle_bridge(request(pane, command)).await
 }
@@ -776,6 +779,48 @@ async fn bot_show_names_the_model() {
     assert_eq!(detail.model.as_deref(), Some("opencode-go/kimi-k3"));
     let plan = h.engine.handle_bridge(request(&pane, show("@plan"))).await.bot.unwrap();
     assert_eq!(plan.model, None);
+}
+
+async fn create_with_effort(h: &Harness, pane: &str, name: &str, provider: &str, effort: &str) -> BridgeResponse {
+    let command = BridgeCommand::BotCreate {
+        name: name.into(),
+        color: "#0ea5e9".into(),
+        provider: provider.into(),
+        skills: vec![],
+        instructions: "Scouts.".into(),
+        recreate: false,
+        model: None,
+        effort: Some(effort.into()),
+    };
+    h.engine.handle_bridge(request(pane, command)).await
+}
+
+#[tokio::test]
+async fn master_creates_a_bot_with_an_effort_its_tool_takes_and_bot_show_names_it() {
+    let h = harness();
+    let (_, pane, _) = creating(&h).await;
+    create_with_effort(&h, &pane, "Scout", "codex", " XHigh ").await.created.unwrap();
+    assert_eq!(bot(&h, "scout").await.effort.as_deref(), Some("xhigh"));
+    let same = create_with_effort(&h, &pane, "Scout", "codex", "xhigh").await.created.unwrap();
+    assert!(same.already);
+    let e = create_with_effort(&h, &pane, "Scout", "codex", "low").await.error.unwrap();
+    assert_eq!(e.code, ErrorCode::CreatedDifferently, "another effort is other settings");
+    create_with_effort(&h, &pane, "Plain", "claude", "default").await.created.unwrap();
+    assert_eq!(bot(&h, "plain").await.effort, None, "default is the CLI's own setting");
+    let again = create_on(&h, &pane, "Plain", "claude", None).await;
+    assert!(again.created.unwrap_or_else(|| panic!("{:?}", again.error)).already, "the request it was before");
+
+    let e = create_with_effort(&h, &pane, "Loud", "grok", "max").await.error.unwrap();
+    assert_eq!(e.code, ErrorCode::BadRequest);
+    assert!(e.message.contains("low, medium, high, xhigh"), "{}", e.message);
+    let e = create_with_effort(&h, &pane, "Open", "opencode", "high").await.error.unwrap();
+    assert!(e.message.contains("no effort setting"), "{}", e.message);
+    assert!(!handles(&h).await.iter().any(|handle| handle == "loud" || handle == "open"));
+
+    let show = |handle: &str| BridgeCommand::BotShow { handle: handle.into() };
+    let detail = h.engine.handle_bridge(request(&pane, show("@scout"))).await.bot.unwrap();
+    assert_eq!(detail.effort.as_deref(), Some("xhigh"));
+    assert_eq!(h.engine.handle_bridge(request(&pane, show("@plain"))).await.bot.unwrap().effort, None);
 }
 
 fn library_skill(h: &Harness, slug: &str) {
@@ -838,6 +883,7 @@ async fn bot_create_refuses_unknown_skills_and_providers() {
             instructions: "Does SEO.".into(),
             recreate: false,
             model: None,
+            effort: None,
         };
         let e = h.engine.handle_bridge(request(&pane, command)).await.error.unwrap();
         assert_eq!(e.code, ErrorCode::BadRequest);
@@ -858,6 +904,7 @@ async fn bot_create_refuses_a_color_that_is_not_rrggbb() {
         instructions: "Does SEO.".into(),
         recreate: false,
         model: None,
+        effort: None,
     };
     for color in ["indigo", "#4f46e", "#4f46e5ff", "4f46e5", "#4g46e5", " #4f46e5", ""] {
         let e = h.engine.handle_bridge(request(&pane, command("SEO", color))).await.error.unwrap();

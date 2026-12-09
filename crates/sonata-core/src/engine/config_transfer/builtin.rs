@@ -113,7 +113,8 @@ impl Engine {
                 _ => Provider::Claude,
             });
             bot.provider = Some(provider.as_str().into());
-            bot.model = existing.and_then(|b| b.model);
+            bot.model = existing.as_ref().and_then(|b| b.model.clone());
+            bot.effort = existing.and_then(|b| b.effort);
             sources.push(source);
         }
         for flow in &mut file.workflows {
@@ -240,16 +241,18 @@ impl Engine {
                 fingerprint(&mut hasher, &slugs);
                 if let Some(step) = plan.bots.iter().find(|s| s.target == item.target) {
                     let before = json!({"name":local.display_name,"color":local.color,"provider":local.provider,
-                        "model":trimmed_model(local.model.as_deref()),"instructions":local.instructions,"skills":slugs});
+                        "model":trimmed_model(local.model.as_deref()),"effort":local.effort,
+                        "instructions":local.instructions,"skills":slugs});
                     let after = json!({"name":step.new.display_name,"color":step.new.color,"provider":step.new.provider,
-                        "model":step.new.model,"instructions":step.new.instructions,"skills":step.skills});
+                        "model":step.new.model,"effort":step.new.effort,"instructions":step.new.instructions,
+                        "skills":step.skills});
                     changes.push(BuiltinPackChange {
                         kind: ItemKind::Bot,
                         name: item.name.clone(),
                         changed_fields: fields(
                             &before,
                             &after,
-                            &["name", "color", "provider", "model", "instructions", "skills"],
+                            &["name", "color", "provider", "model", "effort", "instructions", "skills"],
                         ),
                         changed_files: vec![],
                         affected_projects: vec![],

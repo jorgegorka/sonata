@@ -142,65 +142,88 @@ describe("the AI company advice by job", () => {
   });
 });
 
-describe("the tool and model of a job's bot, edited in Delivery setup", () => {
+describe("the tool, model and effort of a job's bot, edited in Delivery setup", () => {
   const saved: Bot = { project_id: "shop", id: "critic", handle: "critic", display_name: "Critic", color: "#123456", provider: "codex",
     model: "gpt-5", instructions: "Review the diff.", config_version: 3, skill_ids: ["checklist"], created_at: "t", updated_at: "t" };
   const coder: Bot = { ...saved, id: "coder", handle: "coder", display_name: "Coder", provider: "claude", model: null };
   const team = [coder, saved];
 
   it("starts from the bot's own, with no model as the tool's default", () => {
-    expect(editOf(saved, {})).toEqual({ provider: "codex", model: "gpt-5" });
-    expect(editOf(coder, {})).toEqual({ provider: "claude", model: "" });
-    expect(editOf(coder, { coder: { provider: "grok", model: "" } })).toEqual({ provider: "grok", model: "" });
+    expect(editOf(saved, {})).toEqual({ provider: "codex", model: "gpt-5", effort: "" });
+    expect(editOf(coder, {})).toEqual({ provider: "claude", model: "", effort: "" });
+    expect(editOf(coder, { coder: { provider: "grok", model: "", effort: "" } })).toEqual({ provider: "grok", model: "", effort: "" });
   });
 
   it("changes the bots chosen for a job whose tool or trimmed model differ", () => {
     const chosen = roles("coder", "critic");
-    expect(changedBots(team, chosen, { critic: { provider: "codex", model: " gpt-5 " }, coder: { provider: "claude", model: "  " } })).toEqual([]);
-    expect(changedBots(team, chosen, { critic: { provider: "codex", model: "gpt-5.1" } })).toEqual([saved]);
-    expect(changedBots(team, chosen, { coder: { provider: "codex", model: "" } })).toEqual([coder]);
+    expect(changedBots(team, chosen, { critic: { provider: "codex", model: " gpt-5 ", effort: "" }, coder: { provider: "claude", model: "  ", effort: "" } })).toEqual([]);
+    expect(changedBots(team, chosen, { critic: { provider: "codex", model: "gpt-5.1", effort: "" } })).toEqual([saved]);
+    expect(changedBots(team, chosen, { coder: { provider: "codex", model: "", effort: "" } })).toEqual([coder]);
   });
 
   it("changes a bot chosen for two jobs once", () => {
-    expect(changedBots(team, roles("coder", "critic", "critic"), { critic: { provider: "claude", model: "" } })).toEqual([saved]);
+    expect(changedBots(team, roles("coder", "critic", "critic"), { critic: { provider: "claude", model: "", effort: "" } })).toEqual([saved]);
   });
 
   it("keeps the edit of a bot no longer chosen for a job unsaved", () => {
-    const edits = { critic: { provider: "claude" as const, model: "" } };
+    const edits = { critic: { provider: "claude" as const, model: "", effort: "" } };
     expect(changedBots(team, roles("coder"), edits)).toEqual([]);
     expect(withBotEdits(team, roles("coder"), edits)).toEqual(team);
   });
 
   it("gives the edited bots their new tool and trimmed model, and leaves the others as they are", () => {
-    const edited = withBotEdits(team, roles("coder", "critic"), { critic: { provider: "opencode", model: " openai/gpt-5 " } });
-    expect(edited).toEqual([coder, { ...saved, provider: "opencode", model: "openai/gpt-5" }]);
+    const edited = withBotEdits(team, roles("coder", "critic"), { critic: { provider: "opencode", model: " openai/gpt-5 ", effort: "" } });
+    expect(edited).toEqual([coder, { ...saved, provider: "opencode", model: "openai/gpt-5", effort: null }]);
     expect(edited[0]).toBe(coder);
-    expect(withBotEdits(team, roles("coder", "critic"), { critic: { provider: "codex", model: "" } })[1].model).toBeNull();
+    expect(withBotEdits(team, roles("coder", "critic"), { critic: { provider: "codex", model: "", effort: "" } })[1].model).toBeNull();
   });
 
   it("saves the bot's name, color, instructions and skills as they are", () => {
-    expect(botUpdate(saved, { provider: "claude", model: " claude-opus-4-5 " })).toEqual({
-      display_name: "Critic", color: "#123456", provider: "claude", model: "claude-opus-4-5", instructions: "Review the diff.",
-      skill_ids: ["checklist"],
+    expect(botUpdate(saved, { provider: "claude", model: " claude-opus-4-5 ", effort: "" })).toEqual({
+      display_name: "Critic", color: "#123456", provider: "claude", model: "claude-opus-4-5", effort: null,
+      instructions: "Review the diff.", skill_ids: ["checklist"],
     });
-    expect(botUpdate(saved, { provider: "codex", model: "" }).model).toBeNull();
+    expect(botUpdate(saved, { provider: "codex", model: "", effort: "" }).model).toBeNull();
   });
 
   it("starts a new tool at its default model, and gives the bot's own tool its model back", () => {
-    expect(withTool(saved, "claude")).toEqual({ provider: "claude", model: "" });
-    expect(withTool(saved, "codex")).toEqual({ provider: "codex", model: "gpt-5" });
-    expect(withTool(coder, "claude")).toEqual({ provider: "claude", model: "" });
-    expect(changedBots(team, roles("coder", "critic"), { critic: withTool(saved, "codex") }), "back and forth leaves no edit").toEqual([]);
+    expect(withTool(saved, editOf(saved, {}), "claude")).toEqual({ provider: "claude", model: "", effort: "" });
+    expect(withTool(saved, editOf(saved, {}), "codex")).toEqual({ provider: "codex", model: "gpt-5", effort: "" });
+    expect(withTool(coder, editOf(coder, {}), "claude")).toEqual({ provider: "claude", model: "", effort: "" });
+    expect(changedBots(team, roles("coder", "critic"), { critic: withTool(saved, editOf(saved, {}), "codex") }), "back and forth leaves no edit").toEqual([]);
+  });
+
+  it("saves an effort the bot didn't have, and Default as none", () => {
+    const high = { ...saved, effort: "high" };
+    expect(editOf(high, {})).toEqual({ provider: "codex", model: "gpt-5", effort: "high" });
+    expect(changedBots([high], roles("critic"), { critic: { provider: "codex", model: "gpt-5", effort: "high" } })).toEqual([]);
+    expect(changedBots([high], roles("critic"), { critic: { provider: "codex", model: "gpt-5", effort: "" } })).toEqual([high]);
+    expect(withBotEdits([saved], roles("critic"), { critic: { provider: "codex", model: "gpt-5", effort: "max" } })[0].effort)
+      .toBe("max");
+    expect(botUpdate(high, { provider: "codex", model: "gpt-5", effort: "" }).effort).toBeNull();
+    expect(botUpdate(saved, { provider: "codex", model: "gpt-5", effort: "low" }).effort).toBe("low");
+  });
+
+  it("keeps an effort the new tool takes, puts one it doesn't back to Default, and gives the bot's own tool its effort back", () => {
+    const max = { ...saved, effort: "max" };
+    const edit = editOf(max, {});
+    expect(withTool(max, edit, "claude")).toEqual({ provider: "claude", model: "", effort: "max" });
+    expect(withTool(max, edit, "grok")).toEqual({ provider: "grok", model: "", effort: "" });
+    expect(withTool(max, edit, "opencode")).toEqual({ provider: "opencode", model: "", effort: "" });
+    const onGrok = withTool(max, edit, "grok");
+    expect(withTool(max, onGrok, "codex")).toEqual(edit);
+    expect(changedBots([max], roles("critic"), { critic: withTool(max, onGrok, "codex") })).toEqual([]);
   });
 
   it("notes what the bot editor notes on the same change, in this screen's words where they speak of a chat", () => {
-    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5" })).toEqual([]);
-    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5.1" })).toEqual(["botForm.appliesNext"]);
-    expect(editNotesOf(saved, { provider: "claude", model: "" })).toEqual(["botForm.appliesNext", "deliverySetup.providerSwitch"]);
+    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5", effort: "" })).toEqual([]);
+    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5.1", effort: "" })).toEqual(["botForm.appliesNext"]);
+    expect(editNotesOf(saved, { provider: "codex", model: "gpt-5", effort: "high" })).toEqual(["botForm.appliesNext"]);
+    expect(editNotesOf(saved, { provider: "claude", model: "", effort: "" })).toEqual(["botForm.appliesNext", "deliverySetup.providerSwitch"]);
     const grok = { ...saved, provider: "grok" as const, model: "grok-4" };
-    expect(editNotesOf(grok, { provider: "grok", model: "grok-4-fast" })).toEqual(["botForm.appliesNext", "deliverySetup.grokNewConversation"]);
+    expect(editNotesOf(grok, { provider: "grok", model: "grok-4-fast", effort: "" })).toEqual(["botForm.appliesNext", "deliverySetup.grokNewConversation"]);
     const opencode = { ...saved, provider: "opencode" as const, model: "opencode-go/kimi-k3" };
-    expect(editNotesOf(opencode, { provider: "opencode", model: "opencode-go/glm-5" })).toEqual([
+    expect(editNotesOf(opencode, { provider: "opencode", model: "opencode-go/glm-5", effort: "" })).toEqual([
       "botForm.appliesNext", "deliverySetup.opencodeNewModel"]);
   });
 });

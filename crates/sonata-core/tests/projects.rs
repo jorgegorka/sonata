@@ -100,6 +100,7 @@ async fn omitted_cli_provider_uses_the_callers_project_and_delegation_is_local()
             instructions: "Help.".into(),
             recreate: false,
             model: None,
+            effort: None,
         }))
         .await;
     assert!(result.ok, "{result:?}");

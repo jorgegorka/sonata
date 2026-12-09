@@ -34,6 +34,8 @@ export interface Bot {
   color: string;
   provider: Provider;
   model: string | null;
+  /** The effort level, as its tool's CLI names it; none: the CLI's own setting. */
+  effort?: string | null;
   instructions: string;
   config_version: number;
   skill_ids: string[];
@@ -770,6 +772,8 @@ export interface CreateBotInput {
   color: string;
   provider?: Provider | null;
   model: string | null;
+  /** None: the CLI's own setting. */
+  effort?: string | null;
   instructions: string;
   skill_ids: string[];
 }

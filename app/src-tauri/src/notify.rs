@@ -223,6 +223,7 @@ mod tests {
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: String::new(),
             config_version: 1,
             skill_ids: vec![],

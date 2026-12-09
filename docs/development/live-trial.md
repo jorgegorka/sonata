@@ -199,11 +199,13 @@ Everything goes into the trial folder:
   which only ids, times and usage are read. It is `skipped (dry)` in a dry run and `not_observed` when Sonata never
   ran. A step is a visit of a workflow's bot step (a part's too), the setup check's task (`step` is `task`) or the
   PM's chat with Master (`chat`). Each names its `scenario`, `delivery` (the task the scenario created), `task` (that
-  task or its part), `workflow`, `run`, `step` (the step's id), `visit`, `bot`, `provider`, `model` and `effort`. The
-  model and effort are what the CLI's log names for the step's answers (Claude Code on each answer, Codex in each
-  turn's `turn_context`), several joined by ", " when a sub-agent ran on another; with no answer read, the model is
-  the bot's own setting and the effort none. `started_at` is when the engine handed the step to the bot, `handed_in_at` the
-  last hand-in the engine logged in it, and `seconds` runs from the start to that hand-in, else to `ended_at`.
+  task or its part), `workflow`, `run`, `step` (the step's id), `visit`, `bot`, `provider`, `model`, `effort` and
+  `effort_set`. The model and effort are what the CLI's log names for the step's answers (Claude Code on each answer,
+  Codex in each turn's `turn_context`), several joined by ", " when a sub-agent ran on another; with no answer read,
+  the model is the bot's own setting and the effort none. `effort_set` is the effort the bot is set to; none is
+  Default, which leaves it to the CLI's own settings on the machine. `started_at` is when the engine handed the step
+  to the bot, `handed_in_at` the last hand-in the engine logged in it, and `seconds` runs from the start to that
+  hand-in, else to `ended_at`.
   `turns` counts the model's answers. `tokens` has `input` (what no cache served), `cache_write` (none for Codex,
   whose log has no such class), `cache_read`, `output`, and `reasoning`, the part of `output` the log names as
   reasoning. Claude's numbers come from the session's transcript,
@@ -283,6 +285,10 @@ Besides the checks of the trial's own setup and cleanup above:
   its `--settings` argument; `not_observed` when no Claude bot started. `claude_memory_off` reads it the same way:
   every Claude bot started with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in its environment and
   `"autoMemoryEnabled": false` in its settings (fifth run, finding 1); `not_observed` when no Claude bot started.
+  `effort_as_set` reads `usage`: every step whose bot has an effort set (`effort_set`) ran at that effort, as its
+  log names it (`effort`); a step passes when the log names it, even beside a sub-agent's other one, and fails when
+  it names only others. It is `not_observed` when no bot has an effort set, as with the Development pack's helpers,
+  or when no such step's log names an effort.
   `nd_dialog` passes when a `<scenario>-needs-you` snapshot shows a bot's dialog on a delivery's headline, its own or
   its running part's; it is `not_observed` when no task needed the PM that way or the dialog was gone when the
   Overview was read.

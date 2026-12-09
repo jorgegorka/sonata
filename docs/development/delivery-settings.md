@@ -28,7 +28,8 @@ needs nothing technical from you.
   - which bots write, review and test (Sonata checks that the reviewer and the
     tester use a different AI company than the writer; 2026-12-07: advice only,
     see [workflow-gates.md](workflow-gates.md) §3.4, and each job also shows and
-    changes its bot's coding tool and model, §5.1);
+    changes its bot's coding tool and model, §5.1, and since 2026-12-09 its
+    effort);
   - whether Sonata may open draft pull requests, and where. Sonata only ever opens
     drafts, and only when the PM asks for a finished delivery's
     ([compounding.md](compounding.md) §2.5).
@@ -1204,6 +1205,18 @@ Sections, top to bottom:
    steps it does, and a collapsible "Steps by workflow" list shows every step
    with its bot, company and model and marks the steps with advice. The company
    problems are advice, shown by the job and the step they concern.)
+   (2026-12-09: each job also has an **Effort** select, between the model and
+   the company: **Default** first, then the levels its tool's CLI takes,
+   `EFFORT_LEVELS` in `provider.rs`, which the app's `botForm.ts` copies and a
+   test keeps equal. OpenCode has no effort setting, so its job shows none.
+   Default saves no effort: the CLI starts without a switch and follows its own
+   settings on this computer, such as `model_reasoning_effort` in
+   `~/.codex/config.toml` or `effortLevel` in `~/.claude/settings.json`; the hint
+   above the jobs says so. A new tool keeps the effort if its CLI takes it, else
+   goes back to Default; the bot's own tool gets its effort back. The effort is
+   saved to the bot with Save, like the tool and model. The engine refuses a
+   level the tool doesn't take, `effortUnknown`, or any level for OpenCode,
+   `effortNotOffered`.)
 5. **Pull requests**: **Allow Sonata to open draft pull requests**. When ticked:
    service (GitHub/GitLab), remote (default `origin`), and into branch (default:
    the start branch). The note says Sonata only opens drafts, never merges, and

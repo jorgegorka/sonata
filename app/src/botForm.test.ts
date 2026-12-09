@@ -1,6 +1,8 @@
+/// <reference types="vite/client" />
 import { describe, expect, it } from "vitest";
+import providerRs from "../../crates/sonata-core/src/provider.rs?raw";
 import type { Bot, Provider } from "./api";
-import { PROVIDERS, deletedAnyway, draftOf, editNotes, modelPlaceholderKey } from "./botForm";
+import { EFFORT_LEVELS, PROVIDERS, deletedAnyway, draftOf, editNotes, effortFor, modelPlaceholderKey } from "./botForm";
 import { availableProviders } from "./setup";
 
 const bot = (provider: Bot["provider"]): Bot => ({ project_id: "default",
@@ -41,6 +43,35 @@ describe("editNotes", () => {
     expect(editNotes(bot("claude"), { ...draftOf(bot("claude")), provider: "grok" })).toEqual([
       "botForm.appliesNext",
       "botForm.providerSwitch",
+    ]);
+  });
+});
+
+describe("effort", () => {
+  it("offers the levels the engine takes, for each tool", () => {
+    const list = providerRs.match(/EFFORT_LEVELS: &\[\(Provider, &\[&str\]\)\] = &\[([^;]*)\];/);
+    expect(list).not.toBeNull();
+    const rust = Object.fromEntries([...list![1].matchAll(/Provider::(\w+), &\[([^\]]*)\]/g)]
+      .map((m) => [m[1].toLowerCase(), [...m[2].matchAll(/"([^"]+)"/g)].map((l) => l[1])]));
+    expect(Object.keys(rust).length).toBeGreaterThan(0);
+    for (const p of [...PROVIDERS, "cursor" as Provider]) expect(EFFORT_LEVELS[p]).toEqual(rust[p] ?? []);
+  });
+
+  it("keeps an effort only for a tool that takes it", () => {
+    expect(effortFor("codex", "max")).toBe("max");
+    expect(effortFor("grok", "max")).toBe("");
+    expect(effortFor("opencode", "high")).toBe("");
+    expect(effortFor("claude", "")).toBe("");
+  });
+
+  it("a new effort reaches the CLI, and a grok bot starts a new conversation", () => {
+    const high = { ...bot("claude"), effort: "high" };
+    expect(editNotes(high, draftOf(high))).toEqual([]);
+    expect(draftOf(bot("claude")).effort).toBe("");
+    expect(editNotes(high, { ...draftOf(high), effort: "" })).toEqual(["botForm.appliesNext"]);
+    expect(editNotes(bot("grok"), { ...draftOf(bot("grok")), effort: "low" })).toEqual([
+      "botForm.appliesNext",
+      "botForm.grokNewConversation",
     ]);
   });
 });

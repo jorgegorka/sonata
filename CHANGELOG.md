@@ -115,6 +115,15 @@ no longer opens a draft pull request of its own.
   removes, such as **Dev: Review change**, in the same file as the rest of what
   it replaces, so your changes to them can be imported back.
 
+### Bots
+
+- Each bot can now have an **Effort**: how hard its model works on each answer.
+  Choose it next to the bot's coding tool and model in **Delivery setup**, or in
+  the bot's editor. Claude Code, Codex and Grok offer it; OpenCode has none.
+  **Default**, where every bot starts, leaves it to the tool's own settings on
+  this computer, as before. Master can set it too, with `--effort` on
+  `sbot bot create` and `sbot bot edit`.
+
 ## 2.0.2 — 2026-12-07
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

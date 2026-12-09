@@ -820,6 +820,7 @@ async fn masters_resumed_turn_on_the_users_message_may_create_a_bot() {
         instructions: "Does SEO.".into(),
         recreate: false,
         model: None,
+        effort: None,
     };
     let created = h.engine.handle_bridge(request(&master_pane, create)).await;
     assert!(created.ok, "still the user's turn: {:?}", created.error);

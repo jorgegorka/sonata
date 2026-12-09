@@ -654,6 +654,12 @@ const CHECKS: &[CheckDef] = &[
         "Every Claude bot started with CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 and autoMemoryEnabled false in its settings",
     ),
     check(
+        Runs::Live,
+        TRIAL,
+        "effort_as_set",
+        "Every step whose bot has an effort set ran at that effort, as its CLI's log names it",
+    ),
+    check(
         Runs::Both,
         TRIAL,
         "forge_fakes_only",
@@ -2755,9 +2761,12 @@ impl Trial {
             Err(e) => {
                 self.say(format!("[usage] could not read the steps: {e}"));
                 self.results.lock().unwrap().usage = json!(format!("not_observed: {e}"));
-                return self.save();
+                let detail = format!("could not read the steps: {e}");
+                return self.check("effort_as_set", Status::NotObserved, detail, Value::Null);
             }
         };
+        let (status, detail, evidence) = effort_as_set(&steps);
+        self.check("effort_as_set", status, detail, evidence);
         let rows: Vec<(&str, UsageTotal)> = self
             .args
             .scenarios
@@ -2908,6 +2917,7 @@ impl Trial {
                 // What the CLI's log says ran; what the bot is set to when the log names nothing.
                 model: model.or(bot.model),
                 effort,
+                effort_set: bot.effort,
                 started_at: f.started_at,
                 handed_in_at: handed.and_then(stamp_millis),
                 ended_at: f.ended_at,
@@ -9425,6 +9435,8 @@ struct StepUsage {
     provider: &'static str,
     model: Option<String>,
     effort: Option<String>,
+    /// The effort the bot is set to; none: Default, the CLI's own setting.
+    effort_set: Option<String>,
     started_at: String,
     handed_in_at: Option<String>,
     ended_at: Option<String>,
@@ -9533,6 +9545,41 @@ fn ran_between(answers: &[Answer], from: i64, to: Option<i64>) -> (Option<String
         (!seen.is_empty()).then(|| seen.join(", "))
     };
     (names(|a| a.model.as_deref()), names(|a| a.effort.as_deref()))
+}
+
+/// `effort_as_set`: every step whose bot has an effort set (`effort_set`) ran at that effort, as its CLI's log names
+/// it (`effort`). A step passes when its log names the effort set, even beside a sub-agent's other one, and fails when
+/// it names only others; a log that names none can't tell. Not observed when no bot had an effort set, or no such
+/// step's log named an effort.
+fn effort_as_set(steps: &[StepUsage]) -> (Status, String, Value) {
+    let set: Vec<&StepUsage> = steps.iter().filter(|s| s.effort_set.is_some()).collect();
+    let evidence = json!(set
+        .iter()
+        .map(
+            |s| json!({"bot": s.bot, "step": s.step, "visit": s.visit, "effort_set": s.effort_set, "effort": s.effort})
+        )
+        .collect::<Vec<_>>());
+    if set.is_empty() {
+        return (Status::NotObserved, "no bot had an effort set: each ran on its CLI's own".into(), evidence);
+    }
+    let (mut ran, mut unnamed, mut problems) = (0, 0, Vec::new());
+    for step in &set {
+        let wanted = step.effort_set.as_deref().unwrap_or_default();
+        match step.effort.as_deref() {
+            None => unnamed += 1,
+            Some(logged) if logged.split(", ").any(|effort| effort == wanted) => ran += 1,
+            Some(logged) => problems
+                .push(format!("@{} ran {} (visit {}) at {logged}, not {wanted}", step.bot, step.step, step.visit)),
+        }
+    }
+    let unnamed = if unnamed == 0 { String::new() } else { format!("; {unnamed} step(s)' logs named no effort") };
+    match (problems.is_empty(), ran) {
+        (false, _) => (Status::Failed, format!("{}{unnamed}", problems.join("; ")), evidence),
+        (true, 0) => {
+            (Status::NotObserved, format!("the logs of {} step(s) with an effort set named none", set.len()), evidence)
+        }
+        (true, ran) => (Status::Passed, format!("{ran} step(s) ran at the effort set{unnamed}"), evidence),
+    }
 }
 
 /// The answers in a Claude Code transcript. One answer can fill several lines, each with its id and the same usage:
@@ -12812,6 +12859,7 @@ list
             provider: "codex",
             model: None,
             effort: None,
+            effort_set: None,
             started_at: start.into(),
             handed_in_at: None,
             ended_at: None,
@@ -12820,6 +12868,37 @@ list
             tokens,
             source: if tokens.is_some() { "Codex rollout /r.jsonl".into() } else { "unknown: no rollout".into() },
         }
+    }
+
+    #[test]
+    fn a_step_ran_at_the_effort_set_when_its_log_names_it() {
+        let step = |effort_set: Option<&str>, effort: Option<&str>| StepUsage {
+            effort_set: effort_set.map(str::to_string),
+            effort: effort.map(str::to_string),
+            ..step_usage("quick-fix", "2026-12-08T17:00:00.000Z", 60.0, None)
+        };
+        let status = |steps: &[StepUsage]| effort_as_set(steps).0;
+        let (none_set, detail, _) = effort_as_set(&[step(None, Some("xhigh")), step(None, None)]);
+        assert_eq!(
+            (none_set, detail.as_str()),
+            (Status::NotObserved, "no bot had an effort set: each ran on its CLI's own")
+        );
+        assert_eq!(status(&[step(Some("high"), Some("high")), step(None, Some("xhigh"))]), Status::Passed);
+        assert_eq!(status(&[step(Some("high"), Some("high, low"))]), Status::Passed, "a sub-agent may run at another");
+        let (unnamed, detail, _) = effort_as_set(&[step(Some("high"), Some("high")), step(Some("high"), None)]);
+        assert_eq!(
+            (unnamed, detail.as_str()),
+            (Status::Passed, "1 step(s) ran at the effort set; 1 step(s)' logs named no effort")
+        );
+        assert_eq!(status(&[step(Some("high"), None)]), Status::NotObserved, "a log that names none can't tell");
+
+        let (failed, detail, evidence) =
+            effort_as_set(&[step(Some("high"), Some("high")), step(Some("high"), Some("xhigh"))]);
+        assert_eq!((failed, detail.as_str()), (Status::Failed, "@dev-writer ran change (visit 1) at xhigh, not high"));
+        assert_eq!(
+            evidence[1],
+            json!({"bot": WRITER, "step": "change", "visit": 1, "effort_set": "high", "effort": "xhigh"})
+        );
     }
 
     #[test]

@@ -214,6 +214,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Sql(branch::SCHEMA),
     Migration::Sql(publication::BRANCH_SCHEMA),
     Migration::Sql(problems::SCHEMA),
+    Migration::Code(bot_effort),
 ];
 
 const GATES_SCHEMA: &str = "
@@ -279,6 +280,12 @@ fn add_column(conn: &Connection, table: &str, column: &str, definition: &str) ->
         conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition};"))?;
     }
     Ok(())
+}
+
+/// Each bot's effort level, as its CLI names it. None, every bot's until the admin chooses one, leaves it to the CLI's
+/// own setting.
+fn bot_effort(conn: &Connection) -> rusqlite::Result<()> {
+    add_column(conn, "bots", "effort", "TEXT")
 }
 
 fn sessions_from_bots(conn: &Connection) -> rusqlite::Result<()> {
@@ -362,7 +369,8 @@ fn latest_where(filter: &str) -> String {
 }
 
 const BOT_COLUMNS: &str =
-    "id, handle, display_name, color, provider, model, instructions, config_version, created_at, updated_at, project_id";
+    "id, handle, display_name, color, provider, model, instructions, config_version, created_at, \
+     updated_at, project_id, effort";
 const SESSION_COLUMNS: &str = "id, bot_id, number, title, provider_session_id, session_config_version, opened_by, \
      created_at, last_activity_at, archived_at, waiting_question_id, waiting_since, open_request_id, seen_at, \
      waiting_options, project_id";
@@ -442,6 +450,7 @@ fn bot_from_row(r: &Row) -> rusqlite::Result<Bot> {
         color: r.get(3)?,
         provider: Provider::parse(&provider).ok_or_else(|| bad_value("provider", &provider))?,
         model: r.get(5)?,
+        effort: r.get(11)?,
         instructions: r.get(6)?,
         config_version: r.get(7)?,
         created_at: r.get(8)?,
@@ -1096,7 +1105,7 @@ fn insert_bot_conn(tx: &Connection, new: &NewBot, handle: &str, project_id: &str
     let id = new_id();
     let t = now();
     tx.execute(
-        &format!("INSERT INTO bots ({BOT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
+        &format!("INSERT INTO bots ({BOT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"),
         params![
             id,
             handle,
@@ -1108,7 +1117,8 @@ fn insert_bot_conn(tx: &Connection, new: &NewBot, handle: &str, project_id: &str
             1_i64,
             t,
             t,
-            project_id
+            project_id,
+            new.effort
         ],
     )?;
     set_bot_skills_conn(tx, &id, &new.skill_ids)?;
@@ -2324,11 +2334,12 @@ impl Store {
         let config_changed = provider_changed
             || old.display_name != edit.display_name
             || old.model != edit.model
+            || old.effort != edit.effort
             || old.instructions != edit.instructions
             || id_set(&old.skill_ids) != skills;
         tx.execute(
             "UPDATE bots SET display_name = ?2, color = ?3, provider = ?4, model = ?5, instructions = ?6, \
-             config_version = config_version + ?7, updated_at = ?8 WHERE id = ?1",
+             config_version = config_version + ?7, updated_at = ?8, effort = ?9 WHERE id = ?1",
             params![
                 id,
                 edit.display_name,
@@ -2337,7 +2348,8 @@ impl Store {
                 edit.model,
                 edit.instructions,
                 config_changed as i64,
-                now()
+                now(),
+                edit.effort
             ],
         )?;
         if provider_changed {
@@ -2866,6 +2878,7 @@ mod tests {
             color: "#3b82f6".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: format!("You are {name}."),
             skill_ids: vec![],
         }

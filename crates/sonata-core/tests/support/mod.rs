@@ -39,7 +39,7 @@ pub fn harness_after(previous_run: impl FnOnce(&Store)) -> Harness {
 }
 
 /// The database version this build migrates to.
-pub const LATEST: i64 = 29;
+pub const LATEST: i64 = 30;
 
 pub fn relaunch(previous: &Harness) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
@@ -90,6 +90,7 @@ pub fn claude_bot(name: &str) -> NewBot {
         color: "#3b82f6".into(),
         provider: Provider::Claude,
         model: None,
+        effort: None,
         instructions: "Be helpful.".into(),
         skill_ids: vec![],
     }

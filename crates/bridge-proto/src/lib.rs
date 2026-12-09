@@ -161,6 +161,8 @@ pub enum BridgeCommand {
         recreate: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     Tasks,
     TaskCreate {
@@ -221,6 +223,8 @@ pub enum BridgeCommand {
         remove_skills: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     Workflows,
     WorkflowShow {
@@ -331,6 +335,8 @@ pub struct BotDetail {
     pub skills: Vec<SkillSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

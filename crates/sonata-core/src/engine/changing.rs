@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use super::drafts::{draft_links, folder_fingerprint};
-use super::master::{failed, on_users_turn};
+use super::master::{effort_asked, failed, on_users_turn};
 use super::messaging::{internal, refuse};
 use super::*;
 use crate::bundled::{self, MASTER};
@@ -261,6 +261,7 @@ impl Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn bridge_bot_edit(
         &self,
         pane_id: &str,
@@ -269,6 +270,7 @@ impl Engine {
         add_skills: &[String],
         remove_skills: &[String],
         model: Option<&str>,
+        effort: Option<&str>,
     ) -> BridgeResponse {
         let (caller, flight) = match self.master_caller(pane_id, "bot edit").await {
             Ok(found) => found,
@@ -341,10 +343,14 @@ impl Engine {
             Some(model) => Some(model.trim()).filter(|model| !model.is_empty()).map(String::from),
             None => target.model.clone(),
         };
+        let effort = match effort {
+            Some(effort) => effort_asked(effort),
+            None => target.effort.clone(),
+        };
         let (mut wanted, mut had) = (skill_ids.clone(), target.skill_ids.clone());
         wanted.sort();
         had.sort();
-        if instructions == target.instructions && wanted == had && model == target.model {
+        if instructions == target.instructions && wanted == had && model == target.model && effort == target.effort {
             tracing::info!(bot = %master.handle, session = session.number, edited = %target.handle, "the bot already has these instructions and skills");
             return BridgeResponse::output(format!(
                 "No change: @{} already has these instructions and skills.",
@@ -363,6 +369,7 @@ impl Engine {
             color: target.color.clone(),
             provider: target.provider,
             model,
+            effort,
             instructions,
             skill_ids,
         };
@@ -394,8 +401,9 @@ impl Engine {
         let slugs: Vec<String> = self.store.skills_of(&bot.id)?.into_iter().map(|s| s.slug).collect();
         let skills = if slugs.is_empty() { "none".to_string() } else { slugs.join(", ") };
         let model = bot.model.as_deref().map(|model| format!("Model: {model}\n")).unwrap_or_default();
+        let effort = bot.effort.as_deref().map(|effort| format!("Effort: {effort}\n")).unwrap_or_default();
         let text = format!(
-            "# @{} before {}\n\nSkills: {skills}\n{model}\n{}\n",
+            "# @{} before {}\n\nSkills: {skills}\n{model}{effort}\n{}\n",
             bot.handle,
             local_minute(now, &Local),
             bot.instructions.trim_end()

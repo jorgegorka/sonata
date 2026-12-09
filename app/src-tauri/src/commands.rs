@@ -16,6 +16,9 @@ pub struct CreateBotInput {
     pub color: String,
     pub provider: Option<Provider>,
     pub model: Option<String>,
+    /// None: the CLI's own setting.
+    #[serde(default)]
+    pub effort: Option<String>,
     pub instructions: String,
     #[serde(default)]
     pub skill_ids: Vec<String>,
@@ -58,6 +61,7 @@ fn new_bot(engine: &Engine, input: CreateBotInput, existing: Option<&str>) -> Re
         color: input.color,
         provider: engine.resolve_bot_provider(input.provider, existing)?,
         model: input.model.filter(|m| !m.trim().is_empty()),
+        effort: input.effort.filter(|e| !e.trim().is_empty()),
         instructions: input.instructions,
         skill_ids: input.skill_ids,
     })
@@ -639,6 +643,7 @@ mod tests {
             color: "#3b82f6".into(),
             provider: Some(Provider::Claude),
             model: None,
+            effort: None,
             instructions: String::new(),
             skill_ids: vec![],
         }
@@ -1269,6 +1274,10 @@ with tickets",
         let edited =
             update_bot(&engine, &bot.id, CreateBotInput { model: Some("  ".into()), ..input("Scout") }).unwrap();
         assert_eq!((edited.display_name.as_str(), edited.model), ("Scout", None));
+        let effort = |level: &str| CreateBotInput { effort: Some(level.into()), ..input("Scout") };
+        assert_eq!(update_bot(&engine, &bot.id, effort("high")).unwrap().effort.as_deref(), Some("high"));
+        assert_eq!(update_bot(&engine, &bot.id, effort(" ")).unwrap().effort, None, "empty: the CLI's own setting");
+        assert_eq!(update_bot(&engine, &bot.id, effort("turbo")).unwrap_err().code, "effortUnknown");
     }
 
     #[tokio::test]

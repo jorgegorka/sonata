@@ -301,6 +301,7 @@ async fn a_reviewer_on_the_writers_company_is_one_line_of_advice_however_many_ro
         color: r.color.clone(),
         provider: Provider::Codex,
         model: None,
+        effort: None,
         instructions: r.instructions.clone(),
         skill_ids: r.skill_ids.clone(),
     };

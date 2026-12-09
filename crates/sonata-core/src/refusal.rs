@@ -11,6 +11,10 @@ pub enum Refusal {
     ProviderUnavailable(String),
     #[error("OpenCode models are written provider/model, not {0}")]
     ModelFormat(String),
+    #[error("{provider} has no effort level {effort}: use {levels}, or default for the CLI's own setting")]
+    EffortUnknown { provider: String, effort: String, levels: String },
+    #[error("{provider} has no effort setting: leave it at default")]
+    EffortNotOffered { provider: String },
     #[error("message is empty")]
     MessageEmpty,
     #[error(transparent)]
@@ -401,6 +405,8 @@ impl Refusal {
             Refusal::NameRequired => "nameRequired",
             Refusal::ProviderUnavailable(_) => "providerUnavailable",
             Refusal::ModelFormat(_) => "modelFormat",
+            Refusal::EffortUnknown { .. } => "effortUnknown",
+            Refusal::EffortNotOffered { .. } => "effortNotOffered",
             Refusal::MessageEmpty => "messageEmpty",
             Refusal::Attachment(AttachmentError::NotFound(_)) => "fileNotFound",
             Refusal::Attachment(AttachmentError::NotAFile(_)) => "fileIsFolder",
@@ -573,6 +579,10 @@ impl Refusal {
         match self {
             Refusal::ProviderUnavailable(provider) => json!({ "provider": provider }),
             Refusal::ModelFormat(model) => json!({ "model": model }),
+            Refusal::EffortUnknown { provider, effort, levels } => {
+                json!({ "provider": provider, "effort": effort, "levels": levels })
+            }
+            Refusal::EffortNotOffered { provider } => json!({ "provider": provider }),
             Refusal::Attachment(AttachmentError::NotFound(path) | AttachmentError::NotAFile(path)) => {
                 json!({ "path": path })
             }
@@ -699,6 +709,12 @@ impl Refusal {
             Refusal::NameRequired,
             Refusal::ProviderUnavailable("cursor".into()),
             Refusal::ModelFormat("sonnet".into()),
+            Refusal::EffortUnknown {
+                provider: "grok".into(),
+                effort: "max".into(),
+                levels: "low, medium, high, xhigh".into(),
+            },
+            Refusal::EffortNotOffered { provider: "opencode".into() },
             Refusal::MessageEmpty,
             Refusal::Attachment(AttachmentError::NotFound("/a.md".into())),
             Refusal::Attachment(AttachmentError::NotAFile("/a".into())),

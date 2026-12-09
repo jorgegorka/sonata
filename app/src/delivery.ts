@@ -14,7 +14,7 @@ import type {
   Workflow,
   WorkflowStep,
 } from "./api";
-import { draftOf as botDraftOf, editNotes } from "./botForm";
+import { draftOf as botDraftOf, editNotes, effortFor } from "./botForm";
 import { isApproval, rosterOf, usesRoles, vendorName, vendorOf, workflowAdvice, type WorkflowProblem } from "./workflows";
 
 /** The Delivery bots: the one that writes the code, the one that reviews it and the one that tests the result. */
@@ -66,7 +66,7 @@ export interface DeliveryDraft {
 /** A line of the setup check: an item, or a bot's check its task has still to make. */
 export type CheckLine = Omit<CheckItem, "result"> & { result: CheckItem["result"] | "running" };
 
-type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model">;
+type RoleBot = Pick<BotView, "id" | "handle" | "provider" | "model" | "effort">;
 
 /** The draft of the saved `settings`, or of a new setup. A role whose bot is no longer among `bots` starts unset,
  * so that the admin chooses another. */
@@ -173,47 +173,52 @@ export function adviceByJob(roles: Record<Role, string>, bots: RoleBot[]): Recor
   return out;
 }
 
-/** A job's bot's coding tool and model as the admin edits them in Delivery setup; model "" is the tool's default. */
+/** A job's bot's coding tool, model and effort as the admin edits them in Delivery setup; model "" is the tool's
+ * default, effort "" the CLI's own setting. */
 export interface BotEdit {
   provider: Provider;
   model: string;
+  effort: string;
 }
 
-/** The tool and model the admin sees for `bot`: their edit, else the saved ones. */
+/** The tool, model and effort the admin sees for `bot`: their edit, else the saved ones. */
 export const editOf = (bot: RoleBot, edits: Record<string, BotEdit>): BotEdit =>
-  edits[bot.id] ?? { provider: bot.provider, model: bot.model ?? "" };
+  edits[bot.id] ?? { provider: bot.provider, model: bot.model ?? "", effort: bot.effort ?? "" };
 
 const modelOf = (model: string | null) => model?.trim() || null;
 
-/** The bots Save changes, as they are saved: those chosen for a job whose edited tool or model differ from their
- * own. A bot no longer chosen for any job keeps its edit unsaved, until it is chosen again. */
+/** The bots Save changes, as they are saved: those chosen for a job whose edited tool, model or effort differ from
+ * their own. A bot no longer chosen for any job keeps its edit unsaved, until it is chosen again. */
 export function changedBots<B extends RoleBot>(bots: B[], roles: Record<Role, string>, edits: Record<string, BotEdit>): B[] {
   return bots.filter((b) => {
     const edit = edits[b.id];
     return edit != null && ROLES.some((role) => roles[role] === b.id)
-      && (edit.provider !== b.provider || modelOf(edit.model) !== modelOf(b.model));
+      && (edit.provider !== b.provider || modelOf(edit.model) !== modelOf(b.model) || (edit.effort || null) !== (b.effort ?? null));
   });
 }
 
-/** `bots` with the tool and model Save would give them (`changedBots`). */
+/** `bots` with the tool, model and effort Save would give them (`changedBots`). */
 export function withBotEdits<B extends RoleBot>(bots: B[], roles: Record<Role, string>, edits: Record<string, BotEdit>): B[] {
   const changed = changedBots(bots, roles, edits);
   return bots.map((b) => {
     if (!changed.includes(b)) return b;
-    const { provider, model } = edits[b.id];
-    return { ...b, provider, model: modelOf(model) };
+    const { provider, model, effort } = edits[b.id];
+    return { ...b, provider, model: modelOf(model), effort: effort || null };
   });
 }
 
 /** What `update_bot` gets for `bot` with the admin's `edit`: its name, color, instructions and skills as they are. */
-export function botUpdate(bot: Bot, { provider, model }: BotEdit): CreateBotInput {
-  return { ...botDraftOf(bot), provider, model: modelOf(model) };
+export function botUpdate(bot: Bot, { provider, model, effort }: BotEdit): CreateBotInput {
+  return { ...botDraftOf(bot), provider, model: modelOf(model), effort: effort || null };
 }
 
-/** The edit of `bot` with the coding tool `provider`. Model names belong to their tool, so another tool starts at its
- * default model, and the bot's own tool gets the bot's model back: switching back and forth leaves no edit. */
-export const withTool = (bot: RoleBot, provider: Provider): BotEdit =>
-  ({ provider, model: provider === bot.provider ? bot.model ?? "" : "" });
+/** The edit `edit` of `bot` with the coding tool `provider`. Model names belong to their tool, so another tool starts
+ * at its default model, and the bot's own tool gets the bot's model and effort back: switching back and forth leaves
+ * no edit. Another tool keeps the effort if its CLI takes it, else goes back to the CLI's own setting. */
+export const withTool = (bot: RoleBot, edit: BotEdit, provider: Provider): BotEdit =>
+  provider === bot.provider
+    ? { provider, model: bot.model ?? "", effort: bot.effort ?? "" }
+    : { provider, model: "", effort: effortFor(provider, edit.effort) };
 
 /** The bot editor's notes that speak of the chat it is opened from, in this screen's words: of the bot's chats. */
 const NOTES_HERE: Record<string, string> = {

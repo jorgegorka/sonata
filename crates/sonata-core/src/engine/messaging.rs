@@ -177,13 +177,14 @@ impl Engine {
             BridgeCommand::SkillAdd { folder, recreate } => {
                 self.bridge_skill_add(&req.pane_id, &folder, recreate).await
             }
-            BridgeCommand::BotCreate { name, color, provider, skills, instructions, recreate, model } => {
+            BridgeCommand::BotCreate { name, color, provider, skills, instructions, recreate, model, effort } => {
                 self.bridge_bot_create(
                     &req.pane_id,
                     &name,
                     &color,
                     &provider,
                     model.as_deref(),
+                    effort.as_deref(),
                     &skills,
                     &instructions,
                     recreate,
@@ -212,7 +213,7 @@ impl Engine {
             BridgeCommand::SessionShow { session } => self.bridge_session_show(&req.pane_id, &session).await,
             BridgeCommand::SessionArchive { sessions } => self.bridge_session_archive(&req.pane_id, &sessions).await,
             BridgeCommand::SkillUpdate { slug, folder } => self.bridge_skill_update(&req.pane_id, &slug, &folder).await,
-            BridgeCommand::BotEdit { handle, instructions, add_skills, remove_skills, model } => {
+            BridgeCommand::BotEdit { handle, instructions, add_skills, remove_skills, model, effort } => {
                 self.bridge_bot_edit(
                     &req.pane_id,
                     &handle,
@@ -220,6 +221,7 @@ impl Engine {
                     &add_skills,
                     &remove_skills,
                     model.as_deref(),
+                    effort.as_deref(),
                 )
                 .await
             }

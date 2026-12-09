@@ -55,7 +55,8 @@ const SYSTEM_CODES = [
 const ERROR_CODES = [
   "internal", "trashFailed", "skillTrashFailed", "fileGone", "receiptChanged", "opensPrograms", "openFailed", "browserBadUrl",
   "browserFailed",
-  "nameRequired", "providerUnavailable", "modelFormat", "messageEmpty", "fileNotFound", "fileIsFolder", "fileTooLarge",
+  "nameRequired", "providerUnavailable", "modelFormat", "effortUnknown", "effortNotOffered", "messageEmpty", "fileNotFound",
+  "fileIsFolder", "fileTooLarge",
   "fileCopyFailed", "botNotFound", "sessionNotFound", "sessionStarting", "sessionArchived", "messageNotFound", "attachmentNotFound",
   "alreadyDelivering", "notQueued",
   "notInterrupted", "notWorking", "stopFailed", "notWaiting", "notRunning", "answerFailed", "snapshotFailed",

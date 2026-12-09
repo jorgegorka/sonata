@@ -162,6 +162,26 @@ async fn provider_choices_survive_reopening_and_changed_choices_need_a_new_previ
     assert!(complete(&reopened));
 }
 
+#[tokio::test]
+async fn the_helpers_start_on_their_clis_own_effort_and_the_pack_keeps_the_one_the_admin_chose() {
+    let h = harness();
+    install(&h.engine);
+    let bots: Vec<Bot> = h.engine.list_bots().await.unwrap().into_iter().map(|v| v.bot).collect();
+    assert!(bots.iter().all(|b| b.effort.is_none()), "{bots:?}");
+    let writer = bots.into_iter().find(|b| b.handle == "dev-writer").unwrap();
+    let edit = NewBot {
+        display_name: writer.display_name,
+        color: writer.color,
+        provider: writer.provider,
+        model: writer.model,
+        effort: Some("high".into()),
+        instructions: writer.instructions,
+        skill_ids: writer.skill_ids,
+    };
+    h.engine.update_bot(&writer.id, edit).unwrap();
+    assert!(complete(&h.engine.preview_builtin_pack(PACK, &ImportProviders::new()).unwrap()), "an effort is no change");
+}
+
 #[test]
 fn edited_files_require_explicit_replacement_and_exact_content_confirmation() {
     let h = harness();

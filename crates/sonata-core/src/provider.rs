@@ -16,6 +16,33 @@ fn model_of(bot: &Bot) -> Option<&str> {
     bot.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
 }
 
+/// The effort levels each coding tool takes at launch, as its CLI names them, lowest first. A tool not listed has no
+/// effort setting. The one list: saving a bot refuses any other level, and the app's `EFFORT_LEVELS` (`botForm.ts`)
+/// is tested against it.
+/// - Claude Code: `--effort`, as `claude --help` lists them (2.1.340).
+/// - Codex: `-c model_reasoning_effort`, the levels the GPT-6 models in Codex 0.175.0's own model list offer. It parses
+///   more names: `none` and `minimal`, which none of those models offers, `ultra`, which also hands work to sub-agents,
+///   and `persistent`.
+/// - Grok: `--reasoning-effort`, the levels its `/effort` takes (Grok 1.0.106's guide). A model takes only those its
+///   menu offers.
+/// - OpenCode has no effort switch: its `provider/model#variant` names a variant, which is the model's to name.
+pub const EFFORT_LEVELS: &[(Provider, &[&str])] = &[
+    (Provider::Claude, &["low", "medium", "high", "xhigh", "max"]),
+    (Provider::Codex, &["low", "medium", "high", "xhigh", "max"]),
+    (Provider::Grok, &["low", "medium", "high", "xhigh"]),
+];
+
+/// The effort levels `provider`'s CLI takes (`EFFORT_LEVELS`); none for a tool with no effort setting.
+pub fn effort_levels(provider: Provider) -> &'static [&'static str] {
+    EFFORT_LEVELS.iter().find(|(p, _)| *p == provider).map_or(&[], |(_, levels)| levels)
+}
+
+/// The effort `bot` starts with: its level when its tool takes it. Saving refuses another, so none here is the CLI's
+/// own setting.
+fn effort_of(bot: &Bot) -> Option<&str> {
+    bot.effort.as_deref().filter(|effort| effort_levels(bot.provider).contains(effort))
+}
+
 /// What the installed CLI's `--help` lists, read once per installed copy (`BotRuntime::cli_help`). An option it
 /// doesn't list is left out of the launch: a CLI refuses an option it doesn't know, and the bot would not start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -144,6 +171,11 @@ impl ProviderAdapter for ClaudeAdapter {
         if let Some(model) = model_of(bot) {
             args.push("--model".into());
             args.push(model.into());
+        }
+        // A Claude Code without `--effort` refuses it: the bot starts on its own setting instead.
+        if let Some(effort) = effort_of(bot).filter(|_| help.lists("--effort")) {
+            args.push("--effort".into());
+            args.push(effort.into());
         }
         if let Some(id) = resume {
             args.push("--resume".into());
@@ -321,6 +353,10 @@ impl ProviderAdapter for CodexAdapter {
         if let Some(model) = model_of(bot) {
             args.extend(["-m".to_string(), model.to_string()]);
         }
+        // Codex has no flag of its own for it: `-c` sets the key of its config.toml, as for the settings above.
+        if let Some(effort) = effort_of(bot) {
+            args.extend(["-c".to_string(), format!("model_reasoning_effort={effort}")]);
+        }
         args
     }
 
@@ -404,6 +440,10 @@ impl ProviderAdapter for GrokAdapter {
         }
         if let Some(model) = model_of(bot) {
             args.extend(["-m".to_string(), model.to_string()]);
+        }
+        // As with `--no-memory`: a Grok that doesn't list the switch would refuse it.
+        if let Some(effort) = effort_of(bot).filter(|_| help.lists("--reasoning-effort")) {
+            args.extend(["--reasoning-effort".to_string(), effort.to_string()]);
         }
         if let Some(id) = resume {
             args.extend(["--resume".to_string(), id.to_string()]);
@@ -841,6 +881,92 @@ mod tests {
                 assert!(!args.contains(&"--no-memory".to_string()), "a grok without it refuses it: {args:?}");
             }
         }
+    }
+
+    fn with_effort(bot: Bot, effort: &str) -> Bot {
+        Bot { effort: Some(effort.into()), ..bot }
+    }
+
+    /// The effort line of `claude --help`, as Claude Code 2.1.340 prints it.
+    const CLAUDE_EFFORT_HELP: &str =
+        "  --effort <level>                      Effort level for the current session\n                                        (low, medium, high, xhigh, max)\n";
+
+    #[test]
+    fn each_cli_takes_its_own_effort_levels() {
+        assert_eq!(effort_levels(Provider::Claude), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(effort_levels(Provider::Codex), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(effort_levels(Provider::Grok), ["low", "medium", "high", "xhigh"]);
+        assert!(effort_levels(Provider::Opencode).is_empty(), "OpenCode has no effort switch");
+        assert!(effort_levels(Provider::Cursor).is_empty());
+    }
+
+    #[test]
+    fn claude_passes_an_effort_only_when_set_and_its_cli_lists_the_switch() {
+        assert!(CliHelp::new(CLAUDE_EFFORT_HELP).lists("--effort"));
+        let help = CliHelp::new(format!("{CLAUDE_HELP}{CLAUDE_EFFORT_HELP}"));
+        let mut expected = AUTONOMOUS.to_vec();
+        expected.extend(["--no-chrome", "--model", "sonnet", "--effort", "high", "--resume", "abc-123"]);
+        let bot = with_effort(test_bot("x", Some("sonnet")), "high");
+        assert_eq!(ClaudeAdapter.launch_args(&bot, Some("abc-123"), &help), expected);
+        let mut fresh = AUTONOMOUS.to_vec();
+        fresh.extend(["--no-chrome", "--effort", "max"]);
+        assert_eq!(ClaudeAdapter.launch_args(&with_effort(test_bot("x", None), "max"), None, &help), fresh);
+        // No effort: the CLI's own setting, with no switch.
+        let args = ClaudeAdapter.launch_args(&test_bot("x", Some("sonnet")), None, &help);
+        assert!(!args.contains(&"--effort".to_string()), "{args:?}");
+        // A Claude Code that doesn't list it would refuse it, and the bot would not start.
+        for older in [CliHelp::new(CLAUDE_HELP), CliHelp::new(OLDER_CLAUDE_HELP), CliHelp::default()] {
+            for resume in [None, Some("abc-123")] {
+                let args = ClaudeAdapter.launch_args(&bot, resume, &older);
+                assert!(!args.contains(&"--effort".to_string()), "an older claude refuses it: {args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn codex_passes_an_effort_as_its_config_key_only_when_set() {
+        let mut expected = CODEX.to_vec();
+        expected.extend(["-m", "gpt-6-astra", "-c", "model_reasoning_effort=xhigh"]);
+        let bot = with_effort(test_bot("x", Some("gpt-6-astra")), "xhigh");
+        assert_eq!(CodexAdapter.launch_args(&bot, None, &CliHelp::default()), expected);
+        let mut resumed = vec!["resume", "01a143db"];
+        resumed.extend(CODEX);
+        resumed.extend(["-c", "model_reasoning_effort=low"]);
+        let bot = with_effort(test_bot("x", None), "low");
+        assert_eq!(CodexAdapter.launch_args(&bot, Some("01a143db"), &CliHelp::default()), resumed);
+        let args = CodexAdapter.launch_args(&test_bot("x", Some("gpt-6-astra")), None, &CliHelp::default());
+        assert!(!args.iter().any(|a| a.starts_with("model_reasoning_effort")), "no effort, no key: {args:?}");
+    }
+
+    #[test]
+    fn grok_passes_an_effort_only_when_set_and_its_cli_lists_the_switch() {
+        let help = CliHelp::new(format!(
+            "{GROK_HELP}      --reasoning-effort <EFFORT>\n          Reasoning effort for reasoning models [aliases: --effort]\n"
+        ));
+        let bot = with_effort(test_bot("x", Some("grok-4")), "high");
+        assert_eq!(
+            GrokAdapter.launch_args(&bot, Some("abc"), &help),
+            vec!["--always-approve", "--no-memory", "-m", "grok-4", "--reasoning-effort", "high", "--resume", "abc"]
+        );
+        assert_eq!(GrokAdapter.launch_args(&test_bot("x", None), None, &help), vec!["--always-approve", "--no-memory"]);
+        for older in [CliHelp::new(GROK_HELP), CliHelp::default()] {
+            let args = GrokAdapter.launch_args(&bot, None, &older);
+            assert!(!args.contains(&"--reasoning-effort".to_string()), "a grok without it refuses it: {args:?}");
+        }
+    }
+
+    #[test]
+    fn a_level_its_cli_doesnt_take_and_opencode_start_on_the_clis_own_setting() {
+        let all = CliHelp::new(format!("{CLAUDE_HELP}{CLAUDE_EFFORT_HELP}  --reasoning-effort <EFFORT>\n"));
+        let grok = Bot { provider: Provider::Grok, ..with_effort(test_bot("x", None), "max") };
+        assert_eq!(GrokAdapter.launch_args(&grok, None, &all), vec!["--always-approve"]);
+        let claude = with_effort(test_bot("x", None), "turbo");
+        assert!(!ClaudeAdapter.launch_args(&claude, None, &all).contains(&"--effort".to_string()));
+        let opencode =
+            Bot { provider: Provider::Opencode, ..with_effort(test_bot("x", Some("opencode-go/kimi-k3")), "high") };
+        assert_eq!(OpencodeAdapter.launch_args(&opencode, None, &all), vec!["--standalone", "--auto"]);
+        let env = OpencodeAdapter.launch_env(&opencode);
+        assert!(!env.iter().any(|(_, value)| value.contains("high")), "{env:?}");
     }
 
     fn claude_screen(above: &str, footer: &str) -> String {

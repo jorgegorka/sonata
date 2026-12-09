@@ -844,9 +844,9 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-setup .delivery-toggle .field-hint { padding-left: calc(13px + var(--space-2)); }
 .delivery-setup .delivery-roles-problems { font-size: 13px; }
 .delivery-setup .delivery-roles-problems:empty { display: none; }
-/* The jobs: one row each, in columns job | bot | coding tool | model | AI company, with the steps the job does and its
-   advice below its controls. Narrow windows put the job's name above its row. */
-.delivery-setup .delivery-jobs { --delivery-job-columns: minmax(96px, 0.9fr) minmax(0, 1.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(80px, 0.8fr); display: flex; flex-direction: column; gap: var(--space-3); }
+/* The jobs: one row each, in columns job | bot | coding tool | model | effort | AI company, with the steps the job does
+   and its advice below its controls. Narrow windows put the job's name above its row. */
+.delivery-setup .delivery-jobs { --delivery-job-columns: minmax(96px, 0.9fr) minmax(0, 1.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(72px, 0.7fr) minmax(80px, 0.8fr); display: flex; flex-direction: column; gap: var(--space-3); }
 .delivery-setup .delivery-jobs-head, .delivery-setup .delivery-job { display: grid; grid-template-columns: var(--delivery-job-columns); gap: var(--space-1) var(--space-2); align-items: center; }
 .delivery-setup .delivery-jobs-head { font-size: 12px; color: var(--muted); }
 .delivery-setup .delivery-job + .delivery-job { padding-top: var(--space-3); border-top: 1px solid var(--border); }
@@ -867,7 +867,7 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .delivery-setup .delivery-advice-mark { font-weight: 700; }
 .delivery-setup .delivery-route-advice { grid-column: 2 / -1; font-size: 12px; }
 @media (max-width: 720px) {
-  .delivery-setup .delivery-jobs { --delivery-job-columns: minmax(0, 1.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(72px, 0.8fr); }
+  .delivery-setup .delivery-jobs { --delivery-job-columns: minmax(0, 1.2fr) minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(64px, 0.7fr) minmax(72px, 0.8fr); }
   .delivery-setup .delivery-jobs-head > :first-child { display: none; }
   .delivery-setup .delivery-job-name, .delivery-setup .delivery-does, .delivery-setup .delivery-job > .delivery-roles-problems { grid-column: 1 / -1; }
   .delivery-setup .delivery-job-none { grid-column: 2 / -1; }

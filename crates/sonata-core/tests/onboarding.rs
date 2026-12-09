@@ -352,6 +352,7 @@ async fn reuse_preserves_master_and_checks_versions_even_when_content_is_unchang
                 color: master.color,
                 provider: master.provider,
                 model: master.model,
+                effort: master.effort,
                 instructions: master.instructions,
                 skill_ids: master.skill_ids,
             },

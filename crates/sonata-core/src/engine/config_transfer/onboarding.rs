@@ -400,6 +400,7 @@ impl Engine {
             }
             bot.provider = Some(self.default_provider()?.as_str().into());
             bot.model = None;
+            bot.effort = None;
             bot.checkout = true;
         }
         let mut names: HashSet<_> = self.list_workflows()?.iter().map(|w| w.name.to_lowercase()).collect();

@@ -44,6 +44,7 @@ impl Harness {
                 color: "#456789".into(),
                 provider: Provider::Claude,
                 model: None,
+                effort: None,
                 instructions: "Test worker".into(),
                 skill_ids: vec![],
             })

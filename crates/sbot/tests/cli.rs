@@ -107,6 +107,7 @@ async fn setup_with(provider: Provider) -> Setup {
             color: "#3b82f6".into(),
             provider,
             model: None,
+            effort: None,
             instructions: String::new(),
             skill_ids: vec![],
         })
@@ -117,6 +118,7 @@ async fn setup_with(provider: Provider) -> Setup {
             color: "#16a34a".into(),
             provider: Provider::Claude,
             model: None,
+            effort: None,
             instructions: "Writes drafts.".into(),
             skill_ids: vec![],
         })
@@ -739,6 +741,7 @@ async fn nonmaster_catalog_reads_only_its_project_without_granting_master_comman
             color: "#123456".into(),
             provider: Provider::Codex,
             model: Some("private-model".into()),
+            effort: None,
             skill_ids: vec![],
             instructions: "Private".into(),
         })

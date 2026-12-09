@@ -22,15 +22,26 @@ fn bot_fingerprint(
     skills: &[String],
     instructions: &str,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> String {
     let mut skills = skills.to_vec();
     skills.sort();
     let mut hash = Sha256::new();
-    for field in [name, color, provider, &skills.join("\0"), instructions].into_iter().chain(model) {
+    // An effort counts under its own mark, so a bot created without one keeps the fingerprint it had before efforts.
+    let effort = effort.map(|effort| format!("effort:{effort}"));
+    let skills = skills.join("\0");
+    for field in [name, color, provider, &skills, instructions].into_iter().chain(model).chain(effort.as_deref()) {
         hash.update(field.as_bytes());
         hash.update([0]);
     }
     format!("{:x}", hash.finalize())
+}
+
+/// The effort `sbot bot create/edit --effort` asks for: a level, as its CLI names it, or none for `default` (or an
+/// empty one), which leaves it to the CLI's own setting.
+pub(super) fn effort_asked(effort: &str) -> Option<String> {
+    let effort = effort.trim().to_ascii_lowercase();
+    (!effort.is_empty() && effort != "default").then_some(effort)
 }
 
 pub(super) fn is_hex_color(color: &str) -> bool {
@@ -84,6 +95,7 @@ impl Engine {
             color: MASTER.color.to_string(),
             provider,
             model: None,
+            effort: None,
             instructions: bundled::master_instructions(checkout),
             skill_ids: vec![skill.id],
         })
@@ -169,6 +181,7 @@ impl Engine {
             instructions: bot.instructions,
             skills,
             model: bot.model,
+            effort: bot.effort,
         })
     }
 
@@ -380,11 +393,13 @@ impl Engine {
         color: &str,
         provider: &str,
         model: Option<&str>,
+        effort: Option<&str>,
         skills: &[String],
         instructions: &str,
         recreate: bool,
     ) -> BridgeResponse {
         let model = model.map(str::trim).filter(|model| !model.is_empty());
+        let effort = effort.and_then(effort_asked);
         let (caller, flight) = match self.master_caller(pane_id, "bot create").await {
             Ok(found) => found,
             Err(refusal) => return refusal,
@@ -438,7 +453,8 @@ impl Engine {
             Ok(checkout) => checkout,
             Err(e) => return internal(e),
         };
-        let fingerprint = bot_fingerprint(name, color, requested_provider, skills, instructions, model);
+        let fingerprint =
+            bot_fingerprint(name, color, requested_provider, skills, instructions, model, effort.as_deref());
         let recorded = match store.creation(&session.id, CreationKind::Bot, &key) {
             Ok(recorded) => recorded,
             Err(e) => return internal(e),
@@ -476,6 +492,7 @@ impl Engine {
             color: color.to_string(),
             provider: parsed,
             model: model.map(String::from),
+            effort,
             instructions: format!(
                 "{}\n\n{}",
                 instructions.trim_end(),

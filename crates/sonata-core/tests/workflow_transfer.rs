@@ -92,6 +92,7 @@ fn edit_bot(h: &Harness, b: &Bot, skills: &[Skill], instructions: &str) {
                 color: b.color.clone(),
                 provider: b.provider,
                 model: b.model.clone(),
+                effort: b.effort.clone(),
                 skill_ids: skills.iter().map(|s| s.id.clone()).collect(),
                 instructions: instructions.into(),
             },

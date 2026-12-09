@@ -50,6 +50,7 @@ fn edit(handle: &str, instructions: Option<&str>, add: &[&str], remove: &[&str])
         add_skills: add.iter().map(|s| s.to_string()).collect(),
         remove_skills: remove.iter().map(|s| s.to_string()).collect(),
         model: None,
+        effort: None,
     }
 }
 
@@ -60,6 +61,18 @@ fn edit_model(handle: &str, model: Option<&str>) -> BridgeCommand {
         add_skills: vec![],
         remove_skills: vec![],
         model: model.map(String::from),
+        effort: None,
+    }
+}
+
+fn edit_effort(handle: &str, effort: &str) -> BridgeCommand {
+    BridgeCommand::BotEdit {
+        handle: handle.into(),
+        instructions: None,
+        add_skills: vec![],
+        remove_skills: vec![],
+        model: None,
+        effort: Some(effort.into()),
     }
 }
 
@@ -122,6 +135,7 @@ fn settings_of(bot: &Bot) -> NewBot {
         color: bot.color.clone(),
         provider: bot.provider,
         model: bot.model.clone(),
+        effort: bot.effort.clone(),
         instructions: bot.instructions.clone(),
         skill_ids: bot.skill_ids.clone(),
     }
@@ -489,6 +503,31 @@ async fn an_edit_of_only_the_model_is_a_change() {
     assert_eq!(version_of(&h, "review").await, before + 1);
     let same = output(run(&h, &mp, edit_model("@review", Some("sonnet"))).await);
     assert!(same.starts_with("No change"), "{same}");
+}
+
+#[tokio::test]
+async fn bot_edit_sets_keeps_and_clears_the_effort() {
+    let h = harness();
+    let (_, mp) = masters_turn(&h, None).await;
+    let before = version_of(&h, "review").await;
+    assert!(output(run(&h, &mp, edit_effort("@review", " High ")).await).starts_with("Updated @review."));
+    let review = bot_named(&h, "review").await;
+    assert_eq!((review.effort.as_deref(), review.config_version), (Some("high"), before + 1));
+    let same = output(run(&h, &mp, edit_effort("@review", "high")).await);
+    assert!(same.starts_with("No change"), "{same}");
+    run(&h, &mp, edit("@review", Some("Reviews more."), &[], &[])).await;
+    assert_eq!(bot_named(&h, "review").await.effort.as_deref(), Some("high"), "no --effort keeps it");
+
+    let refused = run(&h, &mp, edit_effort("@review", "turbo")).await.error.expect("a level claude doesn't take");
+    assert_eq!(refused.code, ErrorCode::BadRequest);
+    assert!(refused.message.contains("low, medium, high, xhigh, max"), "{}", refused.message);
+    assert_eq!(bot_named(&h, "review").await.effort.as_deref(), Some("high"));
+
+    let moved = trash(&h);
+    assert!(output(run(&h, &mp, edit_effort("@review", "default")).await).starts_with("Updated @review."));
+    assert_eq!(bot_named(&h, "review").await.effort, None);
+    let old = std::fs::read_to_string(&trashed(&moved)[0]).unwrap();
+    assert!(old.contains("\nSkills: sonata, sonata-review\nEffort: high\n\n"), "{old}");
 }
 
 #[tokio::test]

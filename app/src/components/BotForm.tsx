@@ -5,7 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { type Bot, type BotView, type DeliverySettings, type Provider, type ProviderStatus, type SkillView, type Workflow } from "../api";
-import { PROVIDERS, deletedAnyway, draftOf, editNotes, modelPlaceholderKey, type BotDraft } from "../botForm";
+import { EFFORT_LEVELS, PROVIDERS, deletedAnyway, draftOf, editNotes, effortFor, modelPlaceholderKey, type BotDraft } from "../botForm";
 import { errorMessage } from "../errors";
 import { availableProviders } from "../setup";
 import { toggleId } from "../skills";
@@ -57,6 +57,7 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
           color: COLORS[0],
           provider: project?.default_provider ?? available[0] ?? PROVIDERS[0],
           model: "",
+          effort: "",
           instructions: t("createBot.instructionsTemplate"),
           skill_ids: [],
         },
@@ -64,13 +65,18 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof BotDraft>(key: K, value: BotDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  /** Another tool keeps the effort if its CLI takes it, else goes back to Default. */
+  const setProvider = (provider: Provider) => setDraft((d) => ({ ...d, provider, effort: effortFor(provider, d.effort) }));
+  const levels = EFFORT_LEVELS[draft.provider] ?? [];
   const selectable = (p: Provider) => available.includes(p) || p === bot?.provider;
   const custom = !COLORS.includes(draft.color);
 
   useEffect(() => {
     if (bot || project) return;
     const found = availableProviders(providers, PROVIDERS);
-    if (found.length > 0 && !found.includes(draft.provider)) setDraft((d) => ({ ...d, provider: found[0] }));
+    if (found.length > 0 && !found.includes(draft.provider)) {
+      setDraft((d) => ({ ...d, provider: found[0], effort: effortFor(found[0], d.effort) }));
+    }
   }, [bot, providers, draft.provider]);
 
   // Only a saved bot can be named by a rule. The warnings only advise: if either read fails, the form shows none.
@@ -94,6 +100,7 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
       color: draft.color,
       provider: !bot && inheritProvider ? null : draft.provider,
       model: draft.model.trim() || null,
+      effort: draft.effort || null,
       instructions: draft.instructions,
       skill_ids: draft.skill_ids,
     };
@@ -186,7 +193,7 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
         {t("createBot.provider")}
         <select value={!bot && inheritProvider ? "default" : draft.provider} onChange={(e) => {
           setInheritProvider(e.target.value === "default");
-          set("provider", e.target.value === "default" ? (project?.default_provider ?? draft.provider) : e.target.value as Provider);
+          setProvider(e.target.value === "default" ? (project?.default_provider ?? draft.provider) : e.target.value as Provider);
         }}>
           {!bot && <option value="default">{t("projects.inherit", { provider: project?.default_provider ?? draft.provider })}</option>}
           {PROVIDERS.map((p) => (
@@ -205,6 +212,20 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
           placeholder={t(modelPlaceholderKey(draft.provider))}
         />
       </label>
+      {levels.length > 0 && (
+        <label>
+          {t("createBot.effort")}
+          <select value={draft.effort} onChange={(e) => set("effort", e.target.value)}>
+            <option value="">{t("createBot.effortDefault")}</option>
+            {levels.map((level) => (
+              <option key={level} value={level}>
+                {level}
+              </option>
+            ))}
+          </select>
+          <span className="field-hint muted">{t("createBot.effortHint", { tool: t(`providers.${draft.provider}`) })}</span>
+        </label>
+      )}
       <label>
         {t("createBot.instructions")}
         <textarea value={draft.instructions} onChange={(e) => set("instructions", e.target.value)} rows={10} />

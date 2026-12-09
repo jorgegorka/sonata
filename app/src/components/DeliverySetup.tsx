@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ofOtherProject, type Bot, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Provider, type ProviderStatus, type Workflow } from "../api";
-import { PROVIDERS, modelPlaceholderKey } from "../botForm";
+import { EFFORT_LEVELS, PROVIDERS, modelPlaceholderKey } from "../botForm";
 import {
   BOT_CHECKS, ROLES, adviceByJob, botUpdate, changedBots, checkLines, companyWarning, draftOf, editNotesOf, editOf, inputOf,
   stepsByWorkflow, stepsOfJob, targetOf, withBotEdits, withPackHelpers, withTool, type BotEdit, type DeliveryDraft, type StepDoer,
@@ -224,13 +224,14 @@ export default function DeliverySetup({ project, bots, workflows, providers, cha
           onChange={(on) => edit({ allow_no_review: on })} />
       </EditorSection>
       <EditorSection title={t("deliverySetup.bots")}>
-        <p className="muted">{t("deliverySetup.rolesHint")} {t("deliverySetup.toolHint")}</p>
+        <p className="muted">{t("deliverySetup.rolesHint")} {t("deliverySetup.toolHint")} {t("deliverySetup.effortHint")}</p>
         <div className="delivery-jobs">
           <div className="delivery-jobs-head">
             <span>{t("deliverySetup.job")}</span>
             <span>{t("deliverySetup.bot")}</span>
             <span id={`${id}-tool`}>{t("deliverySetup.tool")}</span>
             <span id={`${id}-model`}>{t("deliverySetup.model")}</span>
+            <span id={`${id}-effort`}>{t("deliverySetup.effort")}</span>
             <span>{t("deliverySetup.company")}</span>
           </div>
           {ROLES.map((role) => {
@@ -337,9 +338,10 @@ export default function DeliverySetup({ project, bots, workflows, providers, cha
   </form>;
 }
 
-/** A job's bot's coding tool and model, edited in place, and the AI company they give it. As in the bot editor, a
- * tool that isn't installed can't be chosen, unless the bot uses it already. A new tool starts at its default model
- * (`withTool`). */
+/** A job's bot's coding tool, model and effort, edited in place, and the AI company they give it. As in the bot
+ * editor, a tool that isn't installed can't be chosen, unless the bot uses it already. A new tool starts at its default
+ * model, and at Default effort unless its CLI takes the one chosen (`withTool`); a tool with no effort setting shows
+ * none. */
 function BotControls({ bot, edit, available, labelled, company, onEdit }: {
   bot: BotView; edit: BotEdit; available: Provider[]; labelled: (column: string) => string; company: string;
   onEdit: (change: Partial<BotEdit>) => void;
@@ -347,15 +349,23 @@ function BotControls({ bot, edit, available, labelled, company, onEdit }: {
   const { t } = useTranslation();
   const selectable = (p: Provider) => available.includes(p) || p === bot.provider;
   const tools = PROVIDERS.includes(bot.provider) ? PROVIDERS : [...PROVIDERS, bot.provider];
+  const levels = EFFORT_LEVELS[edit.provider] ?? [];
   return <>
     <select className="delivery-tool" aria-labelledby={labelled("tool")} value={edit.provider}
-      onChange={(e) => onEdit(withTool(bot, e.target.value as Provider))}>
+      onChange={(e) => onEdit(withTool(bot, edit, e.target.value as Provider))}>
       {tools.map((p) => <option key={p} value={p} disabled={!selectable(p)}>
         {selectable(p) ? t(`providers.${p}`) : t("createBot.notInstalled", { name: t(`providers.${p}`) })}
       </option>)}
     </select>
     <input className="delivery-model" aria-labelledby={labelled("model")} value={edit.model} spellCheck={false}
       placeholder={t(modelPlaceholderKey(edit.provider))} onChange={(e) => onEdit({ model: e.target.value })} />
+    {levels.length > 0
+      ? <select className="delivery-effort" aria-labelledby={labelled("effort")} value={edit.effort}
+        onChange={(e) => onEdit({ effort: e.target.value })}>
+        <option value="">{t("createBot.effortDefault")}</option>
+        {levels.map((level) => <option key={level} value={level}>{level}</option>)}
+      </select>
+      : <span className="delivery-effort" />}
     <span className="delivery-company">{company}</span>
   </>;
 }
