@@ -81,6 +81,20 @@ impl Engine {
         Ok(Some(bot))
     }
 
+    /// Replaces Master's playbook with today's when it holds a body an earlier Sonata bundled, so the user never
+    /// edited it. It is saved like an edit: Master gets the new playbook when its CLI next starts.
+    pub(super) fn refresh_master_playbook(&self) -> Result<()> {
+        let Some(skill) = self.store.get_skill_by_slug(MASTER.skill_slug)? else { return Ok(()) };
+        let hash = bundled::playbook_hash(&self.skill_body(&skill.id)?);
+        if !bundled::EARLIER_PLAYBOOKS.contains(&hash.as_str()) {
+            return Ok(());
+        }
+        let edit = NewSkill { name: skill.name, description: skill.description, body: bundled::master_skill_body() };
+        self.update_skill(&skill.id, edit)?;
+        tracing::info!(skill = %skill.slug, "Master's playbook brought up to date");
+        Ok(())
+    }
+
     pub(super) fn new_master(&self, checkout: Option<&Path>, provider: Provider) -> Result<NewBot> {
         let skill = match self.store.get_skill_by_slug(MASTER.skill_slug)? {
             Some(skill) => skill,

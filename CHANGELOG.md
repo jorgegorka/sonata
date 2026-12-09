@@ -18,6 +18,8 @@
   it finishes a task from the board: it hands in its answer, and the card shows
   the task finished. Its instructions said both to answer with a plain reply and
   to hand in a result, so a card could stay running after the answer.
+- Master's built-in playbook now updates with Sonata, unless you edited it.
+  Before, a fix to it reached only new installs.
 
 ### Tasks
 

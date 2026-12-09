@@ -666,8 +666,10 @@ creates.
   agree; Feature when the PM should agree a spec first; Large feature when the
   work splits into parts that can be built and checked one by one. One sentence on
   why. This is judgment guidance; the refusals in §3.4 are the rule. The playbook
-  is a skill written once, when Master is made, and never refreshed (a relaunch
-  keeps it: `tests/master.rs`), so an existing Master keeps its old one.
+  is a skill written when Master is made. At startup Sonata replaces it with
+  today's when it still holds a body an earlier Sonata bundled
+  (`bundled::EARLIER_PLAYBOOKS`), so an existing Master gets the paragraph; a
+  playbook the user edited is kept (`tests/master.rs`).
   `bundled/master/orchestration.md`, which Sonata adds to Master's first message
   after its pane starts, gains one line that reaches it too: a workflow whose steps
   show `Role: …` runs only inside a delivery; from any other chat, suggest it with
@@ -1932,9 +1934,9 @@ hold judgment only, with example receipts at stages `implement_change` and
 reuses `steps/review_change.md`. `SKILL.md` gains "A defect, test first", and its
 description names it. `receipts.md` and `receipt-contract.md` list the route. A
 project with the earlier pack sees the route as new, and Quick fix and `dev-delivery`
-as changed, in the pack's update preview. Master's `playbook.md` names the route; it
-is written when Master is made, so an existing Master learns of it from
-`sbot workflows`.
+as changed, in the pack's update preview. Master's `playbook.md` names the route;
+startup brings a playbook the user has not edited up to date, and a Master whose
+playbook was edited learns of it from `sbot workflows`.
 
 ## 7. Migration of existing users
 

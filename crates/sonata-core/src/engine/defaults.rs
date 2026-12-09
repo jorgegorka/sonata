@@ -12,6 +12,10 @@ impl Engine {
         if !self.setup_done()? {
             return Ok(Vec::new());
         }
+        // Before the projects: a Master made below reuses the playbook skill.
+        if let Err(e) = self.refresh_master_playbook() {
+            tracing::warn!(error = %e, "could not bring Master's playbook up to date");
+        }
         let mut bots = Vec::new();
         for project in self.list_projects()?.into_iter().filter(|p| p.archived_at.is_none()) {
             bots.extend(

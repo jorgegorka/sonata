@@ -1184,6 +1184,31 @@ async fn an_edited_playbook_is_kept() {
 }
 
 #[tokio::test]
+async fn an_earlier_bundled_playbook_is_brought_up_to_date_on_relaunch() {
+    let h = harness_after(|_| {});
+    setup_team(&h, None);
+    // The body Sonata 2.0.3 bundled, which still told Master never to retry a failed task.
+    let shipped = include_str!("fixtures/master-playbook-2.0.3.md");
+    assert!(bundled::EARLIER_PLAYBOOKS.contains(&bundled::playbook_hash(shipped).as_str()));
+    set_playbook(&h, shipped);
+    let (before, _) = playbook_skill(&h);
+    let version = master(&h).await.config_version;
+
+    let again = relaunch(&h);
+    assert!(again.engine.ensure_default_bots().unwrap().is_empty());
+    let (skill, body) = playbook_skill(&again);
+    assert_eq!(body.trim_end(), bundled::master_skill_body().trim_end());
+    assert_eq!((skill.name, skill.description), (before.name, before.description));
+    assert_eq!(master(&again).await.config_version, version + 1);
+
+    master_session(&again, "Build TASK-1.").await;
+    let copy = again.paths.bot_dir("master").join(".claude/skills/sonata-master/SKILL.md");
+    let copy = std::fs::read_to_string(copy).unwrap();
+    assert!(copy.contains(bundled::master_skill_body().trim_end()), "{copy}");
+    assert!(!copy.contains("Do not automatically retry failed tasks"), "{copy}");
+}
+
+#[tokio::test]
 async fn the_playbook_names_the_new_commands() {
     let body = bundled::master_skill_body();
     for command in [
