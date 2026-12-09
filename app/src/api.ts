@@ -1176,6 +1176,9 @@ export function projectApi(projectId?: string) {
     invoke<BuiltinPackOutcome>("install_builtin_pack", { pack, mode, token, providers }),
   finishSetup: (projectFolder: string | null) => invoke<void>("finish_setup", { projectFolder }),
   detectProviders: () => invoke<ProviderStatus[]>("detect_providers"),
+  /** The effort levels a bot of `provider` with `model` (null: the tool's default) can have, lowest first: the model's
+   * own, from the tool's list of models, when the engine can read it, else the tool's fixed levels. */
+  effortLevels: (provider: Provider, model: string | null) => invoke<string[]>("effort_levels", { provider, model }),
   herdrStatus: () => invoke<HerdrStatus>("herdr_status"),
   omarchyTheme: () => readOmarchyTheme(),
   onOmarchyTheme: (handler: (palette: OmarchyPalette | null) => void) => onOmarchyTheme(handler),

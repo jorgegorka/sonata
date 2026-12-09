@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use sonata_core::bundled::{self, checkout_paragraph, NEW_ASK};
+use sonata_core::efforts::{ListSource, ModelLists};
 use support::*;
 const CUSTOM_ASK: &str = "Ask the user before continuing.";
 use sonata_core::config_file::{
@@ -813,11 +814,25 @@ async fn a_bots_effort_travels_and_a_file_without_one_leaves_it_to_the_cli() {
 
     // A level its tool doesn't take can't import; a tool the admin picks for the bot keeps the effort if it takes it.
     rewrite(&path, |f| bot_mut(f, "writer").effort = Some("turbo".into()));
-    let levels = "low, medium, high, xhigh, max";
+    let levels = "low, medium, high, xhigh, max, ultra";
     assert_eq!(
         status_of(&harness().engine.preview_config_import(&path).unwrap().bots, "writer"),
         &invalid("effortUnknown", json!({ "provider": "codex", "effort": "turbo", "levels": levels }))
     );
+    // Nor one its model doesn't take, by the tool's own list of models.
+    rewrite(&path, |f| {
+        bot_mut(f, "writer").model = Some("gpt-6-luna".into());
+        bot_mut(f, "writer").effort = Some("ultra".into());
+    });
+    let c = harness();
+    c.engine.set_model_lists(ModelLists::new(CodexCatalog));
+    let params = json!({ "provider": "codex", "model": "gpt-6-luna", "context": "model", "effort": "ultra",
+                         "levels": "low, medium, high, xhigh, max" });
+    assert_eq!(
+        status_of(&c.engine.preview_config_import(&path).unwrap().bots, "writer"),
+        &invalid("effortUnknown", params)
+    );
+    rewrite(&path, |f| bot_mut(f, "writer").model = None);
     rewrite(&path, |f| bot_mut(f, "writer").effort = Some("max".into()));
     let pick = |provider| ImportProviders::from([("writer".into(), ImportProvider { provider, model: None })]);
     for (provider, effort) in [(Provider::Claude, Some("max")), (Provider::Grok, None), (Provider::Opencode, None)] {
@@ -827,6 +842,21 @@ async fn a_bots_effort_travels_and_a_file_without_one_leaves_it_to_the_cli() {
         let done = c.engine.import_config_with_providers(&path, ImportMode::AddNew, &preview.token, &pick(provider));
         assert!(matches!(done, Ok(ImportOutcome::Done { .. })), "{provider:?}: {done:?}");
         assert_eq!(bot(&c, "writer").await.effort.as_deref(), effort, "{provider:?}");
+    }
+}
+
+/// Codex's catalog, as the fixture cut from it; no Grok cache.
+struct CodexCatalog;
+
+impl ListSource for CodexCatalog {
+    fn codex_catalog(&self, _path: &std::ffi::OsStr) -> Result<String, String> {
+        Ok(include_str!("fixtures/models/codex-debug-models.json").into())
+    }
+    fn codex_config(&self) -> Option<String> {
+        None
+    }
+    fn grok_cache(&self) -> Result<String, String> {
+        Err("no cache".into())
     }
 }
 

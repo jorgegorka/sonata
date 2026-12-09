@@ -34,6 +34,19 @@ describe("errorMessage", () => {
     );
   });
 
+  it("names the model an effort refusal is about, when the levels are that model's own", async () => {
+    const t = await english();
+    const levels = { effort: "ultra", levels: "low, medium, high, xhigh, max" };
+    expect(errorMessage(t, { code: "effortUnknown", params: { provider: "codex", model: "gpt-6-luna", context: "model", ...levels } }))
+      .toBe("gpt-6-luna has no effort level ultra. Choose one of low, medium, high, xhigh, max, or Default.");
+    expect(errorMessage(t, { code: "effortUnknown", params: { provider: "codex", ...levels } }))
+      .toBe("codex has no effort level ultra. Choose one of low, medium, high, xhigh, max, or Default.");
+    expect(errorMessage(t, { code: "effortNotOffered", params: { provider: "grok", model: "grok-code", context: "model" } }))
+      .toBe("grok-code has no effort setting. Leave it at Default.");
+    expect(errorMessage(t, { code: "effortNotOffered", params: { provider: "opencode" } }))
+      .toBe("opencode has no effort setting. Leave it at Default.");
+  });
+
   it("shows an unknown code inside the generic text", async () => {
     const t = await english();
     expect(errorMessage(t, { code: "nope", params: {} })).toBe("Something went wrong: nope");

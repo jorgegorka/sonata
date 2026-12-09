@@ -1217,6 +1217,20 @@ Sections, top to bottom:
    saved to the bot with Save, like the tool and model. The engine refuses a
    level the tool doesn't take, `effortUnknown`, or any level for OpenCode,
    `effortNotOffered`.)
+   (2026-12-09, later: the Effort select offers the levels the tool *and model*
+   take, from the engine's `effort_levels` command, read again once the model
+   text settles. The engine reads them from the tool's own list of models
+   (`crates/sonata-core/src/efforts.rs`): Codex's catalog from `codex debug
+   models`, and Grok's `~/.grok/models_cache.json`, each kept for five minutes.
+   With no model set, Codex's default is the `model` key of
+   `~/.codex/config.toml`, else the first model by priority its picker shows;
+   Grok's cache marks none, so any listed model's levels are offered. A list
+   that can't be read, or a model it doesn't name, leaves `EFFORT_LEVELS`, where
+   Codex now has `ultra`; the log says why. A level the model doesn't take is
+   refused with `effortUnknown`, and a model with none with `effortNotOffered`;
+   both then name the model, with the `model` context
+   (`errors.<code>_model`). A saved level the model no longer takes is left off
+   the launch, and logged.)
 5. **Pull requests**: **Allow Sonata to open draft pull requests**. When ticked:
    service (GitHub/GitLab), remote (default `origin`), and into branch (default:
    the start branch). The note says Sonata only opens drafts, never merges, and

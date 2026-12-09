@@ -5,11 +5,12 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { type Bot, type BotView, type DeliverySettings, type Provider, type ProviderStatus, type SkillView, type Workflow } from "../api";
-import { EFFORT_LEVELS, PROVIDERS, deletedAnyway, draftOf, editNotes, effortFor, modelPlaceholderKey, type BotDraft } from "../botForm";
+import { EFFORT_LEVELS, PROVIDERS, deletedAnyway, draftOf, editNotes, effortFor, effortOptions, modelPlaceholderKey, type BotDraft } from "../botForm";
 import { errorMessage } from "../errors";
 import { availableProviders } from "../setup";
 import { toggleId } from "../skills";
 import { companyRuleWarnings } from "../workflows";
+import { useEffortLevels } from "./useEffortLevels";
 
 const COLORS = [
   "#2563eb",
@@ -67,7 +68,9 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
   const set = <K extends keyof BotDraft>(key: K, value: BotDraft[K]) => setDraft((d) => ({ ...d, [key]: value }));
   /** Another tool keeps the effort if its CLI takes it, else goes back to Default. */
   const setProvider = (provider: Provider) => setDraft((d) => ({ ...d, provider, effort: effortFor(provider, d.effort) }));
-  const levels = EFFORT_LEVELS[draft.provider] ?? [];
+  /** A tool with an effort setting shows the Effort select: Default, then the levels the tool and model take. */
+  const hasEffort = (EFFORT_LEVELS[draft.provider] ?? []).length > 0;
+  const levels = effortOptions(useEffortLevels(draft.provider, draft.model), draft.effort);
   const selectable = (p: Provider) => available.includes(p) || p === bot?.provider;
   const custom = !COLORS.includes(draft.color);
 
@@ -212,7 +215,7 @@ export default function BotForm({ bot, bots = [], providers, skills, taskCount =
           placeholder={t(modelPlaceholderKey(draft.provider))}
         />
       </label>
-      {levels.length > 0 && (
+      {hasEffort && (
         <label>
           {t("createBot.effort")}
           <select value={draft.effort} onChange={(e) => set("effort", e.target.value)}>

@@ -17,18 +17,19 @@ fn model_of(bot: &Bot) -> Option<&str> {
 }
 
 /// The effort levels each coding tool takes at launch, as its CLI names them, lowest first. A tool not listed has no
-/// effort setting. The one list: saving a bot refuses any other level, and the app's `EFFORT_LEVELS` (`botForm.ts`)
-/// is tested against it.
+/// effort setting. A model may take fewer: the tool's own list of models says which (`efforts`); this list stands
+/// when that can't be read, and no other level is saved. The app's `EFFORT_LEVELS` (`botForm.ts`) is tested
+/// against it.
 /// - Claude Code: `--effort`, as `claude --help` lists them (2.1.340).
-/// - Codex: `-c model_reasoning_effort`, the levels the GPT-6 models in Codex 0.175.0's own model list offer. It parses
-///   more names: `none` and `minimal`, which none of those models offers, `ultra`, which also hands work to sub-agents,
-///   and `persistent`.
+/// - Codex: `-c model_reasoning_effort`, the levels the models in Codex 0.175.0's own model list offer: `ultra`, which
+///   also hands work to sub-agents, only on some. It parses more names: `none` and `minimal`, which none of those
+///   models offers, and `persistent`.
 /// - Grok: `--reasoning-effort`, the levels its `/effort` takes (Grok 1.0.106's guide). A model takes only those its
 ///   menu offers.
 /// - OpenCode has no effort switch: its `provider/model#variant` names a variant, which is the model's to name.
 pub const EFFORT_LEVELS: &[(Provider, &[&str])] = &[
     (Provider::Claude, &["low", "medium", "high", "xhigh", "max"]),
-    (Provider::Codex, &["low", "medium", "high", "xhigh", "max"]),
+    (Provider::Codex, &["low", "medium", "high", "xhigh", "max", "ultra"]),
     (Provider::Grok, &["low", "medium", "high", "xhigh"]),
 ];
 
@@ -37,8 +38,8 @@ pub fn effort_levels(provider: Provider) -> &'static [&'static str] {
     EFFORT_LEVELS.iter().find(|(p, _)| *p == provider).map_or(&[], |(_, levels)| levels)
 }
 
-/// The effort `bot` starts with: its level when its tool takes it. Saving refuses another, so none here is the CLI's
-/// own setting.
+/// The effort `bot` starts with: its level when its tool takes it. Saving refuses another, and the engine leaves off
+/// one its model no longer takes (`Engine::with_effort_its_model_takes`), so none here is the CLI's own setting.
 fn effort_of(bot: &Bot) -> Option<&str> {
     bot.effort.as_deref().filter(|effort| effort_levels(bot.provider).contains(effort))
 }
@@ -894,7 +895,7 @@ mod tests {
     #[test]
     fn each_cli_takes_its_own_effort_levels() {
         assert_eq!(effort_levels(Provider::Claude), ["low", "medium", "high", "xhigh", "max"]);
-        assert_eq!(effort_levels(Provider::Codex), ["low", "medium", "high", "xhigh", "max"]);
+        assert_eq!(effort_levels(Provider::Codex), ["low", "medium", "high", "xhigh", "max", "ultra"]);
         assert_eq!(effort_levels(Provider::Grok), ["low", "medium", "high", "xhigh"]);
         assert!(effort_levels(Provider::Opencode).is_empty(), "OpenCode has no effort switch");
         assert!(effort_levels(Provider::Cursor).is_empty());

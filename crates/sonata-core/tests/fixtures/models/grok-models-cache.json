@@ -1,0 +1,128 @@
+{
+  "fetched_at": "2026-12-09T16:04:29.742564Z",
+  "grok_version": "1.0.106",
+  "models": {
+    "grok-4.7": {
+      "api_base_url": null,
+      "api_key": null,
+      "env_key": null,
+      "info": {
+        "id": "grok-4.7",
+        "name": "Grok 4.7",
+        "model": "grok-4.7",
+        "hidden": false,
+        "reasoning_effort": "high",
+        "reasoning_efforts": [
+          {
+            "id": "xhigh",
+            "value": "xhigh",
+            "label": "Extra High",
+            "description": "Maximum reasoning for the hardest tasks.",
+            "default": false
+          },
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "description": "Thorough reasoning and quality. Recommended.",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "description": "Strong quality with a faster turnaround.",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "description": "Fastest responses. Best for simple tasks.",
+            "default": false
+          }
+        ],
+        "supports_reasoning_effort": true
+      }
+    },
+    "grok-4.6": {
+      "api_base_url": null,
+      "api_key": null,
+      "env_key": null,
+      "info": {
+        "id": "grok-4.6",
+        "name": "Grok 4.6",
+        "model": "grok-4.6",
+        "hidden": false,
+        "reasoning_effort": "high",
+        "reasoning_efforts": [
+          {
+            "id": "xhigh",
+            "value": "xhigh",
+            "label": "Extra High",
+            "description": "Highest effort and reasoning level",
+            "default": false
+          },
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "description": "Higher implementation quality with extensive reasoning",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balanced effort with standard implementation and testing",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "description": "Quick, fast implementations",
+            "default": false
+          }
+        ],
+        "supports_reasoning_effort": true
+      }
+    },
+    "grok-4.5": {
+      "api_base_url": null,
+      "api_key": null,
+      "env_key": null,
+      "info": {
+        "id": "grok-4.5",
+        "name": "Grok 4.5",
+        "model": "grok-4.5",
+        "hidden": false,
+        "reasoning_effort": "high",
+        "reasoning_efforts": [
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "description": "Highest implementation quality with extensive reasoning",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "description": "Balanced effort with standard implementation and testing",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "description": "Quick, fast implementations",
+            "default": false
+          }
+        ],
+        "supports_reasoning_effort": true
+      }
+    }
+  }
+}

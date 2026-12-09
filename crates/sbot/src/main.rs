@@ -248,7 +248,7 @@ enum BotCommand {
         #[arg(long)]
         model: Option<String>,
         #[arg(
-            help = "How hard the bot's model works: a level its provider's CLI takes, e.g. high (a level it doesn't take is refused, with the ones it does; opencode takes none). default puts it back on the CLI's own setting"
+            help = "How hard the bot's model works: a level its model takes, e.g. high (a level it doesn't take is refused, with the ones it does; opencode takes none). default puts it back on the CLI's own setting"
         )]
         #[arg(long, value_name = "LEVEL|default")]
         effort: Option<String>,
@@ -381,7 +381,7 @@ struct CreateBot {
     #[arg(long)]
     model: Option<String>,
     #[arg(
-        help = "How hard the model works: a level the provider's CLI takes, e.g. high (a level it doesn't take is refused, with the ones it does; opencode takes none). Leave it out for the CLI's own setting"
+        help = "How hard the model works: a level the model takes, e.g. high (a level it doesn't take is refused, with the ones it does; opencode takes none). Leave it out for the CLI's own setting"
     )]
     #[arg(long, value_name = "LEVEL|default")]
     effort: Option<String>,

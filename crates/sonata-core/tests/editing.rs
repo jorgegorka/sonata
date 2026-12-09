@@ -1,5 +1,8 @@
 mod support;
 
+use std::ffi::OsStr;
+
+use sonata_core::efforts::{ListSource, ModelLists};
 use sonata_core::model::*;
 use sonata_core::{CoreError, Refusal};
 use support::*;
@@ -131,6 +134,7 @@ async fn an_effort_is_saved_only_when_its_tool_takes_it() {
     let err = h.engine.update_bot(&bot.id, NewBot { effort: effort("turbo"), ..claude_bot("Researcher") }).unwrap_err();
     let unknown = Refusal::EffortUnknown {
         provider: "claude".into(),
+        model: None,
         effort: "turbo".into(),
         levels: "low, medium, high, xhigh, max".into(),
     };
@@ -144,7 +148,9 @@ async fn an_effort_is_saved_only_when_its_tool_takes_it() {
         ..claude_bot("Open")
     };
     let err = h.engine.create_bot(opencode).unwrap_err();
-    assert!(matches!(&err, CoreError::Refused(Refusal::EffortNotOffered { provider }) if provider == "opencode"));
+    assert!(
+        matches!(&err, CoreError::Refused(Refusal::EffortNotOffered { provider, model: None }) if provider == "opencode")
+    );
     assert_eq!(h.engine.list_bots().await.unwrap().len(), 2, "a refused bot is not made");
     assert_eq!(saved_bot(&h, &bot.id).await.effort.as_deref(), Some("max"));
 }
@@ -179,6 +185,97 @@ async fn a_new_effort_restarts_the_cli_with_it_and_keeps_its_conversation() {
     h.engine.pump(&bot.id).await;
     let args = h.rt.state().starts[2].args.clone();
     assert!(!has_arg(&args, "--effort") && has_arg(&args, "--resume"), "{args:?}");
+}
+
+/// The tools' own lists of models, as the fixtures cut from them: Codex's catalog and Grok's models cache.
+struct Lists {
+    codex: Result<&'static str, &'static str>,
+}
+
+impl ListSource for Lists {
+    fn codex_catalog(&self, _path: &OsStr) -> Result<String, String> {
+        self.codex.map(str::to_string).map_err(str::to_string)
+    }
+    fn codex_config(&self) -> Option<String> {
+        None
+    }
+    fn grok_cache(&self) -> Result<String, String> {
+        Ok(include_str!("fixtures/models/grok-models-cache.json").into())
+    }
+}
+
+fn read_lists() -> ModelLists {
+    ModelLists::new(Lists { codex: Ok(include_str!("fixtures/models/codex-debug-models.json")) })
+}
+
+fn with_model(provider: Provider, model: Option<&str>, effort: &str, name: &str) -> NewBot {
+    NewBot { provider, model: model.map(str::to_string), effort: Some(effort.into()), ..claude_bot(name) }
+}
+
+#[tokio::test]
+async fn an_effort_the_bots_model_doesnt_take_is_refused_naming_the_model_and_its_levels() {
+    let h = harness();
+    h.engine.set_model_lists(read_lists());
+    let err = h.engine.create_bot(with_model(Provider::Codex, Some("gpt-6-luna"), "ultra", "Coder")).unwrap_err();
+    let refused = Refusal::EffortUnknown {
+        provider: "codex".into(),
+        model: Some("gpt-6-luna".into()),
+        effort: "ultra".into(),
+        levels: "low, medium, high, xhigh, max".into(),
+    };
+    assert!(matches!(&err, CoreError::Refused(r) if *r == refused), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "gpt-6-luna has no effort level ultra: use low, medium, high, xhigh, max, or default for the CLI's own setting"
+    );
+    let astra = h.engine.create_bot(with_model(Provider::Codex, Some("gpt-6-astra"), "ultra", "Coder")).unwrap();
+    assert_eq!(astra.effort.as_deref(), Some("ultra"));
+    // No model: the one Codex starts with, the first its picker shows, takes it.
+    assert!(h.engine.create_bot(with_model(Provider::Codex, None, "ultra", "Plain")).is_ok());
+    // A model the list doesn't name: Codex's fixed levels.
+    assert!(h.engine.create_bot(with_model(Provider::Codex, Some("gpt-7-nova"), "ultra", "Next")).is_ok());
+
+    let err =
+        h.engine.update_bot(&astra.id, with_model(Provider::Grok, Some("grok-4.5"), "xhigh", "Coder")).unwrap_err();
+    let refused = Refusal::EffortUnknown {
+        provider: "grok".into(),
+        model: Some("grok-4.5".into()),
+        effort: "xhigh".into(),
+        levels: "low, medium, high".into(),
+    };
+    assert!(matches!(&err, CoreError::Refused(r) if *r == refused), "{err}");
+    let grok = h.engine.update_bot(&astra.id, with_model(Provider::Grok, Some("grok-4.7"), "xhigh", "Coder")).unwrap();
+    assert_eq!((grok.provider, grok.effort.as_deref()), (Provider::Grok, Some("xhigh")));
+    assert_eq!(h.engine.efforts(Provider::Grok, Some("grok-4.5")).levels, ["low", "medium", "high"]);
+    assert_eq!(h.engine.efforts(Provider::Claude, Some("opus")).levels, ["low", "medium", "high", "xhigh", "max"]);
+}
+
+#[tokio::test]
+async fn a_list_that_cant_be_read_never_stops_a_save() {
+    let h = harness();
+    h.engine.set_model_lists(ModelLists::new(Lists { codex: Err("codex is not on the PATH") }));
+    let bot = h.engine.create_bot(with_model(Provider::Codex, Some("gpt-6-luna"), "ultra", "Coder")).unwrap();
+    assert_eq!(bot.effort.as_deref(), Some("ultra"), "Codex's fixed levels stand");
+    let offered = h.engine.efforts(Provider::Codex, Some("gpt-6-luna"));
+    assert_eq!((offered.model, offered.levels), (None, vec!["low", "medium", "high", "xhigh", "max", "ultra"]));
+}
+
+#[tokio::test]
+async fn a_saved_effort_its_model_no_longer_takes_is_left_off_the_launch() {
+    let h = harness();
+    // Saved before Codex could be asked; its catalog now says gpt-6-luna takes no ultra.
+    let luna = h.engine.create_bot(with_model(Provider::Codex, Some("gpt-6-luna"), "ultra", "Luna")).unwrap();
+    let astra = h.engine.create_bot(with_model(Provider::Codex, Some("gpt-6-astra"), "ultra", "Astra")).unwrap();
+    h.engine.set_model_lists(read_lists());
+    for bot in [&luna, &astra] {
+        h.engine.queue_user_message(&bot.id, "hi").unwrap();
+        h.engine.pump(&bot.id).await;
+    }
+    let starts = h.rt.state().starts.clone();
+    let effort = |args: &[String]| args.iter().find(|a| a.starts_with("model_reasoning_effort")).cloned();
+    assert_eq!(effort(&starts[0].args), None, "gpt-6-luna starts on Codex's own setting: {:?}", starts[0].args);
+    assert_eq!(effort(&starts[1].args).as_deref(), Some("model_reasoning_effort=ultra"));
+    assert_eq!(saved_bot(&h, &luna.id).await.effort.as_deref(), Some("ultra"), "the saved effort is kept");
 }
 
 async fn saved_bot(h: &Harness, id: &str) -> Bot {

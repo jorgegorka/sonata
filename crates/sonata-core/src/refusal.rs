@@ -11,10 +11,15 @@ pub enum Refusal {
     ProviderUnavailable(String),
     #[error("OpenCode models are written provider/model, not {0}")]
     ModelFormat(String),
-    #[error("{provider} has no effort level {effort}: use {levels}, or default for the CLI's own setting")]
-    EffortUnknown { provider: String, effort: String, levels: String },
-    #[error("{provider} has no effort setting: leave it at default")]
-    EffortNotOffered { provider: String },
+    /// `model`: the model whose own levels `levels` are, from its tool's list of models; none: the tool's levels.
+    #[error(
+        "{} has no effort level {effort}: use {levels}, or default for the CLI's own setting",
+        .model.as_deref().unwrap_or(.provider.as_str())
+    )]
+    EffortUnknown { provider: String, model: Option<String>, effort: String, levels: String },
+    /// `model`: the model that takes no level, by its tool's list of models; none: the tool has no effort setting.
+    #[error("{} has no effort setting: leave it at default", .model.as_deref().unwrap_or(.provider.as_str()))]
+    EffortNotOffered { provider: String, model: Option<String> },
     #[error("message is empty")]
     MessageEmpty,
     #[error(transparent)]
@@ -402,6 +407,16 @@ pub enum Refusal {
     LessonTooLong { max: usize },
 }
 
+/// `params` with the model an effort refusal names, when it names one, and the `model` context that has the app say
+/// it in the sentence about a model (`errors.<code>_model`).
+fn naming_model(mut params: Value, model: &Option<String>) -> Value {
+    if let Some(model) = model {
+        params["model"] = json!(model);
+        params["context"] = json!("model");
+    }
+    params
+}
+
 impl Refusal {
     pub fn code(&self) -> &'static str {
         match self {
@@ -583,10 +598,10 @@ impl Refusal {
         match self {
             Refusal::ProviderUnavailable(provider) => json!({ "provider": provider }),
             Refusal::ModelFormat(model) => json!({ "model": model }),
-            Refusal::EffortUnknown { provider, effort, levels } => {
-                json!({ "provider": provider, "effort": effort, "levels": levels })
+            Refusal::EffortUnknown { provider, model, effort, levels } => {
+                naming_model(json!({ "provider": provider, "effort": effort, "levels": levels }), model)
             }
-            Refusal::EffortNotOffered { provider } => json!({ "provider": provider }),
+            Refusal::EffortNotOffered { provider, model } => naming_model(json!({ "provider": provider }), model),
             Refusal::Attachment(AttachmentError::NotFound(path) | AttachmentError::NotAFile(path)) => {
                 json!({ "path": path })
             }
@@ -715,10 +730,11 @@ impl Refusal {
             Refusal::ModelFormat("sonnet".into()),
             Refusal::EffortUnknown {
                 provider: "grok".into(),
-                effort: "max".into(),
-                levels: "low, medium, high, xhigh".into(),
+                model: Some("grok-4.5".into()),
+                effort: "xhigh".into(),
+                levels: "low, medium, high".into(),
             },
-            Refusal::EffortNotOffered { provider: "opencode".into() },
+            Refusal::EffortNotOffered { provider: "opencode".into(), model: None },
             Refusal::MessageEmpty,
             Refusal::Attachment(AttachmentError::NotFound("/a.md".into())),
             Refusal::Attachment(AttachmentError::NotAFile("/a".into())),
@@ -913,6 +929,40 @@ mod tests {
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), all, "two kinds share a code");
+    }
+
+    #[test]
+    fn an_effort_refusal_names_the_model_whose_levels_it_gives_else_the_tool() {
+        let unknown = |model: Option<&str>| Refusal::EffortUnknown {
+            provider: "codex".into(),
+            model: model.map(str::to_string),
+            effort: "ultra".into(),
+            levels: "low, medium, high, xhigh, max".into(),
+        };
+        assert_eq!(
+            unknown(Some("gpt-6-luna")).params(),
+            json!({ "provider": "codex", "model": "gpt-6-luna", "context": "model", "effort": "ultra",
+                    "levels": "low, medium, high, xhigh, max" })
+        );
+        assert_eq!(
+            unknown(Some("gpt-6-luna")).to_string(),
+            "gpt-6-luna has no effort level ultra: use low, medium, high, xhigh, max, or default for the CLI's own setting"
+        );
+        assert_eq!(
+            unknown(None).params(),
+            json!({ "provider": "codex", "effort": "ultra", "levels": "low, medium, high, xhigh, max" })
+        );
+        assert!(unknown(None).to_string().starts_with("codex has no effort level ultra: use low"));
+        let none = |model: Option<&str>| Refusal::EffortNotOffered {
+            provider: "grok".into(),
+            model: model.map(str::to_string),
+        };
+        assert_eq!(
+            none(Some("grok-code")).params(),
+            json!({ "provider": "grok", "model": "grok-code", "context": "model" })
+        );
+        assert_eq!(none(Some("grok-code")).to_string(), "grok-code has no effort setting: leave it at default");
+        assert_eq!(none(None).to_string(), "grok has no effort setting: leave it at default");
     }
 
     #[test]

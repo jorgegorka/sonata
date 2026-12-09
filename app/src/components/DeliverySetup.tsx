@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ofOtherProject, type Bot, type BotView, type DeliveryProblem, type DeliveryView, type Forge, type Project, type Provider, type ProviderStatus, type Workflow } from "../api";
-import { EFFORT_LEVELS, PROVIDERS, modelPlaceholderKey } from "../botForm";
+import { EFFORT_LEVELS, PROVIDERS, effortOptions, modelPlaceholderKey } from "../botForm";
 import {
   BOT_CHECKS, ROLES, adviceByJob, botUpdate, changedBots, checkLines, companyWarning, draftOf, editNotesOf, editOf, inputOf,
   stepsByWorkflow, stepsOfJob, targetOf, withBotEdits, withPackHelpers, withTool, type BotEdit, type DeliveryDraft, type StepDoer,
@@ -13,6 +13,7 @@ import { availableProviders } from "../setup";
 import { toggleId } from "../skills";
 import { usesRoles, vendorName, vendorOf } from "../workflows";
 import { Button, EditorSection, Field, Icon, PageHeader } from "./ui";
+import { useEffortLevels } from "./useEffortLevels";
 import { useFormGuard } from "./useFormGuard";
 
 const FORGES: Forge[] = ["github", "gitlab"];
@@ -340,8 +341,8 @@ export default function DeliverySetup({ project, bots, workflows, providers, cha
 
 /** A job's bot's coding tool, model and effort, edited in place, and the AI company they give it. As in the bot
  * editor, a tool that isn't installed can't be chosen, unless the bot uses it already. A new tool starts at its default
- * model, and at Default effort unless its CLI takes the one chosen (`withTool`); a tool with no effort setting shows
- * none. */
+ * model, and at Default effort unless its CLI takes the one chosen (`withTool`). The effort offers the levels the tool
+ * and model take (`useEffortLevels`); a tool with no effort setting shows none. */
 function BotControls({ bot, edit, available, labelled, company, onEdit }: {
   bot: BotView; edit: BotEdit; available: Provider[]; labelled: (column: string) => string; company: string;
   onEdit: (change: Partial<BotEdit>) => void;
@@ -349,7 +350,8 @@ function BotControls({ bot, edit, available, labelled, company, onEdit }: {
   const { t } = useTranslation();
   const selectable = (p: Provider) => available.includes(p) || p === bot.provider;
   const tools = PROVIDERS.includes(bot.provider) ? PROVIDERS : [...PROVIDERS, bot.provider];
-  const levels = EFFORT_LEVELS[edit.provider] ?? [];
+  const hasEffort = (EFFORT_LEVELS[edit.provider] ?? []).length > 0;
+  const levels = effortOptions(useEffortLevels(edit.provider, edit.model), edit.effort);
   return <>
     <select className="delivery-tool" aria-labelledby={labelled("tool")} value={edit.provider}
       onChange={(e) => onEdit(withTool(bot, edit, e.target.value as Provider))}>
@@ -359,7 +361,7 @@ function BotControls({ bot, edit, available, labelled, company, onEdit }: {
     </select>
     <input className="delivery-model" aria-labelledby={labelled("model")} value={edit.model} spellCheck={false}
       placeholder={t(modelPlaceholderKey(edit.provider))} onChange={(e) => onEdit({ model: e.target.value })} />
-    {levels.length > 0
+    {hasEffort
       ? <select className="delivery-effort" aria-labelledby={labelled("effort")} value={edit.effort}
         onChange={(e) => onEdit({ effort: e.target.value })}>
         <option value="">{t("createBot.effortDefault")}</option>

@@ -6,6 +6,7 @@ import { projectApi, type BotView, type DeliverySettings, type DeliveryView, typ
 import i18n from "../i18n";
 import { ProjectApiContext } from "../projectContext";
 import BotForm from "./BotForm";
+import { EFFORT_SETTLE_MS } from "./useEffortLevels";
 
 const bridge = vi.hoisted(() => ({
   calls: [] as [string, any][],
@@ -109,12 +110,81 @@ describe("the bot editor's effort", () => {
   const choose = (select: HTMLSelectElement, value: string) =>
     act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
 
+  const options = () => [...effort()!.options].map((o) => o.value);
+  const model = () => [...host.querySelectorAll("label")].find((l) => l.firstChild?.textContent === "Model (optional)")!.querySelector("input")!;
+  async function typeModel(value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(model(), value);
+      model().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(EFFORT_SETTLE_MS); });
+
   it("offers Default, which follows the tool's own settings, and the levels the tool's CLI takes", async () => {
     await render({ ...bots[1], effort: "xhigh" });
     expect([...effort()!.options].map((o) => [o.value, o.textContent])).toEqual([
-      ["", "Default"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"]]);
+      ["", "Default"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"],
+      ["ultra", "ultra"]]);
     expect(effort()!.value).toBe("xhigh");
     expect(host.textContent).toContain("Default follows Codex's own settings on this computer.");
+  });
+
+  describe("as the engine reads them from the tool's own list of models", () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("offers the levels the tool and model take, read again once the model text settles", async () => {
+      bridge.answers.effort_levels = ({ provider, model }: { provider: string; model: string | null }) =>
+        provider === "grok" ? ["low", "medium", "high"]
+          : model === "gpt-6-luna" ? ["low", "medium", "high", "xhigh", "max"] : ["low", "medium", "high", "xhigh", "max", "ultra"];
+      await render({ ...bots[1], model: "gpt-6-luna", effort: "high" });
+      await settle();
+      expect(calls("effort_levels")).toEqual([{ projectId: "shop", provider: "codex", model: "gpt-6-luna" }]);
+      expect(options()).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+      expect(effort()!.value).toBe("high");
+
+      await typeModel("gpt-6-ast");
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await typeModel(" gpt-6-astra ");
+      await act(async () => { await vi.advanceTimersByTimeAsync(EFFORT_SETTLE_MS - 1); });
+      expect(calls("effort_levels"), "not while the model is typed").toHaveLength(1);
+      await settle();
+      expect(calls("effort_levels").slice(1)).toEqual([{ projectId: "shop", provider: "codex", model: "gpt-6-astra" }]);
+      expect(options()).toContain("ultra");
+
+      await typeModel("");
+      await settle();
+      expect(calls("effort_levels").slice(-1), "none: the tool's default model").toEqual([{ projectId: "shop", provider: "codex", model: null }]);
+      await runOn("grok");
+      expect(options(), "the new tool's own levels until the engine answers").toEqual(["", "low", "medium", "high", "xhigh"]);
+      await settle();
+      expect(options()).toEqual(["", "low", "medium", "high"]);
+      await runOn("opencode");
+      await settle();
+      expect(calls("effort_levels").filter((c) => c.provider === "opencode"), "a tool with no effort setting is not asked").toEqual([]);
+    });
+
+    it("keeps showing an effort the model doesn't take, so the save can say so", async () => {
+      bridge.answers.effort_levels = () => ["low", "medium", "high", "xhigh", "max"];
+      bridge.answers.update_bot = () => { throw { code: "effortUnknown", params: { provider: "codex", model: "gpt-6-luna", context: "model",
+        effort: "ultra", levels: "low, medium, high, xhigh, max" } }; };
+      await render({ ...bots[1], model: "gpt-6-luna", effort: "ultra" });
+      await settle();
+      expect(options()).toEqual(["", "low", "medium", "high", "xhigh", "max", "ultra"]);
+      expect(effort()!.value).toBe("ultra");
+      await act(async () => save().click());
+      expect(host.querySelector(".error")?.textContent).toBe(
+        "gpt-6-luna has no effort level ultra. Choose one of low, medium, high, xhigh, max, or Default.");
+    });
+
+    it("offers the tool's fixed levels when the engine can't say", async () => {
+      bridge.answers.effort_levels = () => { throw { code: "internal", params: {} }; };
+      await render({ ...bots[1], model: "gpt-6-luna", effort: "max" });
+      await settle();
+      expect(calls("effort_levels")).toHaveLength(1);
+      expect(options()).toEqual(["", "low", "medium", "high", "xhigh", "max", "ultra"]);
+      expect(effort()!.value).toBe("max");
+    });
   });
 
   it("keeps an effort the new tool takes, puts one it doesn't back to Default, and shows none for OpenCode", async () => {

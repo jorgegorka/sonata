@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) fn checked_bot(new: NewBot) -> Result<NewBot> {
+/// `new`, checked to be saved. `efforts` gives the levels a bot of a tool and model can have
+/// (`Engine::efforts`); it is asked only when an effort is set.
+pub(super) fn checked_bot(new: NewBot, efforts: impl FnOnce(Provider, Option<&str>) -> Efforts) -> Result<NewBot> {
     let display_name = new.display_name.trim().to_string();
     if display_name.is_empty() {
         return Err(Refusal::NameRequired.into());
@@ -15,13 +17,14 @@ pub(super) fn checked_bot(new: NewBot) -> Result<NewBot> {
     }
     let effort = new.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()).map(str::to_string);
     if let Some(effort) = &effort {
-        let levels = effort_levels(new.provider);
+        let Efforts { model, levels } = efforts(new.provider, new.model.as_deref());
         let provider = new.provider.as_str().to_string();
         if levels.is_empty() {
-            return Err(Refusal::EffortNotOffered { provider }.into());
+            return Err(Refusal::EffortNotOffered { provider, model }.into());
         }
         if !levels.contains(&effort.as_str()) {
-            return Err(Refusal::EffortUnknown { provider, effort: effort.clone(), levels: levels.join(", ") }.into());
+            let levels = levels.join(", ");
+            return Err(Refusal::EffortUnknown { provider, model, effort: effort.clone(), levels }.into());
         }
     }
     Ok(NewBot { display_name, effort, ..new })
@@ -32,9 +35,43 @@ fn names_its_provider(model: &str) -> bool {
 }
 
 impl Engine {
+    /// The coding tools' own lists of models, which give the effort levels a bot's model takes (`efforts`). Until they
+    /// are set, each tool's fixed levels stand.
+    pub fn set_model_lists(&self, lists: ModelLists) {
+        *self.inner.model_lists.write().unwrap() = Some(Arc::new(lists));
+    }
+
+    /// The effort levels a bot of `provider` with `model` (none: the tool's default) can have: its model's own, from
+    /// the tool's list of models, when it can be read and names the model; else the tool's fixed levels. Reading
+    /// Codex's list runs `codex debug models`, found on the engine's command PATH, at most every few minutes.
+    pub fn efforts(&self, provider: Provider, model: Option<&str>) -> Efforts {
+        let lists = self.inner.model_lists.read().unwrap().clone();
+        let list = lists.and_then(|lists| {
+            let path = self.command_path().or_else(|| std::env::var_os("PATH")).unwrap_or_default();
+            lists.list(provider, &path)
+        });
+        efforts_in(provider, model, list.as_ref())
+    }
+
+    /// `bot` as it starts: without an effort its model no longer takes, its tool updated since it was saved, which
+    /// would stop it starting. It starts on its CLI's own setting instead, and the log says why.
+    pub(super) async fn with_effort_its_model_takes(&self, bot: Bot) -> Bot {
+        let Some(effort) = bot.effort.clone() else { return bot };
+        let (engine, provider, model) = (self.clone(), bot.provider, bot.model.clone());
+        // Reading Codex's list runs `codex debug models`, so it stays off the async workers.
+        let offered = tokio::task::spawn_blocking(move || engine.efforts(provider, model.as_deref())).await;
+        let Ok(Efforts { model, levels }) = offered else { return bot };
+        if levels.contains(&effort.as_str()) {
+            return bot;
+        }
+        let model = model.as_deref().unwrap_or("its default model");
+        tracing::warn!(bot = %bot.handle, effort, model, levels = %levels.join(", "), "the bot's model no longer takes its effort; it starts on its CLI's own setting");
+        Bot { effort: None, ..bot }
+    }
+
     pub fn update_bot(&self, bot_id: &str, edit: NewBot) -> Result<Bot> {
         self.store.require_active()?;
-        let edit = checked_bot(edit)?;
+        let edit = checked_bot(edit, |provider, model| self.efforts(provider, model))?;
         let edit = NewBot { skill_ids: self.checked_skill_ids(&edit.skill_ids)?, ..edit };
         let before = self.store.get_bot(bot_id)?;
         let bot = self.store.update_bot(bot_id, &edit)?.ok_or_else(|| Refusal::BotNotFound(bot_id.into()))?;

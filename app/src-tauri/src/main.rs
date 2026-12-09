@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use commands::{AppSettings, CommandError, CreateBotInput, HerdrStatus};
 use sonata_core::detect::{self, ProviderStatus};
+use sonata_core::efforts::ModelLists;
 use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, BuiltinPackPreview, ImportProviders};
 use sonata_core::engine::{Engine, EngineConfig, ExportSummary, ImportMode, ImportOutcome, ImportPreview, UiEvent};
 use sonata_core::engine::{OnboardingApplyResult, OnboardingPreview, OnboardingProgress, OnboardingState};
@@ -1192,6 +1193,21 @@ async fn detect_providers(env: State<'_, AppEnv>) -> Result<Vec<ProviderStatus>,
     Ok(commands::detect_providers(&env.user().await.search_path).await)
 }
 
+/// The effort levels a bot of `provider` with `model` can have, from the tool's own list of models when it can be
+/// read, else the tool's fixed levels.
+#[tauri::command]
+async fn effort_levels(
+    engine: State<'_, Engine>,
+    provider: Provider,
+    model: Option<String>,
+) -> Result<Vec<&'static str>, CommandError> {
+    let engine = engine.inner().clone();
+    // Reading Codex's list runs `codex debug models`, so it stays off the async workers.
+    tokio::task::spawn_blocking(move || engine.efforts(provider, model.as_deref()).levels)
+        .await
+        .map_err(CommandError::internal)
+}
+
 #[tauri::command]
 async fn herdr_status(engine: State<'_, Engine>, env: State<'_, AppEnv>) -> Result<HerdrStatus, CommandError> {
     Ok(commands::herdr_status(&engine, &env.herdr).await)
@@ -1260,6 +1276,8 @@ fn build_engine(
     // The setup check names the MCP servers the user added to their own Claude Code and Codex, by name only.
     if let Some(home) = dirs::home_dir() {
         engine.set_mcp_configs(McpConfigs::in_home(&home));
+        // A bot is offered the effort levels its model takes, from Codex's and Grok's own lists of models.
+        engine.set_model_lists(ModelLists::in_home(&home));
     }
     let language = engine.language().map_err(startup::store_error)?;
     locale::set_language(&language);
@@ -1554,6 +1572,7 @@ fn main() {
             set_project_folder,
             finish_setup,
             detect_providers,
+            effort_levels,
             herdr_status,
             browser_open,
             browser_place,
@@ -1693,6 +1712,12 @@ mod startup_order_tests {
             built.contains(".set_mcp_configs(McpConfigs::in_home(&home))"),
             "the engine reads none until told where"
         );
+    }
+
+    #[test]
+    fn a_bots_effort_levels_come_from_the_users_own_codex_and_grok() {
+        let built = body(include_str!("main.rs"), "build_engine");
+        assert!(built.contains(".set_model_lists(ModelLists::in_home(&home))"), "each tool's fixed levels until told");
     }
 
     #[test]

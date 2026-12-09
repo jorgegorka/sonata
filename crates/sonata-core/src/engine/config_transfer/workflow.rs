@@ -335,7 +335,9 @@ impl Engine {
             fingerprint(&mut hash, local);
             let local_file = local.as_ref().map(|b| self.local_file_bot(b)).transpose()?;
             fingerprint(&mut hash, &local_file);
-            let can_keep = local_file.as_ref().is_some_and(|b| checked_file_bot(b, &paragraph, |_| None).is_ok());
+            let efforts = |provider, model: Option<&str>| self.efforts(provider, model);
+            let can_keep =
+                local_file.as_ref().is_some_and(|b| checked_file_bot(b, &paragraph, |_| None, efforts).is_ok());
             let choice = if *incoming { request.bots.get(key).copied() } else { Some(DependencyChoice::KeepLocal) };
             let mut item = item;
             if !incoming && can_keep {

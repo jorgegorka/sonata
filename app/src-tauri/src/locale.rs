@@ -96,8 +96,14 @@ mod tests {
             "browserFailed",
         ];
         let codes: Vec<&str> = core.chain(app).collect();
+        // A refusal whose params name a context is said in the sentence of that context (`errors.<code>_<context>`).
+        let contexts: Vec<String> = sonata_core::Refusal::examples()
+            .into_iter()
+            .filter_map(|refusal| Some(format!("{}_{}", refusal.code(), refusal.params()["context"].as_str()?)))
+            .collect();
+        assert!(!contexts.is_empty(), "an example names its model");
         for (lang, _) in FILES {
-            for code in &codes {
+            for code in codes.iter().copied().chain(contexts.iter().map(String::as_str)) {
                 let key = format!("errors.{code}");
                 assert!(lookup(lang, &key).is_some(), "app/locales/{lang}.json has no {key}");
             }

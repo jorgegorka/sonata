@@ -12,6 +12,7 @@ use tokio::sync::{broadcast, Mutex};
 
 use crate::attachments;
 use crate::context::{write_bot_files, SkillCopy};
+use crate::efforts::{efforts_in, Efforts, ModelLists};
 use crate::envelope::{envelope, language_name, last_line_quoted, raw_output_body, silent_turn_note, Origin};
 use crate::handle::{derive_handle, is_valid_handle};
 use crate::ids::new_id;
@@ -276,6 +277,9 @@ struct Inner {
     checking: std::sync::Mutex<HashSet<String>>,
     /// Where the user's own CLIs keep the MCP servers the setup check names. None: the check reads none.
     mcp_configs: std::sync::RwLock<Option<crate::user_mcp::McpConfigs>>,
+    /// The coding tools' own lists of models, for the effort levels a bot's model takes. None: each tool's fixed
+    /// levels (`provider::effort_levels`).
+    model_lists: std::sync::RwLock<Option<Arc<ModelLists>>>,
     /// The processes of the machine, as Sonata finds the programs running in a copy of the code (`processes`).
     processes: std::sync::RwLock<Arc<dyn processes::ProcessTable>>,
     /// The session each Herdr pane was opened for, as the CLIs start: a bot's programs carry its pane.
@@ -394,6 +398,7 @@ impl Engine {
                 kept_copies: std::sync::Mutex::new(Vec::new()),
                 checking: std::sync::Mutex::new(HashSet::new()),
                 mcp_configs: std::sync::RwLock::new(None),
+                model_lists: std::sync::RwLock::new(None),
                 processes: std::sync::RwLock::new(Arc::new(processes::SystemProcesses)),
                 panes: std::sync::Mutex::new(HashMap::new()),
                 publishing: std::sync::Mutex::new(HashSet::new()),
@@ -495,7 +500,7 @@ impl Engine {
         insert: impl FnOnce(&NewBot, &str) -> Result<Bot>,
     ) -> Result<Bot> {
         self.store.require_active()?;
-        let new = editing::checked_bot(new)?;
+        let new = editing::checked_bot(new, |provider, model| self.efforts(provider, model))?;
         let new = NewBot { skill_ids: self.checked_skill_ids(&new.skill_ids)?, ..new };
         let mut taken = self.taken_handles()?;
         if let Some(reuse) = reuse_empty {
@@ -795,6 +800,7 @@ impl Engine {
             self.notice(session_id, "provider_unsupported", json!({"provider": bot.provider.as_str()}));
             return Ok(false);
         };
+        let bot = self.with_effort_its_model_takes(bot).await;
         let dir = match self.checked_bot_dir(&bot.handle) {
             Ok(dir) => dir,
             Err(settings::FolderError::Io(e)) => {

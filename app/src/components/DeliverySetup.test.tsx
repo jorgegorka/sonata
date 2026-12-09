@@ -22,6 +22,7 @@ import App from "../App";
 import i18n from "../i18n";
 import { ProjectApiContext } from "../projectContext";
 import DeliverySetup from "./DeliverySetup";
+import { EFFORT_SETTLE_MS } from "./useEffortLevels";
 import de from "../../locales/de.json";
 
 const bridge = vi.hoisted(() => ({
@@ -336,6 +337,35 @@ describe("the Delivery setup screen", () => {
     expect(job("Reviews the code").effort!.value).toBe("xhigh");
     expect(job("Tests the result").effort, "OpenCode has no effort setting").toBeNull();
     expect(host.textContent).toContain("Default follows each tool's own settings on this computer. OpenCode has no effort setting.");
+  });
+
+  it("offers the efforts the engine reads for each job's tool and model, and the tool's own when it can't say", async () => {
+    vi.useFakeTimers();
+    try {
+      bots = [bot("coder", "claude"), { ...bot("critic", "codex", "gpt-6-luna"), effort: "xhigh" }, bot("tester", "grok", "grok-4.5")];
+      current = view({ ...saved, roles: { writer: "coder", reviewer: "critic", qa: "tester" } });
+      bridge.answers.effort_levels = ({ provider, model }: { provider: string; model: string | null }) => {
+        if (provider === "claude") throw { code: "internal", params: {} };
+        return model === "grok-4.5" ? ["low", "medium", "high"] : ["low", "medium", "high", "xhigh", "max"];
+      };
+      await render();
+      const levels = (label: string) => [...job(label).effort!.options].map((o) => o.value);
+      expect(levels("Reviews the code"), "the tool's own until the engine answers").toContain("ultra");
+      await act(async () => { await vi.advanceTimersByTimeAsync(EFFORT_SETTLE_MS); });
+      expect(calls("effort_levels").map(({ provider, model }) => [provider, model])).toEqual(
+        expect.arrayContaining([["claude", null], ["codex", "gpt-6-luna"], ["grok", "grok-4.5"]]));
+      expect(levels("Writes the code"), "Claude Code's own: the engine couldn't say").toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+      expect(levels("Reviews the code")).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+      expect(job("Reviews the code").effort!.value).toBe("xhigh");
+      expect(levels("Tests the result")).toEqual(["", "low", "medium", "high"]);
+
+      await type(job("Tests the result").model!, "grok-4.7");
+      await act(async () => { await vi.advanceTimersByTimeAsync(EFFORT_SETTLE_MS); });
+      expect(calls("effort_levels").slice(-1)).toMatchObject([{ provider: "grok", model: "grok-4.7" }]);
+      expect(levels("Tests the result")).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps an effort the new tool takes, puts one it doesn't back to Default, and saves the effort to its bot", async () => {

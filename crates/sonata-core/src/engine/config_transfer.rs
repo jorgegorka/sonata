@@ -218,6 +218,7 @@ fn checked_file_bot(
     bot: &FileBot,
     paragraph: &str,
     skill_refusal: impl Fn(&str) -> Option<Refusal>,
+    efforts: impl FnOnce(Provider, Option<&str>) -> Efforts,
 ) -> Result<(NewBot, Vec<String>)> {
     if !is_hex_color(&bot.color) {
         return Err(Refusal::BotColorInvalid(bot.color.clone()).into());
@@ -230,15 +231,18 @@ fn checked_file_bot(
             instructions.replace_range(range, paragraph);
         }
     }
-    let new = editing::checked_bot(NewBot {
-        display_name: bot.name.clone(),
-        color: bot.color.clone(),
-        provider,
-        model: trimmed_model(bot.model.as_deref()),
-        effort: bot.effort.clone(),
-        instructions,
-        skill_ids: Vec::new(),
-    })?;
+    let new = editing::checked_bot(
+        NewBot {
+            display_name: bot.name.clone(),
+            color: bot.color.clone(),
+            provider,
+            model: trimmed_model(bot.model.as_deref()),
+            effort: bot.effort.clone(),
+            instructions,
+            skill_ids: Vec::new(),
+        },
+        efforts,
+    )?;
     let mut slugs = bot.skills.clone();
     slugs.sort();
     slugs.dedup();
@@ -809,7 +813,8 @@ impl Engine {
         let master = self.master_bot()?;
         let mut checked = Vec::new();
         for bot in &file.bots {
-            let (new, slugs) = match checked_file_bot(bot, &paragraph, skill_refusal) {
+            let efforts = |provider, model: Option<&str>| self.efforts(provider, model);
+            let (new, slugs) = match checked_file_bot(bot, &paragraph, skill_refusal, efforts) {
                 Ok(checked) => checked,
                 Err(CoreError::Refused(refusal)) => {
                     checked.push(Err(refusal));

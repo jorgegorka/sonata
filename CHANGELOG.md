@@ -25,6 +25,11 @@
   to hand in a result, so a card could stay running after the answer.
 - Master's built-in playbook now updates with Sonata, unless you edited it.
   Before, a fix to it reached only new installs.
+- A bot's **Effort** now offers the levels its model takes, as Codex and Grok
+  list them on this computer. Codex models that take it offer **ultra**. A
+  level the model doesn't take can't be saved, and the message names the model
+  and the levels it takes. If a tool update drops the level a bot has, the bot
+  starts on the tool's own setting instead of failing to start.
 
 ### Tasks
 

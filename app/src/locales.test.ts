@@ -115,6 +115,15 @@ describe("en.json", () => {
     for (const code of ERROR_CODES) expect(en.errors).toHaveProperty(code);
   });
 
+  it("says an effort refusal about a model in every language", () => {
+    for (const file of [en, es, fr, de]) {
+      for (const key of ["effortUnknown_model", "effortNotOffered_model"]) {
+        expect(file.errors).toHaveProperty(key);
+        expect((file.errors as Record<string, string>)[key]).toContain("{{model}}");
+      }
+    }
+  });
+
   it("has the strings of the bot controls", () => {
     for (const key of ["continue", "cancel", "restart", "title", "dialog", "notRunning"]) {
       expect(en.attention).toHaveProperty(key);

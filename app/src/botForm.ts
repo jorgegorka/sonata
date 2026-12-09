@@ -4,11 +4,13 @@ import { sameIds } from "./skills";
 
 export const PROVIDERS: Provider[] = ["claude", "codex", "grok", "opencode"];
 
-/** The effort levels each tool's CLI takes, lowest first; a tool with none has no effort setting. The engine checks
- * its own list (`EFFORT_LEVELS` in `provider.rs`), and a test keeps this one the same. */
+/** The effort levels each tool's CLI takes, lowest first; a tool with none has no effort setting. A model may take
+ * fewer: the Effort selects offer what the engine reads from the tool's own list of models (`useEffortLevels`), and
+ * these only when it can't answer. The engine checks its own list (`EFFORT_LEVELS` in `provider.rs`), and a test
+ * keeps this one the same. */
 export const EFFORT_LEVELS: Record<Provider, string[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
   cursor: [],
   grok: ["low", "medium", "high", "xhigh"],
   opencode: [],
@@ -17,6 +19,11 @@ export const EFFORT_LEVELS: Record<Provider, string[]> = {
 /** `effort` if `provider`'s CLI takes it, else "": Default, the CLI's own setting. */
 export const effortFor = (provider: Provider, effort: string): string =>
   EFFORT_LEVELS[provider]?.includes(effort) ? effort : "";
+
+/** What an Effort select offers after Default: `levels`, and the bot's `effort` when its model doesn't take it, so the
+ * select shows what the bot has. Saving that is refused, with the levels the model takes. */
+export const effortOptions = (levels: string[], effort: string): string[] =>
+  effort && !levels.includes(effort) ? [...levels, effort] : levels;
 
 export function modelPlaceholderKey(provider: Provider): string {
   return provider === "opencode" ? "createBot.modelPlaceholderOpencode" : "createBot.modelPlaceholder";
