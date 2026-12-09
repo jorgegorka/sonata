@@ -1,4 +1,4 @@
-Review the spec before the user is asked to approve it. Change no files in the code.
+Review the spec before the user is asked to approve it. Change no files in the code: your verdict is on the writer's work as they left it.
 
 Check that the spec asks for what the request asks, fits the code, leaves no product question open, and has acceptance criteria under `## Acceptance Criteria` written as `- **R1:** ...` bullets that a tester can check. Write your findings, each with what to change, in a file outside the code: in the folder the Code section gives you.
 

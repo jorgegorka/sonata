@@ -678,13 +678,13 @@ bot it goes to:
 ```
 Code:
 Work in the copy of the code at `<path>`, on branch `<branch>` (from `<base_branch>`).
-Commit your changes there and do not push. Leave `<repository>` as it is: the user works in it.
-Put logs, screenshots and other evidence in `<evidence>`, never inside the copy.
+Commit your changes there and do not push: the user decides when this branch is pushed, once the deliveries on it are done. Leave `<repository>` as it is: the user works in it.
+Put logs, screenshots and other evidence in `<evidence>`, never inside the copy: the copy must stay clean for Sonata's checks and for the next step.
 Programs @<handle> left running in the copy: “<program>”, “<program>”. Sonata stops them before it removes the copy.
 Tests: `<test command>`
 The setup check's bot, @<its handle>, reported these already failing: “<its reason, without its quote marks>”.
 <what the setup check found about browser testing, for this bot>
-Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool; where browser testing works, a browser tool that opens its own browser is fine.
+Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool: the user is working on them. Where browser testing works, a browser tool that opens its own browser is fine.
 To stop a program you started, use its process id or the port it listens on, never a name or pattern (for example `pkill -f` or `killall`): that can stop the user's own programs.
 Test environment: <test environment>
 ```

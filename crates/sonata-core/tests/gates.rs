@@ -932,6 +932,51 @@ async fn the_review_prompts_and_the_glance_carry_the_round() {
     assert_eq!(glance(&h, &root).await.round, None, "the loop is over while Ship works");
 }
 
+/// What the writer is told when Review sends the work back in round `round` of `max`.
+fn sent_back(round: u32, max: u32) -> String {
+    format!("This is round {round} of {max}: if Review still asks for changes after round {max}, the run stops for the user.")
+}
+
+/// A writer that is not shown its rounds can't weigh them, so Write learns the round it works on, with the numbers the
+/// pause check uses, from Review's first changes_needed on. Its first visit has no round.
+#[tokio::test]
+async fn the_writer_review_sends_back_is_told_its_round_and_when_the_run_stops() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let wf = looped(&h, &t, false);
+    let root = h.engine.start_workflow(&wf.id, "Write the release notes.", &[]).unwrap();
+    settle().await;
+    assert!(!prompt_of(&h, &root).contains("This is round"), "{}", prompt_of(&h, &root));
+    assert!(hand_in(&h, &root, "Draft 1.", None).await.ok);
+    let review = only_session(&h, &t.reviewer);
+    for n in 1..=2 {
+        assert!(hand_in(&h, &review, &format!("Fix part {n}."), Some(Verdict::ChangesNeeded)).await.ok);
+        let prompt = prompt_of(&h, &root);
+        assert!(prompt.contains(&format!("Your step:\nDo Write.\n{}\n\n", sent_back(n + 1, 3))), "{prompt}");
+        assert_eq!(glance(&h, &root).await.round, round("Review", n + 1, 3), "the round the glance shows");
+        assert!(hand_in(&h, &root, &format!("Draft {}.", n + 1), None).await.ok);
+    }
+    assert!(hand_in(&h, &review, "Fix part 3.", Some(Verdict::ChangesNeeded)).await.ok);
+    let (run, _) = run_of(&h, &root);
+    assert_eq!(run.pause, Some(PauseReason::ReviewRounds { step_id: "review".into(), rounds: 3 }), "as Write was told");
+
+    h.engine.another_round(&run.id).unwrap();
+    settle().await;
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains(&sent_back(4, 4)), "the round the user allowed: {prompt}");
+}
+
+/// A review step that is not a loop has no rounds: the writer it sends the work back to is told none.
+#[tokio::test]
+async fn a_writer_sent_back_by_a_review_without_rounds_is_told_none() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let (root, review) = at_review(&h, &t, &reviewed(&h, &t)).await;
+    assert!(hand_in(&h, &review, "Fix the dates.", Some(Verdict::ChangesNeeded)).await.ok);
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains("> Fix the dates.") && !prompt.contains("round"), "{prompt}");
+}
+
 #[tokio::test]
 async fn another_round_continues_the_loop_and_the_glance_shows_round_4_of_4() {
     let h = harness_after(|_| {});

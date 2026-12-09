@@ -21,6 +21,8 @@ pub(super) struct Ledger {
     /// The proof of a defect that the result handed in now holds, which `visits` does not hold yet: its step and the
     /// proof Sonata recorded beside its receipt's stamp.
     pub handed_proof: Option<(String, crate::receipts::ProofStamp)>,
+    /// The visit whose result is handed in now, as Sonata records it, which `visits` still hold as open.
+    pub handed: Option<Visit>,
 }
 
 /// The result an approval is about: its visit and the engine's snapshots of its deliverables.
@@ -40,6 +42,7 @@ impl Engine {
             workspace: self.run_brief(run_id)?,
             review_depth: store.review_depth_of_run(run_id)?,
             handed_proof: None,
+            handed: None,
         })
     }
 

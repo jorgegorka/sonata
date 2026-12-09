@@ -114,6 +114,12 @@ no longer opens a draft pull request of its own.
 - Updating the built-in Development pack now backs up the earlier workflows it
   removes, such as **Dev: Review change**, in the same file as the rest of what
   it replaces, so your changes to them can be imported back.
+- A bot that a review sends the work back to now sees which round it is on, and
+  that the delivery waits for you if the review still asks for changes after the
+  last one, as the reviewer already did. Bots are also told why their rules hold,
+  such as never pushing, and **Write the spec** asks only for the sections a
+  change needs. Update the Development pack from **Workflows** to get its new
+  step texts.
 
 ### Bots
 

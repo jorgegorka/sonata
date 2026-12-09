@@ -98,6 +98,8 @@ pub fn agents_md(bot: &Bot, language_name: &str, skills: &[SkillCopy], adapter: 
 - Every task needs an explicit final `sbot result`, including tasks requested directly by the user.
   Going idle, `sbot reply`, and `sbot send` do not complete a task.
 - Any task can create subtasks with `sbot orchestration start --key <stable-key>` and JSON on stdin.
+  A subtask pays off for independent work that can run apart from your task, or for a separate
+  review; otherwise, doing the work in your task is fine.
   Use `sbot orchestration show <id>` to inspect children, and `update` to review their results.
   Children can use bots or workflows and can create further subtasks. Results notify their parent.
   An early final result is saved until children and required reviews finish; end your turn instead of polling.
@@ -122,7 +124,8 @@ pub fn agents_md(bot: &Bot, language_name: &str, skills: &[SkillCopy], adapter: 
 - Other sessions of you may be running at the same time in this folder, each with its own
   conversation and unaware of yours. `MEMORY.md` and the files here are shared by all of them.
 - Files sent to you arrive in `inbox/`.
-- Do not use `herdr` commands.
+- Do not use `herdr` commands: Sonata runs and watches every bot's terminal through Herdr, and a
+  `herdr` command can change or stop them behind its back.
 ",
         name = bot.display_name,
         handle = bot.handle,
@@ -312,7 +315,10 @@ mod tests {
         assert!(md.contains("- An answer to a question you asked needs no reply."));
         assert!(md.contains("The user's preferred language is Spanish."));
         assert!(md.contains("MEMORY.md"));
-        assert!(md.contains("Do not use `herdr` commands."));
+        assert!(md.contains(
+            "- Do not use `herdr` commands: Sonata runs and watches every bot's terminal through Herdr, and a\n  \
+             `herdr` command can change or stop them behind its back.\n"
+        ));
     }
 
     #[test]
@@ -337,6 +343,19 @@ mod tests {
              - If `sbot` prints an error, read it, fix the problem, and try again. If you can't fix it, report\n  \
              it with `sbot problem`.\n"
         ));
+    }
+
+    #[test]
+    fn agents_md_says_when_a_subtask_pays_off_and_keeps_how_subtasks_work() {
+        let md = agents_md(&test_bot("", None), "English", &[], &ClaudeAdapter);
+        assert!(md.contains(
+            "- Any task can create subtasks with `sbot orchestration start --key <stable-key>` and JSON on stdin.\n  \
+             A subtask pays off for independent work that can run apart from your task, or for a separate\n  \
+             review; otherwise, doing the work in your task is fine.\n  \
+             Use `sbot orchestration show <id>` to inspect children, and `update` to review their results.\n"
+        ));
+        assert!(md.contains("Children can use bots or workflows and can create further subtasks."));
+        assert!(md.contains("`manual_start: true` only when the user wants to start them manually."));
     }
 
     #[test]

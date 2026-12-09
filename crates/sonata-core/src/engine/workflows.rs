@@ -13,7 +13,8 @@ use crate::store::{
 };
 use crate::workflow::gates::{self, required_format, Gate, Member, Next, Roster, StepReport};
 use crate::workflow::prompts::{
-    code_section, finished_body, latest_results, no_review_line, reminder_body, visit_body, Author, LeftRunning, Seen,
+    code_section, finished_body, latest_results, no_review_line, reminder_body, rework_line, visit_body, Author,
+    LeftRunning, Seen,
 };
 use crate::workflow::text::{format_text, list_entry, parse_text};
 use crate::workflow::{self, check_workflow, run_step, with_role_bots};
@@ -405,6 +406,14 @@ impl Engine {
         let instructions = match proof.is_empty() {
             true => instructions,
             false => format!("{}\n{}", instructions.trim(), proof.join("\n")),
+        };
+        // The maker a review loop sent the work back to learns its round and when the run stops for the user, with the
+        // numbers the pause check uses; not for a review its task asked to skip, as it is told no review follows.
+        let rework = gates::rework_round(run, visits, step, ledger.handed.as_ref())
+            .filter(|(review, _)| self.skippable(run, ledger, &review.id).is_none());
+        let instructions = match rework {
+            Some((review, round)) => format!("{}\n{}", instructions.trim(), rework_line(&review.name, round)),
+            None => instructions,
         };
         let body = visit_body(request, code.as_deref(), &results, &settled(run, ledger), &instructions, finish);
         let title = match run.request.trim() {
@@ -866,6 +875,14 @@ impl Engine {
             Gate::Result { report, files, .. } => (report.verdict, files),
             Gate::Fresh { .. } | Gate::Target(_) => (None, &[][..]),
         };
+        // The next visit reads this one as `move_on` records it, for the round a maker sent back works on.
+        ledger.handed = Some(Visit {
+            result_message: Some(made.result_id.clone()),
+            outcome: made.outcome.clone(),
+            verdict,
+            ended_at: Some(now()),
+            ..visit.clone()
+        });
         // Check 5 also reads what the copy of the code holds of the approved files; the approval asks about the
         // result's own files.
         let mut checked = snapshots.to_vec();

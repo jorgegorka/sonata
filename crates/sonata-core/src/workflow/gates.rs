@@ -418,9 +418,31 @@ pub fn loop_round<'a>(run: &'a WorkflowRun, visits: &[Visit]) -> Option<(&'a Ste
         };
         return Some((at, round(run, before, at)?));
     }
-    let sent_back = pass(run, visits).iter().rev().find(|v| v.step_id != at.id)?;
+    rework_round(run, visits, at, None)
+}
+
+/// The review loop that sent the work back to its maker `maker`, and the round the maker works on: the round of the
+/// review step's next visit, whose changes_needed the pause check (`rounds_used`) holds to it. The loop sent the work
+/// back when the last result in the pass of a step other than the maker is its review step's changes_needed.
+/// `handed`: the visit whose result is handed in now, as Sonata records it, which `visits` still hold as open. None
+/// when another step's result, or none, led to the maker.
+pub fn rework_round<'a>(
+    run: &'a WorkflowRun,
+    visits: &[Visit],
+    maker: &Step,
+    handed: Option<&Visit>,
+) -> Option<(&'a Step, Round)> {
+    let recorded: Vec<Visit>;
+    let visits = match handed {
+        Some(handed) => {
+            recorded = visits.iter().map(|v| if v.id == handed.id { handed.clone() } else { v.clone() }).collect();
+            &recorded[..]
+        }
+        None => visits,
+    };
+    let sent_back = pass(run, visits).iter().rev().find(|v| v.step_id != maker.id)?;
     let review = step(&run.def, &sent_back.step_id)
-        .filter(|s| s.review.as_ref().is_some_and(|r| r.maker == at.id) && loops_back(s, sent_back.verdict))?;
+        .filter(|s| s.review.as_ref().is_some_and(|r| r.maker == maker.id) && loops_back(s, sent_back.verdict))?;
     Some((review, round(run, visits, review)?))
 }
 
@@ -2315,6 +2337,49 @@ mod tests {
         assert_eq!(shown(&run, &history(&THREE_ROUNDS)), review(3, 5), "max counts the rounds the user allowed");
         run.pause = Some(PauseReason::NoResult { step_id: "review".into() });
         assert_eq!(shown(&run, &handing_in(&["write", "review"])), review(1, 5), "Review ended without its result");
+    }
+
+    /// The loop that sent the work back to Write, and the round Write works on.
+    fn reworked(run: &WorkflowRun, visits: &[Visit], handed: Option<&Visit>) -> Option<(String, u32, u32)> {
+        let write = step(&run.def, "write").unwrap();
+        rework_round(run, visits, write, handed).map(|(step, round)| (step.id.clone(), round.round, round.max))
+    }
+
+    /// The last of `visits`, handing its result in, as Sonata records it with `verdict`.
+    fn recorded(visits: &[Visit], verdict: Verdict) -> Visit {
+        let open = visits.last().unwrap().clone();
+        Visit { result_message: Some("now".into()), ended_at: Some("t".into()), verdict: Some(verdict), ..open }
+    }
+
+    #[test]
+    fn the_maker_works_on_the_round_whose_changes_needed_the_pause_check_stops_the_run_on() {
+        let mut run = loop_run();
+        let review = |round, max| Some(("review".to_string(), round, max));
+        for (steps, round) in [(&THREE_ROUNDS[..2], 2), (&THREE_ROUNDS[..4], 3)] {
+            // As Review hands its changes_needed in, its visit is still open.
+            let visits = handing_in(steps);
+            assert_eq!(reported(&run, "review", changes(), &visits), visit("write", round), "the work goes back");
+            assert_eq!(reworked(&run, &visits, Some(&recorded(&visits, CN))), review(round, 3));
+            assert_eq!(reworked(&run, &visits, None), None, "Review's open visit sent nothing back yet");
+            let sent_back = judged(steps, &[CN, CN][..steps.len() / 2]);
+            assert_eq!(reworked(&run, &sent_back, None), review(round, 3), "the same, once recorded");
+            assert_eq!(shown(&run, &opened(judged(&[steps, &["write"][..]].concat(), &[CN, CN]))), review(round, 3));
+        }
+        assert_eq!(reported(&run, "review", changes(), &handing_in(&THREE_ROUNDS)), rounds_used(3), "after round 3");
+        run.extra_visits.insert("review".into(), 1);
+        let another = judged(&THREE_ROUNDS, &[CN; 3]);
+        assert_eq!(reworked(&run, &another, None), review(4, 4), "the round the user allowed");
+
+        let run = loop_run();
+        assert_eq!(reworked(&run, &[], None), None, "the first visit");
+        let passed = handing_in(&["write", "review"]);
+        assert_eq!(reworked(&run, &passed, Some(&recorded(&passed, Verdict::Passed))), None, "Review passed it");
+        let requested = judged(&["write", "review", "approve"], &[Verdict::Passed]);
+        assert_eq!(reworked(&run, &requested, None), None, "the user's request for changes has no rounds");
+        let run = two_loops();
+        let check = handing_in(&["write", "review", "check"]);
+        let sent_back = Some(("check".to_string(), 2, 2));
+        assert_eq!(reworked(&run, &check, Some(&recorded(&check, CN))), sent_back, "Check's loop, not Review's");
     }
 
     #[test]

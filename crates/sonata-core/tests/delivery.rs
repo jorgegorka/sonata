@@ -1623,7 +1623,14 @@ async fn the_check_task_is_not_asked_to_commit_while_a_delivery_is() {
     let [writer] = &s.h.engine.sessions_of(&s.writer.id).unwrap()[..] else { panic!("one writer session") };
     let messages = s.h.engine.session_messages(&writer.id).unwrap();
     let request = messages.iter().find(|m| m.recipient_session.as_ref() == Some(&writer.id)).expect("its request");
-    assert!(request.body.contains("\nCommit your changes there and do not push. "), "{}", request.body);
+    assert!(
+        request.body.contains(
+            "\nCommit your changes there and do not push: the user decides when this branch is pushed, once the \
+             deliveries on it are done. "
+        ),
+        "{}",
+        request.body
+    );
 }
 
 #[tokio::test]
@@ -2023,8 +2030,8 @@ async fn writer_hands_in(s: &Setup, needle: &str) {
 
 /// The line every Code section has, after what the setup check found about browser testing.
 const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
-                           desktop-control tool; where browser testing works, a browser tool that opens its own \
-                           browser is fine.";
+                           desktop-control tool: the user is working on them. Where browser testing works, a browser \
+                           tool that opens its own browser is fine.";
 
 /// The line after it, in every Code section too: in the fifth live trial bots stopped their servers with `pkill -f`.
 const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a name \

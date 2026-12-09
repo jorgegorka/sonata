@@ -314,8 +314,8 @@ pub struct CodeCopy {
 /// What every bot is told after the setup check's word on browser testing. In the first live trial a writer with no
 /// browser of its own reached for the user's running Chrome through a computer-use tool.
 const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
-                           desktop-control tool; where browser testing works, a browser tool that opens its own \
-                           browser is fine.";
+                           desktop-control tool: the user is working on them. Where browser testing works, a browser \
+                           tool that opens its own browser is fine.";
 
 /// What every bot is told after it. In the fifth live trial Claude bots stopped the servers they had started with
 /// `pkill -f "node server.js"` and `pkill -f "npm start"`, which stop any such program on the machine, the user's own
@@ -350,10 +350,15 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
     let delivery_start = brief.delivery_start.as_deref().filter(|sha| !sha.trim().is_empty());
     let commit = match (brief.commits, delivery_start) {
         (false, _) => "",
-        (true, None) => "Commit your changes there and do not push. ",
+        (true, None) => {
+            "Commit your changes there and do not push: the user decides when this branch is pushed, once the \
+             deliveries on it are done. "
+        }
         (true, Some(_)) => {
-            "Commit your changes there and do not push. Stay on this branch and add commits on top of it: never \
-             amend, rebase or reset a commit that was on it when this work started. "
+            "Commit your changes there and do not push: the user decides when this branch is pushed, once the \
+             deliveries on it are done. Stay on this branch and add commits on top of it: never amend, rebase or reset \
+             a commit that was on it when this work started, since the project's deliveries add their commits to it \
+             one after another. "
         }
     };
     match &brief.copy {
@@ -384,12 +389,17 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
             }
             let leave = format!("Leave `{}` as it is: the user works in it.", brief.repository);
             if brief.read_only {
-                lines.push(format!("Do not change files in the copy. Put anything you write in `{}`.", copy.evidence));
+                lines.push(format!(
+                    "Do not change files in the copy: your verdict is on the writer's commit, and Sonata's checks run \
+                     on that commit. Put anything you write in `{}`.",
+                    copy.evidence
+                ));
                 lines.push(leave);
             } else {
                 lines.push(format!("{commit}{leave}"));
                 lines.push(format!(
-                    "Put logs, screenshots and other evidence in `{}`, never inside the copy.",
+                    "Put logs, screenshots and other evidence in `{}`, never inside the copy: the copy must stay \
+                     clean for Sonata's checks and for the next step.",
                     copy.evidence
                 ));
             }
@@ -409,7 +419,11 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
             lines.push(format!("The code is in `{}`.", brief.repository));
             lines.push(format!("New work starts from branch `{}`.", brief.base_branch));
             if brief.read_only {
-                lines.push("Do not change files in the code. Put anything you write in a folder outside it.".into());
+                lines.push(
+                    "Do not change files in the code: your verdict is on the writer's work as they left it. Put \
+                     anything you write in a folder outside it."
+                        .into(),
+                );
             }
         }
     }
@@ -548,6 +562,17 @@ pub fn no_review_line(reviewer: &str) -> String {
     format!(
         "No review follows this step. Hand in a receipt with your test run (--receipt), or @{reviewer} reviews the \
          change."
+    )
+}
+
+/// The line under a review loop's maker when the loop's review step `review` sent the work back: the round the maker
+/// works on, of the rounds the review has, as the pause check counts them (`gates::rework_round`), and that the run
+/// stops for the user if the review still asks for changes after the last one.
+pub fn rework_line(review: &str, round: Round) -> String {
+    let Round { round, max } = round;
+    format!(
+        "This is round {round} of {max}: if {} still asks for changes after round {max}, the run stops for the user.",
+        flat(review).trim()
     )
 }
 
@@ -955,6 +980,22 @@ mod tests {
         assert!(body.ends_with(&finish_line(reviewing(2, 3))), "{body}");
         assert!(
             !visit_body(None, None, &[], &Settled::default(), "Review it.", review(Evidence::None)).contains("round")
+        );
+    }
+
+    /// A maker the review sent the work back to learns its round as the review step does, and when the run stops.
+    #[test]
+    fn a_maker_sent_back_by_a_review_is_told_its_round_and_when_the_run_stops() {
+        assert_eq!(
+            rework_line("Review the change", Round { round: 2, max: 3 }),
+            "This is round 2 of 3: if Review the change still asks for changes after round 3, the run stops for the \
+             user."
+        );
+        assert_eq!(
+            rework_line(" Check\nthe requirements ", Round { round: 2, max: 2 }),
+            "This is round 2 of 2: if Check the requirements still asks for changes after round 2, the run stops for \
+             the user.",
+            "the step's name stays on one line"
         );
     }
 
@@ -1366,13 +1407,25 @@ mod tests {
 
     /// The line every Code section has, whoever it goes to.
     const GUARD: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
-                         desktop-control tool; where browser testing works, a browser tool that opens its own browser \
-                         is fine.";
+                         desktop-control tool: the user is working on them. Where browser testing works, a browser tool \
+                         that opens its own browser is fine.";
 
     /// The line after it, in every Code section too.
     const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a \
                                 name or pattern (for example `pkill -f` or `killall`): that can stop the user's own \
                                 programs.";
+
+    /// What a writer in a copy is told on committing, with the reason not to push.
+    const COMMIT: &str = "Commit your changes there and do not push: the user decides when this branch is pushed, \
+                          once the deliveries on it are done.";
+
+    /// Where a bot in `brief(true)`'s copy that may change it puts its evidence, and why.
+    const EVIDENCE: &str = "Put logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never inside \
+                            the copy: the copy must stay clean for Sonata's checks and for the next step.";
+
+    /// What a reviewer or tester in a copy is told, with the reason.
+    const READS: &str = "Do not change files in the copy: your verdict is on the writer's commit, and Sonata's checks \
+                         run on that commit.";
 
     /// `brief`, after a setup check for the current settings in which browser testing `works` or did not, for its
     /// bot `QA`.
@@ -1509,7 +1562,7 @@ mod tests {
         );
         let untested =
             CodeBrief { test_command: String::new(), test_environment: String::new(), ..browser_checked(true, true) };
-        let last = format!("copy.\nBrowser testing works here (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}");
+        let last = format!("next step.\nBrowser testing works here (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}");
         assert!(code_section(&untested, QA).ends_with(&last), "{}", code_section(&untested, QA));
         for copy in [true, false] {
             for bot in [WRITER, QA] {
@@ -1622,9 +1675,8 @@ mod tests {
             code_section(&brief(true), WRITER),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-                 (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
-                 works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
-                 inside the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 (from `main`).\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\n\
+                 Tests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1645,14 +1697,13 @@ mod tests {
             code_section(&part, WRITER),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-                 (from `{PART_START}`).\n{line}\nCommit your changes there and do not push. Leave `/code/shop` as it \
-                 is: the user works in it.\nPut logs, screenshots and other evidence in \
-                 `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 (from `{PART_START}`).\n{line}\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n\
+                 {EVIDENCE}\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
         let review = code_section(&part.for_role(Some(DeliveryRole::Reviewer)), REVIEWER);
-        assert!(review.starts_with(&format!("Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` (from `{PART_START}`).\n{line}\nDo not change files in the copy.")), "{review}");
+        assert!(review.starts_with(&format!("Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` (from `{PART_START}`).\n{line}\n{READS}")), "{review}");
         assert!(!review.contains("the user said") && !review.contains("user asked"), "claims nothing of the user's");
         for copy in [true, false] {
             let section = code_section(&brief(copy), WRITER);
@@ -1677,9 +1728,10 @@ mod tests {
 
     /// The line a writer on the project's branch is told to commit with.
     const ON_TOP: &str =
-        "Commit your changes there and do not push. Stay on this branch and add commits on top of it: never amend, \
-         rebase or reset a commit that was on it when this work started. Leave `/code/shop` as it is: the user works \
-         in it.";
+        "Commit your changes there and do not push: the user decides when this branch is pushed, once the deliveries \
+         on it are done. Stay on this branch and add commits on top of it: never amend, rebase or reset a commit that was on it when \
+         this work started, since the project's deliveries add their commits to it one after another. Leave \
+         `/code/shop` as it is: the user works in it.";
 
     #[test]
     fn a_delivery_on_the_project_branch_is_told_where_it_started_and_that_earlier_deliveries_are_below() {
@@ -1691,9 +1743,8 @@ mod tests {
             code_section(&on_branch(), WRITER),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
-                 (from `{DELIVERY_START}`).\n{line}\n{ON_TOP}\nPut logs, screenshots and other evidence in \
-                 `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
-                 Test environment: Start Postgres first.\nThen seed it."
+                 (from `{DELIVERY_START}`).\n{line}\n{ON_TOP}\n{EVIDENCE}\nTests: `npm test`\n{GUARD}\n\
+                 {OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
             )
         );
         let review = code_section(&on_branch().for_role(Some(DeliveryRole::Reviewer)), REVIEWER);
@@ -1701,7 +1752,7 @@ mod tests {
             review,
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
-                 (from `{DELIVERY_START}`).\n{line}\nDo not change files in the copy. Put anything you write in \
+                 (from `{DELIVERY_START}`).\n{line}\n{READS} Put anything you write in \
                  `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
                  test`\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
             )
@@ -1763,10 +1814,9 @@ mod tests {
             code_section(&own, WRITER),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-                 (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
-                 works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
-                 inside the copy.\nPrograms @dev-writer left running in the copy: “npm start”. Sonata stops them \
-                 before it removes the copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 (from `main`).\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\n\
+                 Programs @dev-writer left running in the copy: “npm start”. Sonata stops them before it removes the \
+                 copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1790,9 +1840,8 @@ mod tests {
             code_section(&told, WRITER),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-                 (from `main`).\nCommit your changes there and do not push. Leave `/code/shop` as it is: the user \
-                 works in it.\nPut logs, screenshots and other evidence in `/data/deliveries/p/t/evidence`, never \
-                 inside the copy.\n{line}\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 (from `main`).\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\n\
+                 {line}\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1809,8 +1858,7 @@ mod tests {
             code_section(&read_only, QA),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-                 (from `main`).\nLeave `/code/shop` as it is: the user works in it.\nPut logs, screenshots and other \
-                 evidence in `/data/deliveries/p/t/evidence`, never inside the copy.\nTests: `npm test`\n\
+                 (from `main`).\nLeave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\nTests: `npm test`\n\
                  {GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
@@ -1823,8 +1871,7 @@ mod tests {
     fn reviewer_and_tester_steps_are_told_to_change_no_file_and_writer_steps_to_commit() {
         let reads = format!(
             "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
-             (from `main`).\nDo not change files in the copy. Put anything you write in \
-             `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
+             (from `main`).\n{READS} Put anything you write in `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
              test`\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
         );
         for role in [DeliveryRole::Reviewer, DeliveryRole::Qa] {
@@ -1835,7 +1882,7 @@ mod tests {
         for role in [Some(DeliveryRole::Writer), None] {
             assert_eq!(brief(true).for_role(role), brief(true), "{role:?}");
         }
-        assert!(code_section(&brief(true), WRITER).contains("\nCommit your changes there and do not push. "));
+        assert!(code_section(&brief(true), WRITER).contains(&format!("\n{COMMIT} ")));
     }
 
     #[test]
@@ -1844,7 +1891,8 @@ mod tests {
             code_section(&brief(false).for_role(Some(DeliveryRole::Reviewer)), REVIEWER),
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nDo not change files in the \
-                 code. Put anything you write in a folder outside it.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 code: your verdict is on the writer's work as they left it. Put anything you write in a folder \
+                 outside it.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );

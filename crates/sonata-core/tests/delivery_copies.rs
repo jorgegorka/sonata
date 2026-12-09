@@ -224,8 +224,8 @@ fn received(h: &Harness, bots: &[&Bot], needle: &str) -> Vec<String> {
 
 /// The line every Code section has, before the test environment.
 const OWN_DESKTOP: &str = "Never use the user's own browser, screen or apps, for example through a computer-use or \
-                           desktop-control tool; where browser testing works, a browser tool that opens its own \
-                           browser is fine.";
+                           desktop-control tool: the user is working on them. Where browser testing works, a browser \
+                           tool that opens its own browser is fine.";
 
 /// The line after it, in every Code section too: in the fifth live trial bots stopped their servers with `pkill -f`.
 const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or the port it listens on, never a name \
@@ -234,7 +234,7 @@ const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or
 /// What the commit line adds on the project's branch.
 const ON_TOP: &str =
     "Stay on this branch and add commits on top of it: never amend, rebase or reset a commit that was on it when \
-     this work started.";
+     this work started, since the project's deliveries add their commits to it one after another.";
 
 /// The Code section that names where the delivery works, as `d`'s settings make it: the project's branch, from the
 /// commit the delivery started at, or its own copy, from `main`.
@@ -286,8 +286,10 @@ fn section(d: &Delivery, code: &DeliveryCode, from: &str, told: &str) -> String 
     };
     format!(
         "Code:\nWork in the copy of the code at `{}`, on branch `{}` (from `{from}`).\n{told}\
-         Commit your changes there and do not push.{on_top} Leave `{}` as it is: the user works in it.\n\
-         Put logs, screenshots and other evidence in `{}`, never inside the copy.\n\
+         Commit your changes there and do not push: the user decides when this branch is pushed, once the \
+         deliveries on it are done.{on_top} Leave `{}` as it is: the user works in it.\n\
+         Put logs, screenshots and other evidence in `{}`, never inside the copy: the copy must stay clean for \
+         Sonata's checks and for the next step.\n\
          Tests: `npm test`\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
         code.path,
         code.branch,
@@ -2656,9 +2658,13 @@ fn run_bots(d: &Delivery, task: &WorkItem) -> Vec<(String, Option<DeliveryRole>)
     run.def.steps.iter().map(|s| (s.bot_id.clone(), s.role)).collect()
 }
 
-/// "Do not change files in the copy" with the delivery's evidence folder.
+/// "Do not change files in the copy" with its reason and the delivery's evidence folder.
 fn hands_off(code: &DeliveryCode) -> String {
-    format!("\nDo not change files in the copy. Put anything you write in `{}`.\n", code.evidence.display())
+    format!(
+        "\nDo not change files in the copy: your verdict is on the writer's commit, and Sonata's checks run on that \
+         commit. Put anything you write in `{}`.\n",
+        code.evidence.display()
+    )
 }
 
 #[tokio::test]
@@ -3240,7 +3246,7 @@ async fn the_next_step_is_told_the_programs_the_last_bot_left_running_in_the_cop
         "Programs @{} left running in the copy: {names}. Sonata stops them before it removes the copy.\n",
         d.writer.handle
     );
-    assert!(told.contains(&format!("never inside the copy.\n{line}Tests:")), "{told}");
+    assert!(told.contains(&format!("and for the next step.\n{line}Tests:")), "{told}");
     assert_eq!(table.signals(), [], "a step's end stops nothing");
 
     assert!(hand_in(&d.h, &reviewer, "Reviewed it.", Some(Verdict::Passed)).await.ok);
@@ -3279,7 +3285,7 @@ async fn the_next_step_on_the_projects_branch_is_told_the_programs_left_running_
         "Programs @{} left running in the copy: {names}. Sonata stops them before the next delivery starts.\n",
         d.writer.handle
     );
-    assert!(told.contains(&format!("never inside the copy.\n{line}Tests:")), "{told}");
+    assert!(told.contains(&format!("and for the next step.\n{line}Tests:")), "{told}");
     assert_eq!(table.signals(), [], "a step's end stops nothing");
 }
 

@@ -853,13 +853,15 @@ bot" (`app/src/components/ReceiptDetails.tsx`).
 ### 3.10 Bots' instructions by role, and the setup check replaces the per-batch probe
 
 `code_section` (`workflow/prompts.rs:232-256`) tells every delivery bot "Commit your
-changes there and do not push", except the setup check. For role steps:
+changes there and do not push: the user decides when this branch is pushed, once the
+deliveries on it are done", except the setup check. For role steps:
 
 - writer steps keep that line;
-- reviewer and tester steps get "Do not change files in the copy. Put anything you
-  write in `<evidence folder>`." in place of the commit line and the evidence line.
-  With separate copies off they get "Do not change files in the code. Put anything
-  you write in a folder outside it." `CodeBrief.commits` (`workflow/prompts.rs:212-220`)
+- reviewer and tester steps get "Do not change files in the copy: your verdict is on
+  the writer's commit, and Sonata's checks run on that commit. Put anything you write
+  in `<evidence folder>`." in place of the commit line and the evidence line. With
+  separate copies off they get "Do not change files in the code: your verdict is on
+  the writer's work as they left it. Put anything you write in a folder outside it." `CodeBrief.commits` (`workflow/prompts.rs:212-220`)
   becomes false for them and the new `CodeBrief.read_only` true:
   `CodeBrief::for_role(step.role)`, applied in `visit_open`, where the step is known.
   The setup check keeps its own form (no commit line, no "Do not change files").
@@ -894,8 +896,8 @@ The check proves a browser for its own bot only. In the first live trial
 works; the writer, on Codex, had no browser and tried the user's running Chrome
 through Codex's computer-use tool. So every Code section, the setup check's own
 too, then says: "Never use the user's own browser, screen or apps, for example
-through a computer-use or desktop-control tool; where browser testing works, a
-browser tool that opens its own browser is fine." The line after it says: "To stop
+through a computer-use or desktop-control tool: the user is working on them. Where
+browser testing works, a browser tool that opens its own browser is fine." The line after it says: "To stop
 a program you started, use its process id or the port it listens on, never a name
 or pattern (for example `pkill -f` or `killall`): that can stop the user's own
 programs." In the fifth live trial ([live-trial.md](live-trial.md), findings,

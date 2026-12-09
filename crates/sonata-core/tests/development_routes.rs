@@ -415,7 +415,7 @@ async fn a_feature_goes_from_an_approved_spec_to_a_change_checked_against_every_
     assert!(message.contains(&instructions(&p, "Dev: Feature", "check")), "{message}");
     let approved = format!("the user approved \"csv-export.md\" (sha256 {}", &hash(SPEC.as_bytes())[..12]);
     assert!(message.contains(&approved), "the tester learns which spec the user approved: {message}");
-    assert!(message.contains("\nDo not change files in the copy."), "{message}");
+    assert!(message.contains("\nDo not change files in the copy: "), "{message}");
     let shown = evidence(&copy, "check.log", "Exported 3 notes from the notes page; the file has 3 rows.");
     let checked = |covered: &[&str]| {
         let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &shown, covered);
@@ -1104,6 +1104,57 @@ async fn a_task_that_asked_for_no_review_is_reviewed_when_the_writer_hands_in_no
     let overview = p.h.engine.project_overview().await.unwrap();
     let card = overview.deliveries.iter().find(|d| d.task.id == task.id).expect("the delivery");
     assert_eq!(card.review_skipped, None);
+}
+
+/// What the writer is told when Review the change sends its work back for round 2 of 3.
+const ROUND_2_OF_3: &str =
+    "This is round 2 of 3: if Review the change still asks for changes after round 3, the run stops for the user.";
+
+/// The writer Review the change sends back learns its round and when the run stops for the PM, as the reviewer does.
+#[tokio::test]
+async fn a_writer_the_review_sends_back_is_told_its_round_and_when_the_run_stops() {
+    let p = project().await;
+    let task = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let first = asked(&p, &at(&p, run, "change", &p.writer).await);
+    assert!(!first.contains("This is round"), "no round before the first review: {first}");
+    make_change(&p, run, &copy, "src/export.js", "label = 'Exprot';\n").await;
+    review_change(&p, run, &copy, "changes_needed").await;
+    let again = asked(&p, &at(&p, run, "change", &p.writer).await);
+    assert!(
+        again.contains(&format!("{}\n{ROUND_2_OF_3}\n\n", instructions(&p, "Dev: Quick fix", "change"))),
+        "{again}"
+    );
+}
+
+/// A writer whose task asked for no review is told no review follows, and no round of it, even when the review runs
+/// and sends the work back. The final check's rounds still hold, so a writer it sends back is told them.
+#[tokio::test]
+async fn a_writer_whose_task_asked_for_no_review_is_told_only_the_rounds_of_the_final_check() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let quick = start_with(&p, "Dev: Quick fix", "Fix the export button label", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&quick), copy_of(&p, &quick));
+    change_with(&p, run, &copy, None, &[&evidence(&copy, "tests.log", "4 passing")]).await;
+    review_change(&p, run, &copy, "changes_needed").await;
+    let again = asked(&p, &at(&p, run, "change", &p.writer).await);
+    assert!(again.contains(NO_REVIEW) && !again.contains("This is round"), "{again}");
+    make_change(&p, run, &copy, "src/export.js", "label = 'Export';\n").await;
+    review_change(&p, run, &copy, "passed").await;
+    assert_done(&p, &quick).await;
+
+    let feature = start_with(&p, "Dev: Feature", "Export notes as CSV", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&feature), copy_of(&p, &feature));
+    let spec = spec_approved(&p, &feature, &copy).await;
+    change_tested(&p, run, &copy).await;
+    let check = at(&p, run, "check", &p.qa).await;
+    let shown = evidence(&copy, "check.log", "The export button does nothing.");
+    let report = receipt("verify_completion", "changes_needed", &[("csv-export", &spec)], &shown, &[]);
+    assert!(hand_in(&p, &check, result("R1 fails.", &[&spec, &shown], Some(report), None)).await.ok);
+    let again = asked(&p, &at(&p, run, "change", &p.writer).await);
+    let told = "This is round 2 of 2: if Check the requirements still asks for changes after round 2, the run stops \
+                for the user.";
+    assert!(again.contains(NO_REVIEW) && again.contains(told), "{again}");
 }
 
 /// Each way a writer's receipt falls short of the test run a skipped review stands on: the copy holds work it did not

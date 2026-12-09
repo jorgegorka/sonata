@@ -3,7 +3,7 @@ Show the defect the request reports with a test that fails because of it, in the
 1. Read the request and find where the defect comes from. If you can't make it happen, hand in `blocked` and say what you tried.
 2. Write the smallest test that fails because of the defect and will pass once it is fixed, in the style of the project's own tests. Test what goes wrong for the user, not how the code is built.
 3. Run only the new test, with a command that runs it alone, such as `npm test -- price.test.js`, and keep its output outside the code, in the evidence folder if the Code section names one. Check that it fails for the reason the request reports, not because of a typo, a missing setup or another defect.
-4. Commit the test alone, with no change to the code it tests. Never push.
+4. Commit the test alone, with no change to the code it tests. Never push: the user decides when the project's branch is pushed, once the deliveries on it are done.
 
 When this step comes back to you, change the test as the check asked and commit it again.
 

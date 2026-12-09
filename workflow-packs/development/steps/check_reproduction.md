@@ -1,4 +1,4 @@
-Check that the test the writer committed shows the defect the request reports. Change no files in the code.
+Check that the test the writer committed shows the defect the request reports. Change no files in the code: your verdict is on the writer's work as they left it.
 
 1. Read the request, then the commit your step names with `git show`: it should hold the new test and no fix.
 2. Run the test with the command your step names, at that commit, and keep its output outside the code, in the folder the Code section gives you.

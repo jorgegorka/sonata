@@ -460,7 +460,11 @@ A step with `review: {maker, max_rounds}` is a **review step**. Its
   skipped visit's evidence; live-trial.md, findings, fifth run, 4).
 - **Continue anyway** (only if Q1 is accepted) follows the `passed` arrow and
   records a `workflow_decisions` row (`kind='override'`, the user's note).
-- The review step's prompt says "This is review round 2 of 3." If it attaches a
+- The review step's prompt says "This is review round 2 of 3." The maker it sent
+  the work back to is told "This is round 2 of 3: if Review still asks for changes
+  after round 3, the run stops for the user.", with the round the pause check gives
+  the review step's next visit (`gates::rework_round`); not for a review its task
+  asked to skip. If the review step attaches a
   receipt, the engine ignores `receipt.review_round` for counting. To allow
   rounds 4 and 5, `Receipt::validate` (`receipt.rs:117-127`) relaxes
   `1..=3` to `>= 1`. `coordinator.py` keeps its own cap until Phase 3.
