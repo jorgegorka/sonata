@@ -277,6 +277,29 @@ async fn a_due_task_runs_once_in_a_new_session() {
 }
 
 #[tokio::test]
+async fn a_scheduled_run_hands_in_with_result_as_its_note_says() {
+    let h = harness();
+    let bot = h.engine.create_bot(claude_bot("Writer")).unwrap();
+    wiki(&h, &bot);
+    tick_at(&h, "2027-06-07 09:00").await;
+    let [run] = &runs(&h, &bot)[..] else { panic!("one run") };
+    assert!(SCHEDULED_NOTE.contains("hand in the outcome with `sbot result`"), "{SCHEDULED_NOTE}");
+
+    let pane = pane(&h, run);
+    assert!(h.engine.handle_bridge(reply(&pane, "Half the pages are done.")).await.ok);
+    assert_eq!(card_state(&h, run).await, "working", "a reply finishes nothing");
+    let resp = h.engine.handle_bridge(result(&pane, "Wiki updated.")).await;
+    assert_eq!(resp.output.as_deref(), Some("Task finished. End your turn."), "{resp:?}");
+    assert!(h.engine.user_thread(&bot.id).unwrap().iter().any(|m| m.body == "Wiki updated."), "the user sees it");
+    assert_eq!(card_state(&h, run).await, "finished");
+}
+
+async fn card_state(h: &Harness, run: &Session) -> String {
+    let items = h.engine.list_work_items().await.unwrap();
+    items.into_iter().find(|w| w.session_ids.contains(&run.id)).expect("the run is a task on the board").state
+}
+
+#[tokio::test]
 async fn missed_runs_collapse_into_one() {
     let h = harness();
     let bot = h.engine.create_bot(claude_bot("Writer")).unwrap();

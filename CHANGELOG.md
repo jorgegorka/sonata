@@ -12,6 +12,13 @@
 - Master gets those notes with the first message after its terminal starts,
   not with every message. Its skill holds them too.
 
+### Bots
+
+- A bot now finishes a chat you started, and a run of a recurring task, the way
+  it finishes a task from the board: it hands in its answer, and the card shows
+  the task finished. Its instructions said both to answer with a plain reply and
+  to hand in a result, so a card could stay running after the answer.
+
 ## 2.0.4 — 2026-12-10
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

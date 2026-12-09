@@ -10,7 +10,7 @@ pub fn language_name(code: &str) -> &'static str {
 pub const CONTINUE_LINE: &str = "The usage limit has reset. Continue where you stopped.";
 
 pub const SCHEDULED_NOTE: &str = "This run was started by the schedule, not by the user right now. Work on your own. \
-     Ask with `sbot ask` only what you cannot settle yourself, and send the outcome with `sbot reply`.";
+     Ask with `sbot ask` only what you cannot settle yourself, and hand in the outcome with `sbot result`.";
 
 pub const WORKFLOW_REQUEST_NOTE: &str = "The user wrote this on the Workflows page to have a new workflow made. \
      Design it with them as your playbook says in Workflows, \"Designing a workflow from a description\": split it \
@@ -119,6 +119,7 @@ pub fn envelope(from: Origin, body: &str, attachments: &[String], remind: bool, 
     );
     let scheduled = matches!(from, Origin::Task { .. });
     let requested = matches!(from, Origin::WorkflowRequest { .. });
+    let step = matches!(from, Origin::Workflow { .. });
     let (header, reader) = match from {
         Origin::User { language } => {
             (format!("[Message from user · thread you↔user · language: {language}]"), "the user".to_string())
@@ -174,8 +175,15 @@ pub fn envelope(from: Origin, body: &str, attachments: &[String], remind: bool, 
             text.push('`');
         }
     }
-    if remind {
-        text.push_str(&format!("\n\nReminder: {reader} only sees what you send with sbot reply."));
+    if remind && step {
+        text.push_str(&format!(
+            "\n\nReminder: {reader} only sees what you send with sbot; finish this step with `sbot result`."
+        ));
+    } else if remind {
+        text.push_str(&format!(
+            "\n\nReminder: {reader} only sees what you send with sbot; hand in the work with `sbot result` when \
+             it is done, or say where it stands with `sbot reply`."
+        ));
     }
     if let (Some(handle), true) = (owed_to, from_user) {
         text.push_str(&format!(
@@ -231,7 +239,8 @@ mod tests {
         assert_eq!(
             envelope(Origin::User { language: "English" }, "hi", &[], true, None),
             "[Message from user · thread you↔user · language: English]\nhi\n\n\
-             Reminder: the user only sees what you send with sbot reply."
+             Reminder: the user only sees what you send with sbot; hand in the work with `sbot result` when it is \
+             done, or say where it stands with `sbot reply`."
         );
     }
 
@@ -240,7 +249,9 @@ mod tests {
         assert_eq!(
             envelope(Origin::Bot { handle: "writer" }, "Draft attached.", &["inbox/01J-a.md".into()], true, None),
             "[Message from @writer · thread you↔@writer]\nDraft attached.\n\nAttachments:\n- `inbox/01J-a.md`\n\n\
-             Reminder: @writer only sees what you send with sbot reply."
+             Reminder: @writer only sees what you send with sbot; hand in the work with `sbot result` when it is \
+             done, or say where it stands with `sbot reply`.",
+            "a bot's request, too, ends with sbot result"
         );
     }
 
@@ -383,7 +394,7 @@ mod tests {
             envelope(from, "Check the repo.", &[], false, None),
             "[Recurring task \"Wiki update\" from the user · every 7 days · last run 2027-06-07 09:00 · thread you↔user · language: English]\n\
              Check the repo.\n\n\
-             This run was started by the schedule, not by the user right now. Work on your own. Ask with `sbot ask` only what you cannot settle yourself, and send the outcome with `sbot reply`."
+             This run was started by the schedule, not by the user right now. Work on your own. Ask with `sbot ask` only what you cannot settle yourself, and hand in the outcome with `sbot result`."
         );
         let first = Origin::Task { language: "English", name: "Daily", every_days: Some(1), last_run: None };
         assert!(envelope(first, "x", &[], false, None)
@@ -401,7 +412,8 @@ mod tests {
             format!(
                 "[Recurring task \"Review\" from the user · every 10 days · first run · thread you↔user · language: Spanish]\n\
                  Review.\n\n{SCHEDULED_NOTE}\n\nAttachments:\n- `inbox/01J-a.md`\n\n\
-                 Reminder: the user only sees what you send with sbot reply.\n\n\
+                 Reminder: the user only sees what you send with sbot; hand in the work with `sbot result` when it is \
+                 done, or say where it stands with `sbot reply`.\n\n\
                  You are still working on @master's request. When it is done, send the final result with `sbot result`."
             )
         );
@@ -415,7 +427,7 @@ mod tests {
             envelope(by_user, "Your step:\nReview it.", &["inbox/01J-a.md".into()], true, None),
             "[Workflow \"Flow\" · step \"Review\" · visit 2 · started by the user · thread you↔user · language: English]\n\
              Your step:\nReview it.\n\nAttachments:\n- `inbox/01J-a.md`\n\n\
-             Reminder: the user only sees what you send with sbot reply."
+             Reminder: the user only sees what you send with sbot; finish this step with `sbot result`."
         );
         let by_master = Origin::Workflow {
             language: "Spanish",
@@ -443,8 +455,10 @@ mod tests {
         );
         let done = Origin::WorkflowDone { language: "English", workflow: "Flow" };
         assert!(
-            envelope(done, "x", &[], true, None)
-                .ends_with("\n\nReminder: the user only sees what you send with sbot reply."),
+            envelope(done, "x", &[], true, None).ends_with(
+                "\n\nReminder: the user only sees what you send with sbot; hand in the work with `sbot result` when \
+                 it is done, or say where it stands with `sbot reply`."
+            ),
             "it counts as from the user"
         );
     }

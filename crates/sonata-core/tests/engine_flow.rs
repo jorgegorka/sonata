@@ -248,7 +248,10 @@ async fn turn_without_reply_posts_raw_output_and_reminds_next_time() {
     h.engine.queue_user_message(&bot.id, "again").unwrap();
     h.engine.pump(&bot.id).await;
     let prompts = h.rt.state().prompts.clone();
-    assert!(prompts[1].1.ends_with("Reminder: the user only sees what you send with sbot reply."));
+    assert!(prompts[1].1.ends_with(
+        "Reminder: the user only sees what you send with sbot; hand in the work with `sbot result` when it is done, \
+         or say where it stands with `sbot reply`."
+    ));
 }
 
 #[tokio::test]
