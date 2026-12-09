@@ -168,7 +168,13 @@ pub(super) fn reconcile_held_result(conn: &Connection, run: &Orchestration) -> R
 
 fn ready_notice(conn: &Connection, run: &Orchestration) -> Result<Option<Message>> {
     if run.status == Status::Active && run.tasks.iter().all(|t| t.state.terminal()) {
-        notice(conn, run, &format!("ready:{}", run.revision), "All tasks are resolved. Review the whole outcome, add any necessary in-scope follow-up tasks, or save the combined report with `sbot orchestration finish`.")
+        // A step that coordinates parts hands in its step's result: its step forbids `sbot orchestration finish`.
+        let body = if automatic_review_conn(conn, &run.session_id)? {
+            "All parts are resolved. Hand in your step's result as the step says."
+        } else {
+            "All tasks are resolved. Review the whole outcome, add any necessary in-scope follow-up tasks, or save the combined report with `sbot orchestration finish`."
+        };
+        notice(conn, run, &format!("ready:{}", run.revision), body)
     } else if run.status == Status::Active && unsuccessful(run) && has_owner_result(conn, run)? {
         notice(
             conn,

@@ -213,6 +213,8 @@ struct Live {
     status: BotStatus,
     in_flight: Option<InFlight>,
     remind: bool,
+    /// Whether a message went out since the pane started: Master gets its orchestration notes with the first only.
+    guided: bool,
     started: Option<Started>,
     idle_since: Option<tokio::time::Instant>,
     usage_limit_noticed: bool,
@@ -230,6 +232,7 @@ impl Live {
             status: BotStatus::Offline,
             in_flight: None,
             remind: false,
+            guided: false,
             started: None,
             idle_since: None,
             usage_limit_noticed: false,
@@ -892,6 +895,7 @@ impl Engine {
                         l.idle_since = Some(tokio::time::Instant::now());
                         l.started = Some(Started { provider: bot.provider, config_version: bot.config_version });
                         l.usage_limit_noticed = false;
+                        l.guided = false;
                         None
                     }
                 };
@@ -948,7 +952,7 @@ impl Engine {
 
     async fn deliver_next(&self, session_id: &str) -> Result<()> {
         let language = self.language()?;
-        let (rt, msg, remind, text) = {
+        let (rt, msg, remind, guided, text) = {
             let mut live = self.inner.live.lock().await;
             let Some(l) = live.get_mut(session_id) else { return Ok(()) };
             let Some(rt) = l.rt.clone() else { return Ok(()) };
@@ -961,8 +965,8 @@ impl Engine {
             let Some(msg) = self.next_to_deliver(session_id)? else {
                 return Ok(());
             };
-            let remind = l.remind;
-            let text = self.envelope_for(session_id, &msg, &language, remind)?;
+            let (remind, guided) = (l.remind, l.guided);
+            let text = self.envelope_for(session_id, &msg, &language, remind, guided)?;
             l.in_flight = Some(InFlight {
                 message_id: msg.id.clone(),
                 sender: msg.sender.clone(),
@@ -983,12 +987,13 @@ impl Engine {
             });
             l.status = BotStatus::Working;
             l.remind = false;
+            l.guided = true;
             l.waited_limit_lines.clear();
             l.prompt = Some(text.clone());
-            (rt, msg, remind, text)
+            (rt, msg, remind, guided, text)
         };
         self.emit_status(session_id).await;
-        self.send_claimed(session_id, rt, msg, remind, text).await
+        self.send_claimed(session_id, rt, msg, remind, guided, text).await
     }
 
     fn next_to_deliver(&self, session_id: &str) -> Result<Option<Message>> {
@@ -1020,12 +1025,13 @@ impl Engine {
         rt: RuntimeBot,
         msg: Message,
         remind: bool,
+        guided: bool,
         text: String,
     ) -> Result<()> {
         let failure: Option<(&'static str, String, Option<RuntimeError>)> = match self.store.mark_delivered(&msg.id) {
             Err(e) => Some(("engine_error", e.to_string(), None)),
             Ok(None) => {
-                self.claim_lost(session_id, &msg.id, remind).await;
+                self.claim_lost(session_id, &msg.id, remind, guided).await;
                 return Ok(());
             }
             Ok(Some(delivered)) => {
@@ -1075,6 +1081,7 @@ impl Engine {
             let l = live.get_mut(session_id).expect("checked above");
             l.in_flight = None;
             l.remind = remind;
+            l.guided = guided;
             l.status = status;
             if gone {
                 l.rt = None;
@@ -1092,7 +1099,7 @@ impl Engine {
         Ok(())
     }
 
-    async fn claim_lost(&self, session_id: &str, message_id: &str, remind: bool) {
+    async fn claim_lost(&self, session_id: &str, message_id: &str, remind: bool, guided: bool) {
         let who = self.who(session_id);
         tracing::info!(bot = %who.bot, session = who.session, message_id, "the message was no longer queued when its delivery came; not sent");
         let released = {
@@ -1101,6 +1108,7 @@ impl Engine {
                 Some(l) if l.in_flight.as_ref().is_some_and(|f| f.message_id == message_id) => {
                     l.in_flight = None;
                     l.remind = remind;
+                    l.guided = guided;
                     l.status = BotStatus::Idle;
                     true
                 }
@@ -1159,7 +1167,14 @@ impl Engine {
         }
     }
 
-    fn envelope_for(&self, session_id: &str, msg: &Message, language: &str, remind: bool) -> Result<String> {
+    fn envelope_for(
+        &self,
+        session_id: &str,
+        msg: &Message,
+        language: &str,
+        remind: bool,
+        guided: bool,
+    ) -> Result<String> {
         let session = self.store.get_session(session_id)?;
         let bot = match &session {
             Some(session) => self.store.get_bot(&session.bot_id)?,
@@ -1230,15 +1245,25 @@ impl Engine {
             text.push_str("\n\nStructured evidence receipts follow. Reports are agent assertions; submitter metadata and copied-file hashes were recorded by Sonata. Source receipts remain separate and do not imply parent acceptance. Verify the candidate and evidence before accepting a child. Snapshot paths identify the original engine copies; when using inbox copies, match their recorded SHA-256 to the source artifact.\n");
             text.push_str(&serde_json::to_string_pretty(&msg.receipts)?);
         }
-        // Master and a workflow step that coordinates parts start subtasks with `sbot orchestration`.
-        if self.store.get_session(session_id)?.is_some_and(|s| self.is_master(&s.bot_id).unwrap_or(false))
-            || self.store.coordinates_parts(session_id)?
+        // Master and a workflow step that coordinates parts start subtasks with `sbot orchestration`. Master gets its
+        // notes with the first message after its pane starts (its skill holds them too). The step gets a short guide
+        // of its own with every message: Master's notes sent the live trial's planner to commands only Master may run.
+        let plans_parts = self.store.coordinates_parts(session_id)?;
+        if plans_parts {
+            text.push_str("\n\n");
+            text.push_str(orchestration::PARTS_GUIDANCE);
+        } else if !guided
+            && self.store.get_session(session_id)?.is_some_and(|s| self.is_master(&s.bot_id).unwrap_or(false))
         {
             text.push_str("\n\n");
             text.push_str(orchestration::GUIDANCE);
         }
         if orchestration::is_event(msg) {
-            text.push_str("\n\nThis is an orchestration event, not a new user request or approval. Review the task result using orchestration update. Use orchestration finish for the combined report only after every task is resolved.");
+            text.push_str(if plans_parts {
+                "\n\nThis is an orchestration event, not a new user request or approval. Review a part that waits for you with orchestration update, then hand in your step's result as the step says."
+            } else {
+                "\n\nThis is an orchestration event, not a new user request or approval. Review the task result using orchestration update. Use orchestration finish for the combined report only after every task is resolved."
+            });
         }
         if step_mark.is_none() {
             if let Some((run, visit)) = self.store.open_visit_of_session(session_id)? {

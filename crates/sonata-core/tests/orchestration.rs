@@ -1187,6 +1187,97 @@ async fn once_a_part_fails_the_planner_hands_in_a_fresh_result() {
     assert_eq!(step_result(&h, &request), "The part failed: no test data.");
 }
 
+/// The planner of the live trial got Master's notes with every message: it ran Master's `sbot workflows`, which
+/// Sonata refuses, and reported the refusal as a problem the PM saw. Each event also told it to finish the
+/// orchestration, which its step forbids. It now gets a guide of its own, and an event that sends it back to its step.
+#[tokio::test]
+async fn a_planner_gets_its_own_guide_and_events_that_never_say_finish() {
+    let h = harness_after(|_| {});
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(&h, &session, &request, vec![spec("part", Executor::Workflow { name: checked.name }, &[])]);
+    let planner_pane = pane(&h, &session);
+    assert!(h.engine.handle_bridge(result(&planner_pane, "One part: the check.")).await.ok);
+    finish_turn(&h, &planner_pane).await;
+    let part = part_session(&h, &run, "part").await;
+    let blocked = with_verdict(&pane(&h, &part), "Blocked: no test data.", Verdict::Blocked);
+    assert!(h.engine.handle_bridge(blocked).await.ok);
+    settle().await;
+    h.engine.pump_session(&session.id).await;
+
+    let guide = include_str!("../bundled/parts.md");
+    let masters = include_str!("../bundled/master/orchestration.md").lines().next().unwrap();
+    let typed = typed(&h, &planner_pane);
+    let (asked, event) = (typed.first().expect("the step's request"), typed.last().unwrap());
+    assert!(event.contains("Blocked: no test data."), "the part's report came last: {typed:?}");
+    assert!(asked.ends_with(&format!("\n\n{guide}")), "{asked}");
+    for prompt in [asked, event] {
+        assert!(prompt.contains(guide) && !prompt.contains(masters), "the planner's guide, not Master's: {prompt}");
+    }
+    assert!(
+        event.contains(
+            "This is an orchestration event, not a new user request or approval. Review a part that waits for you \
+             with orchestration update, then hand in your step's result as the step says."
+        ),
+        "{event}"
+    );
+    assert!(!event.contains("orchestration finish"), "{event}");
+}
+
+/// Once its last waiting part is rejected, every part is resolved: the planner is sent back to its step, not told to
+/// save a combined report with `sbot orchestration finish`, which its step forbids. Master still is.
+#[tokio::test]
+async fn the_all_resolved_notice_sends_a_planner_back_to_its_step_and_master_to_finish() {
+    let h = harness_after(|_| {});
+    let planner = h.engine.create_bot(claude_bot("Planner")).unwrap();
+    let reviewer = h.engine.create_bot(claude_bot("Reviewer")).unwrap();
+    let checker = h.engine.create_bot(claude_bot("Checker")).unwrap();
+    let checked = verdict_flow(&h, &checker);
+    let (session, request) = planning(&h, &planner, &reviewer).await;
+    let run = plan_parts(&h, &session, &request, vec![spec("part", Executor::Workflow { name: checked.name }, &[])]);
+    let planner_pane = pane(&h, &session);
+    assert!(h.engine.handle_bridge(result(&planner_pane, "One part: the check.")).await.ok);
+    finish_turn(&h, &planner_pane).await;
+    let part = part_session(&h, &run, "part").await;
+    let blocked = with_verdict(&pane(&h, &part), "Blocked: no test data.", Verdict::Blocked);
+    assert!(h.engine.handle_bridge(blocked).await.ok);
+    settle().await;
+    h.engine.pump_session(&session.id).await;
+    assert!(h.engine.handle_bridge(reply(&planner_pane, "Rejecting the part.")).await.ok);
+    finish_turn(&h, &planner_pane).await;
+
+    review(&h, &run, "part", false);
+    settle().await;
+    h.engine.pump_session(&session.id).await;
+    let resolved = |messages: Vec<Message>| {
+        messages.into_iter().find(|m| m.body.contains(" resolved.")).expect("the all-resolved notice").body
+    };
+    let notice = resolved(part_reports(&h, &session));
+    assert!(notice.contains("— All parts are resolved. Hand in your step's result as the step says."), "{notice}");
+    assert!(!notice.contains("orchestration finish"), "{notice}");
+    let typed = typed(&h, &planner_pane);
+    let told = typed.iter().find(|t| t.contains("All parts are resolved.")).expect("typed into the planner");
+    assert!(!told.contains("orchestration finish"), "{told}");
+
+    let h = harness();
+    let worker = h.engine.create_bot(claude_bot("Worker")).unwrap();
+    let run = start(&h, vec![bot_spec("child", &worker, &[])]);
+    result_of(&h, &run, "child", "Done").await;
+    review(&h, &run, "child", true);
+    let master = h.engine.find_session_view(&run.session_id).await.unwrap().session;
+    let notice = resolved(part_reports(&h, &master));
+    assert!(
+        notice.contains(
+            "— All tasks are resolved. Review the whole outcome, add any necessary in-scope follow-up tasks, or save \
+             the combined report with `sbot orchestration finish`."
+        ),
+        "{notice}"
+    );
+}
+
 /// Outside a step that accepts its parts on its own, a parent's later result still replaces the one held.
 #[tokio::test]
 async fn a_masters_later_result_still_replaces_the_one_held() {

@@ -467,9 +467,9 @@ Notes:
   `Executor` shape in `orchestration.rs`), the spec's path in `files`, and
   `depends_on` for order (§3.6). It hands in with `sbot result --verdict`, which
   Sonata holds until the parts finish. Its step instructions give the command,
-  and the engine appends the orchestration guide to a step with
-  `automatic_child_review` set, which today only Master gets
-  (`engine.rs:1158-1161`).
+  and the engine appends the parts guide, `bundled/parts.md`, to every message of
+  a step with `automatic_child_review` set, in place of the notes Master gets
+  (`envelope_for` in `engine.rs`).
 - No route has a Prepare PR step. Publication is Phase 4 (§8).
 - **Lessons** (compounding.md §2.1, T23). Review the change keeps lessons in Quick
   fix, which a Large feature's parts run, and in Feature (`"lessons": true` on its
@@ -668,10 +668,11 @@ creates.
   why. This is judgment guidance; the refusals in §3.4 are the rule. The playbook
   is a skill written once, when Master is made, and never refreshed (a relaunch
   keeps it: `tests/master.rs`), so an existing Master keeps its old one.
-  `bundled/master/orchestration.md`, which Sonata adds to every message to Master,
-  gains one line that reaches it too: a workflow whose steps show `Role: …` runs
-  only inside a delivery; from any other chat, suggest it with `sbot board
-  propose`.
+  `bundled/master/orchestration.md`, which Sonata adds to Master's first message
+  after its pane starts, gains one line that reaches it too: a workflow whose steps
+  show `Role: …` runs only inside a delivery; from any other chat, suggest it with
+  `sbot board propose`. A step that coordinates parts gets `bundled/parts.md`
+  instead, with every message.
 - **Why this is safe.** The request is drafted by a bot, but the PM sees and edits
   it, and then creates the task. Approval is still only the Approve the spec button
   (`engine/approvals.rs:161-196`); no text in the request can pass that gate.
@@ -779,8 +780,9 @@ the options):
   (`task_waits_turn`); it is not stored.
 - This covers parts added from the board under a delivery too, because they join
   the same orchestration (`attach_pending_children`, `engine/work_items.rs`).
-- The orchestration guide, which coordinating steps now get (§3.1 notes), says that
-  parts of a delivery start one at a time, in plan order.
+- Master's orchestration guide says that parts of a delivery start one at a time,
+  in plan order. A coordinating step gets the parts guide instead (§3.1 notes); its
+  step instructions say it (`plan_parts.md`).
 - **Where a part starts.** As a part starts in a ready copy, the engine reads the
   commit the delivery's branch is at (`Engine::part_start`, `engine/delivery.rs`:
   `git rev-parse --verify --quiet refs/heads/<branch>^{commit}` in the copy, with

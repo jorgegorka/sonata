@@ -1265,6 +1265,43 @@ async fn a_workflow_request_opens_a_new_master_session_that_says_what_to_do() {
     assert!(!h.engine.session_messages(&earlier.id).unwrap().iter().any(|m| m.workflow_request));
 }
 
+/// What was last typed into the terminal `pane`.
+fn last_prompt(h: &Harness, pane: &str) -> String {
+    h.rt.state().prompts.iter().rev().find(|(to, _)| to == pane).expect("a prompt").1.clone()
+}
+
+async fn tell(h: &Harness, session: &Session, body: &str) {
+    h.engine.queue_user_message_to_session(&session.id, body, &[]).unwrap();
+    h.engine.pump_session(&session.id).await;
+}
+
+/// Master's skill holds its orchestration notes too, so Sonata adds them only to the first message after Master's
+/// pane starts, not to every message: a later one in the same pane comes without them, and a restarted pane, which
+/// may hold a new conversation, gets them again.
+#[tokio::test]
+async fn master_gets_its_orchestration_notes_once_each_time_its_pane_starts() {
+    let h = harness();
+    setup_team(&h, None);
+    let notes = include_str!("../bundled/master/orchestration.md");
+    let header = "[Message from user · thread you↔user · language: English]";
+    let (session, first) = master_session(&h, "Build TASK-1.").await;
+    assert_eq!(last_prompt(&h, &first), format!("{header}\nBuild TASK-1.\n\n{notes}"));
+    assert!(h.engine.handle_bridge(reply(&first, "On it.")).await.ok);
+    finish_turn(&h, &first).await;
+
+    tell(&h, &session, "And TASK-2.").await;
+    assert_eq!(last_prompt(&h, &first), format!("{header}\nAnd TASK-2."), "the same pane: no notes");
+    assert!(h.engine.handle_bridge(reply(&first, "On it too.")).await.ok);
+    finish_turn(&h, &first).await;
+
+    h.engine.restart_session(&session.id).await.unwrap();
+    settle().await;
+    tell(&h, &session, "And TASK-3.").await;
+    let restarted = pane(&h, &session);
+    assert_ne!(restarted, first);
+    assert_eq!(last_prompt(&h, &restarted), format!("{header}\nAnd TASK-3.\n\n{notes}"));
+}
+
 #[tokio::test]
 async fn masters_turn_on_a_workflow_request_is_the_users() {
     let h = harness();

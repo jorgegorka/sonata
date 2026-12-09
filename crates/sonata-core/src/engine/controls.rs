@@ -371,7 +371,7 @@ mod tests {
         engine.stop_session(&session.id).await.unwrap();
         let mut rx = engine.subscribe_ui();
 
-        engine.send_claimed(&session.id, pane, claimed.clone(), false, "being sent".into()).await.unwrap();
+        engine.send_claimed(&session.id, pane, claimed.clone(), false, false, "being sent".into()).await.unwrap();
 
         let status = engine.store.get_message(&claimed.id).unwrap().unwrap().status;
         assert_eq!(status, MessageStatus::Interrupted);
@@ -386,7 +386,7 @@ mod tests {
         let Claimed { engine, rt, session, pane, claimed, behind, .. } = claimed().await;
         engine.restart_session(&session.id).await.unwrap();
 
-        engine.send_claimed(&session.id, pane, claimed.clone(), false, "being sent".into()).await.unwrap();
+        engine.send_claimed(&session.id, pane, claimed.clone(), false, false, "being sent".into()).await.unwrap();
 
         let status = |m: &Message| engine.store.get_message(&m.id).unwrap().unwrap().status;
         assert_eq!(status(&claimed), MessageStatus::Interrupted);
@@ -405,7 +405,7 @@ mod tests {
         let Claimed { engine, rt, session, pane, claimed, behind, .. } = claimed().await;
         engine.store.set_message_status(&claimed.id, MessageStatus::Interrupted).unwrap();
 
-        engine.send_claimed(&session.id, pane, claimed.clone(), false, "being sent".into()).await.unwrap();
+        engine.send_claimed(&session.id, pane, claimed.clone(), false, false, "being sent".into()).await.unwrap();
 
         let status = |m: &Message| engine.store.get_message(&m.id).unwrap().unwrap().status;
         for _ in 0..100 {
@@ -416,5 +416,29 @@ mod tests {
         }
         assert_eq!((status(&claimed), status(&behind)), (MessageStatus::Interrupted, MessageStatus::Delivered));
         assert!(prompted(&rt, "behind it") && !prompted(&rt, "being sent"), "{:?}", rt.state().prompts);
+    }
+
+    /// Master's notes go with the first message after its pane starts. When that message's claim is lost, the next
+    /// message carries them.
+    #[tokio::test]
+    async fn a_lost_claim_leaves_masters_notes_to_the_next_message() {
+        let Claimed { engine, rt, session, pane, claimed, behind, .. } = claimed().await;
+        engine.store.set_setting(master::MASTER_SETTING, &session.bot_id).unwrap();
+        // The claim took the notes, as `deliver_next` does.
+        engine.inner.live.lock().await.get_mut(&session.id).unwrap().guided = true;
+        engine.store.set_message_status(&claimed.id, MessageStatus::Interrupted).unwrap();
+
+        engine.send_claimed(&session.id, pane, claimed.clone(), false, false, "being sent".into()).await.unwrap();
+
+        let status = |m: &Message| engine.store.get_message(&m.id).unwrap().unwrap().status;
+        for _ in 0..100 {
+            if status(&behind) == MessageStatus::Delivered {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let prompts = rt.state().prompts.clone();
+        let next = &prompts.iter().find(|(_, text)| text.contains("behind it")).expect("the next one went out").1;
+        assert!(next.ends_with(&format!("\n\n{}", orchestration::GUIDANCE)), "{next}");
     }
 }

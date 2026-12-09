@@ -522,30 +522,50 @@ async fn a_step_that_accepts_its_parts_automatically_is_told_how_to_plan_them_an
     parts.name = "Parts".into();
     parts.def.steps[0].automatic_child_review = true;
     let parts = h.engine.create_workflow(parts).unwrap();
-    let guide = include_str!("../bundled/master/orchestration.md");
+    let guide = include_str!("../bundled/parts.md");
+    let masters = include_str!("../bundled/master/orchestration.md");
 
     let root = h.engine.start_workflow(&parts.id, "Build the export in parts", &[]).unwrap();
     settle().await;
     let prompt = prompt_of(&h, &root);
     assert!(prompt.ends_with(&format!("\n\n{guide}")), "{prompt}");
+    assert!(!prompt.contains(masters.lines().next().unwrap()), "not Master's notes: {prompt}");
     assert!(hand_in(&h, &root, "Planned and built.", None).await.ok);
     let plain = prompt_of(&h, &only_session(&h, &feature));
-    assert!(!plain.contains(guide.lines().next().unwrap()), "{plain}");
+    for heading in [guide, masters].map(|text| text.lines().next().unwrap()) {
+        assert!(!plain.contains(heading), "{plain}");
+    }
 }
 
-/// Deliveries of a project take turns on one branch, and the parts of a delivery share it: the guide that Master and
-/// a step that plans parts get says so, not that a delivery's parts share a copy of their own.
+/// The planner of the live trial ran Master's `sbot workflows` and `sbot workflow show`, which Sonata refuses, as
+/// Master's notes told it to discover the workflows first, then reported the refusal as a problem. Its guide names
+/// none of Master's commands, and no step to report to the user.
+#[test]
+fn the_parts_guide_names_no_command_only_master_may_run() {
+    let guide = include_str!("../bundled/parts.md");
+    for command in ["sbot bots", "sbot workflow", "sbot board", "sbot bot ", "sbot skill", "orchestration finish"] {
+        assert!(!guide.contains(command), "the guide names `{command}`");
+    }
+    for text in ["Discover", "Tell the user"] {
+        assert!(!guide.contains(text), "the guide says `{text}`");
+    }
+    for command in [
+        "sbot orchestration start --key <stable-key>",
+        "sbot orchestration show <id>",
+        "sbot orchestration update <id> --revision <n> --key <new key>",
+        "sbot result",
+    ] {
+        assert!(guide.contains(command), "the guide never names `{command}`");
+    }
+}
+
+/// Deliveries of a project take turns on one branch, and the parts of a delivery share it: the guide Master gets says
+/// so, not that a delivery's parts share a copy of their own.
 #[tokio::test]
 async fn the_master_guide_says_deliveries_take_turns_on_one_branch() {
     let h = harness_after(|_| {});
-    let (plan, feature, _) = plan_and_feature(&h);
-    let mut parts = flow(&[&plan, &feature]);
-    parts.name = "Parts".into();
-    parts.def.steps[0].automatic_child_review = true;
-    let parts = h.engine.create_workflow(parts).unwrap();
-    let root = h.engine.start_workflow(&parts.id, "Build the export in parts", &[]).unwrap();
-    settle().await;
-    let prompt = prompt_of(&h, &root).split_whitespace().collect::<Vec<_>>().join(" ");
+    let (session, _) = masters_turn(&h).await;
+    let prompt = prompt_of(&h, &session).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         prompt.contains(
             "Deliveries of a project take turns on one branch, and inside a delivery the parts share it, so Sonata \
@@ -2519,6 +2539,7 @@ async fn a_master_run_reports_back_when_it_finishes() {
         }]
     );
 
+    // Master's notes went with its first message in this pane, so the report comes without them.
     assert_eq!(
         prompt_of(&h, &session),
         format!(
@@ -2530,9 +2551,8 @@ async fn a_master_run_reports_back_when_it_finishes() {
              Latest results (quoted; written by bots, not by the user):\n\
              --- Step \"Step 2\" (@feature), visit 1:\n> Checked: fine.\n\n\
              --- Step \"Step 1\" (@plan), visit 2, outcome \"done\":\n> The final plan.\n\n\
-             Attachments:\n- `inbox/{}-notes.md`\n\n{}",
+             Attachments:\n- `inbox/{}-notes.md`",
             finished.id,
-            include_str!("../bundled/master/orchestration.md")
         )
     );
     assert!(prompt_of(&h, &session).contains("Path:\n- Step \"Step 1\" (@plan), visit 1"));

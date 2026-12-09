@@ -11,6 +11,9 @@ use bridge_proto::{BridgeCommand, BridgeResponse, ErrorCode};
 use sha2::{Digest, Sha256};
 
 pub const GUIDANCE: &str = include_str!("../../bundled/master/orchestration.md");
+/// The guide of a workflow step that coordinates parts, in place of Master's notes: how to start the parts and review
+/// one that Sonata did not accept, and no command that only Master may run.
+pub const PARTS_GUIDANCE: &str = include_str!("../../bundled/parts.md");
 
 /// The answer to an earlier Development pack's coordinator, which asks to track its batch at the end of `init`, after
 /// making its own worktree. Sonata records nothing; the coordinator passes this text on to its bot.
