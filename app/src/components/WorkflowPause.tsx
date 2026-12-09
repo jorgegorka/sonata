@@ -330,8 +330,10 @@ function RoundsBlock({ glance, api, busy, act, stop }: Acting) {
 function TryAgainBlock({ glance, api, busy, act, stop }: Acting) {
   const { t } = useTranslation();
   const [note, setNote] = useState("");
+  const said = note.trim();
   const handle = glance.handle ?? "";
-  const label = t("board.workflowTryAgainNote", { handle });
+  const back = glance.send_back;
+  const label = t(back ? "board.workflowSendBackNote" : "board.workflowTryAgainNote", { handle });
   return (
     <>
       <textarea
@@ -346,10 +348,19 @@ function TryAgainBlock({ glance, api, busy, act, stop }: Acting) {
         <button
           className="primary"
           disabled={busy}
-          onClick={() => act(() => api.retryStep(glance.run_id, note.trim() || null))}
+          onClick={() => act(() => api.retryStep(glance.run_id, said || null))}
         >
           {t("board.workflowTryAgain", { handle })}
         </button>
+        {back && (
+          <button
+            disabled={busy || said === ""}
+            title={said === "" ? t("board.workflowSendBackComment") : undefined}
+            onClick={() => act(() => api.sendBack(glance.run_id, said))}
+          >
+            {t("board.workflowSendBack", { step: back.step, handle: back.handle })}
+          </button>
+        )}
         {stop}
       </div>
     </>

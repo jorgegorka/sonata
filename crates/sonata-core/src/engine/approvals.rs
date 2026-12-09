@@ -1,11 +1,15 @@
 //! The user's approvals in a workflow run: asking, answering, and what later steps are told.
+use bridge_proto::receipt::Verdict;
+
 use super::workflows::{forget_copies, step_name};
 use super::*;
 use crate::envelope::quoted;
-use crate::store::{Answered, ApprovalOpen, RunThen};
+use crate::store::{Answered, ApprovalOpen, RunThen, SentBack};
 use crate::workflow;
 use crate::workflow::gates::{self, Ask, Gate, Next, StepReport};
-use crate::workflow::prompts::{approved_body, changes_requested_body, Approved, CodeBrief, Seen, Settled};
+use crate::workflow::prompts::{
+    approved_body, changes_requested_body, sent_back_body, Approved, CodeBrief, Seen, Settled,
+};
 
 /// A run's record as its next move reads it: its visits, its approvals, the questions its steps asked the
 /// user, the user's overrides, and where its bots work on the code when it is part of a delivery.
@@ -207,6 +211,106 @@ impl Engine {
         self.moved_by_user(&moved);
         tracing::info!(workflow = %moved.run.name, step = %name, answer = answer.word(), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user answered a workflow approval");
         Ok(())
+    }
+
+    /// Sends a run that a step's blocked or failed verdict paused back through the approval that stands before the step
+    /// (`gates::send_back`): the approval is asked again and answered with changes requested, `note` its comment, in one
+    /// move. As at a re-approval answered so, the approval that stood goes outdated, so the new result goes through its
+    /// review and waits for the user's approval again, and the run goes along the approval's changes_requested arrow in a
+    /// new pass, the note and the step that stopped reaching the next step. Refused unless the run is paused on such a
+    /// verdict after an approval that stands, and without a note.
+    pub fn send_back(&self, run_id: &str, note: &str) -> Result<()> {
+        let run = self.run_by_id(run_id)?;
+        let paused = run.pause.clone().filter(|_| run.status == RunStatus::Paused);
+        let Some(PauseReason::Verdict { step_id, verdict: verdict @ (Verdict::Blocked | Verdict::Failed) }) = paused
+        else {
+            return Err(Refusal::WorkflowRunNotPaused.into());
+        };
+        let mut ledger = self.ledger(run_id)?;
+        let (stood, to) = gates::send_back(&run, &ledger.visits, &ledger.approvals)
+            .map(|(a, to)| (a.clone(), to.to_string()))
+            .ok_or(Refusal::WorkflowNothingToSendBack)?;
+        let note = note.trim();
+        if note.is_empty() {
+            return Err(Refusal::WorkflowCommentRequired.into());
+        }
+        let stopped = ledger.visits.iter().rev().find(|v| v.step_id == step_id).cloned();
+        let stopped =
+            stopped.ok_or_else(|| CoreError::Internal(format!("run {run_id} paused at {step_id} unvisited")))?;
+        let (name, from) = (step_name(&run, &stood.step_id), step_name(&run, &step_id));
+        let at = crate::ids::now();
+        let result_id = new_id();
+        let decided = Approval {
+            id: new_id(),
+            visit_id: new_id(),
+            replaces: Some(stood.id.clone()),
+            resume_to: None,
+            status: ApprovalStatus::ChangesRequested,
+            comment: Some(note.into()),
+            ..stood.clone()
+        };
+        let visit = Visit {
+            id: decided.visit_id.clone(),
+            run_id: run.id.clone(),
+            ord: ledger.visits.last().map_or(1, |v| v.ord + 1),
+            step_id: decided.step_id.clone(),
+            n: gates::next_n(&ledger.visits, &decided.step_id),
+            session_id: None,
+            request_message: result_id.clone(),
+            result_message: Some(result_id.clone()),
+            outcome: Some(CHANGES_REQUESTED.into()),
+            verdict: None,
+            reminded: false,
+            started_at: at.clone(),
+            ended_at: Some(at),
+        };
+        // The record as the store leaves it: the approval outdated, its visit closed, and the run going on.
+        for a in ledger.approvals.iter_mut().filter(|a| a.id == stood.id) {
+            a.status = ApprovalStatus::Outdated;
+        }
+        ledger.approvals.push(decided.clone());
+        ledger.visits.push(visit.clone());
+        let mut run = run;
+        (run.status, run.pause) = (RunStatus::Running, None);
+        run.extra_visits.clear();
+        let body = sent_back_body(&from, verdict, note);
+        let seen = Seen { step: &name, handle: USER, visit: visit.n, outcome: Some(CHANGES_REQUESTED), body: &body };
+        let then = self.after_answer(&run, &ledger, &decided, &visit, seen)?;
+        let chat = self.chat_of(&run, stopped.session_id.as_deref())?;
+        let params = json!({"step": from, "to": step_name(&run, &to), "note": note});
+        let result = NewMessage { body, ..NewMessage::system(&chat, "workflow_sent_back", params) };
+        let outdated_by = json!({"visit_id": stopped.id, "verdict": gates::verdict_word(verdict)});
+        let record = SentBack {
+            run_id,
+            step_id: &step_id,
+            approval: &decided,
+            n: visit.n,
+            outdated_by: &outdated_by,
+            result_id: &result_id,
+            result: &result,
+        };
+        let moved = self.store.send_back(&record, &then).inspect_err(|_| forget_copies(&then))?;
+        if let Some(result) = moved.result.clone() {
+            self.emit_message(result);
+        }
+        self.moved_by_user(&moved);
+        tracing::info!(workflow = %moved.run.name, step = %from, to = %step_name(&moved.run, &to), status = moved.run.status.as_str(), pause = ?moved.run.pause, "the user sent a workflow run back past the approval before the step that stopped it");
+        Ok(())
+    }
+
+    /// Where the user may send back a run that a step's blocked or failed verdict paused (`gates::send_back`): the step
+    /// the work goes back to, with its bot's handle.
+    pub(super) fn send_back_view(&self, run: &WorkflowRun, visits: &[Visit]) -> Result<Option<SendBackView>> {
+        if run.status != RunStatus::Paused || !matches!(run.pause, Some(PauseReason::Verdict { .. })) {
+            return Ok(None);
+        }
+        let approvals = self.store.run_approvals(&run.id)?;
+        let Some(step) = gates::send_back(run, visits, &approvals).and_then(|(_, to)| workflow::step(&run.def, to))
+        else {
+            return Ok(None);
+        };
+        let handle = self.store.get_bot(&step.bot_id)?.map(|b| b.handle).unwrap_or_default();
+        Ok(Some(SendBackView { step: step.name.trim().to_string(), handle }))
     }
 
     /// The user's answer in the chat that showed the request: the engine's `body` is what later steps read.

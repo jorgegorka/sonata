@@ -39,6 +39,7 @@ const SYSTEM_CODES = [
   "workflow_approval_requested",
   "workflow_approved",
   "workflow_changes_requested",
+  "workflow_sent_back",
   "workflow_decision_answered",
   "delivery_proposal",
   "step_turn_no_result",
@@ -75,7 +76,7 @@ const ERROR_CODES = [
   "workflowVendorUnknown", "workflowSameVendor", "workflowStepRoleAndBot", "workflowSameRole", "workflowNeedsDelivery",
   "workflowCoverageNeedsReceipt", "workflowProofNeedsReceipt",
   "workflowNotFound", "workflowRunNotFound", "workflowRunNotPaused", "workflowOwnVerdict", "workflowNoteRequired",
-  "workflowNoApproval", "workflowCommentRequired", "workflowOutcomeUnknown", "workflowNoDecision",
+  "workflowNoApproval", "workflowCommentRequired", "workflowNothingToSendBack", "workflowOutcomeUnknown", "workflowNoDecision",
   "workflowAnswerRequired",
   "masterMissing",
   "configFileTooLarge", "configFileNotYaml", "configFileWrongFormat", "configFileTooNew", "configFileTwoMasters", "configFileRepeats",
@@ -170,7 +171,7 @@ describe("en.json", () => {
       "workflowApprovalText", "workflowApprovalChanged", "workflowApprovalRemoved", "workflowAnswer",
       "workflowOtherAnswer", "workflowWhy",
       "workflowTryAgain", "workflowTryAgainNote", "workflowCheckAgain", "workflowContinueAnyway", "workflowContinueNote",
-      "workflowRound",
+      "workflowRound", "workflowSendBack", "workflowSendBackNote", "workflowSendBackComment",
     ]) {
       expect(en).toHaveProperty(["board", key]);
     }

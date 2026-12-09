@@ -1387,6 +1387,7 @@ impl Engine {
             approval,
             decision: self.decision_view(run, &visits)?,
             role: step.and_then(|s| s.role),
+            send_back: self.send_back_view(run, &visits)?,
         })
     }
 

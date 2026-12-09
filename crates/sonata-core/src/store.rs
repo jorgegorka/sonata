@@ -13,7 +13,7 @@ mod publication;
 mod work_items;
 pub use branch::{BranchClaim, BranchRetire, Taken, TurnDecision, TurnEnd, TurnToEnd, Wait};
 pub use delivery::RootTask;
-pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override};
+pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override, SentBack};
 pub use problems::ProblemAt;
 pub use projects::DEFAULT_PROJECT;
 pub use work_items::{EVIDENCE_DOCUMENTS, RESULT_HELD, TASK_STAYS_OPEN};

@@ -1872,6 +1872,207 @@ async fn the_same_file_back_unchanged_keeps_its_approval() {
     assert_eq!(approvals(&h, &run.id).iter().map(|a| a.status.as_str()).collect::<Vec<_>>(), ["approved"]);
 }
 
+/// Write → Review (one round: passed → Approve, changes_needed → Write) → Approve (approved → Ship,
+/// changes_requested → Write) → Ship, by a bot of its own → Done.
+fn shipped_after_approval(h: &Harness, t: &Team, shipper: &Bot) -> Workflow {
+    let review = Step {
+        review: Some(ReviewLoop { maker: "write".into(), max_rounds: 1, lessons: false, scaled: false }),
+        ..verdict_step(
+            "review",
+            "Review",
+            &t.reviewer,
+            vec![to("approve", Some("passed")), to("write", Some("changes_needed"))],
+            Evidence::None,
+        )
+    };
+    save(
+        h,
+        "Shipped after approval",
+        vec![
+            bot_step("write", "Write", &t.writer, vec![to("review", None)]),
+            review,
+            approval_step("approve", "Approve", vec![to("ship", Some(APPROVED)), to("write", Some(CHANGES_REQUESTED))]),
+            bot_step("ship", "Ship", shipper, vec![to(DONE, None)]),
+        ],
+    )
+}
+
+/// Review passes `spec.md` saying `text` and hands it on for the user to approve.
+async fn review_passes(h: &Harness, review: &Session, text: &str) {
+    let command = BridgeCommand::Result {
+        receipt: None,
+        body: "Good.".into(),
+        files: vec![draft(h, "review", "spec.md", text)],
+        outcome: None,
+        verdict: Some(Verdict::Passed),
+        decision: None,
+        lesson: None,
+    };
+    let passed = hand_in_command(h, review, command).await;
+    assert!(passed.ok, "{passed:?}");
+}
+
+const SHIP_BLOCKED: &str = "The spec asks for a PDF export; nothing here writes PDFs.";
+
+/// The user approved spec.md v1 after Review passed it; Ship handed in blocked, was asked again, and handed in blocked
+/// once more. Returns Write's chat, Ship's, and the run.
+async fn ship_blocked(h: &Harness, t: &Team, shipper: &Bot) -> (Session, Session, WorkflowRun) {
+    let wf = shipped_after_approval(h, t, shipper);
+    let root = h.engine.start_workflow(&wf.id, "Write the spec.", &[]).unwrap();
+    settle().await;
+    assert!(hand_in_files(h, &root, "The spec.", &[draft(h, "write", "spec.md", "Spec v1")]).await.ok);
+    review_passes(h, &only_session(h, &t.reviewer), "Spec v1").await;
+    let (run, _) = run_of(h, &root);
+    let id = approvals(h, &run.id).remove(0).id;
+    answer(h, &run.id, &id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let ship = only_session(h, shipper);
+    assert!(hand_in(h, &ship, "No PDF library.", Some(Verdict::Blocked)).await.ok);
+    h.engine.retry_step(&run.id, None).unwrap();
+    settle().await;
+    assert!(hand_in(h, &ship, SHIP_BLOCKED, Some(Verdict::Blocked)).await.ok);
+    let (run, _) = run_of(h, &root);
+    assert_eq!(run.pause, Some(PauseReason::Verdict { step_id: "ship".into(), verdict: Verdict::Blocked }));
+    assert_eq!(run.extra_visits.get("ship"), Some(&1));
+    (root, ship, run)
+}
+
+#[tokio::test]
+async fn a_step_blocked_after_an_approval_sends_the_work_back_with_the_note_and_the_user_approves_it_again() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+    let shipper = h.engine.create_bot(claude_bot("Shipper")).unwrap();
+    let (root, ship, run) = ship_blocked(&h, &t, &shipper).await;
+    let paused = glance(&h, &ship).await;
+    assert_eq!(paused.send_back, Some(SendBackView { step: "Write".into(), handle: "writer".into() }));
+    for note in ["", "   "] {
+        let refused = h.engine.send_back(&run.id, note).unwrap_err();
+        assert_eq!(refusal(refused), Refusal::WorkflowCommentRequired, "{note:?}");
+    }
+    assert_eq!(run_of(&h, &root).0.pause, run.pause, "still paused");
+
+    h.engine.send_back(&run.id, " Export CSV instead of PDF. ").unwrap();
+    settle().await;
+    let (moved, visits) = run_of(&h, &root);
+    assert_eq!((moved.status, moved.pause), (RunStatus::Running, None));
+    assert!(moved.extra_visits.is_empty(), "{:?}", moved.extra_visits);
+    let steps: Vec<(&str, u32, Option<&str>)> =
+        visits.iter().map(|v| (v.step_id.as_str(), v.n, v.outcome.as_deref())).collect();
+    assert_eq!(
+        steps,
+        [
+            ("write", 1, None),
+            ("review", 1, Some("passed")),
+            ("approve", 1, Some(APPROVED)),
+            ("ship", 1, None),
+            ("ship", 2, None),
+            ("approve", 2, Some(CHANGES_REQUESTED)),
+            ("write", 2, None),
+        ]
+    );
+    let (stopped, asked) = (&visits[4], &visits[5]);
+    assert!(asked.ended_at.is_some() && asked.session_id.is_none());
+    let sent = h
+        .engine
+        .session_messages(&ship.id)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.system_code.as_deref() == Some("workflow_sent_back"))
+        .expect("the user's request in Ship's chat");
+    assert_eq!(sent.system_params, Some(json!({"step": "Ship", "to": "Write", "note": "Export CSV instead of PDF."})));
+    assert_eq!((Some(&asked.request_message), asked.result_message.as_ref()), (Some(&sent.id), Some(&sent.id)));
+    let said = "Step \"Ship\" handed in blocked. The user requested changes: Export CSV instead of PDF.";
+    assert_eq!(sent.body, said);
+
+    let asked_again = approvals(&h, &run.id);
+    let [stood, sent_back] = &asked_again[..] else { panic!("{asked_again:?}") };
+    assert_eq!((stood.status.as_str(), stood.outdated), ("outdated", true), "the approval of v1 no longer stands");
+    assert_eq!(stood.outdated_by, Some(json!({"visit_id": stopped.id, "verdict": "blocked"})));
+    assert_eq!(
+        (sent_back.step_id.as_str(), sent_back.visit_id.as_str(), sent_back.status.as_str()),
+        ("approve", asked.id.as_str(), CHANGES_REQUESTED)
+    );
+    assert_eq!(
+        (sent_back.decided_by.as_deref(), sent_back.decided, sent_back.comment.as_deref()),
+        (Some("user"), true, Some("Export CSV instead of PDF."))
+    );
+    assert_eq!(
+        (sent_back.replaces.as_deref(), sent_back.resume_to.as_deref(), &sent_back.source_visit_id),
+        (Some(stood.id.as_str()), None, &stood.source_visit_id)
+    );
+    assert_eq!(sent_back.artifacts, stood.artifacts);
+
+    let prompt = prompt_of(&h, &root);
+    assert!(prompt.contains("· step \"Write\" · visit 2 ·"), "{prompt}");
+    let blocked = format!("--- Step \"Ship\" (@shipper), visit 2:\n> {SHIP_BLOCKED}");
+    assert!(prompt.contains(&blocked), "Write reads why Ship stopped: {prompt}");
+    let request = format!("--- Step \"Approve\" (the user), visit 2, outcome \"changes_requested\":\n> {said}");
+    assert!(prompt.contains(&request), "{prompt}");
+    assert!(!prompt.contains("Settled by the user"), "nothing stands approved: {prompt}");
+    assert_eq!(glance(&h, &root).await.send_back, None, "the run goes on");
+    assert_eq!(
+        refusal(h.engine.send_back(&run.id, "Again.").unwrap_err()),
+        Refusal::WorkflowRunNotPaused,
+        "sent back once"
+    );
+
+    // The new spec goes through its review, in a round of its own, before the user is asked again: the approval of v1
+    // does not ask about it first.
+    assert!(hand_in_files(&h, &root, "The CSV spec.", &[draft(&h, "write", "spec.md", "Spec v2")]).await.ok);
+    let (_, visits) = run_of(&h, &root);
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("review", 2, true)));
+    assert_eq!(approvals(&h, &run.id).len(), 2, "no approval asked before the review");
+    let review = only_session(&h, &t.reviewer);
+    let prompt = prompt_of(&h, &review);
+    assert!(prompt.contains("This is review round 1 of 1."), "{prompt}");
+    assert!(prompt.contains(&request), "the review reads the user's request: {prompt}");
+    review_passes(&h, &review, "Spec v2").await;
+    let asked = approvals(&h, &run.id);
+    let again = asked.last().expect("asked again");
+    assert_eq!(
+        (asked.len(), again.status.as_str(), again.replaces.as_deref(), again.resume_to.as_deref()),
+        (3, "waiting", None, None)
+    );
+    let approval = glance(&h, &root).await.approval.expect("waits for the user");
+    assert_eq!((approval.artifacts, approval.changed), (vec![file("spec.md", "Spec v2")], vec![]));
+    answer(&h, &run.id, &again.id, ApprovalAnswer::Approved, None).unwrap();
+    settle().await;
+    let (run, visits) = run_of(&h, &root);
+    assert_eq!(run.status, RunStatus::Running);
+    assert_eq!(visits.last().map(|v| (v.step_id.as_str(), v.n, v.ended_at.is_none())), Some(("ship", 3, true)));
+    let prompt = prompt_of(&h, &ship);
+    let settled =
+        format!("Settled by the user:\n- Approve: the user approved \"spec.md\" (sha256 {}).", short("Spec v2"));
+    assert!(prompt.contains(&settled), "Ship builds the new spec: {prompt}");
+}
+
+#[tokio::test]
+async fn sending_back_needs_a_blocked_or_failed_step_after_an_approval_that_stands() {
+    let h = harness_after(|_| {});
+    let t = team(&h);
+
+    // No approval in the run.
+    let wf = reviewed(&h, &t);
+    let (root, review) = at_review(&h, &t, &wf).await;
+    let (running, _) = run_of(&h, &root);
+    assert_eq!(refusal(h.engine.send_back(&running.id, "Cut it.").unwrap_err()), Refusal::WorkflowRunNotPaused);
+    assert!(hand_in(&h, &review, "Cannot finish.", Some(Verdict::Failed)).await.ok);
+    assert_eq!(glance(&h, &review).await.send_back, None);
+    assert_eq!(refusal(h.engine.send_back(&running.id, "Cut it.").unwrap_err()), Refusal::WorkflowNothingToSendBack);
+    let failed = Some(PauseReason::Verdict { step_id: "review".into(), verdict: Verdict::Failed });
+    assert_eq!(run_of(&h, &root).0.pause, failed);
+
+    // The run waits for the approval, then the user asked for changes there: nothing stands when Write is blocked.
+    let (root, run) = at_approval(&h, &t, "Spec v1").await;
+    assert_eq!(refusal(h.engine.send_back(&run.id, "Cut it.").unwrap_err()), Refusal::WorkflowRunNotPaused);
+    let id = approvals(&h, &run.id)[0].id.clone();
+    answer(&h, &run.id, &id, ApprovalAnswer::ChangesRequested, Some("Cut the scope.")).unwrap();
+    settle().await;
+    assert!(hand_in(&h, &root, "The repository is gone.", Some(Verdict::Blocked)).await.ok);
+    assert_eq!(glance(&h, &root).await.send_back, None);
+    assert_eq!(refusal(h.engine.send_back(&run.id, "Cut it.").unwrap_err()), Refusal::WorkflowNothingToSendBack);
+}
+
 #[tokio::test]
 async fn stopping_the_run_withdraws_the_approval_it_waits_for() {
     let h = harness_after(|_| {});

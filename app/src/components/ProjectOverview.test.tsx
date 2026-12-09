@@ -22,7 +22,7 @@ const task = (id: string, extra: Partial<WorkItem> = {}): WorkItem => ({ id, pro
   result_message_id: null, depends_on: [], review_depth: "one", ...extra });
 const glance = (run: string, extra: Partial<RunGlance> = {}): RunGlance => ({ run_id: run, name: "Dev: Feature", status: "paused",
   step: "Approve the spec", handle: null, visit: 1, pause: { kind: "approval", step_id: "approve" }, outcomes: [], holder: "s-writer",
-  gated: false, round: null, independence: null, decision: null, role: null, approval: { approval_id: "a1", step: "Approve the spec",
+  gated: false, round: null, independence: null, decision: null, role: null, send_back: null, approval: { approval_id: "a1", step: "Approve the spec",
     instructions: "Read the spec.", request_message_id: "m-request", artifacts: [{ name: "csv-export.md", sha256: "1a2b" }],
     changed: [], removed: [], source_step: "Review the spec", result_message_id: null }, ...extra });
 const FEATURE = ["Write the spec", "Review the spec", "Approve the spec", "Make the change", "Review the change", "Check the requirements"];

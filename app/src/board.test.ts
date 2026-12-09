@@ -332,6 +332,7 @@ const run = (extra: Partial<RunGlance> = {}): RunGlance => ({
   approval: null,
   decision: null,
   role: null,
+  send_back: null,
   ...extra,
 });
 

@@ -257,6 +257,7 @@ describe("a workflow run in the drawer", () => {
     approval: null,
     decision: null,
     role: null,
+    send_back: null,
     ...extra,
   });
   const step = (id: string, name: string, bot_id: string, to: string): WorkflowStep => ({

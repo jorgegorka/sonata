@@ -39,6 +39,7 @@ const paused = (pause: PauseReason, extra: Partial<RunGlance> = {}): RunGlance =
   approval: null,
   decision: null,
   role: null,
+  send_back: null,
   ...extra,
 });
 
@@ -335,6 +336,51 @@ describe("a paused run's block", () => {
       } finally {
         await i18n.changeLanguage("en");
       }
+    });
+
+    describe("after an approval", () => {
+      const afterApproval = () => ({ ...blocked(), send_back: { step: "Write spec", handle: "writer" } });
+
+      it("offers to send the work back to the step the approval sends changes to", async () => {
+        await mount(afterApproval());
+        expect(buttons().map((b) => b.textContent)).toEqual([
+          "Ask @writer to try again",
+          "Send back to Write spec (@writer)",
+          "Stop the run",
+        ]);
+        expect(box("Add a note for @writer, or say what should change…")).toBeDefined();
+      });
+
+      it("sends the work back only with a note that says what should change", async () => {
+        await mount(afterApproval());
+        expect(button("Send back to Write spec (@writer)").disabled).toBe(true);
+        expect(button("Send back to Write spec (@writer)").title).toBe("To send it back, say what should change first.");
+        await type("Add a note for @writer, or say what should change…", "   ");
+        expect(button("Send back to Write spec (@writer)").disabled).toBe(true);
+        await type("Add a note for @writer, or say what should change…", "  Make the export optional.  ");
+        expect(button("Send back to Write spec (@writer)").disabled).toBe(false);
+        await press("Send back to Write spec (@writer)");
+        expect(actions()).toEqual([["send_back", { runId: "r1", note: "Make the export optional." }]]);
+      });
+
+      it("still asks the bot again, with the note when there is one", async () => {
+        await mount(afterApproval());
+        await press("Ask @writer to try again");
+        await type("Add a note for @writer, or say what should change…", "The database is back.");
+        await press("Ask @writer to try again");
+        expect(actions()).toEqual([
+          ["retry_step", { runId: "r1", note: null }],
+          ["retry_step", { runId: "r1", note: "The database is back." }],
+        ]);
+      });
+
+      it("hands a refusal to onError", async () => {
+        tauri.refusal = { code: "workflowNothingToSendBack", params: {} };
+        await mount(afterApproval());
+        await type("Add a note for @writer, or say what should change…", "Make the export optional.");
+        await press("Send back to Write spec (@writer)");
+        expect(onError).toHaveBeenCalledWith({ code: "workflowNothingToSendBack", params: {} });
+      });
     });
   });
 

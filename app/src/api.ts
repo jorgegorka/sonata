@@ -734,6 +734,13 @@ export interface DecisionView {
   result_message_id: string;
 }
 
+/** The step a request for changes at the approval that stands sends the work back to, with its bot's handle ("" for a
+ * removed bot). */
+export interface SendBackView {
+  step: string;
+  handle: string;
+}
+
 export interface RunGlance {
   run_id: string;
   name: string;
@@ -753,6 +760,8 @@ export interface RunGlance {
   /** The Delivery role the step the run is at takes its bot from. Check again gives such a step whose bot was
    * deleted the bot its role has now. */
   role: DeliveryRole | null;
+  /** Where the user may send the work back while a step's blocked or failed verdict holds the run after an approval. */
+  send_back: SendBackView | null;
 }
 
 export type MarkRole = "request" | "reminder" | "result" | "finished";
@@ -1140,6 +1149,7 @@ export function projectApi(projectId?: string) {
     invoke<void>("answer_decision", { runId, decisionId, answer }),
   retryStep: (runId: string, note: string | null) => invoke<void>("retry_step", { runId, note }),
   continueAnyway: (runId: string, note: string) => invoke<void>("continue_anyway", { runId, note }),
+  sendBack: (runId: string, note: string) => invoke<void>("send_back", { runId, note }),
   remindStep: (runId: string) => invoke<void>("remind_step", { runId }),
   stopRun: (runId: string) => invoke<void>("stop_run", { runId }),
   getSettings: () => invoke<AppSettings>("get_settings"),

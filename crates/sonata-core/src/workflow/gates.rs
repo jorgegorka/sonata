@@ -9,8 +9,8 @@ use super::{decide, step, REVIEW_ROUNDS_MAX};
 use crate::envelope::{code_span, flat};
 use crate::model::{
     Approval, ApprovalStatus, Arrow, Attachment, Bot, DeliveryRoles, Evidence, IndependenceNow, PauseReason, Proof,
-    Provider, ReviewLoop, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED, DONE,
-    LESSON_MAX,
+    Provider, ReviewLoop, RunStatus, Step, Verified, Visit, WorkflowDef, WorkflowRun, APPROVED, CHANGES_REQUESTED,
+    DONE, LESSON_MAX,
 };
 use crate::receipts::{ProofStamp, RecordedReceipt};
 use crate::Refusal;
@@ -206,6 +206,32 @@ fn tombstone(f: &Attachment) -> bool {
 pub fn standing<'a>(run: &WorkflowRun, approvals: &'a [Approval]) -> Vec<&'a Approval> {
     let latest = |s: &Step| approvals.iter().rev().find(|a| a.step_id == s.id && a.status == ApprovalStatus::Approved);
     run.def.steps.iter().filter(|s| !s.kind.is_bot()).filter_map(latest).collect()
+}
+
+/// Where the user may send back a run that a step's blocked or failed verdict paused: the approval that stands and
+/// was decided last, when the user decided it before the step's last visit, with the step its changes_requested arrow
+/// leads to. A request for changes there goes as it would at the approval itself. None for any other pause, or when no
+/// approval stands.
+pub fn send_back<'a>(
+    run: &'a WorkflowRun,
+    visits: &[Visit],
+    approvals: &'a [Approval],
+) -> Option<(&'a Approval, &'a str)> {
+    let Some(PauseReason::Verdict { step_id, verdict: Verdict::Blocked | Verdict::Failed }) = &run.pause else {
+        return None;
+    };
+    if run.status != RunStatus::Paused {
+        return None;
+    }
+    let stopped = visits.iter().rev().find(|v| v.step_id == *step_id)?;
+    let standing = standing(run, approvals);
+    let approval = approvals.iter().rev().find(|a| standing.iter().any(|s| s.id == a.id))?;
+    let asked = visits.iter().find(|v| v.id == approval.visit_id)?;
+    if asked.ord >= stopped.ord {
+        return None;
+    }
+    let arrow = step(&run.def, &approval.step_id)?.arrows.iter().find(|a| labeled(a, CHANGES_REQUESTED))?;
+    Some((approval, arrow.to.as_str()))
 }
 
 /// Check 5: the first standing approval, in step order, that `files` outdate. One of its files comes back

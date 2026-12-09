@@ -188,6 +188,9 @@ pub enum Refusal {
     WorkflowNoApproval,
     #[error("say what should change")]
     WorkflowCommentRequired,
+    /// Sending the work back from a blocked or failed step, in a run with no approval that stands before it.
+    #[error("nothing approved before this step to send the work back to")]
+    WorkflowNothingToSendBack,
     #[error("this run is not waiting for your decision")]
     WorkflowNoDecision,
     #[error("write or pick an answer")]
@@ -492,6 +495,7 @@ impl Refusal {
             Refusal::WorkflowNoteRequired => "workflowNoteRequired",
             Refusal::WorkflowNoApproval => "workflowNoApproval",
             Refusal::WorkflowCommentRequired => "workflowCommentRequired",
+            Refusal::WorkflowNothingToSendBack => "workflowNothingToSendBack",
             Refusal::WorkflowNoDecision => "workflowNoDecision",
             Refusal::WorkflowAnswerRequired => "workflowAnswerRequired",
             Refusal::WorkflowOutcomeUnknown(_) => "workflowOutcomeUnknown",
@@ -801,6 +805,7 @@ impl Refusal {
             Refusal::WorkflowNoteRequired,
             Refusal::WorkflowNoApproval,
             Refusal::WorkflowCommentRequired,
+            Refusal::WorkflowNothingToSendBack,
             Refusal::WorkflowNoDecision,
             Refusal::WorkflowAnswerRequired,
             Refusal::WorkflowOutcomeUnknown("maybe".into()),

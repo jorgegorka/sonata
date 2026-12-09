@@ -384,20 +384,26 @@ async fn spec_approved(p: &Project, task: &WorkItem, copy: &Path) -> PathBuf {
     let writing = at(p, run, "spec", &p.writer).await;
     let spec = commit(copy, ".sonata/specs/csv-export.md", SPEC);
     assert!(hand_in(p, &writing, result("The spec has two requirements.", &[&spec], None, None)).await.ok);
+    spec_reviewed_and_approved(p, task, copy, &spec, SPEC).await;
+    spec
+}
 
+/// The reviewer passes the spec the writer handed in, `spec` saying `text`, and the user approves it through the
+/// approval the run asks for.
+async fn spec_reviewed_and_approved(p: &Project, task: &WorkItem, copy: &Path, spec: &Path, text: &str) {
+    let run = run_of(task);
     let review = at(p, run, "spec_review", &p.reviewer).await;
     let notes = evidence(copy, "spec-review.md", "Both requirements can be tested.");
-    let report = receipt("review_spec", "passed", &[("csv-export", &spec)], &notes, &[]);
-    let reviewed = hand_in(p, &review, result("The spec is ready.", &[&spec, &notes], Some(report), None)).await;
+    let report = receipt("review_spec", "passed", &[("csv-export", spec)], &notes, &[]);
+    let reviewed = hand_in(p, &review, result("The spec is ready.", &[spec, &notes], Some(report), None)).await;
     assert!(reviewed.ok, "{reviewed:?}");
 
     let asked = item(p, &task.id).await.waiting.and_then(|w| w.approval).expect("the spec waits for the user");
     assert_eq!(asked.step, "Approve the spec");
-    let approved = ApprovedFile { name: "csv-export.md".into(), sha256: hash(SPEC.as_bytes()) };
+    let approved = ApprovedFile { name: "csv-export.md".into(), sha256: hash(text.as_bytes()) };
     assert_eq!(asked.artifacts, [approved], "the user approves the spec the review named, not the review's notes");
     p.h.engine.answer_approval(run, &asked.approval_id, ApprovalAnswer::Approved, None).unwrap();
     settle().await;
-    spec
 }
 
 #[tokio::test]
@@ -434,6 +440,127 @@ async fn a_feature_goes_from_an_approved_spec_to_a_change_checked_against_every_
     assert_eq!(path(&p, run), ["spec", "spec_review", "approve", "change", "review", "check"]);
     let receipt = receipt_at(&p, run, "check", 1);
     assert_eq!(p.h.engine.verified(run, &receipt).unwrap(), Some(Verified { passed: 2, total: 2 }));
+}
+
+const SPEC_ANY_ORDER: &str = "# Export notes as CSV\n\n## Goal & Context\n\nPMs want their notes in a spreadsheet.\n\n\
+                              ## Acceptance Criteria\n\n- **R1:** The notes page has an Export CSV button.\n\
+                              - **R2:** The file has one row per note, in any order.\n";
+
+/// The writer of the change finds the approved spec can't be built as written and hands in blocked, as its step tells
+/// it to. The PM sends the work back to Write the spec with what should change; the new spec is reviewed, approved
+/// again, built, and checked against the requirements of the new spec.
+#[tokio::test]
+async fn a_feature_whose_spec_cant_be_built_goes_back_to_write_the_spec_and_on_once_the_pm_approves_the_new_one() {
+    let p = project().await;
+    let task = start(&p, "Dev: Feature", "Export notes as CSV").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    spec_approved(&p, &task, &copy).await;
+
+    let change = at(&p, run, "change", &p.writer).await;
+    let why = "R2 can't be built as written: notes have no order to keep.";
+    assert!(hand_in(&p, &change, result(why, &[], None, Some(Verdict::Blocked))).await.ok);
+    let waiting = item(&p, &task.id).await.waiting.expect("the run waits for the PM");
+    assert_eq!(waiting.pause, Some(PauseReason::Verdict { step_id: "change".into(), verdict: Verdict::Blocked }));
+    assert_eq!(waiting.send_back, Some(SendBackView { step: "Write the spec".into(), handle: "dev-writer".into() }));
+
+    p.h.engine.send_back(run, "Any order is fine; take the order out of R2.").unwrap();
+    settle().await;
+    let writing = at(&p, run, "spec", &p.writer).await;
+    assert_eq!(writing.id, change.id, "the writer's own chat, where it handed in why it stopped");
+    assert!(p.h.engine.session_messages(&writing.id).unwrap().iter().any(|m| m.body == why));
+    let message = asked(&p, &writing);
+    let request = "> Step \"Make the change\" handed in blocked. The user requested changes: Any order is fine; take \
+                   the order out of R2.";
+    assert!(message.contains(request), "{message}");
+    assert!(!message.contains("Settled by the user"), "the approval of the first spec no longer stands: {message}");
+    let spec = commit(&copy, ".sonata/specs/csv-export.md", SPEC_ANY_ORDER);
+    assert!(hand_in(&p, &writing, result("R2 keeps no order now.", &[&spec], None, None)).await.ok);
+
+    let review = at(&p, run, "spec_review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    assert!(message.contains("This is review round 1 of 3."), "{message}");
+    assert!(message.contains(why) && message.contains(request), "the review reads why the spec came back: {message}");
+    spec_reviewed_and_approved(&p, &task, &copy, &spec, SPEC_ANY_ORDER).await;
+
+    make_change(&p, run, &copy, "src/export.js", "export function csv(notes) {}\n").await;
+    review_change(&p, run, &copy, "passed").await;
+    let check = at(&p, run, "check", &p.qa).await;
+    let approved = format!("the user approved \"csv-export.md\" (sha256 {}", &hash(SPEC_ANY_ORDER.as_bytes())[..12]);
+    assert!(asked(&p, &check).contains(&approved), "the check reads the new spec");
+    let shown = evidence(&copy, "check.log", "Exported 3 notes; the file has 3 rows.");
+    let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &shown, &["R1", "R2"]);
+    let checked = hand_in(&p, &check, result("Every requirement works.", &[&spec, &shown], Some(report), None)).await;
+    assert!(checked.ok, "{checked:?}");
+
+    assert_done(&p, &task).await;
+    assert_eq!(
+        path(&p, run),
+        [
+            "spec",
+            "spec_review",
+            "approve",
+            "change",
+            "approve",
+            "spec",
+            "spec_review",
+            "approve",
+            "change",
+            "review",
+            "check"
+        ]
+    );
+}
+
+/// A Large feature's planner that can't split the approved spec hands in blocked; the PM sends the work back to Write
+/// the spec, and the planner plans the spec the PM approves next.
+#[tokio::test]
+async fn a_large_features_blocked_plan_goes_back_to_write_the_spec_and_plans_the_spec_approved_next() {
+    let p = project().await;
+    let task = start(&p, "Dev: Large feature", "Export notes as CSV").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    spec_approved(&p, &task, &copy).await;
+
+    let plan = at(&p, run, "plan", &p.writer).await;
+    let why = "Both requirements need a notes page, and the project has none.";
+    assert!(hand_in(&p, &plan, result(why, &[], None, Some(Verdict::Blocked))).await.ok);
+    let waiting = item(&p, &task.id).await.waiting.expect("the run waits for the PM");
+    assert_eq!(waiting.pause, Some(PauseReason::Verdict { step_id: "plan".into(), verdict: Verdict::Blocked }));
+    assert_eq!(waiting.send_back, Some(SendBackView { step: "Write the spec".into(), handle: "dev-writer".into() }));
+
+    p.h.engine.send_back(run, "Export from the notes list.").unwrap();
+    settle().await;
+    let writing = at(&p, run, "spec", &p.writer).await;
+    let message = asked(&p, &writing);
+    let request =
+        "> Step \"Plan the parts\" handed in blocked. The user requested changes: Export from the notes list.";
+    assert!(message.contains(request), "{message}");
+    let spec = commit(&copy, ".sonata/specs/csv-export.md", SPEC_ANY_ORDER);
+    assert!(hand_in(&p, &writing, result("The export starts from the notes list.", &[&spec], None, None)).await.ok);
+    spec_reviewed_and_approved(&p, &task, &copy, &spec, SPEC_ANY_ORDER).await;
+
+    let plan = at(&p, run, "plan", &p.writer).await;
+    let approved = format!("the user approved \"csv-export.md\" (sha256 {}", &hash(SPEC_ANY_ORDER.as_bytes())[..12]);
+    assert!(asked(&p, &plan).contains(&approved), "the planner plans the new spec");
+    assert_eq!(
+        path(&p, run),
+        ["spec", "spec_review", "approve", "plan", "approve", "spec", "spec_review", "approve", "plan"]
+    );
+}
+
+/// A Quick fix has no spec the PM approved, so its blocked change can only be tried again or stopped.
+#[tokio::test]
+async fn a_quick_fixs_blocked_change_has_no_spec_to_go_back_to() {
+    let p = project().await;
+    let task = start(&p, "Dev: Quick fix", "Fix the export button label").await;
+    let run = run_of(&task);
+    let change = at(&p, run, "change", &p.writer).await;
+    assert!(hand_in(&p, &change, result("The label file is missing.", &[], None, Some(Verdict::Blocked))).await.ok);
+    let waiting = item(&p, &task.id).await.waiting.expect("the run waits for the PM");
+    assert_eq!(waiting.pause, Some(PauseReason::Verdict { step_id: "change".into(), verdict: Verdict::Blocked }));
+    assert_eq!(waiting.send_back, None);
+    let refused = p.h.engine.send_back(run, "Use the English label.").unwrap_err();
+    assert!(matches!(refused, sonata_core::CoreError::Refused(sonata_core::Refusal::WorkflowNothingToSendBack)));
+    assert_eq!(path(&p, run), ["change"]);
 }
 
 /// Each part of the plan `parts`: its key and its state.

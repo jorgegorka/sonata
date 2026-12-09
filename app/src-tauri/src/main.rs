@@ -824,6 +824,17 @@ async fn continue_anyway(
 }
 
 #[tauri::command]
+async fn send_back(
+    engine: State<'_, Engine>,
+    run_id: String,
+    note: String,
+    project_id: Option<String>,
+) -> Result<(), CommandError> {
+    let engine = engine.request_project(project_id.as_deref(), &[("workflow_runs", run_id.as_str())])?;
+    commands::send_back(&engine, &run_id, &note)
+}
+
+#[tauri::command]
 async fn remind_step(
     engine: State<'_, Engine>,
     run_id: String,
@@ -1473,6 +1484,7 @@ fn main() {
             answer_decision,
             retry_step,
             continue_anyway,
+            send_back,
             remind_step,
             stop_run,
             list_sessions,

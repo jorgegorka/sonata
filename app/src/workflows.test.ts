@@ -1500,6 +1500,7 @@ const glance = (over: Partial<RunGlance> = {}): RunGlance => ({
   approval: null,
   decision: null,
   role: null,
+  send_back: null,
   ...over,
 });
 

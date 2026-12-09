@@ -11,6 +11,11 @@
   problem report about them.
 - Master gets those notes with the first message after its terminal starts,
   not with every message. Its skill holds them too.
+- When a step stops blocked or failed after you approved the spec, such as
+  **Make the change** or **Plan the parts**, you can send the work back to
+  **Write the spec** with a note that says what should change. The new spec
+  goes through its review and waits for your approval again; the spec you
+  approved before no longer counts.
 
 ### Bots
 

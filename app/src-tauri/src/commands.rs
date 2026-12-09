@@ -497,6 +497,10 @@ pub fn continue_anyway(engine: &Engine, run_id: &str, note: &str) -> Result<(), 
     Ok(engine.continue_anyway(run_id, note)?)
 }
 
+pub fn send_back(engine: &Engine, run_id: &str, note: &str) -> Result<(), CommandError> {
+    Ok(engine.send_back(run_id, note)?)
+}
+
 pub fn remind_step(engine: &Engine, run_id: &str) -> Result<(), CommandError> {
     Ok(engine.remind_step(run_id)?)
 }
@@ -783,6 +787,8 @@ mod tests {
         assert_eq!(retried.code, "workflowRunNotPaused");
         let continued = continue_anyway(&engine, &run_id, "Good enough").unwrap_err();
         assert_eq!(continued.code, "workflowRunNotPaused");
+        let sent_back = send_back(&engine, &run_id, "Cut the scope").unwrap_err();
+        assert_eq!(sent_back.code, "workflowRunNotPaused");
         assert_eq!(retry_step(&engine, "no-such-run", None).unwrap_err().code, "workflowRunNotFound");
         assert_eq!(get_workflow_run(&engine, &run_id).unwrap().run.status, RunStatus::Running);
     }

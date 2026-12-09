@@ -1212,6 +1212,16 @@ pub struct RunGlance {
     /// The Delivery role the step the run is at takes its bot from. Check again gives such a step whose bot was
     /// deleted the bot its role has now.
     pub role: Option<DeliveryRole>,
+    /// Where the user may send the work back while a step's blocked or failed verdict holds the run after an approval.
+    pub send_back: Option<SendBackView>,
+}
+
+/// The step a request for changes at the approval that stands sends the work back to, with its bot's handle ("" for
+/// a removed bot).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendBackView {
+    pub step: String,
+    pub handle: String,
 }
 
 /// A question the run waits for the user to answer: the step that asked it and its bot's handle, the

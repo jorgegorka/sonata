@@ -596,7 +596,7 @@ State machine for one approval visit:
 | `approval` | Approve / Request changes (`answer_approval`) | check 6 (target or `resume_to`) |
 | `decision` | Answer (`answer_decision`) | check 2 |
 | `review_rounds` | Allow another round (`another_round`); [Continue anyway, Q1]; Stop | loop arrow / `passed` arrow |
-| `verdict` | Ask @bot to try again, optional note (`retry_step`: new visit of the same step, +1 extra visit); Stop | check 6 for the same step |
+| `verdict` | Ask @bot to try again, optional note (`retry_step`: new visit of the same step, +1 extra visit); Stop. 2026-12-09: after an approval that stands, blocked or failed only, Send back with a required note (`send_back`: the approval asked again and answered changes_requested; the earlier one outdated) | check 6 for the same step; Send back: the approval's `changes_requested` arrow |
 | `not_independent` | Check again (`retry_step`); Stop. 2026-12-07: only a run an earlier version paused; Check again opens the step (§3.4) | check 6 |
 | `visit_cap`, `no_result`, `bot_missing` | unchanged | unchanged |
 

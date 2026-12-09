@@ -13,4 +13,6 @@ Don't write to the user about the parts: the chat shows each one as it ends.
 
 When this step comes back to you after Check the requirements, plan only the parts that fix what the check found, in a new plan with a new key.
 
+When this step comes back to you after the user changed the spec, plan only the parts the changed spec still needs, in a new plan with a new key.
+
 The result describes the plan, never its progress: start it with two or three plain sentences for the user on how many parts there are, in what order, what each one builds and which requirements it covers. No receipt.
