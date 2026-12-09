@@ -2102,3 +2102,82 @@ step went to `dev-qa`). All six `pb_` checks passed.
 - The PM cancelled the task. The writer had committed, so its turn ended held (`unfinished`, 1 commit), as designed.
 - The step cost 1.7 minutes: 27,424 input, 135,552 cache read and 3,693 output tokens. No other bot reported a
   problem.
+
+## Results, after the harness changes (`live9`), 2026-12-09
+
+The same four batches ran again on master at 7006862, after the problem channel and blocked writers (b944ebb to
+bbb5617), the effort setting per bot (cde87b1), the bot-facing text with reasons, criteria and round limits
+(f2afc8e) and the prompt audit's fixes (7006862). Same bots, CLIs, Herdr and fixture as the baseline. No bot had an
+effort set, so every step again ran at `xhigh`, on `claude-opus-5-5` and `gpt-6-astra`. During batch C, master gained
+c3960b3 (the app's Bots page, UI only) and the 2.0.3 release merge (version numbers only), so all four batches ran
+the same engine code.
+
+| Batch | Folder | Time | Passed | Failed | Not observed |
+|---|---|---|---|---|---|
+| A | `live9a-20261209-153115` | 18 min 28 s | 68 | 0 | 4 |
+| B | `live9b-20261209-154943` | 25 min 56 s | 39 | 0 | 5 |
+| C | `live9c-20261209-161539` | 23 min 18 s | 54 | 0 | 2 |
+| D | `live9d-20261209-163857` | 17 min 52 s | 59 | 0 | 3 |
+
+In all: 220 passed and none failed, as in the baseline. 14 were not observed: the baseline's 10, plus `effort_as_set`
+in each batch. That check needs a bot with an effort set, and none had one. Every batch finished with `pauses`
+empty.
+
+### What the steps spent, against the baseline
+
+| Batch | Steps | Minutes | Input | Cache write | Output |
+|---|---|---|---|---|---|
+| A | 14 → 14 | 20.1 → 18.1 | 66,590 → 59,521 | 333,028 → 320,810 | 94,008 → 85,553 |
+| B | 21 → 17 | 33.1 → 25.6 | 145,897 → 96,682 | 425,469 → 367,150 | 151,213 → 115,769 |
+| C | 9 → 9 | 24.1 → 23.1 | 70,745 → 62,317 | 296,008 → 299,204 | 94,625 → 98,049 |
+| D | 14 → 14 | 17.7 → 17.0 | 71,932 → 117,865 | 221,029 → 216,436 | 57,631 → 57,359 |
+| **All** | **58 → 54** | **95.1 → 83.8** | **355,164 → 336,385** | **1,275,534 → 1,203,600** | **397,477 → 356,730** |
+
+Batch D's input rose because the two held Codex changes called `sbot` before the PM cancelled them this time. That
+gave Sonata their threads, so 2 more steps have tokens: 35,207 input between them. Unknown steps fell from 5 to 3.
+
+Per step, the mean of its visits, baseline → after:
+
+| Provider | Step | Visits | Minutes | Turns | Output |
+|---|---|---|---|---|---|
+| Claude | review | 15 → 13 | 1.5 → 1.4 | 11 → 11 | 9,687 → 8,886 |
+| Claude | spec_review | 5 → 5 | 1.8 → 1.5 | 8 → 9 | 11,362 → 9,899 |
+| Claude | task (setup check) | 4 → 4 | 1.5 → 1.4 | 18 → 18 | 8,795 → 8,254 |
+| Claude | check (final check) | 3 → 3 | 3.3 → 4.2 | 24 → 31 | 16,934 → 21,048 |
+| Claude | confirm | 1 → 1 | 1.2 → 1.3 | 10 → 11 | 7,631 → 8,396 |
+| Claude | chat (Master) | 1 → 1 | 0.5 → 0.5 | 8 → 8 | 2,494 → 2,495 |
+| Codex | change | 16 → 16 | 2.1 → 1.8 | 9 → 8 | 4,649 → 4,113 |
+| Codex | spec | 5 → 5 | 1.4 → 1.0 | 6 → 6 | 3,269 → 2,190 |
+| Codex | reproduce | 1 → 1 | 1.2 → 1.2 | 7 → 6 | 2,635 → 2,684 |
+| Codex | fix | 1 → 1 | 1.2 → 1.1 | 6 → 6 | 2,950 → 2,821 |
+| Codex | plan | 1 → 1 | 1.3 → 1.0 | 6 → 8 | 2,943 → 2,399 |
+
+What this shows:
+- **No check failed.** The pass rate is unchanged.
+- **Overall, 12% fewer minutes and 10% less output, mostly from batch B.**
+  - Two code reviews asked for changes in the baseline and passed in round 1 here: the lessons Quick fix's and
+    review-depth's.
+  - The writers' changes were smaller: each changed one line of `server.js` and no test. So there was no weakened
+    test and no test on the app's port to catch.
+  - The reviewers still compared with the base commit and ran their own HTTP checks.
+  - One run on each side cannot tell whether the new text or chance made those changes smaller.
+- **Write the spec wrote a third less per visit:** 3,269 → 2,190 output tokens and 1.4 → 1.0 min. That fits its new
+  rule of only the sections a change needs. Reviews and spec reviews wrote 8% to 13% less.
+- **Check the requirements went the other way.** All three visits took more turns (25 → 29, 21 → 33, 26 → 30) and
+  wrote more. The large feature's visit includes a wait on a dialog in its terminal, as in the baseline.
+- **This is a direction, not a result.** It compares one run with one run, so there is no spread to measure a
+  difference against.
+
+### A problem report from the planner
+
+The Large feature's planner (Codex, Plan the parts) ran Master's `sbot workflows` and `sbot workflow show`, as in the
+sixth run (finding 8). Sonata refused both. This time the planner reported the refusal with `sbot problem`:
+
+> Workflow discovery is restricted to @master: sbot workflows and sbot workflow show were denied for @dev-writer.
+> Proceeding with the Dev: Quick fix executor explicitly named in the current planning step.
+
+It then planned with Dev: Quick fix, as its step says. The delivery's card showed the report from the plan to the
+end, so the PM saw a problem that wasn't one.
+
+The cause is the orchestration notes appended to every message of a step that coordinates parts. They were written
+for Master and say "Discover the actual bots and workflows first". Next: the planner gets a short guide of its own.
