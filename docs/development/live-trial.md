@@ -2181,3 +2181,49 @@ end, so the PM saw a problem that wasn't one.
 
 The cause is the orchestration notes appended to every message of a step that coordinates parts. They were written
 for Master and say "Discover the actual bots and workflows first". Next: the planner gets a short guide of its own.
+
+## Results, after the audit fixes (`live10`), 2026-12-09
+
+Batch C (`setup,large-feature`) and the suggestion ran again on master at 65d5ff6. That is after the planner's own
+guide and Master's notes once per start (f0182b4), `sbot result` as the end of every request (66b83f8), one more try
+of a failed task (1fd5edc), the playbook's effort line (d629f7a), the playbook refresh (5dfd487) and the receipts
+reference (65d5ff6). Same bots, CLIs, Herdr and fixture as `live9`; still no effort set.
+
+| Batch | Folder | Time | Passed | Failed | Not observed |
+|---|---|---|---|---|---|
+| C and suggestion | `live10c-20261209-181603` | 25 min 22 s | 62 | 0 | 2 |
+
+The two not observed are the same as in `live9c`: `nd_dialog` and `effort_as_set`. `pauses` was empty, and so was
+the problem list.
+
+### The planner
+
+- **No Master-only command, no problem report.** `live9c`'s planner ran `sbot workflows` and `sbot workflow show`,
+  was refused twice and filed a problem report that stayed on the card to the end. This time the engine log has no
+  refused request at all, and the problem list is empty.
+- **Plan the parts got shorter:** 1.0 → 0.8 min, 8 → 4 turns, 2,399 → 2,134 output tokens. It planned the same two
+  parts as before, each covering one requirement, and handed in once (`lf_planner_quiet`).
+
+### What the steps spent, against `live9c`
+
+| Scenario | Steps | Minutes | Input | Cache write | Output |
+|---|---|---|---|---|---|
+| large-feature | 8 → 10 | 21.8 → 22.2 | 62,281 → 94,360 | 254,568 → 275,936 | 90,241 → 100,635 |
+| suggestion (Master, against `live9a`) | 1 → 1 | 0.5 → 0.4 | 18 → 16 | 33,090 → 34,216 | 2,495 → 1,523 |
+
+The large feature has two more steps because the shipping-note part's code review asked for changes: its new test
+used the app's fixed port. The writer moved it to a free port (`53f1167`) and round 2 passed
+(`lf_correction_round`, not observed in `live9c`). That round cost 3.7 min and 16,222 output tokens. Without it the
+delivery took 18.5 min and 84,413 output tokens.
+
+Per visit, `live9c` → `live10c`: Check the requirements 7.1 → 3.5 min (30 → 24 turns, 27,493 → 22,755 output),
+Review the spec 2.5 → 1.6 min, Write the spec 1.0 → 1.2 min.
+
+What this shows:
+- **The planner's fix worked as meant.** That is the only result here that does not depend on chance: the
+  refusals and the report came from text the planner no longer gets.
+- **Master's saving is not measured.** The trial's suggestion is the first message Master gets after it starts, so
+  it still carried the notes. The drop in its output may come from the playbook's reworded discovery line or from
+  chance.
+- **The rest is one run against one run.** The spends moved both ways and include a review round the earlier run
+  did not need.
