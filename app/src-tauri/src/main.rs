@@ -359,6 +359,19 @@ fn list_orchestrations(
 }
 
 #[tauri::command]
+async fn control_parts(
+    engine: State<'_, Engine>,
+    project_id: Option<String>,
+    run_id: String,
+    revision: i64,
+    action: sonata_core::orchestration::PartsAction,
+) -> Result<sonata_core::orchestration::Orchestration, CommandError> {
+    Ok(engine
+        .request_project(project_id.as_deref(), &[("orchestrations", &run_id)])?
+        .control_parts(&run_id, revision, action, None)?)
+}
+
+#[tauri::command]
 async fn cancel_orchestration(
     engine: State<'_, Engine>,
     run_id: String,
@@ -1445,6 +1458,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_projects,
             list_orchestrations,
+            control_parts,
             project_overview,
             get_delivery_settings,
             save_delivery_settings,

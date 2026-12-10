@@ -1,18 +1,32 @@
-## Starting and reviewing parts
+## Proposing and controlling parts
 
-Start the parts with `sbot orchestration start --key <stable-key>`, with the plan as JSON on stdin in a quoted
-heredoc (`<<'EOF'`), so that the shell leaves the JSON as it is. The key makes a retry safe: run the same command
-again with the same key and plan, and Sonata starts the parts once. Give every task a key of its own, and keep
-`depends_on` free of cycles: a part that waits on itself, even through other parts, could never start, so Sonata
-refuses the plan.
+Submit the plan with `sbot orchestration start --key <stable-key>`, with JSON on stdin in a quoted heredoc
+(`<<'EOF'`). Give every task a unique key. Order every prerequisite before its dependents and keep `depends_on`
+free of cycles. Repeating the same key and JSON is safe.
 
-Sonata accepts a part on its own when it ends, unless it reports `blocked` or `failed`. Such a part waits for your
-review, and the parts that depend on it wait too. Read it with `sbot orchestration show <id>`, where `<id>` is the
-`id` that `start` printed. Then reject it with `sbot orchestration update <id> --revision <n> --key <new key>` and
-this JSON on stdin, in a quoted heredoc too:
-{"reviews":[{"task":"<key>","succeeded":false,"explanation":"What went wrong, in a sentence or two."}]}
-A part that reports blocked or failed can't be accepted as succeeded. Take `<n>`, the revision, from your latest
-`show`: Sonata refuses an older one, because the plan may have changed since.
+For delivery parts, start proposes the plan; it does not start implementation. The user approves the task plan,
+which creates all pending subtask cards. Then the user starts one task or explicitly authorizes all tasks.
+One at a time waits for the user's review after bot review passes. Approval alone never starts the next task.
+Work on all advances sequentially after bot review passes. A blocker, failure or unresolved question stops the queue.
+The task's `control` field in `sbot orchestration show <id>` records these rules. Do not review controlled parts
+with `orchestration update`. Use `sbot orchestration update <id> --revision <n> --key <new key>` to revise waiting tasks; this requires plan approval again.
 
-Your step hands in with `sbot result`, as the step says. The commands above start and review the parts; they never
-hand in the step.
+Only while handling an explicit user request, use `sbot orchestration control <id> --revision <n>` with one JSON
+action on stdin. Read the current revision with show first. Examples:
+{"kind":"approve_plan"}
+{"kind":"revise_plan","comment":"Split the export into smaller tasks."}
+{"kind":"start","mode":"one"}
+{"kind":"start","mode":"all"}
+{"kind":"pause"}
+{"kind":"approve_task","task":"button","result_message_id":"the current result ID"}
+{"kind":"revise_task","task":"button","result_message_id":"the current result ID","comment":"The user's feedback"}
+
+An explicit request to work on all tasks selects all; otherwise a start request selects one. A bare approval only
+approves the plan or result being discussed. Never infer run-all permission from plan approval, a completion event,
+a previous plan, or a request to start one task. If the user explicitly approves and starts work in one message,
+apply those two actions in order using the latest revision. No second confirmation is needed.
+Requesting changes to a result revises that same task and reruns its bot review; later tasks remain paused.
+
+Your coordinating step hands in once with `sbot result`, as its instructions say, and ends its turn. Sonata holds
+that result until the tasks and their required reviews finish. Do not poll, submit progress as a new result, or
+start the rest yourself. Ordinary non-delivery orchestrations without a `control` field retain parent bot review.

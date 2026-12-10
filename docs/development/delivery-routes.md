@@ -462,11 +462,13 @@ Notes:
   skip the cap, so a larger cap would only loosen other arrows into it. Quick fix,
   Large feature and every workflow whose makers have one loop keep their caps. The
   rule is generic.
-- Plan the parts runs the parts with `sbot orchestration start`, one task per part,
+- Plan the parts drafts the parts with `sbot orchestration start`, one task per part,
   each with executor `{"kind": "workflow", "name": "Dev: Quick fix"}` (the
   `Executor` shape in `orchestration.rs`), the spec's path in `files`, and
   `depends_on` for order (§3.6). It hands in with `sbot result --verdict`, which
-  Sonata holds until the parts finish. Its step instructions give the command,
+  Sonata holds through task-plan approval, execution and acceptance. Approving the
+  plan creates pending cards; the PM separately chooses one-at-a-time or run-all
+  execution (§3.6). Its step instructions give the command,
   and the engine appends the parts guide, `bundled/parts.md`, to every message of
   a step with `automatic_child_review` set, in place of the notes Master gets
   (`envelope_for` in `engine.rs`).
@@ -681,57 +683,47 @@ creates.
 
 ### 3.6 Large feature: planning the parts
 
-- **Who plans.** The writer role, in the Plan the parts step (§10, Q3). It reads
-  the approved spec ("Settled by the user", `workflow/prompts.rs:144-167`) and
-  splits the work into parts with clear acceptance criteria.
-- **Starting the parts.** The step's bot calls `sbot orchestration start`. Each part
-  becomes a board task under the delivery's root task (`store/work_items.rs:226-243`)
-  and runs Dev: Quick fix. A part's run belongs to the root's delivery
-  (`store/delivery.rs:179-185`), so it works in the same copy. The bot attaches the
-  spec file to each part.
-- **Order.** `depends_on` orders the parts and blocks the ones after a failed part
-  (`orchestration.rs:171-243`). In Phase 3 the engine also runs only one part at a
-  time (§3.7).
-- **Accepting parts.** The step has `automatic_child_review`, so finished parts are
-  accepted without the bot reviewing each one. Before T7 that acceptance ignored the
-  part's own result: `collect` marked the part Succeeded whatever its verdict. A
-  part is now accepted automatically only when its run ended without a blocked or
-  failed verdict, and a bot part only when its result carries none. Otherwise the
-  part waits for the step's bot to review it, as without automatic acceptance.
-  `collect` reads the verdict as the review check of `orchestration update` does
-  (`reported_failure`, `store/orchestration.rs`): the verdict the part's run ended
-  with, else the latest receipt one of the part's own chats handed in. A bot part
-  outside a step can't use `--verdict`, so for it only its receipt counts.
-- **The step's bot is not woken by accepted parts.** The report of a part Sonata
-  accepts stays in the step's chat, where the PM sees it, but is never typed into
-  the step's bot (`collect`, `store/orchestration.rs`): it is recorded as handled
-  with no time it reached the bot. In the first live Large feature trial each such
-  report woke the planner, which then handed in its plan again and wrote to the PM
-  about the parts. A part that waits for review, failed or is blocked still reaches
-  the bot, which must act on it.
-- **The step's result.** A result handed in while parts run is held until they
-  finish. The step hands it in once, right after starting the parts, and it
-  describes the plan (the parts, their order, what each builds and which
-  requirements), never the parts' progress (`steps/plan_parts.md`). While a result
-  is held for a step with `automatic_child_review`, a second one is refused with
-  "Sonata already has your result for this step and keeps it until every part is
-  done. You don't need to do anything more: end your turn." (`RESULT_HELD`,
-  `stage_work_item_result`, `store/work_items.rs`), unless a part waits for the
-  bot's review. Board tasks and other parents keep the latest result. When a part
-  does not succeed, a held result is dropped and the bot is told to hand in a fresh
-  one; one handed in while other parts still run is refused. The bot then hands in a
-  fresh result: `passed` when every part succeeded, else `blocked` with what went
-  wrong, which stops the run for the PM. Once every part is resolved the engine
-  doesn't refuse a fresh `passed`, so that a fix part can stand in for a failed one;
-  Check the requirements is what catches work left undone. `finish_step_graph` (`store/orchestration.rs:281-301`) closes the
-  parts with the step's result, as today.
-- **A part that needs the PM.** A part's run that pauses (rounds used up, a
-  question) is a board task, so the board shows "Needs you" on it and its root
-  (`engine/work_items.rs:156-209`). The Overview lists the part alone under Needs
-  you, and the delivery's card waits for the PM on that part (§3.12).
-- **Fix parts.** When Check the requirements asks for changes, the run goes back to
-  Plan the parts (its loop maker). The same writer chat plans the fix parts in a new
-  orchestration.
+- **Who plans.** The writer role, in the Plan the parts step (§10, Q3), reads the
+  approved spec and drafts ordered tasks with acceptance criteria. Calling
+  `sbot orchestration start` saves this draft without creating or starting child
+  cards. The planner hands in its result once; Sonata holds it through approval,
+  execution and acceptance.
+- **Approval creates cards.** The PM reviews the breakdown in Overview or the
+  task board. Approving the current revision creates one pending child per task,
+  without starting implementation. Each task normally runs Dev: Quick fix with
+  the approved spec attached and shares the delivery's project branch. Requesting
+  plan changes wakes the planner; a revised plan requires fresh approval and a
+  new execution choice.
+- **Two execution modes.** Start next task runs the first unfinished task through
+  implementation and bot review, then waits for the PM's approval. Approving its
+  result leaves the next task pending until the PM starts it. Run all tasks
+  sequentially explicitly authorizes advancement after each task's bot review
+  passes. Both modes run only one task at a time, including independent tasks.
+  A failure, blocker or unanswered question holds later tasks. Pause after this
+  task lets current work finish and returns to manual review.
+- **Review and revisions.** Only a result that passed its bot review can be
+  approved. Request changes records feedback, preserves the same child card and
+  its execution history, and reruns implementation and bot review for that task.
+  Later tasks remain pending. Review actions identify the current result message;
+  stale revisions or result IDs cannot approve newer work.
+- **Enforced in the engine.** Controlled plans carry approval, execution mode and
+  an audit trail. Ordinary orchestration updates cannot accept their results or
+  grant execution permission; generic child-start controls cannot bypass the
+  plan. Native buttons and explicit user-requested chat actions use the same
+  revisioned control method. Chat uses `sbot orchestration control`; automated
+  events cannot grant permission. On recovery, older active Large feature
+  deliveries retain existing cards and running work but hold remaining tasks
+  until the PM chooses a mode.
+- **The planner stays idle during review.** Completed task results are visible in
+  the parent's chat without waking the planner. User feedback on the plan wakes
+  it explicitly. Once every task is accepted, the held plan result releases the
+  step and Check the requirements verifies the entire approved feature. If that
+  check asks for changes, the writer drafts a new plan for the fixes, requiring
+  approval and an execution choice again.
+- **A part that needs the PM.** A paused run or bot question remains visible as
+  Needs you on the child and its parent. Task-plan approval, execution choices
+  and completed-task review are also Needs you states, with controls on the
+  delivery's Overview card and task details.
 
 ### 3.7 Parts share one copy: one part at a time
 

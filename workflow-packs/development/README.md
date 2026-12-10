@@ -107,9 +107,17 @@ which you can change and create; it doesn't start the work itself.
   because of a typo or another defect; it can send the test back twice. Then a
   bot fixes the defect, and another bot reviews the fix and runs the same test
   again: Sonata accepts the review only when that test now passes.
-- **Plan the parts** (Large feature) splits the spec into parts. Each part runs as
-  its own Quick fix, one at a time, in the order of the plan, and shows on the
-  board under the delivery.
+- **Plan the parts** (Large feature) proposes a breakdown for your approval.
+  Approving the task plan creates one pending subtask per part. **Work one task
+  at a time** starts one part, runs its Quick fix and bot review, then waits for
+  your approval. Approving its result leaves the next task pending until you
+  start it. **Work on all tasks** explicitly authorizes the approved list and
+  advances after each bot review passes. Both modes stop on a blocker or failure.
+  **Request changes** revises the same subtask and runs its review again; later
+  tasks stay paused. These controls are also available through explicit chat
+  requests. A bare approval never means start the next task.
+  Existing deliveries retain their current work and hold their remaining parts
+  until you choose how to continue.
 - **No review.** When Delivery setup lets tasks skip the review of small changes,
   the task form's **Review** offers **No review** for Quick fix and Feature. The
   review of the change is then skipped only if the writer's own run of the test

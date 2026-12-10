@@ -1,3 +1,4 @@
+import PartsPanel, { usePartsPlans } from "./PartsPanel";
 import WorkItemReceipts from "./WorkItemReceipts";
 import { Button, Icon, PageHeader } from "./ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -25,6 +26,7 @@ export type Props = BoardProps & {
 export default function WorkBoard(props: Props) {
   const { items, bots, sessions, data, onError } = props;
   const api = useProjectApi(); const { t } = useTranslation();
+  const { plans, reload: reloadPlans } = usePartsPlans(onError);
   const { busy, act } = useAct(onError);
   const [showPending, setShowPending] = useState(false), [showDone, setShowDone] = useState(false);
   const [selected, setSelected] = useState<WorkItem | null>(null);
@@ -49,7 +51,7 @@ export default function WorkBoard(props: Props) {
   const columns = ["pending", "running", "needs_you", "finished", "done"].filter((c) => (c !== "pending" || showPending) && (c !== "done" || showDone));
   const columnLabels: Record<string, string> = { pending: "work.pending", running: "board.running", needs_you: "board.needsYou", finished: "board.finished", done: "board.doneColumn" };
   const actions = (item: WorkItem): ReactNode => {
-    const start = item.state === "pending" && item.manual_start;
+    const start = item.state === "pending" && item.manual_start && !plans.some(run => run.id === item.orchestration_id);
     const add = !item.archived_at;
     const cancel = ["pending", "working", "needs_you"].includes(item.state);
     if (!start && !add && !cancel) return null;
@@ -76,7 +78,7 @@ export default function WorkBoard(props: Props) {
         {progress.unsuccessful > 0 && <p className="muted">{t("work.unsuccessful", { count: progress.unsuccessful })}</p>}
         <ul className="work-children">{children.map((child) => <li key={child.id}><button className="link-button" onClick={() => open(child)}>{child.title}</button><span className="muted"> · {t(columnLabels[status(child)])}</span></li>)}</ul>
       </>}
-      {item.execution?.state === "awaiting_review" && <p className="muted">{t("work.awaitingReview")}</p>}
+      {item.execution?.state === "awaiting_review" && <p className="muted">{t(plans.some(run => run.id === item.orchestration_id) ? "parts.awaitingReview" : "work.awaitingReview")}</p>}
       {item.outcome && ["failed", "blocked", "cancelled"].includes(item.outcome) && <p className="task-state blocked">{t(`orchestration.state.${item.outcome}`)}</p>}
       {/* A delivery that stopped after changing the code holds up the project's later ones until the PM keeps or discards
           its changes, on the Overview. */}
@@ -89,6 +91,8 @@ export default function WorkBoard(props: Props) {
       </details>}
       {detailed && item.result_message_id && <WorkItemReceipts key={item.result_message_id} item={item} items={items} onError={onError} />}
       {detailed && mayPublish(item) && <TaskPublication key={item.id} item={item} onError={onError} />}
+      {plans.filter(run => item.session_ids.includes(run.session_id) || item.orchestration_id === run.id).map(run =>
+        <PartsPanel key={run.id} run={run} taskKey={item.orchestration_id === run.id ? item.execution?.spec.key : undefined} onChanged={reloadPlans} onError={onError} />)}
       {includeActions && actions(item)}
     </div>;
   };

@@ -1478,5 +1478,24 @@
     "discarded": "Discarded",
     "empty": "No lessons yet. A reviewer suggests one when a change it asked for taught something.",
     "deleteConfirm": "Delete this lesson? This can't be undone."
+  },
+  "parts": {
+    "title": "Task plan",
+    "approvalNeeded": "Approve the task plan to create its pending subtasks. No implementation starts yet.",
+    "modeAll": "Working on all tasks sequentially.",
+    "modeOne": "One task at a time. Each result waits for your review.",
+    "existingHeld": "Existing tasks are held. Choose how to continue; completed work is preserved.",
+    "next": "Next task: {{title}}",
+    "approvePlan": "Approve task plan",
+    "startOne": "Work one task at a time",
+    "startAll": "Work on all tasks",
+    "pause": "Pause after this task",
+    "reviewNeeded": "Ready for your review: {{title}}",
+    "approveTask": "Approve task",
+    "approvalDoesNotStart": "Approval does not start the next task.",
+    "feedback": "Feedback",
+    "requestChanges": "Request changes",
+    "revisingPlan": "Revising the task plan from your feedback.",
+    "awaitingReview": "Awaiting your review"
   }
 }

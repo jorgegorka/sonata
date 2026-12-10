@@ -70,6 +70,12 @@ pub enum BridgeCommand {
         key: String,
         body: String,
     },
+    /// User-directed controls for an approved delivery task plan. JSON action on stdin.
+    OrchestrationControl {
+        id: String,
+        revision: i64,
+        body: String,
+    },
     OrchestrationFinish {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         receipt: Option<receipt::Receipt>,

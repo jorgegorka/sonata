@@ -125,7 +125,7 @@
   },
   {
     "name": "Dev: Large feature",
-    "when_to_use": "A feature too big to build in one go. Like Feature, but after you approve the spec a bot splits the work into parts, and each part is built and reviewed in turn. At the end a bot checks every requirement you approved.",
+    "when_to_use": "A feature too big to build in one go. Like Feature, but after you approve the spec a bot proposes a task plan for your approval. Then choose one task at a time with your review, or explicitly run all tasks sequentially after bot review. At the end a bot checks every requirement you approved.",
     "start": "spec",
     "steps": [
       {

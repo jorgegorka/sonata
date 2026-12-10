@@ -1,10 +1,11 @@
+import PartsPanel, { usePartsPlans } from "./PartsPanel";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ask } from "@tauri-apps/plugin-dialog";
 import type {
-  BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, ProblemReport, RecordedReceipt, RoundView, RunGlance, TurnHold,
+  Orchestration, BotView, DeliveryGlance, DeliveryNow, Lesson, Message, PartNow, ProblemReport, RecordedReceipt, RoundView, RunGlance, TurnHold,
   TurnWaitsFor, WorkItem, Workflow,
 } from "../api";
 import { hasRoutes } from "../delivery";
@@ -153,6 +154,7 @@ function taskStatus(item: WorkItem, t: Translate): string {
 export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
   const { t } = useTranslation(); const project = useProject(); const api = useProjectApi();
   const { data, error, reload } = useProjectOverview();
+  const { plans, reload: reloadPlans } = usePartsPlans(onError);
   const { lessons, answered: lessonsAnswered } = useLessons(onError);
   const { problems, of: problemsOf, answered: problemsAnswered } = useProblems(data?.deliveries.map(d => d.task.id) ?? null, onError);
   const setUp = useSetUp(onError);
@@ -200,7 +202,7 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
           {data.deliveries.length === 0
             ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p>{primary}</div>
             : <ul className="delivery-list">{data.deliveries.map(d =>
-              <DeliveryCard key={d.task.id} delivery={d} lessons={lessons} onLessons={lessonsAnswered}
+              <DeliveryCard key={d.task.id} plans={plans.filter(run => d.task.session_ids.includes(run.session_id))} onPlansChanged={reloadPlans} delivery={d} lessons={lessons} onLessons={lessonsAnswered}
                 problems={ownProblems(problems, problemsOf, d)} onOpenTask={onOpenTask} onResult={openResult} onChanged={reload}
                 onError={onError} />)}</ul>}
           {data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
@@ -251,8 +253,8 @@ function ownProblems(problems: ProblemReport[] | null, of: ProblemsOf, delivery:
 /** A delivery: its route's steps, where it stands, and what it waits for the user to answer. `lessons` is the project's
  * Lessons list, which says which of the lessons its reviews suggested still wait for the user. `problems`: what its bots,
  * and its parts' bots, reported broken and the user hasn't dismissed. */
-function DeliveryCard({ delivery, lessons, onLessons, problems, onOpenTask, onResult, onChanged, onError }: {
-  delivery: DeliveryGlance; lessons: Lesson[] | null; onLessons: (lessons: Lesson[]) => void; problems: ProblemReport[];
+function DeliveryCard({ plans, onPlansChanged, delivery, lessons, onLessons, problems, onOpenTask, onResult, onChanged, onError }: {
+  plans: Orchestration[]; onPlansChanged: () => void; delivery: DeliveryGlance; lessons: Lesson[] | null; onLessons: (lessons: Lesson[]) => void; problems: ProblemReport[];
   onOpenTask: (item: WorkItem) => void; onResult: (d: DeliveryGlance) => void; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const { t } = useTranslation();
@@ -291,6 +293,7 @@ function DeliveryCard({ delivery, lessons, onLessons, problems, onOpenTask, onRe
       <figcaption>{t("overview.asks", { handle: shown.handle })}</figcaption>
       <blockquote>{shown.question}</blockquote>
     </figure>}
+    {plans.map(run => <PartsPanel key={run.id} run={run} onChanged={onPlansChanged} onError={onError} />)}
     {parts && <div className="delivery-parts"><p>{t("overview.parts", { done: parts.done, total: parts.total })}</p>
       {/* The part that runs, unless the headline already names it. */}
       {running && <p className="delivery-part">{partText(running, t)}</p>}

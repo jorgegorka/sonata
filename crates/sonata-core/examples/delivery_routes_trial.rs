@@ -33,7 +33,7 @@ use sonata_core::{
         RunView, Session, SetupStatus, TurnState, Visit, BOT_PROGRAMS_RUNNING, COPY_PROGRAMS_LEFT,
         COPY_PROGRAMS_STOPPED, REVIEW_NOT_SKIPPED, USER,
     },
-    orchestration::{Executor, Orchestration, TaskState},
+    orchestration::{ExecutionMode, Executor, Orchestration, PartsAction, TaskState},
     paths::AppPaths,
     receipts::RecordedReceipt,
     runtime::{
@@ -4431,6 +4431,13 @@ impl Ctx<'_> {
                 tokio::time::sleep(POLL).await;
                 continue;
             }
+            // This opt-in scenario explicitly acts as the PM approving the plan and choosing run-all.
+            // It never resumes a paused mode or answers a task's review on behalf of the PM.
+            if scenario == Scenario::LargeFeature {
+                if let Err(error) = self.approve_trial_parts(&seen.item.id) {
+                    return Ended::GaveUp(error);
+                }
+            }
             // Needing the PM with no pause and no question: a bot waits on a dialog in its terminal. The harness
             // answers no dialog; it records what the PM sees.
             if seen.item.state != state {
@@ -4461,6 +4468,41 @@ impl Ctx<'_> {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    fn approve_trial_parts(&self, task: &str) -> Res<()> {
+        let engine = self.scoped(&[("work_items", task)])?;
+        for view in engine.list_orchestrations().map_err(why)? {
+            let run = view.run;
+            if run.status != sonata_core::orchestration::Status::Active
+                || !run.control.as_ref().is_some_and(|c| !c.approved && !c.legacy && c.decisions.is_empty())
+                || !self.store().root_task_of_session(&run.session_id).map_err(why)?.is_some_and(|w| w.id == task)
+            {
+                continue;
+            }
+            let approved = self.pm(
+                Scenario::LargeFeature,
+                "approve_task_plan",
+                Plan::Planned,
+                json!({"task": task, "plan": run}),
+                engine.control_parts(&run.id, run.revision, PartsAction::ApprovePlan, None).map_err(why),
+            )?;
+            self.pm(
+                Scenario::LargeFeature,
+                "run_all_parts",
+                Plan::Planned,
+                json!({"task": task, "plan": approved.id, "revision": approved.revision}),
+                engine
+                    .control_parts(
+                        &approved.id,
+                        approved.revision,
+                        PartsAction::Start { mode: ExecutionMode::All },
+                        None,
+                    )
+                    .map_err(why),
+            )?;
+        }
+        Ok(())
     }
 
     /// Looks at the parts of the delivery `seen`: records them for the one-at-a-time check and snapshots the Overview
@@ -5814,7 +5856,7 @@ impl Ctx<'_> {
 
     // -- Scenario: a large feature, in parts
 
-    /// A Large feature: the PM approves the spec the first time it comes; then the writer plans the parts, each a
+    /// A Large feature: the PM approves the spec, approves the task plan, and chooses run-all. Each part is a
     /// Quick fix run in turn in the delivery's turn on the project's branch, and the requirements check covers
     /// everything approved. Writes what it saw to `large-feature.json` in the trial folder.
     async fn large_feature(&self) -> Res<String> {

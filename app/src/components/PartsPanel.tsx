@@ -1,0 +1,100 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import ReactMarkdown from "react-markdown";
+import { ofOtherProject, type Orchestration, type PartsAction } from "../api";
+import { useProjectApi } from "../projectContext";
+import { useAct } from "./useAct";
+import { MessageLink } from "./MessageLink";
+import ReceiptDetails from "./ReceiptDetails";
+import { opensPrograms } from "../files";
+
+export function usePartsPlans(onError: (error: unknown) => void) {
+  const api = useProjectApi();
+  const [plans, setPlans] = useState<Orchestration[]>([]);
+  const errors = useRef(onError); errors.current = onError;
+  const refresh = useRef(() => {});
+  const reload = useCallback(() => refresh.current(), []);
+  useEffect(() => {
+    let live = true, reading = false, again = false;
+    let stop: (() => void) | undefined;
+    const read = async () => {
+      if (reading) { again = true; return; }
+      reading = true;
+      do {
+        again = false;
+        try {
+          const rows = await api.listOrchestrations();
+          if (live) setPlans((rows ?? []).filter(r => r.control && r.status === "active"));
+        } catch (e) { if (live) errors.current(e); }
+      } while (live && again);
+      reading = false;
+    };
+    refresh.current = () => { void read(); };
+    setPlans([]); void read();
+    api.onUiEvent(event => {
+      if (!ofOtherProject(event, api.projectId) && ["orchestration_changed", "work_items_changed"].includes(event.type)) void read();
+    }).then(unlisten => { if (live) stop = unlisten; else unlisten(); }).catch(e => { if (live) errors.current(e); });
+    return () => { live = false; stop?.(); };
+  }, [api]);
+  return { plans, reload };
+}
+
+export default function PartsPanel({ run, taskKey, onChanged, onError }: {
+  run: Orchestration; taskKey?: string; onChanged: () => void; onError: (e: unknown) => void;
+}) {
+  const api = useProjectApi(), { t } = useTranslation();
+  const { busy, act } = useAct(onError);
+  const [comment, setComment] = useState("");
+  const control = run.control;
+  if (!control || run.status !== "active") return null;
+  const next = run.tasks.find(task => task.state !== "succeeded");
+  const reviewing = taskKey ? run.tasks.find(task => task.spec.key === taskKey) : next;
+  const running = run.tasks.some(task => task.state === "running");
+  const approved = control.approved || control.legacy;
+  const submit = (action: PartsAction) => act(async () => {
+    await api.controlParts(run.id, run.revision, action); setComment(""); onChanged();
+  });
+  const review = reviewing?.state === "awaiting_review" && reviewing.result_message_id;
+  return <section className="parts-controls" aria-label={t("parts.title")}>
+    {!taskKey && <>
+      <h3>{t("parts.title")}</h3>
+      <p>{t(control.changes_requested ? "parts.revisingPlan" : !approved ? "parts.approvalNeeded" : control.mode === "all" ? "parts.modeAll" : "parts.modeOne")}</p>
+      {control.legacy && <p className="muted">{t("parts.existingHeld")}</p>}
+      <ol className="parts-plan">{run.tasks.map(task => <li key={task.spec.key}>
+        <details><summary>{task.spec.title} · {t(task.state === "waiting" ? "work.pending" : task.state === "awaiting_review" ? "parts.awaitingReview" : `orchestration.state.${task.state}`)}</summary>
+          <p>{task.spec.instructions}</p>
+          <ul>{task.spec.acceptance_criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul>
+          {task.spec.depends_on.length > 0 && <p>{t("orchestration.dependencies", { names: task.spec.depends_on.map(key => run.tasks.find(part => part.spec.key === key)?.spec.title ?? key).join(", ") })}</p>}
+          {task.result && <ReactMarkdown components={{ a: MessageLink }}>{task.result}</ReactMarkdown>}
+        </details>
+      </li>)}</ol>
+      {next && <p>{t("parts.next", { title: next.spec.title })}</p>}
+      {!approved && <div className="task-actions"><button disabled={busy || running || control.changes_requested} onClick={() => submit({ kind: "approve_plan" })}>{t("parts.approvePlan")}</button></div>}
+      {approved && next?.state === "waiting" && !running && <div className="task-actions">
+        <button disabled={busy} onClick={() => submit({ kind: "start", mode: "one" })}>{t("parts.startOne")}</button>
+        <button disabled={busy} onClick={() => submit({ kind: "start", mode: "all" })}>{t("parts.startAll")}</button>
+      </div>}
+      {running && <div className="task-actions">
+        {control.mode === "all" ? <button disabled={busy} onClick={() => submit({ kind: "pause" })}>{t("parts.pause")}</button>
+          : <button disabled={busy || !approved} onClick={() => submit({ kind: "start", mode: "all" })}>{t("parts.startAll")}</button>}
+      </div>}
+    </>}
+    {review && <>
+      <p role="status">{t("parts.reviewNeeded", { title: reviewing.spec.title })}</p>
+      {reviewing.result && <div className="markdown"><ReactMarkdown components={{ a: MessageLink }}>{reviewing.result}</ReactMarkdown></div>}
+      <ReceiptDetails receipts={reviewing.receipts} messageId={review} onError={onError} />
+      {reviewing.attachments.length > 0 && <ul className="attachments">{reviewing.attachments.map((file, i) => <li key={file.path} className="attachment">
+        <span className="attachment-name">{file.name}</span>
+        <button disabled={busy} onClick={() => act(() => api.openAttachment(review, i, opensPrograms(file.name)))}>{t(opensPrograms(file.name) ? "message.reveal" : "message.open")}</button>
+      </li>)}</ul>}
+      <button disabled={busy || running || !run.approvable_tasks?.includes(reviewing.spec.key)} onClick={() => submit({ kind: "approve_task", task: reviewing.spec.key, result_message_id: review })}>{t("parts.approveTask")}</button>
+      <p className="muted">{t("parts.approvalDoesNotStart")}</p>
+    </>}
+    {((!taskKey && !running && !approved) || review) && <div className="parts-feedback">
+      <label>{t("parts.feedback")}<textarea value={comment} onChange={event => setComment(event.target.value)} /></label>
+      <button disabled={busy || running || !comment.trim()} onClick={() => submit(review
+        ? { kind: "revise_task", task: reviewing!.spec.key, result_message_id: review, comment }
+        : { kind: "revise_plan", comment })}>{t("parts.requestChanges")}</button>
+    </div>}
+  </section>;
+}

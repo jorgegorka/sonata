@@ -156,6 +156,7 @@ impl Engine {
             | BridgeCommand::OrchestrationShow { .. }
             | BridgeCommand::OrchestrationUpdate { .. }
             | BridgeCommand::OrchestrationFinish { .. }
+            | BridgeCommand::OrchestrationControl { .. }
             | BridgeCommand::OrchestrationCancel { .. }) => self.bridge_orchestration(&req.pane_id, command).await,
             BridgeCommand::OrchestrationPropose { workflow, title, why, body, files, review } => {
                 let suggestion = super::proposals::Suggestion { workflow, title, why, request: body, files, review };

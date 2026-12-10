@@ -1,0 +1,82 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Orchestration, OrchestrationTask } from "../api";
+import i18n from "../i18n";
+import PartsPanel from "./PartsPanel";
+
+const bridge = vi.hoisted(() => ({ invoke: vi.fn().mockResolvedValue({}) }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: bridge.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const part = (key: string, state: OrchestrationTask["state"] = "waiting"): OrchestrationTask => ({
+  spec: { key, title: key, instructions: `Build ${key}`, acceptance_criteria: [`spec:${key}`], executor: { kind: "workflow", name: "Dev: Quick fix" }, depends_on: [], files: [] },
+  state, session_id: null, workflow_run_id: null, request_message_id: null, result_message_id: state === "awaiting_review" ? "result-1" : null,
+  result: state === "awaiting_review" ? "Implemented and reviewed." : null, attachments: [], review: null, archived_at: null,
+});
+const plan = (): Orchestration => ({
+  id: "plan", project_id: "default", session_id: "planner", request_message_id: "request", title: "Export", goal: "Export notes", revision: 3,
+  status: "active", control: { approved: false, materialized: false, legacy: false, mode: null, released_task: null },
+  tasks: [part("button"), part("rows")], executions: [], approvable_tasks: ["button"], final_message_id: null, final_report: null, final_files: [], created_at: "now", ended_at: null,
+});
+let root: Root, host: HTMLDivElement;
+const changed = vi.fn(), failed = vi.fn();
+beforeAll(() => i18n.changeLanguage("en"));
+afterEach(async () => { await act(async () => root?.unmount()); host?.remove(); vi.clearAllMocks(); });
+async function mount(run: Orchestration, taskKey?: string) {
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root.render(<PartsPanel run={run} taskKey={taskKey} onChanged={changed} onError={failed} />));
+}
+const button = (label: string) => [...host.querySelectorAll("button")].find(b => b.textContent === label);
+async function click(label: string) { await act(async () => button(label)!.click()); }
+
+describe("delivery task controls", () => {
+  it("shows the entire draft, and approving it sends no start authorization", async () => {
+    await mount(plan());
+    expect(host.textContent).toContain("Build button");
+    expect(host.textContent).toContain("Build rows");
+    expect(button("Work on all tasks")).toBeUndefined();
+    await click("Approve task plan");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "approve_plan" } });
+    expect(changed).toHaveBeenCalledOnce();
+  });
+  it.each([ ["Work one task at a time", "one"], ["Work on all tasks", "all"] ])("%s grants only its selected mode", async (label, mode) => {
+    const run = plan(); run.control!.approved = true; run.control!.materialized = true;
+    await mount(run); await click(label);
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "start", mode } });
+  });
+  it("binds task approval to the current result and offers no start before review", async () => {
+    const run = plan(); run.control!.approved = true; run.control!.mode = "one"; run.tasks[0] = part("button", "awaiting_review");
+    await mount(run);
+    expect(button("Work on all tasks")).toBeUndefined();
+    expect(button("Work one task at a time")).toBeUndefined();
+    await click("Approve task");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3,
+      action: { kind: "approve_task", task: "button", result_message_id: "result-1" } });
+  });
+  it("sends feedback for the same result and requires nonempty feedback", async () => {
+    const run = plan(); run.tasks[0] = part("button", "awaiting_review");
+    await mount(run, "button");
+    expect(button("Request changes")!.disabled).toBe(true);
+    await act(async () => {
+      const field = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Fix keyboard navigation");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Request changes");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3,
+      action: { kind: "revise_task", task: "button", result_message_id: "result-1", comment: "Fix keyboard navigation" } });
+  });
+  it("can stop automatic advancement while the current task runs", async () => {
+    const run = plan(); run.control!.approved = true; run.control!.mode = "all"; run.tasks[0].state = "running";
+    await mount(run); await click("Pause after this task");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "pause" } });
+  });
+  it("cannot approve a plan that is still being revised", async () => {
+    const run = plan(); run.control!.changes_requested = true;
+    await mount(run);
+    expect(button("Approve task plan")!.disabled).toBe(true);
+    expect(host.textContent).toContain("Revising the task plan");
+  });
+});

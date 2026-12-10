@@ -1478,5 +1478,24 @@
     "discarded": "Verworfen",
     "empty": "Noch keine Lektionen. Ein Prüfer schlägt eine vor, wenn eine Änderung, um die er gebeten hat, etwas gezeigt hat.",
     "deleteConfirm": "Diese Lektion löschen? Das lässt sich nicht rückgängig machen."
+  },
+  "parts": {
+    "title": "Aufgabenplan",
+    "approvalNeeded": "Genehmige den Plan, um seine ausstehenden Unteraufgaben zu erstellen. Die Umsetzung beginnt noch nicht.",
+    "modeAll": "Alle Aufgaben werden der Reihe nach bearbeitet.",
+    "modeOne": "Eine Aufgabe nach der anderen. Jedes Ergebnis wartet auf deine Prüfung.",
+    "existingHeld": "Bestehende Aufgaben warten. Wähle, wie es weitergeht; abgeschlossene Arbeit bleibt erhalten.",
+    "next": "Nächste Aufgabe: {{title}}",
+    "approvePlan": "Aufgabenplan genehmigen",
+    "startOne": "Eine Aufgabe bearbeiten",
+    "startAll": "Alle Aufgaben bearbeiten",
+    "pause": "Nach dieser Aufgabe pausieren",
+    "reviewNeeded": "Bereit für deine Prüfung: {{title}}",
+    "approveTask": "Aufgabe genehmigen",
+    "approvalDoesNotStart": "Die Genehmigung startet die nächste Aufgabe nicht.",
+    "feedback": "Feedback",
+    "requestChanges": "Änderungen anfordern",
+    "revisingPlan": "Der Aufgabenplan wird anhand deines Feedbacks überarbeitet.",
+    "awaitingReview": "Wartet auf deine Prüfung"
   }
 }

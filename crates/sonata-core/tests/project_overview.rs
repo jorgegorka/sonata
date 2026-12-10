@@ -530,6 +530,14 @@ async fn large_feature_with_parts(p: &Project) -> (WorkItem, PathBuf) {
     let held = submit(p, &plan, result("Two parts.", &[], None, Some(Verdict::Passed))).await;
     finish_turn(&p.h, &pane(&p.h, &plan)).await;
     assert!(held.ok, "{held:?}");
+    use sonata_core::orchestration::{ExecutionMode, PartsAction};
+    let parts =
+        p.h.engine.list_orchestrations().unwrap().into_iter().find(|r| r.run.session_id == plan.id).unwrap().run;
+    let approved = p.h.engine.control_parts(&parts.id, parts.revision, PartsAction::ApprovePlan, None).unwrap();
+    p.h.engine
+        .control_parts(&parts.id, approved.revision, PartsAction::Start { mode: ExecutionMode::All }, None)
+        .unwrap();
+    settle().await;
     (task, copy)
 }
 

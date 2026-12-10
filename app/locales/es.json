@@ -1478,5 +1478,24 @@
     "discarded": "Descartada",
     "empty": "Aún no hay lecciones. Un revisor propone una cuando un cambio que pidió enseñó algo.",
     "deleteConfirm": "¿Eliminar esta lección? No se puede deshacer."
+  },
+  "parts": {
+    "title": "Plan de tareas",
+    "approvalNeeded": "Aprueba el plan para crear sus subtareas pendientes. La implementación todavía no empieza.",
+    "modeAll": "Trabajando en todas las tareas en orden.",
+    "modeOne": "Una tarea cada vez. Cada resultado espera tu revisión.",
+    "existingHeld": "Las tareas existentes están en espera. Elige cómo continuar; se conserva el trabajo terminado.",
+    "next": "Siguiente tarea: {{title}}",
+    "approvePlan": "Aprobar plan de tareas",
+    "startOne": "Trabajar una tarea cada vez",
+    "startAll": "Trabajar en todas las tareas",
+    "pause": "Pausar después de esta tarea",
+    "reviewNeeded": "Listo para tu revisión: {{title}}",
+    "approveTask": "Aprobar tarea",
+    "approvalDoesNotStart": "Aprobar no inicia la siguiente tarea.",
+    "feedback": "Comentarios",
+    "requestChanges": "Solicitar cambios",
+    "revisingPlan": "Revisando el plan de tareas con tus comentarios.",
+    "awaitingReview": "Esperando tu revisión"
   }
 }

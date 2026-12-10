@@ -153,6 +153,9 @@ pub struct Orchestration {
     pub goal: String,
     pub revision: i64,
     pub status: Status,
+    /// Present only on user-controlled delivery parts. Draft tasks stay in the plan until approval creates cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<PartsControl>,
     pub tasks: Vec<Task>,
     pub final_message_id: Option<String>,
     pub final_report: Option<String>,
@@ -161,6 +164,62 @@ pub struct Orchestration {
     pub final_receipts: Vec<crate::receipts::RecordedReceipt>,
     pub created_at: String,
     pub ended_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    One,
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartsControl {
+    pub approved: bool,
+    #[serde(default)]
+    pub changes_requested: bool,
+    pub materialized: bool,
+    /// Existing cards are retained on upgrade without inventing a historical approval.
+    pub legacy: bool,
+    pub mode: Option<ExecutionMode>,
+    pub released_task: Option<String>,
+    pub decisions: Vec<ControlDecision>,
+}
+
+impl PartsControl {
+    pub fn new(legacy: bool) -> Self {
+        Self {
+            approved: false,
+            changes_requested: false,
+            materialized: legacy,
+            legacy,
+            mode: None,
+            released_task: None,
+            decisions: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlDecision {
+    pub at: String,
+    pub user_message_id: Option<String>,
+    pub revision: i64,
+    pub action: PartsAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_tasks: Option<Vec<TaskSpec>>,
+}
+
+/// Both native UI and user-requested CLI actions use this contract. Ordinary bot updates cannot grant these rights.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PartsAction {
+    ApprovePlan,
+    RevisePlan { comment: String },
+    Start { mode: ExecutionMode },
+    Pause,
+    ApproveTask { task: String, result_message_id: String },
+    ReviseTask { task: String, result_message_id: String, comment: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +234,7 @@ pub struct OrchestrationView {
     #[serde(flatten)]
     pub run: Orchestration,
     pub executions: Vec<TaskView>,
+    pub approvable_tasks: Vec<String>,
 }
 
 pub fn validate_graph(tasks: &[Task]) -> Result<()> {
@@ -251,6 +311,10 @@ pub fn check_retries(tasks: &[Task]) -> Result<()> {
 }
 
 pub fn block_dependents(run: &mut Orchestration) {
+    // Controlled plans stop as a whole; retain the pending cards so user-requested repairs can release them later.
+    if run.control.is_some() {
+        return;
+    }
     loop {
         let failed: HashSet<_> = run
             .tasks
@@ -279,9 +343,38 @@ pub fn ready(run: &Orchestration, task: &Task) -> bool {
     run.status == Status::Active
         && task.state == TaskState::Waiting
         && !task.spec.manual_start
+        && controlled_ready(run, task)
         && task
             .spec
             .depends_on
             .iter()
             .all(|key| run.tasks.iter().any(|t| t.spec.key == *key && t.state == TaskState::Succeeded))
+}
+
+fn controlled_ready(run: &Orchestration, task: &Task) -> bool {
+    let Some(control) = &run.control else { return true };
+    if !(control.approved || control.legacy) || !control.materialized {
+        return false;
+    }
+    // Acceptance, not just execution finishing, releases the next part, including independent parts.
+    let next = run.tasks.iter().find(|t| t.state != TaskState::Succeeded);
+    if next.is_none_or(|t| t.spec.key != task.spec.key) {
+        return false;
+    }
+    match control.mode {
+        Some(ExecutionMode::All) => true,
+        Some(ExecutionMode::One) => control.released_task.as_deref() == Some(task.spec.key.as_str()),
+        None => false,
+    }
+}
+
+pub fn validate_part_order(tasks: &[Task]) -> Result<()> {
+    let mut before = HashSet::new();
+    for task in tasks {
+        if task.spec.depends_on.iter().any(|key| !before.contains(key)) {
+            return Err(invalid("Order the parts with every prerequisite before the task that needs it."));
+        }
+        before.insert(task.spec.key.clone());
+    }
+    Ok(())
 }

@@ -221,10 +221,18 @@ export interface OrchestrationExecution extends OrchestrationTask { session_ids:
 export interface Orchestration {
   id: string; project_id: string; session_id: string; request_message_id: string;
   title: string; goal: string; revision: number; status: "active" | "completed" | "cancelled";
+  control?: { approved: boolean; changes_requested?: boolean; materialized: boolean; legacy: boolean; mode: "one" | "all" | null; released_task: string | null };
   tasks: OrchestrationTask[]; executions: OrchestrationExecution[];
+  approvable_tasks?: string[];
   final_message_id: string | null; final_report: string | null; final_files: Attachment[]; final_receipts?: RecordedReceipt[];
   created_at: string; ended_at: string | null;
 }
+
+export type PartsAction = { kind: "approve_plan" | "pause" }
+  | { kind: "revise_plan"; comment: string }
+  | { kind: "start"; mode: "one" | "all" }
+  | { kind: "approve_task"; task: string; result_message_id: string }
+  | { kind: "revise_task"; task: string; result_message_id: string; comment: string };
 
 export interface WorkItem {
   id: string; project_id: string; parent_id: string | null; title: string; instructions: string;
@@ -1079,6 +1087,8 @@ export function projectApi(projectId?: string) {
   dismissProblem: (problemId: string) => invoke<ProblemReport[]>("dismiss_problem", { problemId }),
   createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
+  controlParts: (runId: string, revision: number, action: PartsAction) =>
+    invoke<Orchestration>("control_parts", { runId, revision, action }),
   archiveWorkItem: (taskId: string, archived: boolean) => invoke<void>("archive_work_item", { taskId, archived }),
   cancelWorkItem: (taskId: string) => invoke<void>("cancel_work_item", { taskId }),
   listOrchestrations: () => invoke<Orchestration[]>("list_orchestrations"),

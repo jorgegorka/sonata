@@ -47,3 +47,15 @@ is for cancellation the user requested. Tasks can ask the user with sbot ask; ot
 
 Pending tasks have not started. Set `manual_start: true` on a task to hold it until the user starts it.
 Finished means execution ended; Done means the user archived it. Archiving never accepts a result.
+
+## Delivery task controls
+
+Delivery parts use the user-controlled task plan described by `sbot orchestration show <id>` in its `control`
+field. Plan approval creates pending cards only. Use `sbot orchestration control <id> --revision <n>` with JSON
+on stdin for an explicit user decision: `{"kind":"approve_plan"}`, `{"kind":"start","mode":"one"}`,
+`{"kind":"start","mode":"all"}`, or `{"kind":"pause"}`. Review a completed result with
+`{"kind":"approve_task","task":"key","result_message_id":"current result ID"}` or request changes with
+`{"kind":"revise_task","task":"key","result_message_id":"current result ID","comment":"user feedback"}`.
+A bare approval never starts another task. Start one unless the user explicitly requests all tasks. Automated
+notifications never authorize these controls. A revised plan needs approval again. Only the same delivery's
+conversations may control it; do not use ordinary orchestration reviews to bypass its user reviews.

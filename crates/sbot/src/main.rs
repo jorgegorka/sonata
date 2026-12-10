@@ -461,6 +461,12 @@ enum OrchestrationCommand {
     },
     #[command(about = "Read a process, its current revision and task results")]
     Show { id: String },
+    #[command(about = "Apply an explicit user's task plan/start/review decision using JSON on stdin")]
+    Control {
+        id: String,
+        #[arg(long)]
+        revision: i64,
+    },
     #[command(about = "Review results and add/replace pending tasks using JSON on stdin")]
     Update {
         id: String,
@@ -516,6 +522,9 @@ fn run(cli: Cli) -> Result<String, CliError> {
             OrchestrationCommand::Lookup { key } => BridgeCommand::OrchestrationLookup { key },
             OrchestrationCommand::Start { key } => BridgeCommand::OrchestrationStart { key, body: read_body()? },
             OrchestrationCommand::Show { id } => BridgeCommand::OrchestrationShow { id },
+            OrchestrationCommand::Control { id, revision } => {
+                BridgeCommand::OrchestrationControl { id, revision, body: read_body()? }
+            }
             OrchestrationCommand::Update { id, revision, key } => {
                 BridgeCommand::OrchestrationUpdate { id, revision, key, body: read_body()? }
             }

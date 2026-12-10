@@ -58,7 +58,8 @@ the last delivery ended.
   the PM's, and kills it when the scenario ends.
 - `large-feature`, **only when named**: a Large feature task asking for two separate changes to the page (a total
   line and a free shipping note), with three acceptance points. The PM approves the spec the first time it comes.
-  Then the writer plans the parts, each part runs Dev: Quick fix in turn within the delivery's turn on the project's
+  Then the writer plans the parts; the harness records the PM's plan approval and explicit run-all choice. Each
+  part runs Dev: Quick fix in turn within the delivery's turn on the project's
   branch, and the requirements check covers every approved requirement. Name `setup` with it, so that a known
   failing test can be accepted as failed before the change.
 

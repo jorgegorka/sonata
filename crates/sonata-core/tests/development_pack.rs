@@ -271,9 +271,9 @@ fn the_plan_step_hands_in_its_plan_once_and_leaves_the_parts_to_sonata() {
     let mut steps = file.workflows.iter().flat_map(|w| &w.definition.steps);
     let plan = steps.find(|s| s.automatic_child_review).expect("the step that plans the parts");
     for rule in [
-        "Right after starting them, hand in once with `sbot result --verdict passed`",
-        "Sonata tells you only if a part fails or is blocked",
-        "hand in `--verdict blocked` and say what went wrong",
+        "Right after submitting the plan, hand in once with `sbot result --verdict passed`",
+        "A failure, blocker or unresolved question stops advancement for the whole plan",
+        "user must approve it again",
         "Don't write to the user about the parts",
         "The result describes the plan, never its progress",
     ] {

@@ -216,6 +216,29 @@ impl Engine {
             }
         }
         drop(live);
+        for run in self.store.list_orchestrations()?.into_iter().filter(|r| r.status == orch::Status::Active) {
+            let Some(control) = &run.control else { continue };
+            let next = run.tasks.iter().find(|t| t.state != orch::TaskState::Succeeded);
+            let needs_user = !(control.approved || control.legacy)
+                || next.is_some_and(|t| match t.state {
+                    orch::TaskState::Waiting => {
+                        control.mode != Some(orch::ExecutionMode::All)
+                            && control.released_task.as_deref() != Some(t.spec.key.as_str())
+                    }
+                    orch::TaskState::Running => false,
+                    _ => true,
+                });
+            let parent = self.store.work_item_of_session(&run.session_id)?;
+            for item in &mut items {
+                if item.archived_at.is_none()
+                    && (needs_user && Some(&item.id) == parent.as_ref()
+                        || item.orchestration_id.as_deref() == Some(run.id.as_str())
+                            && item.execution.as_ref().is_some_and(|t| t.state == orch::TaskState::AwaitingReview))
+                {
+                    item.state = "needs_you".into();
+                }
+            }
+        }
         loop {
             let parents: HashSet<String> =
                 items.iter().filter(|w| w.state == "needs_you").filter_map(|w| w.parent_id.clone()).collect();
@@ -408,6 +431,7 @@ impl Engine {
                 goal: if parent.instructions.is_empty() { parent.title.clone() } else { parent.instructions.clone() },
                 revision: 1,
                 status: orch::Status::Active,
+                control: None,
                 tasks: children,
                 final_message_id: None,
                 final_report: None,

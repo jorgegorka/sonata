@@ -123,13 +123,17 @@ than the writer are recommended, not required: bots of one company work too. The
 | **Dev: Quick fix** | A small, clear change. A bot makes it and another reviews it. |
 | **Dev: Fix a defect** | Something that doesn't work. A bot commits a test that fails because of the defect, another bot, ideally from another AI company, confirms it, then the defect is fixed and the review sees the same test pass. |
 | **Dev: Feature** | A change to agree on first. A bot writes a spec, another reviews it and you approve it; then the change is made, reviewed, and every requirement you approved is checked. |
-| **Dev: Large feature** | A Feature too big for one go. After your approval it is split into parts, built and reviewed one at a time. |
+| **Dev: Large feature** | A Feature too big for one go. Approve the spec, review the task plan, then choose to start one task at a time or run all tasks sequentially. |
 
 While a delivery runs:
 
 - **Approve the spec** waits for you on the Overview and in the task. Choose **Approve**, or
   **Request changes** with a note. Sonata records who approved which version of the spec, and
   asks again if it changes.
+- **Approve task plan** creates one pending subtask per part. **Work one task at a time** runs one
+  through implementation and bot review, then waits for your approval; starting the next is a
+  separate action. **Work on all tasks** advances after each bot review passes. You can
+  pause after the current task or request changes on a result.
 - Reviews can send the work back up to three times, and the final check twice. When the rounds
   run out, the delivery waits for you.
 - **One branch for the project.** Sonata keeps one copy of the code for the project, on a

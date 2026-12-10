@@ -26,6 +26,27 @@ fn fingerprint<T: Serialize>(input: &T) -> Result<String> {
 }
 
 impl Engine {
+    pub fn control_parts(
+        &self,
+        id: &str,
+        revision: i64,
+        action: orch::PartsAction,
+        user_message: Option<&str>,
+    ) -> Result<Orchestration> {
+        self.store.require_active()?;
+        if matches!(action, orch::PartsAction::ApprovePlan | orch::PartsAction::Start { .. }) {
+            let run = self.store.get_orchestration(id)?;
+            for task in &run.tasks {
+                unchanged("task plan", &task.inputs)?;
+            }
+        }
+        let run = self.store.control_parts(id, revision, &action, user_message)?;
+        self.emit_orchestration(&run);
+        self.dispatch_orchestration(id)?;
+        self.reconcile_work_items()?;
+        self.store.get_orchestration(id)
+    }
+
     pub(super) fn prepare_orchestration_tasks(
         &self,
         session: &Session,
@@ -97,8 +118,15 @@ impl Engine {
         if key.trim().is_empty() || plan.title.trim().is_empty() || plan.goal.trim().is_empty() {
             return Err(invalid("An operation key, title and goal are required."));
         }
-        let (tasks, mut snapshots) = self.prepare_orchestration_tasks(&session, plan.tasks)?;
+        let (mut tasks, mut snapshots) = self.prepare_orchestration_tasks(&session, plan.tasks)?;
         orch::validate_graph(&tasks)?;
+        let control = self.store.user_controls_parts(session_id)?.then(|| orch::PartsControl::new(false));
+        if control.is_some() {
+            orch::validate_part_order(&tasks)?;
+            for task in &mut tasks {
+                task.spec.manual_start = false;
+            }
+        }
         let run = Orchestration {
             id: new_id(),
             project_id: session.project_id,
@@ -108,6 +136,7 @@ impl Engine {
             goal: plan.goal,
             revision: 1,
             status: Status::Active,
+            control,
             tasks,
             final_message_id: None,
             final_report: None,
@@ -208,6 +237,11 @@ impl Engine {
                 if let Some(lessons) = self.lessons_for(&run.project_id, &brief)? {
                     body.push_str(&format!("\n\n{lessons}"));
                 }
+            }
+        }
+        if run.control.is_some() {
+            if let Some(feedback) = &task.review {
+                body.push_str(&format!("\n\nUser-requested revision of this same task: {}\nPrevious result: {}\nRun the implementation and independent review again.", quote(feedback), quote(task.result.as_deref().unwrap_or(""))));
             }
         }
         body.push_str("\n\nUse sbot result only when this execution is complete. Progress replies and questions do not finish this task. The parent task will review your result. You may create subtasks with sbot orchestration; wait for their results before finishing.");
@@ -400,7 +434,8 @@ impl Engine {
                 Ok(TaskView { task: task.clone(), session_ids: ids })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(OrchestrationView { run, executions })
+        let approvable_tasks = self.store.approvable_parts(id)?;
+        Ok(OrchestrationView { run, executions, approvable_tasks })
     }
 
     pub fn list_orchestrations(&self) -> Result<Vec<OrchestrationView>> {
@@ -594,6 +629,33 @@ impl Engine {
 
     pub(super) async fn bridge_orchestration(&self, pane: &str, command: BridgeCommand) -> BridgeResponse {
         let Some((caller, flight)) = self.caller(pane).await else { return super::messaging::not_a_bot() };
+        if let BridgeCommand::OrchestrationControl { id, revision, body } = &command {
+            if !on_users_turn(flight.as_ref())
+                || flight
+                    .as_ref()
+                    .is_some_and(|f| self.store.get_message(&f.message_id).ok().flatten().is_some_and(|m| is_event(&m)))
+            {
+                return refuse(
+                    ErrorCode::NotAllowed,
+                    "Task plan controls require an explicit user request, never a bot event.",
+                );
+            }
+            let result = (|| -> Result<String> {
+                let run = self.store.get_orchestration(id)?;
+                let owner = self.store.root_task_of_session(&run.session_id)?;
+                let caller_root = self.store.root_task_of_session(&caller.session_id)?;
+                if owner.is_none() || owner.as_ref().map(|w| &w.id) != caller_root.as_ref().map(|w| &w.id) {
+                    return Err(invalid("Control this plan from its delivery's conversation."));
+                }
+                let action = serde_json::from_str::<orch::PartsAction>(body)?;
+                let run = self.control_parts(id, *revision, action, flight.as_ref().map(|f| f.message_id.as_str()))?;
+                Ok(serde_json::to_string_pretty(&run)?)
+            })();
+            return match result {
+                Ok(text) => BridgeResponse::output(text),
+                Err(e) => refuse(ErrorCode::BadRequest, e.to_string()),
+            };
+        }
         let id = match &command {
             BridgeCommand::OrchestrationShow { id }
             | BridgeCommand::OrchestrationUpdate { id, .. }

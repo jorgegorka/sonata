@@ -9,7 +9,7 @@ use bridge_proto::{BridgeCommand, BridgeResponse};
 use serde_json::{json, Value};
 use sonata_core::engine::{BuiltinPack, BuiltinPackOutcome, ImportMode, ImportProvider, ImportProviders, ItemStatus};
 use sonata_core::model::*;
-use sonata_core::orchestration::{Executor, Orchestration, TaskState};
+use sonata_core::orchestration::{ExecutionMode, Executor, Orchestration, PartsAction, TaskState};
 use sonata_core::overview::{FailedBefore, ProofView};
 use sonata_core::receipts::RecordedReceipt;
 use sonata_core::store::Store;
@@ -593,8 +593,8 @@ struct Planned {
     start: String,
 }
 
-async fn large_feature_planned(p: &Project) -> Planned {
-    use TaskState::{Running, Waiting};
+async fn large_feature_draft(p: &Project) -> Planned {
+    use TaskState::Waiting;
     let task = start(p, "Dev: Large feature", "Export notes as CSV").await;
     let copy = copy_of(p, &task);
     let run = run_of(&task);
@@ -621,8 +621,251 @@ async fn large_feature_planned(p: &Project) -> Planned {
     );
     let [parts] = &p.h.engine.list_orchestrations().unwrap()[..] else { panic!("one plan") };
     let parts = parts.run.clone();
-    assert_eq!(part_states(p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    assert_eq!(part_states(p, &parts), [("button".into(), Waiting), ("rows".into(), Waiting)]);
     Planned { task, copy, spec, plan, parts, start }
+}
+
+fn control(p: &Project, parts: &Orchestration, action: PartsAction) -> Orchestration {
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    p.h.engine.control_parts(&run.id, run.revision, action, None).unwrap()
+}
+
+async fn large_feature_planned(p: &Project) -> Planned {
+    let mut planned = large_feature_draft(p).await;
+    control(p, &planned.parts, PartsAction::ApprovePlan);
+    planned.parts = control(p, &planned.parts, PartsAction::Start { mode: ExecutionMode::All });
+    planned
+}
+
+#[tokio::test]
+async fn task_plan_approval_creates_cards_once_without_starting_and_survives_recovery() {
+    let p = project().await;
+    let Planned { task, parts, .. } = large_feature_draft(&p).await;
+    assert!(p
+        .h
+        .engine
+        .list_work_items()
+        .await
+        .unwrap()
+        .iter()
+        .all(|w| w.orchestration_id.as_deref() != Some(&parts.id)));
+    assert!(p
+        .h
+        .engine
+        .control_parts(&parts.id, parts.revision, PartsAction::Start { mode: ExecutionMode::All }, None)
+        .is_err());
+    let approved = control(&p, &parts, PartsAction::ApprovePlan);
+    // Retry the same approval, even with its old revision, must not create duplicates.
+    p.h.engine.control_parts(&parts.id, parts.revision, PartsAction::ApprovePlan, None).unwrap();
+    let cards: Vec<_> =
+        p.h.engine
+            .list_work_items()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.orchestration_id.as_deref() == Some(&parts.id))
+            .collect();
+    assert_eq!(cards.len(), 2);
+    assert!(cards.iter().all(|w| w.parent_id.as_deref() == Some(&task.id) && w.state == "pending"));
+    assert!(p.h.engine.start_work_item(&cards[1].id).is_err(), "cannot pre-authorize a later task");
+    assert!(
+        p.h.engine
+            .control_parts(&parts.id, parts.revision, PartsAction::Start { mode: ExecutionMode::All }, None)
+            .is_err(),
+        "stale start"
+    );
+    let reopened = relaunch(&p.h);
+    reopened.engine.recover().await.unwrap();
+    let recovered = reopened.engine.orchestration_view(&parts.id).unwrap().run;
+    assert_eq!(recovered.control, approved.control);
+    assert!(recovered.tasks.iter().all(|t| t.state == TaskState::Waiting));
+}
+
+#[tokio::test]
+async fn manual_parts_require_user_acceptance_and_a_separate_next_start() {
+    let p = project().await;
+    let Planned { task, copy, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert_eq!(run.tasks[0].state, TaskState::AwaitingReview);
+    assert_eq!(run.tasks[1].state, TaskState::Waiting);
+    assert_eq!(item(&p, &format!("{}:button", parts.id)).await.state, "needs_you");
+    assert!(p
+        .h
+        .engine
+        .control_parts(&run.id, run.revision, PartsAction::Start { mode: ExecutionMode::All }, None)
+        .is_err());
+    assert!(p
+        .h
+        .engine
+        .update_orchestration(
+            &run.id,
+            run.revision,
+            "bot-accept",
+            sonata_core::orchestration::Update {
+                reviews: vec![sonata_core::orchestration::Review {
+                    task: "button".into(),
+                    succeeded: true,
+                    explanation: "Bot says yes".into()
+                }],
+                ..Default::default()
+            },
+            None
+        )
+        .is_err());
+    let result_message_id = run.tasks[0].result_message_id.clone().unwrap();
+    control(&p, &parts, PartsAction::ApproveTask { task: "button".into(), result_message_id });
+    assert_eq!(part_states(&p, &parts), [("button".into(), TaskState::Succeeded), ("rows".into(), TaskState::Waiting)]);
+    assert_eq!(path(&p, run_of(&task)).last().unwrap(), "plan");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    assert_eq!(part_states(&p, &parts)[1].1, TaskState::Running);
+}
+
+#[tokio::test]
+async fn user_feedback_reuses_the_card_and_runs_implementation_and_review_again() {
+    let p = project().await;
+    let Planned { copy, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    let before = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    let old_run = before.tasks[0].workflow_run_id.clone();
+    control(
+        &p,
+        &parts,
+        PartsAction::ReviseTask {
+            task: "button".into(),
+            result_message_id: before.tasks[0].result_message_id.clone().unwrap(),
+            comment: "Make the button accessible by keyboard.".into(),
+        },
+    );
+    let after = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert_eq!(after.tasks[0].state, TaskState::Running);
+    assert_ne!(after.tasks[0].workflow_run_id, old_run);
+    assert_eq!(after.tasks[1].state, TaskState::Waiting);
+    let writer = at(&p, after.tasks[0].workflow_run_id.as_ref().unwrap(), "change", &p.writer).await;
+    assert!(asked(&p, &writer).contains("Make the button accessible by keyboard."));
+    assert_eq!(
+        p.h.engine
+            .list_work_items()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|w| w.orchestration_id.as_deref() == Some(&parts.id))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_existing_automatic_delivery_finishes_its_current_part_and_holds_the_rest() {
+    let p = project().await;
+    let Planned { copy, parts, .. } = large_feature_planned(&p).await;
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    db.execute("UPDATE orchestrations SET data=json_remove(data,'$.control') WHERE id=?1", [&parts.id]).unwrap();
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert!(run.control.as_ref().unwrap().legacy);
+    assert_eq!(run.control.as_ref().unwrap().mode, None);
+    assert_eq!(run.tasks[0].state, TaskState::AwaitingReview);
+    assert_eq!(run.tasks[1].state, TaskState::Waiting);
+}
+
+#[tokio::test]
+async fn task_controls_accept_explicit_chat_requests_but_not_the_planners_original_bot_turn() {
+    let p = project().await;
+    let Planned { plan, parts, .. } = large_feature_draft(&p).await;
+    let denied = submit(
+        &p,
+        &plan,
+        BridgeCommand::OrchestrationControl {
+            id: parts.id.clone(),
+            revision: parts.revision,
+            body: json!({"kind":"approve_plan"}).to_string(),
+        },
+    )
+    .await;
+    assert!(!denied.ok, "a workflow turn cannot approve its own plan");
+    let request =
+        p.h.engine
+            .queue_user_message_to_session(&plan.id, "Approve this task plan and work on all tasks.", &[])
+            .unwrap();
+    p.h.engine.pump_session(&plan.id).await;
+    let approved = submit(
+        &p,
+        &plan,
+        BridgeCommand::OrchestrationControl {
+            id: parts.id.clone(),
+            revision: parts.revision,
+            body: json!({"kind":"approve_plan"}).to_string(),
+        },
+    )
+    .await;
+    assert!(approved.ok, "{approved:?}");
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert!(run.tasks.iter().all(|t| t.state == TaskState::Waiting));
+    let started = submit(
+        &p,
+        &plan,
+        BridgeCommand::OrchestrationControl {
+            id: parts.id.clone(),
+            revision: run.revision,
+            body: json!({"kind":"start","mode":"all"}).to_string(),
+        },
+    )
+    .await;
+    assert!(started.ok, "{started:?}");
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert_eq!(run.tasks[0].state, TaskState::Running);
+    assert_eq!(run.control.as_ref().unwrap().decisions.len(), 2);
+    assert!(run.control.as_ref().unwrap().decisions.iter().all(|d| d.user_message_id.as_deref() == Some(&request.id)));
+}
+
+#[tokio::test]
+async fn revising_a_plan_revokes_start_permission_and_requires_a_new_snapshot_approval() {
+    let p = project().await;
+    let Planned { parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    let requested = control(&p, &parts, PartsAction::RevisePlan { comment: "Make the rows task more specific".into() });
+    assert!(p.h.engine.control_parts(&parts.id, requested.revision, PartsAction::ApprovePlan, None).is_err());
+    let mut rows = requested.tasks[1].spec.clone();
+    rows.instructions = "Build R2, preserving the user's note order.".into();
+    let updated =
+        p.h.engine
+            .update_orchestration(
+                &parts.id,
+                requested.revision,
+                "revised-plan",
+                sonata_core::orchestration::Update { replace: vec![rows], ..Default::default() },
+                None,
+            )
+            .unwrap();
+    assert!(!updated.control.as_ref().unwrap().approved);
+    assert!(p
+        .h
+        .engine
+        .control_parts(&parts.id, updated.revision, PartsAction::Start { mode: ExecutionMode::All }, None)
+        .is_err());
+    let approved = control(&p, &parts, PartsAction::ApprovePlan);
+    assert!(approved.tasks.iter().all(|t| t.state == TaskState::Waiting));
+    assert_eq!(
+        approved.control.unwrap().decisions.last().unwrap().approved_tasks.as_ref().unwrap()[1].instructions,
+        "Build R2, preserving the user's note order."
+    );
+}
+
+#[tokio::test]
+async fn pause_after_current_prevents_automatic_acceptance_and_blocks_unrelated_later_parts() {
+    let p = project().await;
+    let Planned { parts, copy, .. } = large_feature_planned(&p).await;
+    control(&p, &parts, PartsAction::Pause);
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    assert_eq!(
+        part_states(&p, &parts),
+        [("button".into(), TaskState::AwaitingReview), ("rows".into(), TaskState::Waiting)]
+    );
 }
 
 /// The run of the part `key` of `parts`.

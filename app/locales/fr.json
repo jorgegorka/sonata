@@ -1478,5 +1478,24 @@
     "discarded": "Écartée",
     "empty": "Aucune leçon pour l'instant. Un relecteur en propose une quand une modification qu'il a demandée a appris quelque chose.",
     "deleteConfirm": "Supprimer cette leçon ? Cette action est irréversible."
+  },
+  "parts": {
+    "title": "Plan des tâches",
+    "approvalNeeded": "Approuvez le plan pour créer ses sous-tâches en attente. La réalisation ne commence pas encore.",
+    "modeAll": "Toutes les tâches sont traitées dans l’ordre.",
+    "modeOne": "Une tâche à la fois. Chaque résultat attend votre validation.",
+    "existingHeld": "Les tâches existantes sont en attente. Choisissez comment continuer ; le travail terminé est conservé.",
+    "next": "Prochaine tâche : {{title}}",
+    "approvePlan": "Approuver le plan des tâches",
+    "startOne": "Traiter une tâche à la fois",
+    "startAll": "Traiter toutes les tâches",
+    "pause": "Suspendre après cette tâche",
+    "reviewNeeded": "Prêt pour votre validation : {{title}}",
+    "approveTask": "Approuver la tâche",
+    "approvalDoesNotStart": "L’approbation ne démarre pas la tâche suivante.",
+    "feedback": "Commentaires",
+    "requestChanges": "Demander des modifications",
+    "revisingPlan": "Le plan des tâches est en cours de révision selon vos commentaires.",
+    "awaitingReview": "En attente de votre validation"
   }
 }

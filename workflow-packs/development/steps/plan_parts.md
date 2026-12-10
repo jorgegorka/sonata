@@ -1,13 +1,15 @@
-Split the approved spec into parts and start them. Each part runs as its own "Dev: Quick fix": a bot makes it in this delivery's code and another bot reviews it. Sonata runs the parts one at a time, in plan order, each on top of the parts before it, and a part that fails stops only the parts that depend on it.
+Split the approved spec into a proposed task plan. Each part will have its own subtask and run as "Dev: Quick fix": one bot implements only that part and another reviews it. Sonata asks the user to approve the breakdown before creating the pending subtask cards. Approval never starts implementation.
 
 1. Read the spec the user approved ("Settled by the user") in the code the Code section points to.
 2. Split it into parts small enough to build and review in one go. Give each part instructions and acceptance criteria that name the requirements it builds, such as `csv-export:R1`. Every requirement belongs to a part.
-3. Order the parts. When a part can't go on without the part before it, add that part to its `depends_on`.
-4. Start them with `sbot orchestration start --key <new key>`, with the plan as JSON on stdin: one task per part, each with the executor `{"kind": "workflow", "name": "Dev: Quick fix"}` and the spec's full path in `files`. For example:
+3. Order the parts with every prerequisite before the part that needs it. Record those prerequisites in `depends_on`.
+4. Submit the proposed plan with `sbot orchestration start --key <new key>`, with the plan as JSON on stdin: one task per part, each with the executor `{"kind": "workflow", "name": "Dev: Quick fix"}` and the spec's full path in `files`. For example:
 {"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.", "tasks": [{"key": "button", "title": "Add the Export CSV button", "instructions": "Build csv-export:R1 of the attached spec.", "acceptance_criteria": ["csv-export:R1"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"}, "depends_on": [], "files": ["/full/path/.sonata/specs/csv-export.md"]}, {"key": "rows", "title": "Write one row per note", "instructions": "Build csv-export:R2 of the attached spec.", "acceptance_criteria": ["csv-export:R2"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"}, "depends_on": ["button"], "files": ["/full/path/.sonata/specs/csv-export.md"]}]}
-5. Right after starting them, hand in once with `sbot result --verdict passed`, not `sbot orchestration finish`, and end your turn. Don't wait for the parts: Sonata keeps your result until every part is done, then moves on.
+5. Right after submitting the plan, hand in once with `sbot result --verdict passed`, not `sbot orchestration finish`, and end your turn. Don't wait for the parts: Sonata keeps your result through plan approval, implementation and all required user reviews, then moves on.
 
-Sonata tells you only if a part fails or is blocked, and then drops your result. Once the other parts are done, hand in `--verdict blocked` and say what went wrong: the run stops for the user.
+The user chooses Work one task at a time (the default) or Work on all tasks. Both run in plan order. One at a time waits for user review after the bot review; approving a result does not start the next task. Work on all advances after each bot review passes. A failure, blocker or unresolved question stops advancement for the whole plan.
+
+When the user requests changes to the task plan, use `sbot orchestration update` to replace the waiting task definitions, then hand in the revised plan. The user must approve it again. Never accept these parts with the `reviews` field of an update: user acceptance belongs to the task controls.
 
 Don't write to the user about the parts: the chat shows each one as it ends.
 

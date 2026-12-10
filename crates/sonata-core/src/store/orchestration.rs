@@ -35,14 +35,22 @@ pub(super) fn read(conn: &Connection, id: &str) -> Result<Orchestration> {
         .optional()?
         .ok_or_else(|| invalid("Orchestration not found."))?;
     let mut run: Orchestration = serde_json::from_str(&data)?;
-    run.tasks = work_items::graph_tasks(conn, id)?;
+    if run.control.as_ref().is_none_or(|c| c.materialized) {
+        run.tasks = work_items::graph_tasks(conn, id)?;
+    }
+    // Older deliveries never recorded permission to run the whole plan. Gate them before any recovery dispatch.
+    if run.control.is_none() && run.status == Status::Active && controlled_parts_conn(conn, &run.session_id)? {
+        run.control = Some(orch::PartsControl::new(true));
+    }
     Ok(run)
 }
 
 pub(super) fn save(conn: &Connection, run: &Orchestration) -> Result<()> {
-    work_items::save_graph(conn, run)?;
     let mut metadata = run.clone();
-    metadata.tasks.clear();
+    if run.control.as_ref().is_none_or(|c| c.materialized) {
+        work_items::save_graph(conn, run)?;
+        metadata.tasks.clear();
+    }
     conn.execute(
         "UPDATE orchestrations SET data = ?2, status = ?3 WHERE id = ?1",
         params![run.id, serde_json::to_string(&metadata)?, serde_json::to_value(run.status)?.as_str()],
@@ -180,7 +188,11 @@ fn ready_notice(conn: &Connection, run: &Orchestration) -> Result<Option<Message
             conn,
             run,
             &format!("resolved:{}", run.revision),
-            "A child finished unsuccessfully. Independent tasks continue.",
+            if run.control.is_some() {
+                "A child finished unsuccessfully. Remaining tasks are held for the user."
+            } else {
+                "A child finished unsuccessfully. Independent tasks continue."
+            },
         )
     } else {
         Ok(None)
@@ -207,6 +219,15 @@ pub(super) fn result_conn(conn: &Connection, session: &str, result: &Message, ev
 /// reviewing each: it coordinates parts.
 pub(super) fn automatic_review_conn(conn: &Connection, session: &str) -> Result<bool> {
     Ok(conn.query_row("SELECT COALESCE(json_extract(r.definition, '$.steps[' || (SELECT key FROM json_each(r.definition, '$.steps') WHERE json_extract(value,'$.id')=v.step_id) || '].automatic_child_review'),0) FROM workflow_visits v JOIN workflow_runs r ON r.id=v.run_id WHERE v.session_id=?1 AND v.ended_at IS NULL ORDER BY v.ord DESC LIMIT 1", [session], |r|r.get(0)).optional()?.unwrap_or(false))
+}
+
+fn controlled_parts_conn(conn: &Connection, session: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM workflow_visits v JOIN workflow_runs r ON r.id=v.run_id, json_each(r.definition,'$.steps') s WHERE v.session_id=?1 AND v.ended_at IS NULL AND json_extract(s.value,'$.id')=v.step_id AND json_extract(s.value,'$.automatic_child_review')=1 AND json_extract(s.value,'$.role')='writer')", [session], |r| r.get(0))?)
+}
+
+fn passed_result(conn: &Connection, task: &orch::Task) -> Result<bool> {
+    let result = task.result_message_id.as_deref().map(|id| get_message_conn(conn, id)).transpose()?.flatten();
+    Ok(result.and_then(|m| m.workflow_mark).and_then(|m| m.verdict) == Some(bridge_proto::receipt::Verdict::Passed))
 }
 
 /// The blocked or failed verdict that `result`, the result of `task`, reports: the verdict its workflow run ended
@@ -243,14 +264,19 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &
     task.result = Some(result.body.clone());
     task.attachments = if evidence.is_empty() { result.attachments.clone() } else { evidence.to_vec() };
     task.receipts = result.receipts.clone();
-    let accepted = automatic && reported_failure(conn, task, Some(result))?.is_none();
+    let controlled = run.control.is_some();
+    let accepted = if let Some(control) = &run.control {
+        control.mode == Some(orch::ExecutionMode::All) && passed_result(conn, task)?
+    } else {
+        automatic && reported_failure(conn, task, Some(result))?.is_none()
+    };
     task.state = if accepted { TaskState::Succeeded } else { TaskState::AwaitingReview };
     acknowledge(conn, task.request_message_id.as_deref(), &result.id)?;
     conn.execute(
         "UPDATE messages SET system_code = 'orchestration_event', system_params = ?2 WHERE id = ?1",
         params![result.id, json!({"run_id": id, "task": key}).to_string()],
     )?;
-    if accepted {
+    if accepted || controlled {
         conn.execute(
             "UPDATE messages SET status = 'delivered', answered_by = COALESCE(answered_by, ?2) \
              WHERE id = ?1 AND status = 'queued'",
@@ -360,7 +386,12 @@ pub(super) fn workflow_stopped_conn(conn: &Connection, workflow: &str) -> Result
                 run.revision += 1;
                 orch::block_dependents(&mut run);
                 save(conn, &run)?;
-                notice(conn, &run, &format!("stopped:{key}"), "A task was cancelled. Independent tasks continue.")?;
+                let body = if run.control.is_some() {
+                    "A task was cancelled. Remaining tasks are held for the user."
+                } else {
+                    "A task was cancelled. Independent tasks continue."
+                };
+                notice(conn, &run, &format!("stopped:{key}"), body)?;
                 ready_notice(conn, &run)?;
             }
         }
@@ -369,6 +400,155 @@ pub(super) fn workflow_stopped_conn(conn: &Connection, workflow: &str) -> Result
 }
 
 impl Store {
+    pub fn approvable_parts(&self, id: &str) -> Result<Vec<String>> {
+        self.get_orchestration(id)?;
+        let conn = self.conn.lock().unwrap();
+        let run = read(&conn, id)?;
+        let mut keys = vec![];
+        if run.control.is_some() {
+            for task in run.tasks.iter().filter(|t| t.state == TaskState::AwaitingReview) {
+                if passed_result(&conn, task)? {
+                    keys.push(task.spec.key.clone());
+                }
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Atomic user decision, shared by native controls and chat. Replays are safe; stale, different decisions fail.
+    pub fn control_parts(
+        &self,
+        id: &str,
+        revision: i64,
+        action: &orch::PartsAction,
+        user_message: Option<&str>,
+    ) -> Result<Orchestration> {
+        self.get_orchestration(id)?;
+        let fingerprint = serde_json::to_string(&(revision, action, user_message))?;
+        let operation = format!("control:{id}:{fingerprint}");
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut run = read(&tx, id)?;
+        if let Some(run) = replay(&tx, &run.session_id, &operation, &fingerprint)? {
+            return Ok(run);
+        }
+        require_active(&run, revision)?;
+        let mut control =
+            run.control.clone().ok_or_else(|| invalid("This process does not use task plan controls."))?;
+        match action {
+            orch::PartsAction::ApprovePlan => {
+                if control.changes_requested {
+                    return Err(invalid("Wait for the revised task plan before approving it."));
+                }
+                orch::validate_part_order(&run.tasks)?;
+                control.approved = true;
+                control.materialized = true;
+                control.legacy = false;
+                control.mode = None;
+                control.released_task = None;
+                for task in run.tasks.iter_mut().filter(|t| t.state == TaskState::Waiting) {
+                    task.spec.manual_start = false;
+                }
+            }
+            orch::PartsAction::RevisePlan { comment } => {
+                if comment.trim().is_empty() {
+                    return Err(invalid("Describe the changes to the task plan."));
+                }
+                if run.tasks.iter().any(|t| t.state == TaskState::Running) {
+                    return Err(invalid("Wait for the running part before revising the plan."));
+                }
+                control.approved = false;
+                control.changes_requested = true;
+                control.legacy = false;
+                control.mode = None;
+                control.released_task = None;
+                discard_owner_results(&tx, &run)?;
+                notice(&tx, &run, &format!("plan-feedback:{revision}"), &format!("The user requests changes to the task plan: {comment}\nUpdate the waiting tasks with orchestration update, then hand in the revised plan. Do not start implementation."))?;
+            }
+            orch::PartsAction::Start { mode } => {
+                if !(control.approved || control.legacy) || !control.materialized {
+                    return Err(invalid("Approve the task plan before starting implementation."));
+                }
+                if run.tasks.iter().any(|t| t.state == TaskState::AwaitingReview) {
+                    return Err(invalid("Review the completed task before starting another."));
+                }
+                let next = run
+                    .tasks
+                    .iter()
+                    .find(|t| t.state != TaskState::Succeeded)
+                    .ok_or_else(|| invalid("All parts are already accepted."))?;
+                if !matches!(next.state, TaskState::Waiting | TaskState::Running) {
+                    return Err(invalid("Resolve the stopped task before continuing the plan."));
+                }
+                if next.state == TaskState::Running && *mode == orch::ExecutionMode::One {
+                    return Err(invalid("A task is already running. Use Pause after this task."));
+                }
+                control.mode = Some(*mode);
+                control.released_task = (*mode == orch::ExecutionMode::One).then(|| next.spec.key.clone());
+            }
+            orch::PartsAction::Pause => {
+                control.mode = Some(orch::ExecutionMode::One);
+                control.released_task = None;
+            }
+            orch::PartsAction::ApproveTask { task, result_message_id }
+            | orch::PartsAction::ReviseTask { task, result_message_id, .. } => {
+                if run.tasks.iter().any(|t| t.state == TaskState::Running) {
+                    return Err(invalid("Wait for the running task before reviewing another result."));
+                }
+                let part =
+                    run.tasks.iter_mut().find(|t| t.spec.key == *task).ok_or_else(|| invalid("Task not found."))?;
+                if part.result_message_id.as_deref() != Some(result_message_id) {
+                    return Err(invalid("The task result changed. Read the current result before reviewing it."));
+                }
+                if let orch::PartsAction::ReviseTask { comment, .. } = action {
+                    if comment.trim().is_empty() {
+                        return Err(invalid("Describe the changes to this task."));
+                    }
+                    if !matches!(part.state, TaskState::AwaitingReview | TaskState::Succeeded | TaskState::Failed) {
+                        return Err(invalid("This task has no completed execution to revise."));
+                    }
+                    // Keep the card and all messages/visits; run its full implementation and review again.
+                    part.state = TaskState::Waiting;
+                    part.review = Some(comment.clone());
+                    part.session_id = None;
+                    part.workflow_run_id = None;
+                    part.request_message_id = None;
+                    part.archived_at = None;
+                    part.spec.manual_start = false;
+                    tx.execute(
+                        "DELETE FROM orchestration_executions WHERE run_id=?1 AND task_key=?2",
+                        params![id, task],
+                    )?;
+                    control.mode = Some(orch::ExecutionMode::One);
+                    control.released_task = Some(task.clone());
+                } else {
+                    if part.state != TaskState::AwaitingReview || !passed_result(&tx, part)? {
+                        return Err(invalid("Only a task that passed its bot review can be approved."));
+                    }
+                    part.state = TaskState::Succeeded;
+                    part.review = Some("Approved by the user.".into());
+                    control.released_task = None;
+                    control.mode = Some(orch::ExecutionMode::One);
+                }
+            }
+        }
+        control.decisions.push(orch::ControlDecision {
+            at: now(),
+            user_message_id: user_message.map(str::to_string),
+            revision,
+            action: action.clone(),
+            approved_tasks: matches!(action, orch::PartsAction::ApprovePlan)
+                .then(|| run.tasks.iter().map(|t| t.spec.clone()).collect()),
+        });
+        run.control = Some(control);
+        run.revision += 1;
+        save(&tx, &run)?;
+        record_operation(&tx, &run, &operation, &fingerprint)?;
+        acknowledge(&tx, user_message, &run.id)?;
+        tx.commit()?;
+        Ok(run)
+    }
+
     pub fn get_orchestration(&self, id: &str) -> Result<Orchestration> {
         let run = read(&self.conn.lock().unwrap(), id)?;
         if !self.includes(&run.project_id) {
@@ -475,6 +655,21 @@ impl Store {
             return Ok((run, false));
         }
         require_active(&run, revision)?;
+        if run.control.is_some() && !reviews.is_empty() {
+            return Err(invalid(
+                "These parts require the user's review. Use the task review controls on a user request.",
+            ));
+        }
+        if let Some(control) = &mut run.control {
+            if run.tasks.iter().any(|t| t.state == TaskState::Running) {
+                return Err(invalid("Wait for the running part before revising its task plan."));
+            }
+            control.approved = false;
+            control.changes_requested = false;
+            control.legacy = false;
+            control.mode = None;
+            control.released_task = None;
+        }
         let mut keys = std::collections::HashSet::new();
         for mut task in replace {
             if !keys.insert(task.spec.key.clone()) {
@@ -493,6 +688,12 @@ impl Store {
         }
         run.tasks.extend(add);
         orch::validate_graph(&work_items::dependency_context(&tx, &run)?.tasks)?;
+        if run.control.is_some() {
+            orch::validate_part_order(&run.tasks)?;
+            for task in &mut run.tasks {
+                task.spec.manual_start = false;
+            }
+        }
         for review in reviews {
             let task = run
                 .tasks
@@ -763,6 +964,11 @@ impl Store {
     pub fn coordinates_parts(&self, session: &str) -> Result<bool> {
         self.check_owner("sessions", session)?;
         automatic_review_conn(&self.conn.lock().unwrap(), session)
+    }
+
+    pub fn user_controls_parts(&self, session: &str) -> Result<bool> {
+        self.check_owner("sessions", session)?;
+        controlled_parts_conn(&self.conn.lock().unwrap(), session)
     }
 
     pub fn orchestration_of_session(&self, session: &str) -> Result<Option<(Orchestration, Option<String>)>> {

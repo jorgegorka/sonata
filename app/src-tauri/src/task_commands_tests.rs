@@ -54,6 +54,7 @@ impl Harness {
             .invoke_handler(tauri::generate_handler![
                 create_work_item,
                 start_work_item,
+                control_parts,
                 set_paused,
                 keep_delivery_changes,
                 discard_delivery_changes,
@@ -266,4 +267,58 @@ fn desktop_keep_and_discard_answer_and_keep_starts_the_next_task() {
     assert_eq!(h.store().delivery_turn(&held.id).unwrap().map(|turn| turn.state), Some(TurnState::Kept));
     let refused = h.invoke("keep_delivery_changes", task).unwrap_err();
     assert_eq!(refused["code"], "deliveryTurnNotHeld", "{refused}");
+}
+
+#[test]
+fn desktop_parts_approval_does_not_start_and_one_start_reaches_the_runtime() {
+    use sonata_core::orchestration::{Assignment, Executor, Orchestration, PartsControl, Status, Task, TaskSpec};
+    let h = Harness::new();
+    let parent = h.create(h.input(false));
+    eventually(|| !h.runtime.state().prompts.is_empty());
+    let session = parent.primary_session_id.unwrap();
+    let request = h.engine.session_messages(&session).unwrap().into_iter().next().unwrap();
+    let task = |key: &str| TaskSpec {
+        key: key.into(),
+        title: key.into(),
+        instructions: "Do this part".into(),
+        acceptance_criteria: vec!["Checked".into()],
+        executor: Executor::Bot { handle: h.worker.handle.clone() },
+        depends_on: vec![],
+        files: vec![],
+        manual_start: true,
+        retry_of: None,
+    };
+    let plan = Orchestration {
+        id: "desktop-parts".into(),
+        project_id: "default".into(),
+        session_id: session,
+        request_message_id: request.id,
+        title: "Parts".into(),
+        goal: "Two parts".into(),
+        revision: 1,
+        status: Status::Active,
+        control: Some(PartsControl::new(false)),
+        tasks: vec![
+            Task::new(task("first"), Assignment::Bot { bot_id: h.worker.id.clone() }),
+            Task::new(task("second"), Assignment::Bot { bot_id: h.worker.id.clone() }),
+        ],
+        final_message_id: None,
+        final_report: None,
+        final_files: vec![],
+        final_receipts: vec![],
+        created_at: "2026-12-10".into(),
+        ended_at: None,
+    };
+    h.store().create_orchestration(&plan, "desktop-parts", "desktop-parts").unwrap();
+    let approved = h
+        .invoke(
+            "control_parts",
+            json!({"projectId":"default","runId":plan.id,"revision":plan.revision,"action":{"kind":"approve_plan"}}),
+        )
+        .unwrap();
+    assert!(approved["tasks"].as_array().unwrap().iter().all(|task| task["state"] == "waiting"));
+    let started = h.invoke("control_parts", json!({"projectId":"default","runId":plan.id,"revision":approved["revision"],"action":{"kind":"start","mode":"one"}})).unwrap();
+    assert_eq!(started["tasks"][0]["state"], "running");
+    assert_eq!(started["tasks"][1]["state"], "waiting");
+    eventually(|| h.runtime.state().prompts.len() >= 2);
 }

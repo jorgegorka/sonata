@@ -255,6 +255,7 @@ pub(super) fn save_graph(conn: &Connection, run: &Orchestration) -> rusqlite::Re
         let state = match task.state {
             TaskState::Waiting => "pending",
             TaskState::Running => "working",
+            TaskState::AwaitingReview if run.control.is_some() => "working",
             _ => "finished",
         };
         let outcome = match task.state {
@@ -714,6 +715,7 @@ impl Store {
             return Ok(false);
         }
         let waiting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))",[&item],|r|r.get(0))?;
+        let waiting = waiting || tx.query_row("SELECT EXISTS(SELECT 1 FROM orchestrations WHERE session_id=?1 AND status='active' AND json_extract(data,'$.control') IS NOT NULL AND (json_extract(data,'$.control.materialized')=0 OR json_extract(data,'$.control.approved')=0 AND json_extract(data,'$.control.legacy')=0))", [session], |r| r.get::<_,bool>(0))?;
         if waiting {
             let unsuccessful: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1) AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND outcome IN ('failed','cancelled','blocked'))",
@@ -739,7 +741,7 @@ impl Store {
         &self,
     ) -> Result<Vec<(String, String, Vec<Attachment>, StepReport, Vec<crate::receipts::RecordedReceipt>)>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts,p.verdict,p.decision,p.lesson FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
+        let mut stmt=conn.prepare("SELECT p.session_id,p.body,p.files,p.outcome,p.receipts,p.verdict,p.decision,p.lesson FROM work_item_pending_results p JOIN work_item_sessions ws ON ws.session_id=p.session_id JOIN work_items w ON w.id=ws.work_item_id WHERE (?1 IS NULL OR w.project_id=?1) AND w.state='working' AND w.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM orchestrations o WHERE o.session_id=p.session_id AND o.status='active' AND json_extract(o.data,'$.control') IS NOT NULL AND (json_extract(o.data,'$.control.materialized')=0 OR json_extract(o.data,'$.control.approved')=0 AND json_extract(o.data,'$.control.legacy')=0)) AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id=w.id AND ((c.orchestration_id IS NULL AND c.state!='finished') OR c.orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (c.state!='finished' OR c.outcome IS NOT 'succeeded'))")?;
         let rows = stmt
             .query_map([&self.project_id], |r| {
                 Ok((
@@ -1098,6 +1100,9 @@ impl Store {
         let mut run = orchestration::read(&tx, &run_id)?;
         let task =
             run.tasks.iter_mut().find(|t| execution_id(&run_id, t) == id).ok_or_else(|| invalid("Task not found."))?;
+        if run.control.is_some() {
+            return Err(invalid("Use the task plan controls to start the next part."));
+        }
         task.spec.manual_start = false;
         run.revision += 1;
         orchestration::save(&tx, &run)?;
