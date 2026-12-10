@@ -128,8 +128,9 @@ pub const RESULT_HELD: &str = "Sonata already has your result for this step and 
 /// Whether the chat `session`, whose task is `item`, already has a result held for the open step it runs, a step that
 /// accepts its parts on its own, while no part waits for the bot's review: its first result stands. In the first
 /// live Large feature the planner's later progress note replaced its plan as the step's result. A part that waits for
-/// review is the bot's to judge, so its result may still change; a held result Sonata dropped because a part failed
-/// is no longer held. Every other parent keeps its latest result.
+/// review is the bot's to judge, so its result may still change, except in a plan the user controls: there it waits
+/// for the user. A held result Sonata dropped because a part failed is no longer held. Every other parent keeps its
+/// latest result.
 fn held_for_parts(conn: &Connection, session: &str, item: Option<&str>) -> Result<bool> {
     let held: bool =
         conn.query_row("SELECT EXISTS(SELECT 1 FROM work_item_pending_results WHERE session_id=?1)", [session], |r| {
@@ -140,7 +141,8 @@ fn held_for_parts(conn: &Connection, session: &str, item: Option<&str>) -> Resul
     }
     let awaiting: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND json_extract(execution,'$.state')='awaiting_review' \
-         AND orchestration_id IN (SELECT id FROM orchestrations WHERE status='active'))",
+         AND orchestration_id IN (SELECT id FROM orchestrations WHERE status='active' \
+         AND json_extract(data,'$.control') IS NULL))",
         [item],
         |r| r.get(0),
     )?;

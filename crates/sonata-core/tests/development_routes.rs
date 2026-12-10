@@ -1122,6 +1122,36 @@ async fn a_held_plan_result_moves_the_step_on_once_the_pm_approves_the_last_part
     assert!(!told, "nor queued for it");
 }
 
+/// A part whose result waits for the PM is the PM's to review, not the planner's. Asked in its chat how the parts go,
+/// the planner can't replace the plan Sonata holds with a progress note, and the plan is the step's result once the
+/// PM approves the last part. Before, any part waiting for review let the planner's next hand-in replace the plan.
+#[tokio::test]
+async fn a_part_waiting_for_the_pm_leaves_the_held_plan_as_the_steps_result() {
+    let p = project().await;
+    let Planned { task: delivery, copy, plan, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    assert_eq!(part_states(&p, &parts)[0], ("button".into(), TaskState::AwaitingReview));
+
+    p.h.engine.queue_user_message_to_session(&plan.id, "How is it going?", &[]).unwrap();
+    p.h.engine.pump_session(&plan.id).await;
+    let note = result("The button is done and waits for you; the rows are next.", &[], None, Some(Verdict::Passed));
+    let refused = hand_in(&p, &plan, note).await.error.expect("the held plan stands");
+    assert_eq!(refused.message, sonata_core::store::RESULT_HELD);
+
+    approve_part(&p, &parts, "button");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    approve_part(&p, &parts, "rows");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+    let visits = p.h.engine.get_workflow_run(run_of(&delivery)).unwrap().visits;
+    let planned = visits.iter().find(|v| v.step_id == "plan").and_then(|v| v.result_message.as_deref());
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    let planned = store.get_message(planned.expect("the step's result")).unwrap().expect("its message");
+    assert_eq!(planned.body, "Two parts: the button, then the rows.");
+}
+
 /// A part that could not start has no result to review or to send back. The PM runs it again, and the plan goes on.
 #[tokio::test]
 async fn a_part_that_could_not_start_runs_again() {
