@@ -737,9 +737,12 @@ creates.
 - **The planner stays idle during review.** Completed task results are visible in
   the parent's chat without waking the planner. User feedback on the plan wakes
   it explicitly. Once every task is accepted, the held plan result releases the
-  step and Check the requirements verifies the entire approved feature. If that
-  check asks for changes, the writer drafts a new plan for the fixes, requiring
-  approval and an execution choice again.
+  step and Check the requirements verifies the entire approved feature. Sonata
+  drops that result when the PM requests plan changes or a task stops. If it
+  holds none once every task is accepted, it tells the planner to hand in again,
+  and the step goes on once it does. If that check asks for changes, the writer
+  drafts a new plan for the fixes, requiring approval and an execution choice
+  again.
 - **A part that needs the PM.** A paused run or bot question remains visible as
   Needs you on the child and its parent. Task-plan approval, execution choices
   and completed-task review are also Needs you states, with controls on the

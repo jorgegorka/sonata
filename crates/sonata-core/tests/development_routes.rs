@@ -1037,12 +1037,89 @@ async fn a_cancelled_part_runs_again_on_its_card_and_the_plan_goes_on() {
         "no card was added"
     );
 
-    // Sonata dropped the planner's held result when the part stopped: the step goes on once the planner hands in.
+    // Sonata dropped the planner's held result when the part stopped: it tells the planner to hand in again, and the
+    // step goes on once it does.
     assert_eq!(path(&p, run_of(&delivery)).last().unwrap(), "plan");
+    assert!(told_to_hand_in(&p, &plan), "the planner is told to hand in");
     let handed =
         hand_in(&p, &plan, result("Two parts: the button, then the rows.", &[], None, Some(Verdict::Passed))).await;
     assert!(handed.ok, "{handed:?}");
     at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// What the planner is told once every part is accepted while Sonata holds no result of its for the step.
+const HAND_IN_NOW: &str = "Every part is accepted, and Sonata holds no result of yours for this step";
+
+/// Whether the planner in the chat `plan` was told to hand in its step's result now, by a notice still owed to it or
+/// already typed into it.
+fn told_to_hand_in(p: &Project, plan: &Session) -> bool {
+    let messages = p.h.engine.session_messages(&plan.id).unwrap();
+    messages.iter().any(|m| {
+        m.recipient_session.as_deref() == Some(plan.id.as_str())
+            && m.body.contains(HAND_IN_NOW)
+            && matches!(m.status, MessageStatus::Queued | MessageStatus::Delivered)
+    })
+}
+
+/// The planner made the changes the PM asked for to the plan and ended its turn without handing the plan in again, so
+/// Sonata holds no result of its. Once the PM approves the last part, Sonata tells the planner to hand in, and the
+/// delivery goes on. Before, nothing woke the planner: the delivery stayed at Plan the parts for good, every part
+/// accepted.
+#[tokio::test]
+async fn a_planner_that_holds_no_result_is_told_to_hand_in_once_the_pm_approves_the_last_part() {
+    let p = project().await;
+    let Planned { task: delivery, copy, plan, parts, .. } = large_feature_draft(&p).await;
+    let requested = control(&p, &parts, PartsAction::RevisePlan { comment: "Name the columns".into() });
+    let mut rows = requested.tasks[1].spec.clone();
+    rows.instructions = "Build R2 with named columns.".into();
+    let update = sonata_core::orchestration::Update { replace: vec![rows], ..Default::default() };
+    p.h.engine.update_orchestration(&parts.id, requested.revision, "revised-plan", update, None).unwrap();
+    p.h.engine.pump_session(&plan.id).await;
+    let plan_pane = pane(&p.h, &plan);
+    finish_turn(&p.h, &plan_pane).await;
+
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    approve_part(&p, &parts, "button");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    assert!(!told_to_hand_in(&p, &plan), "not while a part waits for the PM");
+    approve_part(&p, &parts, "rows");
+    settle().await;
+    let typed =
+        p.h.rt.state().prompts.iter().filter(|(to, text)| *to == plan_pane && text.contains(HAND_IN_NOW)).count();
+    assert_eq!(typed, 1, "the planner is woken and told to hand in");
+    assert_eq!(path(&p, run_of(&delivery)).last().unwrap(), "plan");
+
+    let body = "Two parts: the button, then the rows with named columns.";
+    let handed = hand_in(&p, &plan, result(body, &[], None, Some(Verdict::Passed))).await;
+    assert!(handed.ok, "{handed:?}");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// Sonata holds the planner's result through the parts, so the PM's approval of the last part moves the step on and
+/// the planner is left alone.
+#[tokio::test]
+async fn a_held_plan_result_moves_the_step_on_once_the_pm_approves_the_last_part_and_the_planner_is_left_alone() {
+    let p = project().await;
+    let Planned { task: delivery, copy, plan, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    approve_part(&p, &parts, "button");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    let plan_pane = pane(&p.h, &plan);
+    let typed = || p.h.rt.state().prompts.iter().filter(|(to, _)| *to == plan_pane).count();
+    let before = typed();
+
+    approve_part(&p, &parts, "rows");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+    settle().await;
+    assert_eq!(typed(), before, "nothing more was typed into the planner");
+    let told = p.h.engine.session_messages(&plan.id).unwrap().into_iter().any(|m| m.body.contains(HAND_IN_NOW));
+    assert!(!told, "nor queued for it");
 }
 
 /// A part that could not start has no result to review or to send back. The PM runs it again, and the plan goes on.
@@ -1050,7 +1127,7 @@ async fn a_cancelled_part_runs_again_on_its_card_and_the_plan_goes_on() {
 async fn a_part_that_could_not_start_runs_again() {
     use TaskState::{Failed, Running, Succeeded, Waiting};
     let p = project().await;
-    let Planned { task: delivery, copy, parts, .. } = large_feature_draft(&p).await;
+    let Planned { task: delivery, copy, plan, parts, .. } = large_feature_draft(&p).await;
     control(&p, &parts, PartsAction::ApprovePlan);
     p.h.engine.set_paused(true).await.unwrap();
     control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
@@ -1066,6 +1143,16 @@ async fn a_part_that_could_not_start_runs_again() {
     assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
     quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
     assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+
+    // Sonata dropped the planner's held result when the part failed to start. Once Sonata accepts the last part, it
+    // tells the planner to hand in again, and the step goes on once it does.
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Succeeded)]);
+    assert!(told_to_hand_in(&p, &plan), "the planner is told to hand in");
+    let handed =
+        hand_in(&p, &plan, result("Two parts: the button, then the rows.", &[], None, Some(Verdict::Passed))).await;
+    assert!(handed.ok, "{handed:?}");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
 }
 
 /// The chat of the bot that runs the part `key` of `parts` on its own, ready for its result. No workflow runs the

@@ -199,6 +199,28 @@ fn ready_notice(conn: &Connection, run: &Orchestration) -> Result<Option<Message
     }
 }
 
+/// Tells the planner of `run`, a plan the user controls, to hand in its step's result now that every part is accepted,
+/// when Sonata holds none: it dropped the planner's result as the user asked for changes to the plan or a part stopped.
+/// Nothing else moves the step on. A held result moves it on by itself (`ready_work_item_results`), and the planner
+/// stays idle.
+fn accepted_notice(conn: &Connection, run: &Orchestration) -> Result<()> {
+    if run.control.is_some()
+        && run.status == Status::Active
+        && run.tasks.iter().all(|t| t.state == TaskState::Succeeded)
+        && !has_owner_result(conn, run)?
+    {
+        notice(
+            conn,
+            run,
+            &format!("ready:{}", run.revision),
+            "Every part is accepted, and Sonata holds no result of yours for this step: it drops your result when \
+             the user asks for changes to the plan or a part stops. Hand in the step's result now with `sbot result`, \
+             as the step says: only then does the delivery go on.",
+        )?;
+    }
+    Ok(())
+}
+
 /// Collects `result` for the coordinated task that `session` runs. `evidence` is the engine's snapshot of the
 /// result's files when `result` holds the parent's inbox copies of them: dependents get the snapshot, which the
 /// parent cannot edit. It is empty when `result` holds the snapshot itself.
@@ -326,6 +348,9 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &
     }
     run.revision += 1;
     save(conn, &run)?;
+    if accepted {
+        accepted_notice(conn, &run)?;
+    }
     Ok(())
 }
 
@@ -595,6 +620,9 @@ impl Store {
         run.control = Some(control);
         run.revision += 1;
         save(&tx, &run)?;
+        if matches!(action, orch::PartsAction::ApproveTask { .. }) {
+            accepted_notice(&tx, &run)?;
+        }
         record_operation(&tx, &run, &operation, &fingerprint)?;
         acknowledge(&tx, user_message, &run.id)?;
         tx.commit()?;
