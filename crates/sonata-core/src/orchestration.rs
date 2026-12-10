@@ -115,8 +115,9 @@ pub struct Task {
     pub review: Option<String>,
     pub archived_at: Option<String>,
     /// For a part of a delivery that works in a copy of the code: the commit of the delivery's branch when the part
-    /// started. Its steps' Code section names it as where the part's work starts (`CodeBrief::part_start`). For a
-    /// delivery's root task on the project's branch: the commit of that branch when the delivery started.
+    /// first started, retained across reruns. Its steps' Code section names it as where the part's work starts
+    /// (`CodeBrief::part_start`). For a delivery's root task on the project's branch: the commit of that branch when
+    /// the delivery started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_from: Option<String>,
 }

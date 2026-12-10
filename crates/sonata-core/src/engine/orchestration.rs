@@ -309,16 +309,18 @@ impl Engine {
 
     /// Starts `task`; with `turns`, the delivery its parts take turns in, only while no other part of it runs. Such a
     /// part starts from the commit its delivery's branch is at (`part_start`): its steps name that commit, so that
-    /// its change is told apart from the earlier parts' below it.
+    /// its change is told apart from the earlier parts' below it. A rerun keeps the part's first start: its earlier
+    /// commits remain on the branch and still belong in the review.
     fn dispatch_orchestration_task(
         &self,
         run: &Orchestration,
         task: &orch::Task,
         turns: Option<&str>,
     ) -> Result<Option<Routed>> {
-        let started_from = match turns {
-            Some(_) => self.part_start(&run.session_id)?,
-            None => None,
+        let started_from = match (turns, &task.started_from) {
+            (Some(_), Some(start)) => Some(start.clone()),
+            (Some(_), None) => self.part_start(&run.session_id)?,
+            (None, _) => None,
         };
         let (body, files, receipts) = self.task_brief(run, task, started_from.as_deref())?;
         // Required inputs are checked before the workflow helper's best-effort attachment copying.
@@ -661,7 +663,15 @@ impl Engine {
                 Ok(serde_json::to_string_pretty(&run)?)
             })();
             return match result {
-                Ok(text) => BridgeResponse::output(text),
+                Ok(text) => {
+                    // A control acknowledges the user's request in storage, including a successful replay.
+                    if let Some(flight) = &flight {
+                        if self.store.answered_by(&flight.message_id).ok().flatten().is_some() {
+                            self.set_replied(&caller.session_id, &flight.message_id, true).await;
+                        }
+                    }
+                    BridgeResponse::output(text)
+                }
                 Err(e) => refuse(ErrorCode::BadRequest, e.to_string()),
             };
         }

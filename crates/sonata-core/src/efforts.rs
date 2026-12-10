@@ -4,8 +4,8 @@
 //! and why is logged: a list never stops a bot from being saved or started.
 //!
 //! Of each list only the models' names, their levels and what tells the default are read. Of Codex's own
-//! configuration only the `model` key is read. Grok's cache can hold keys: they are skipped as it is parsed, and no
-//! parser error of it is logged, since one can quote the file.
+//! configuration only the `model` key is read, from `CODEX_HOME/config.toml` (default: `~/.codex/config.toml`). Grok's
+//! cache can hold keys: they are skipped as it is parsed, and no parser error of it is logged, since one can quote it.
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -191,9 +191,23 @@ pub trait ListSource: Send + Sync {
     fn grok_cache(&self) -> Result<String, String>;
 }
 
-/// The lists of the tools installed for the user whose home folder is `home`.
+/// The lists of the installed tools. Codex's home is captured once, for both its command and its configuration.
 struct InstalledTools {
     home: PathBuf,
+    codex_home: PathBuf,
+}
+
+impl InstalledTools {
+    /// An unset or empty `CODEX_HOME` uses the ordinary home; paths stay in their native encoding.
+    fn new(home: &Path, codex_home: Option<&OsStr>) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            codex_home: codex_home
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex")),
+        }
+    }
 }
 
 impl ListSource for InstalledTools {
@@ -202,7 +216,7 @@ impl ListSource for InstalledTools {
             .ok_or_else(|| "codex is not on the PATH".to_string())?;
         let mut command = Command::new(&codex);
         herdr_client::host_command_env(&mut command);
-        command.args(["debug", "models"]).env("PATH", path);
+        command.args(["debug", "models"]).env("PATH", path).env("CODEX_HOME", &self.codex_home);
         match bounded(command, CODEX_LIMIT, true) {
             Ok(ran) if ran.status.success() => Ok(ran.stdout),
             Ok(ran) => Err(format!("codex debug models failed ({})", ran.status)),
@@ -213,7 +227,7 @@ impl ListSource for InstalledTools {
     }
 
     fn codex_config(&self) -> Option<String> {
-        std::fs::read_to_string(self.home.join(".codex").join("config.toml")).ok()
+        std::fs::read_to_string(self.codex_home.join("config.toml")).ok()
     }
 
     fn grok_cache(&self) -> Result<String, String> {
@@ -242,9 +256,10 @@ impl ModelLists {
         Self { source: Box::new(source), codex: Mutex::new(None), grok: Mutex::new(None) }
     }
 
-    /// The lists of the tools installed for the user whose home folder is `home`.
+    /// The lists of the tools installed for the user whose home folder is `home`. Codex uses the captured
+    /// `CODEX_HOME`, or `home/.codex` when unset or empty, for its catalog command and its default-model configuration.
     pub fn in_home(home: &Path) -> Self {
-        Self::new(InstalledTools { home: home.to_path_buf() })
+        Self::new(InstalledTools::new(home, std::env::var_os("CODEX_HOME").as_deref()))
     }
 
     /// `provider`'s own list, its CLI found on `path`. None when it keeps none, or when it can't be read: why is
@@ -304,6 +319,63 @@ mod tests {
 
     const UP_TO_MAX: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
     const UP_TO_ULTRA: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+    #[test]
+    fn codex_reads_the_default_model_from_its_selected_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let custom = tmp.path().join("custom-codex");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(home.join(".codex/config.toml"), "model = \"gpt-6-luna\"\n").unwrap();
+        std::fs::write(custom.join("config.toml"), "model = \"gpt-6-astra\"\n").unwrap();
+
+        let tools = InstalledTools::new(&home, Some(custom.as_os_str()));
+        let list = codex_list(CODEX, tools.codex_config().as_deref()).unwrap();
+        assert_eq!(levels(Provider::Codex, None, Some(&list)), (Some("gpt-6-astra".into()), UP_TO_ULTRA.to_vec()));
+        for unset in [None, Some(OsStr::new(""))] {
+            let tools = InstalledTools::new(&home, unset);
+            let list = codex_list(CODEX, tools.codex_config().as_deref()).unwrap();
+            assert_eq!(levels(Provider::Codex, None, Some(&list)), (Some("gpt-6-luna".into()), UP_TO_MAX.to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_missing_custom_codex_config_does_not_read_another_homes_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::write(home.join(".codex/config.toml"), "model = \"gpt-6-luna\"\n").unwrap();
+        let custom = tmp.path().join("custom-codex");
+        let tools = InstalledTools::new(&home, Some(custom.as_os_str()));
+        assert_eq!(tools.codex_config(), None);
+        let list = codex_list(CODEX, tools.codex_config().as_deref()).unwrap();
+        assert_eq!(levels(Provider::Codex, None, Some(&list)), (Some("gpt-6.2-sol".into()), UP_TO_ULTRA.to_vec()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_codex_catalog_command_uses_the_same_home_without_losing_path_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        let home = tmp.path().join("home");
+        let custom = tmp.path().join(OsString::from_vec(b"codex home-\xff".to_vec()));
+        std::fs::create_dir_all(&bin).unwrap();
+        let executable = bin.join("codex");
+        std::fs::write(&executable, "#!/bin/sh\nprintf '%s' \"$CODEX_HOME\" > \"$0.home\"\n/bin/cat \"$0.json\"\n")
+            .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(bin.join("codex.json"), CODEX).unwrap();
+
+        let tools = InstalledTools::new(&home, Some(custom.as_os_str()));
+        assert_eq!(tools.codex_home, custom);
+        let catalog = tools.codex_catalog(bin.as_os_str()).unwrap();
+        assert_eq!(std::fs::read(bin.join("codex.home")).unwrap(), custom.as_os_str().as_bytes());
+        assert_eq!(catalog, CODEX);
+    }
 
     #[test]
     fn a_codex_model_takes_the_levels_its_catalog_lists() {

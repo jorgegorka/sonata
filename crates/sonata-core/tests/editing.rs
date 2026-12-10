@@ -190,6 +190,7 @@ async fn a_new_effort_restarts_the_cli_with_it_and_keeps_its_conversation() {
 /// The tools' own lists of models, as the fixtures cut from them: Codex's catalog and Grok's models cache.
 struct Lists {
     codex: Result<&'static str, &'static str>,
+    config: Option<&'static str>,
 }
 
 impl ListSource for Lists {
@@ -197,7 +198,7 @@ impl ListSource for Lists {
         self.codex.map(str::to_string).map_err(str::to_string)
     }
     fn codex_config(&self) -> Option<String> {
-        None
+        self.config.map(str::to_string)
     }
     fn grok_cache(&self) -> Result<String, String> {
         Ok(include_str!("fixtures/models/grok-models-cache.json").into())
@@ -205,7 +206,7 @@ impl ListSource for Lists {
 }
 
 fn read_lists() -> ModelLists {
-    ModelLists::new(Lists { codex: Ok(include_str!("fixtures/models/codex-debug-models.json")) })
+    ModelLists::new(Lists { codex: Ok(include_str!("fixtures/models/codex-debug-models.json")), config: None })
 }
 
 fn with_model(provider: Provider, model: Option<&str>, effort: &str, name: &str) -> NewBot {
@@ -253,11 +254,33 @@ async fn an_effort_the_bots_model_doesnt_take_is_refused_naming_the_model_and_it
 #[tokio::test]
 async fn a_list_that_cant_be_read_never_stops_a_save() {
     let h = harness();
-    h.engine.set_model_lists(ModelLists::new(Lists { codex: Err("codex is not on the PATH") }));
+    h.engine.set_model_lists(ModelLists::new(Lists { codex: Err("codex is not on the PATH"), config: None }));
     let bot = h.engine.create_bot(with_model(Provider::Codex, Some("gpt-6-luna"), "ultra", "Coder")).unwrap();
     assert_eq!(bot.effort.as_deref(), Some("ultra"), "Codex's fixed levels stand");
     let offered = h.engine.efforts(Provider::Codex, Some("gpt-6-luna"));
     assert_eq!((offered.model, offered.levels), (None, vec!["low", "medium", "high", "xhigh", "max", "ultra"]));
+}
+
+#[tokio::test]
+async fn the_configured_default_models_efforts_apply_to_saving_and_starting_a_bot() {
+    for (config, takes_ultra) in [("model = \"gpt-6-astra\"", true), ("model = \"gpt-6-luna\"", false)] {
+        let h = harness();
+        let bot = h.engine.create_bot(with_model(Provider::Codex, None, "ultra", "Saved earlier")).unwrap();
+        h.engine.set_model_lists(ModelLists::new(Lists {
+            codex: Ok(include_str!("fixtures/models/codex-debug-models.json")),
+            config: Some(config),
+        }));
+        let saved = h.engine.create_bot(with_model(Provider::Codex, None, "ultra", "New bot"));
+        if takes_ultra {
+            assert_eq!(saved.unwrap().effort.as_deref(), Some("ultra"));
+        } else {
+            assert!(matches!(saved, Err(CoreError::Refused(Refusal::EffortUnknown { .. }))));
+        }
+        h.engine.queue_user_message(&bot.id, "hi").unwrap();
+        h.engine.pump(&bot.id).await;
+        let args = h.rt.state().starts[0].args.clone();
+        assert_eq!(args.iter().any(|a| a == "model_reasoning_effort=ultra"), takes_ultra, "{config}: {args:?}");
+    }
 }
 
 #[tokio::test]

@@ -249,7 +249,8 @@ fn controlled_parts_conn(conn: &Connection, session: &str) -> Result<bool> {
 
 /// Ends the user's request for changes to the plan that the chat `session` coordinates, as its bot hands in the plan
 /// again: it made the changes it could with `update`, or none. Until then the user can't approve the plan; after, the
-/// user can approve it or ask again. An update alone can't express every change, such as dropping a task.
+/// user can approve it or ask again. An update alone can't express every change, such as dropping a task. The latest
+/// feedback must have reached the planner: an older turn must not hand in over a newer, queued request.
 pub(super) fn plan_handed_in(conn: &Connection, session: &str) -> Result<()> {
     let id: Option<String> = conn
         .query_row("SELECT id FROM orchestrations WHERE session_id=?1 AND status='active'", [session], |r| r.get(0))
@@ -257,6 +258,19 @@ pub(super) fn plan_handed_in(conn: &Connection, session: &str) -> Result<()> {
     let Some(id) = id else { return Ok(()) };
     let mut run = read(conn, &id)?;
     if let Some(control) = run.control.as_mut().filter(|c| c.changes_requested) {
+        let latest = control.decisions.iter().rev().find(|d| matches!(d.action, orch::PartsAction::RevisePlan { .. }));
+        let received = match latest {
+            Some(decision) => conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM orchestration_events e JOIN messages m ON m.id=e.message_id \
+                 WHERE e.run_id=?1 AND e.event_key=?2 AND m.delivered_at IS NOT NULL)",
+                params![id, format!("plan-feedback:{}", decision.revision)],
+                |r| r.get::<_, bool>(0),
+            )?,
+            None => false,
+        };
+        if !received {
+            return Err(invalid("Newer task plan feedback is waiting. End this turn to receive it, then hand in the plan after addressing that request."));
+        }
         control.changes_requested = false;
         run.revision += 1;
         save(conn, &run)?;
@@ -748,7 +762,7 @@ impl Store {
                 return Err(invalid("Wait for the running part before revising its task plan."));
             }
             control.approved = false;
-            control.changes_requested = false;
+            // Only a hand-in after receiving the latest feedback ends the request; an update may answer an older turn.
             control.legacy = false;
             control.mode = None;
             control.released_task = None;
@@ -767,6 +781,7 @@ impl Store {
                 return Err(invalid("Only tasks that have not started can be replaced."));
             }
             task.work_item_id = old.work_item_id.clone();
+            task.started_from = old.started_from.clone();
             *old = task;
         }
         let joined: Vec<String> = if user_added && run.control.is_some() {

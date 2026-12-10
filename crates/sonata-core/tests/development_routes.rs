@@ -732,7 +732,7 @@ async fn manual_parts_require_user_acceptance_and_a_separate_next_start() {
 #[tokio::test]
 async fn user_feedback_reuses_the_card_and_runs_implementation_and_review_again() {
     let p = project().await;
-    let Planned { copy, parts, .. } = large_feature_draft(&p).await;
+    let Planned { copy, parts, start, .. } = large_feature_draft(&p).await;
     control(&p, &parts, PartsAction::ApprovePlan);
     control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
     quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
@@ -762,6 +762,16 @@ async fn user_feedback_reuses_the_card_and_runs_implementation_and_review_again(
             .filter(|w| w.orchestration_id.as_deref() == Some(&parts.id))
             .count(),
         2
+    );
+    let revised = after.tasks[0].workflow_run_id.as_ref().unwrap();
+    make_change(&p, revised, &copy, "src/keyboard.js", "// keyboard support\n").await;
+    let review = at(&p, revised, "review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    assert_eq!(started_from(&message), Some(start.as_str()), "the revised part keeps its original review base");
+    assert_eq!(
+        git_in(&copy, &["diff", "--name-only", &format!("{start}...HEAD")]),
+        "src/button.js\nsrc/keyboard.js",
+        "review covers the implementation and the requested changes"
     );
 }
 
@@ -887,12 +897,88 @@ async fn task_controls_accept_explicit_chat_requests_but_not_the_planners_origin
     assert_eq!(run.tasks[0].state, TaskState::Running);
     assert_eq!(run.control.as_ref().unwrap().decisions.len(), 2);
     assert!(run.control.as_ref().unwrap().decisions.iter().all(|d| d.user_message_id.as_deref() == Some(&request.id)));
+    p.h.rt.state().output = "Approved the plan and started its parts.".into();
+    finish_turn(&p.h, &pane(&p.h, &plan)).await;
+    assert!(
+        !p.h.engine
+            .session_messages(&plan.id)
+            .unwrap()
+            .iter()
+            .any(|m| { m.in_reply_to.as_deref() == Some(&request.id) && m.kind == MessageKind::System }),
+        "successful controls handle the user's turn"
+    );
+}
+
+#[tokio::test]
+async fn a_successful_task_control_and_its_replay_handle_the_users_turn() {
+    for replay in [false, true] {
+        let p = project().await;
+        let Planned { plan, parts, .. } = large_feature_draft(&p).await;
+        let request = p.h.engine.queue_user_message_to_session(&plan.id, "Approve this task plan.", &[]).unwrap();
+        p.h.engine.pump_session(&plan.id).await;
+        if replay {
+            // The durable action succeeded before the bot received its response; the retry must handle its turn too.
+            p.h.engine.control_parts(&parts.id, parts.revision, PartsAction::ApprovePlan, Some(&request.id)).unwrap();
+        }
+        let response = submit(
+            &p,
+            &plan,
+            BridgeCommand::OrchestrationControl {
+                id: parts.id.clone(),
+                revision: parts.revision,
+                body: json!({"kind":"approve_plan"}).to_string(),
+            },
+        )
+        .await;
+        assert!(response.ok, "{response:?}");
+        let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+        assert!(run.control.as_ref().unwrap().approved);
+        assert_eq!(run.control.as_ref().unwrap().decisions.len(), 1, "a replay applies the action once");
+        p.h.rt.state().output = "Approved the task plan. All parts are held until you start them.".into();
+        finish_turn(&p.h, &pane(&p.h, &plan)).await;
+        let warnings: Vec<_> =
+            p.h.engine
+                .session_messages(&plan.id)
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.in_reply_to.as_deref() == Some(&request.id) && m.kind == MessageKind::System)
+                .map(|m| m.system_code)
+                .collect();
+        assert!(warnings.is_empty(), "successful control must be a handled turn (replay={replay}): {warnings:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_task_control_does_not_handle_the_users_turn() {
+    let p = project().await;
+    let Planned { plan, parts, .. } = large_feature_draft(&p).await;
+    let request = p.h.engine.queue_user_message_to_session(&plan.id, "Start this task plan.", &[]).unwrap();
+    p.h.engine.pump_session(&plan.id).await;
+    let response = submit(
+        &p,
+        &plan,
+        BridgeCommand::OrchestrationControl {
+            id: parts.id.clone(),
+            revision: parts.revision,
+            body: json!({"kind":"start","mode":"one"}).to_string(),
+        },
+    )
+    .await;
+    assert!(!response.ok, "an unapproved plan cannot start");
+    p.h.rt.state().output = "I could not start the unapproved plan.".into();
+    finish_turn(&p.h, &pane(&p.h, &plan)).await;
+    assert!(
+        p.h.engine.session_messages(&plan.id).unwrap().iter().any(|m| {
+            m.in_reply_to.as_deref() == Some(&request.id) && m.system_code.as_deref() == Some("step_turn_no_result")
+        }),
+        "a refused control must not suppress the unanswered-turn warning"
+    );
 }
 
 #[tokio::test]
 async fn revising_a_plan_revokes_start_permission_and_requires_a_new_snapshot_approval() {
     let p = project().await;
-    let Planned { parts, .. } = large_feature_draft(&p).await;
+    let Planned { plan, parts, .. } = large_feature_draft(&p).await;
     control(&p, &parts, PartsAction::ApprovePlan);
     let requested = control(&p, &parts, PartsAction::RevisePlan { comment: "Make the rows task more specific".into() });
     assert!(p.h.engine.control_parts(&parts.id, requested.revision, PartsAction::ApprovePlan, None).is_err());
@@ -909,11 +995,14 @@ async fn revising_a_plan_revokes_start_permission_and_requires_a_new_snapshot_ap
             )
             .unwrap();
     assert!(!updated.control.as_ref().unwrap().approved);
+    assert!(updated.control.as_ref().unwrap().changes_requested, "updating the tasks does not hand in the plan");
+    assert!(p.h.engine.control_parts(&parts.id, updated.revision, PartsAction::ApprovePlan, None).is_err());
     assert!(p
         .h
         .engine
         .control_parts(&parts.id, updated.revision, PartsAction::Start { mode: ExecutionMode::All }, None)
         .is_err());
+    plan_handed_in_again(&p, &plan, "The rows task now preserves the user's note order.").await;
     let approved = control(&p, &parts, PartsAction::ApprovePlan);
     assert!(approved.tasks.iter().all(|t| t.state == TaskState::Waiting));
     assert_eq!(
@@ -931,6 +1020,61 @@ async fn plan_handed_in_again(p: &Project, plan: &Session, body: &str) {
         Some("Final result saved. Waiting for subtasks and required reviews. End your turn."),
         "{held:?}"
     );
+}
+
+#[tokio::test]
+async fn an_older_plan_hand_in_preserves_newer_feedback_until_the_planner_receives_it() {
+    let p = project().await;
+    let Planned { plan, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::RevisePlan { comment: "First request: explain the two tasks.".into() });
+    p.h.engine.pump_session(&plan.id).await;
+    let plan_pane = pane(&p.h, &plan);
+    let received =
+        |text: &str| p.h.rt.state().prompts.iter().any(|(to, prompt)| *to == plan_pane && prompt.contains(text));
+    assert!(received("First request:"));
+
+    let newer = control(&p, &parts, PartsAction::RevisePlan { comment: "Second request: drop the rows task.".into() });
+    assert!(!received("Second request:"));
+    let mut rows = newer.tasks[1].spec.clone();
+    rows.instructions = "Build R2 after the button, preserving the user's note order.".into();
+    let update = sonata_core::orchestration::Update { replace: vec![rows], ..Default::default() };
+    let updated =
+        p.h.engine.update_orchestration(&parts.id, newer.revision, "older-turn-update", update, None).unwrap();
+    assert!(updated.control.as_ref().unwrap().changes_requested, "an older turn's update cannot clear newer feedback");
+    assert!(p.h.engine.control_parts(&parts.id, updated.revision, PartsAction::ApprovePlan, None).is_err());
+    let old = submit(
+        &p,
+        &plan,
+        result("First request answered: the button then the rows.", &[], None, Some(Verdict::Passed)),
+    )
+    .await;
+    assert!(!old.ok, "an answer to earlier feedback must not hold up the newer answer: {old:?}");
+    assert!(old.error.unwrap().message.contains("End this turn to receive it"));
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    assert!(!store.has_pending_task_result(&plan.id).unwrap(), "the stale result was not held");
+    let waiting = store.get_orchestration(&parts.id).unwrap();
+    assert!(
+        waiting.control.as_ref().unwrap().changes_requested,
+        "newer feedback remains pending after reopening storage"
+    );
+    assert!(p.h.engine.control_parts(&parts.id, waiting.revision, PartsAction::ApprovePlan, None).is_err());
+
+    finish_turn(&p.h, &plan_pane).await;
+    p.h.engine.pump_session(&plan.id).await;
+    assert!(received("Second request:"));
+    let body = "Second request cannot be made: a plan cannot drop a task.";
+    let latest = submit(&p, &plan, result(body, &[], None, Some(Verdict::Passed))).await;
+    assert!(latest.ok, "the latest feedback can be answered without changing the graph: {latest:?}");
+    let duplicate = submit(&p, &plan, result("A later progress note.", &[], None, Some(Verdict::Passed))).await;
+    assert!(duplicate.error.unwrap().message.contains("already has your result"));
+    let ready = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert!(!ready.control.as_ref().unwrap().changes_requested);
+    assert!(control(&p, &parts, PartsAction::ApprovePlan).control.unwrap().approved);
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    let held: String = db
+        .query_row("SELECT body FROM work_item_pending_results WHERE session_id=?1", [&plan.id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(held, body, "the latest answer remains held");
 }
 
 /// A change the planner can't make with an update, such as dropping a part, ends with its hand-in all the same, and
@@ -1061,10 +1205,9 @@ fn told_to_hand_in(p: &Project, plan: &Session) -> bool {
     })
 }
 
-/// The planner made the changes the PM asked for to the plan and ended its turn without handing the plan in again, so
-/// Sonata holds no result of its. Once the PM approves the last part, Sonata tells the planner to hand in, and the
-/// delivery goes on. Before, nothing woke the planner: the delivery stayed at Plan the parts for good, every part
-/// accepted.
+/// An older engine allowed the PM to approve a plan after an update without a hand-in. Once the PM approves its
+/// last part, Sonata tells the planner to hand in, and the delivery goes on. Before, nothing woke the planner: the
+/// delivery stayed at Plan the parts for good, every part accepted.
 #[tokio::test]
 async fn a_planner_that_holds_no_result_is_told_to_hand_in_once_the_pm_approves_the_last_part() {
     let p = project().await;
@@ -1078,6 +1221,13 @@ async fn a_planner_that_holds_no_result_is_told_to_hand_in_once_the_pm_approves_
     let plan_pane = pane(&p.h, &plan);
     finish_turn(&p.h, &plan_pane).await;
 
+    // The old engine cleared this on update, leaving no held result: recovery must still handle that saved state.
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    db.execute(
+        "UPDATE orchestrations SET data=json_set(data,'$.control.changes_requested',json('false')) WHERE id=?1",
+        [&parts.id],
+    )
+    .unwrap();
     control(&p, &parts, PartsAction::ApprovePlan);
     control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
     quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
@@ -1364,7 +1514,7 @@ async fn a_subtask_the_pm_adds_for_one_bot_waits_for_the_pm_who_approves_it_and_
 async fn a_subtask_that_waits_for_a_parts_card_joins_the_plan_after_it_and_the_plan_can_still_be_revised() {
     use TaskState::{AwaitingReview, Waiting};
     let p = project().await;
-    let Planned { task: delivery, copy, parts, .. } = large_feature_draft(&p).await;
+    let Planned { task: delivery, copy, plan, parts, .. } = large_feature_draft(&p).await;
     control(&p, &parts, PartsAction::ApprovePlan);
     control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
     quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
@@ -1384,6 +1534,7 @@ async fn a_subtask_that_waits_for_a_parts_card_joins_the_plan_after_it_and_the_p
     let update = sonata_core::orchestration::Update { replace: vec![rows], ..Default::default() };
     let revised = p.h.engine.update_orchestration(&parts.id, requested.revision, "revised-plan", update, None).unwrap();
     assert!(!revised.control.as_ref().unwrap().approved, "a plan the planner changed needs the PM's approval again");
+    plan_handed_in_again(&p, &plan, "The rows task now names the columns.").await;
     assert!(control(&p, &parts, PartsAction::ApprovePlan).control.unwrap().approved);
 }
 
@@ -1445,6 +1596,64 @@ fn part_run(p: &Project, parts: &Orchestration, key: &str) -> String {
 fn started_from(message: &str) -> Option<&str> {
     let line = message.lines().find(|line| line.starts_with("Work in the copy of the code at "))?;
     line.rsplit_once("(from `")?.1.strip_suffix("`).")
+}
+
+#[tokio::test]
+async fn a_cancelled_parts_rerun_keeps_its_unreviewed_commits_in_scope() {
+    let p = project().await;
+    let Planned { copy, parts, start, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    let first_run = part_run(&p, &parts, "button");
+    make_change(&p, &first_run, &copy, "src/button.js", "// implementation from the cancelled attempt\n").await;
+    at(&p, &first_run, "review", &p.reviewer).await;
+    p.h.engine.cancel_work_item(&format!("{}:button", parts.id)).await.unwrap();
+
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    let next_run = part_run(&p, &parts, "button");
+    make_change(&p, &next_run, &copy, "src/retry.js", "// a follow-up adjustment\n").await;
+    let review = at(&p, &next_run, "review", &p.reviewer).await;
+    let message = asked(&p, &review);
+    assert_eq!(started_from(&message), Some(start.as_str()), "the stopped part keeps its original review base");
+    assert_eq!(
+        git_in(&copy, &["diff", "--name-only", &format!("{start}...HEAD")]),
+        "src/button.js\nsrc/retry.js",
+        "review covers both attempts"
+    );
+    assert_eq!(
+        p.h.engine.orchestration_view(&parts.id).unwrap().run.tasks[0].started_from.as_deref(),
+        Some(start.as_str())
+    );
+}
+
+#[tokio::test]
+async fn editing_a_held_retry_preserves_the_parts_original_review_base() {
+    let p = project().await;
+    let Planned { copy, parts, start, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    let first_run = part_run(&p, &parts, "button");
+    make_change(&p, &first_run, &copy, "src/button.js", "// the first attempt\n").await;
+    p.h.engine.cancel_work_item(&format!("{}:button", parts.id)).await.unwrap();
+
+    // The restart decision is durable before dispatch; a pause or interruption can leave the retry waiting.
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    let cancelled = store.get_orchestration(&parts.id).unwrap();
+    let retry = store
+        .control_parts(&parts.id, cancelled.revision, &PartsAction::Start { mode: ExecutionMode::One }, None)
+        .unwrap();
+    let held = store.control_parts(&parts.id, retry.revision, &PartsAction::Pause, None).unwrap();
+    assert_eq!(held.tasks[0].state, TaskState::Waiting);
+    let mut button = held.tasks[0].spec.clone();
+    button.instructions = "Finish the button with keyboard support.".into();
+    let update = sonata_core::orchestration::Update { replace: vec![button], ..Default::default() };
+    let updated = p.h.engine.update_orchestration(&parts.id, held.revision, "edit-retry", update, None).unwrap();
+    assert_eq!(updated.tasks[0].started_from.as_deref(), Some(start.as_str()));
+
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    let writer = at(&p, &part_run(&p, &parts, "button"), "change", &p.writer).await;
+    assert_eq!(started_from(&asked(&p, &writer)), Some(start.as_str()));
 }
 
 /// In the first live Large feature the second part's reviewer read the first part's commits as well, from the base
