@@ -25,6 +25,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 
 ## Reviewing
 - Check the work against the request and the approved spec first, then correctness, missing cases, regressions and tests.
+- A screen requirement is checked on the page the user reaches. Follow the button and the redirect. Finding the control on a different page is a miss.
 - A part of a larger change is reviewed for what it builds: its own commits since the commit it started from, against the requirements its request names.
 - A delivery is reviewed for its own commits since the commit it started from. Earlier deliveries of the project are already on the branch below it and are not part of the change.
 - Read the code and run the tests yourself; don't trust a summary.
@@ -37,9 +38,10 @@ Each step's message says what to do and what to hand in. This is the judgment be
 - Chain a part to the one before it when it makes no sense without it.
 
 ## Testing what a user sees
-- Test in a browser only when the Code section says browser testing works here. Then do what the user would do: open the page, click, type, and look at the result. Keep screenshots.
-- Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool: the user is working on them. Where browser testing works, a browser tool that opens its own browser is fine.
-- Unit tests and HTTP requests support a browser check; they don't replace it. Without one, say plainly what you couldn't test the way a user would.
+- When the work changes a screen, open the page the user reaches and do what the user would do. Follow the button and the redirect. A control that exists only on another page is not the screen you were asked about.
+- Open that screen in a browser of your own. Keep screenshots. HTTP tests and unit tests support that look and do not replace it. The Code section may say you can't use a browser here. That does not excuse a screen you did not open.
+- A review or a requirement check that did not open the screen the user reaches does not pass. If the browser cannot be opened, the result is blocked and names the screen.
+- Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool: the user is working on them. A browser tool that opens its own browser is fine.
 
 ## A good receipt
 - Records what you actually ran: commands, exit codes and the files that show the output.

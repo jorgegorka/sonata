@@ -59,8 +59,16 @@ setup** and chooses:
   or GitLab, the remote to push to and the branch to merge into.
 
 Then choose **Check setup**. A bot runs the tests and, if you asked for it, opens
-a page in a browser. Later tasks are told whether browser testing worked, and only
-that bot is asked to test in a browser.
+a page in a browser. Later tasks are told whether that check could open a browser.
+
+A change to a screen is checked on the page the user reaches, by following the
+button and the redirect. A control that exists only on another page does not
+count, and an HTTP test of that other page does not either. The writer, the
+review and the requirement check open that screen in a browser of their own.
+A review or a requirement check that did not open it does not pass. If the
+browser cannot be opened, the result is blocked and names the screen. A line
+that says a bot can't use a browser does not excuse a screen it did not open.
+They never use your own browser.
 
 The routes always work on the project's code, so they need this setup before
 they can start. The bots commit their work on the project's branch in Sonata's
