@@ -104,6 +104,13 @@ describe("delivery task controls", () => {
     await mount(run, "rows");
     expect(button("Run this task again")).toBeUndefined();
   });
+  it.each(["running", "waiting", "succeeded"] as const)("shows nothing on a %s task's own card, where the PM has nothing to do", async state => {
+    const run = plan(); run.control!.approved = true; run.control!.materialized = true; run.control!.mode = "all";
+    run.tasks[0] = part("button", state);
+    if (state === "succeeded") run.tasks[1] = part("rows", "running");
+    await mount(run, "button");
+    expect(host.querySelector(".parts-controls")).toBeNull();
+  });
   it("cannot approve a plan that is still being revised", async () => {
     const run = plan(); run.control!.changes_requested = true;
     await mount(run);

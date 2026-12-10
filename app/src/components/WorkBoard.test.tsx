@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { BotView, RunGlance, SessionActivity, SessionView, WorkItem } from "../api";
+import type { BotView, Orchestration, OrchestrationTask, RunGlance, SessionActivity, SessionView, WorkItem } from "../api";
 import { taskExecution, taskProgress } from "../workItems";
 import i18n from "../i18n";
 import WorkBoard from "./WorkBoard";
@@ -170,6 +170,60 @@ it("loads result receipts from the detailed card drawer without a live session",
   await act(async () => button("Finished batch").click());
   expect(host.querySelector("aside")?.textContent).toContain("No structured receipt attached");
   expect(calls).toContainEqual(["receipt_records", { messageId: "aggregate" }]);
+});
+
+describe("a delivery whose task plan the PM controls", () => {
+  const task = (key: string, state: OrchestrationTask["state"]): OrchestrationTask => ({
+    spec: { key, title: key, instructions: `Build ${key}`, acceptance_criteria: [`spec:${key}`], executor: { kind: "workflow", name: "Dev: Quick fix" }, depends_on: [], files: [] },
+    state, session_id: null, workflow_run_id: null, request_message_id: null, result_message_id: state === "awaiting_review" ? "result-1" : null,
+    result: state === "awaiting_review" ? "Implemented and reviewed." : null, attachments: [], review: null, archived_at: null,
+  });
+  const plan = (first: OrchestrationTask["state"], mode: "one" | "all"): Orchestration => ({
+    id: "plan", project_id: "default", session_id: "planner", request_message_id: "request", title: "Export", goal: "Export notes", revision: 3,
+    status: "active", control: { approved: true, materialized: true, legacy: false, mode, released_task: null },
+    tasks: [task("Export button", first), task("Export rows", "waiting")], executions: [], approvable_tasks: first === "awaiting_review" ? ["Export button"] : [],
+    final_message_id: null, final_report: null, final_files: [], created_at: "now", ended_at: null,
+  });
+  const cards = (run: Orchestration, delivery: WorkItem["state"]) => [
+    item("Delivery", { state: delivery, primary_session_id: null, session_ids: ["planner"], workflow_run_id: "r1" }),
+    ...run.tasks.map((part) => item(part.spec.key, { parent_id: "Delivery", state: part.state === "waiting" ? "pending" : part.state === "awaiting_review" ? "needs_you" : "working",
+      primary_session_id: null, session_ids: [], orchestration_id: "plan", execution: part })),
+  ];
+  async function mountPlan(run: Orchestration, delivery: WorkItem["state"]) {
+    answers.list_orchestrations = [run];
+    await mount(cards(run, delivery));
+    await act(async () => {});
+    expect(calls.some(([name]) => name === "list_orchestrations")).toBe(true);
+  }
+  const titled = (title: string) => [...host.querySelectorAll<HTMLButtonElement>("button.task-title")].find((b) => b.textContent === title)!;
+
+  it("keeps the plan and its controls off the compact cards and shows them on the delivery's detailed card", async () => {
+    await mountPlan(plan("running", "all"), "working");
+    await act(async () => button("Show Pending (1)").click());
+    expect(host.querySelectorAll("article")).toHaveLength(3);
+    expect(host.querySelector(".parts-controls")).toBeNull();
+    await act(async () => titled("Delivery").click());
+    const panel = host.querySelector("aside .parts-controls");
+    expect(panel?.textContent).toContain("Task plan");
+    expect(panel?.textContent).toContain("Build Export rows");
+    expect(button("Pause after this task")).toBeTruthy();
+    await act(async () => titled("Export button").click());
+    expect(host.querySelector("aside")?.getAttribute("aria-label")).toBe("Export button");
+    expect(host.querySelector("aside .parts-controls")).toBeNull();
+  });
+
+  it("says on the compact cards that a part's result waits for the PM, and offers its review on the part's detailed card", async () => {
+    await mountPlan(plan("awaiting_review", "one"), "needs_you");
+    expect(host.querySelector(".parts-controls")).toBeNull();
+    const needsYou = host.querySelector('[data-column="needs_you"]')!;
+    expect([...needsYou.querySelectorAll("article")].map((card) => card.querySelector(".task-title")?.textContent)).toEqual(["Delivery", "Export button"]);
+    expect(needsYou.textContent).toContain("Awaiting your review");
+    await act(async () => titled("Export button").click());
+    expect(host.querySelector("aside .parts-controls")?.textContent).toContain("Ready for your review: Export button");
+    await act(async () => button("Approve task").click());
+    expect(calls).toContainEqual(["control_parts", { runId: "plan", revision: 3,
+      action: { kind: "approve_task", task: "Export button", result_message_id: "result-1" } }]);
+  });
 });
 
 describe("a finished delivery's task", () => {

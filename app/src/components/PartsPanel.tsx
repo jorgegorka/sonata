@@ -57,6 +57,8 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
   const review = reviewing?.state === "awaiting_review" && reviewing.result_message_id;
   // The plan waits on its next task; once that stopped, only the PM can run it again.
   const stopped = approved && !running && reviewing === next && ["cancelled", "failed", "blocked"].includes(next?.state ?? "") ? next : undefined;
+  // A task's own card shows only what the PM can do on that task.
+  if (taskKey && !stopped && !review) return null;
   return <section className="parts-controls" aria-label={t("parts.title")}>
     {!taskKey && <>
       <h3>{t("parts.title")}</h3>
