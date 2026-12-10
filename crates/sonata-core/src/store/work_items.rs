@@ -239,6 +239,30 @@ pub(super) fn dependency_context(conn: &Connection, run: &Orchestration) -> Resu
     Ok(context)
 }
 
+/// The tasks of `run` as the order of a plan the user controls sees them. A subtask the user adds on the board names
+/// the sibling cards it waits for by their work items (`dependency_key`), which name the plan's own tasks here by
+/// their keys. A card outside the plan is in no place in its order, so a dependency on one is left to readiness.
+pub(super) fn part_order(run: &Orchestration) -> Vec<orch::Task> {
+    let cards: std::collections::HashMap<String, &str> = run
+        .tasks
+        .iter()
+        .map(|t| (crate::work_items::dependency_key(&execution_id(&run.id, t)), t.spec.key.as_str()))
+        .collect();
+    let mut tasks = run.tasks.clone();
+    for task in &mut tasks {
+        task.spec.depends_on = task
+            .spec
+            .depends_on
+            .iter()
+            .filter_map(|key| match cards.get(key) {
+                Some(own) => Some(own.to_string()),
+                None => run.tasks.iter().any(|t| t.spec.key == *key).then(|| key.clone()),
+            })
+            .collect();
+    }
+    tasks
+}
+
 pub(super) fn save_graph(conn: &Connection, run: &Orchestration) -> rusqlite::Result<()> {
     let parent = owner(conn, &run.session_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     conn.execute("UPDATE work_items SET state = CASE WHEN ?2='finished' AND EXISTS(SELECT 1 FROM workflow_runs WHERE id=work_items.workflow_run_id AND status IN ('running','paused')) THEN 'working' ELSE ?2 END, finished_at = ?3 WHERE id = ?1",

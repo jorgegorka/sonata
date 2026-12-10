@@ -181,8 +181,17 @@ impl Engine {
             self.store.get_session(&run.session_id)?.ok_or_else(|| invalid("Master conversation not found."))?;
         let (add, mut add_snapshots) = self.prepare_orchestration_tasks(&session, input.add)?;
         let (replace, mut replace_snapshots) = self.prepare_orchestration_tasks(&session, input.replace)?;
-        let (run, applied) =
-            self.store.update_orchestration(id, revision, &operation, &fp, add, replace, &input.reviews, answered)?;
+        let (run, applied) = self.store.update_orchestration(
+            id,
+            revision,
+            &operation,
+            &fp,
+            add,
+            replace,
+            &input.reviews,
+            answered,
+            false,
+        )?;
         for snapshot in add_snapshots.iter_mut().chain(replace_snapshots.iter_mut()) {
             snapshot.retained = applied;
         }

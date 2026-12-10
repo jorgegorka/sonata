@@ -868,6 +868,130 @@ async fn pause_after_current_prevents_automatic_acceptance_and_blocks_unrelated_
     );
 }
 
+/// A Quick fix the PM adds on the board under `delivery`, after its sibling cards `after`.
+fn subtask(delivery: &WorkItem, title: &str, after: &[&str]) -> NewWorkItem {
+    NewWorkItem {
+        parent_id: Some(delivery.id.clone()),
+        depends_on: after.iter().map(|id| id.to_string()).collect(),
+        ..task("Dev: Quick fix", title, ReviewDepth::One)
+    }
+}
+
+/// The key a plan knows the board card `card` by.
+fn key_of(card: &WorkItem) -> String {
+    card.execution.as_ref().expect("a task").spec.key.clone()
+}
+
+/// A subtask the PM adds on the board is the PM's own decision: a plan working on all its tasks keeps the PM's
+/// approval and choice, and takes the subtask while a part runs, last, after the part's card it waits for. Before,
+/// adding it failed, the subtask waited outside the plan, and every later pass over the board failed with it.
+#[tokio::test]
+async fn a_subtask_the_pm_adds_to_a_plan_working_on_all_its_tasks_runs_last_and_the_plan_goes_on() {
+    use TaskState::{Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, copy, parts, .. } = large_feature_planned(&p).await;
+    let button = format!("{}:button", parts.id);
+    let added = p.h.engine.create_work_item(subtask(&delivery, "Add a tooltip to the button", &[&button])).unwrap();
+    let tooltip = key_of(&added);
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert_eq!(run.control, parts.control, "the plan keeps the PM's approval and choice");
+    assert_eq!(item(&p, &added.id).await.orchestration_id.as_deref(), Some(parts.id.as_str()));
+    assert_eq!(
+        part_states(&p, &parts),
+        [("button".into(), Running), ("rows".into(), Waiting), (tooltip.clone(), Waiting)]
+    );
+
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    assert_eq!(
+        part_states(&p, &parts),
+        [("button".into(), Succeeded), ("rows".into(), Succeeded), (tooltip.clone(), Running)]
+    );
+    let run = part_run(&p, &parts, &tooltip);
+    make_change(&p, &run, &copy, "src/tooltip.js", "// tooltip\n").await;
+    review_change(&p, &run, &copy, "passed").await;
+    assert!(part_states(&p, &parts).iter().all(|(_, state)| *state == Succeeded));
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// A subtask that waits for a part's card joins a plan the PM works on one task at a time, while no part runs, after
+/// that part, and the plan keeps the PM's approval and choice. The plan's order knows the part by its card, so the
+/// planner can still revise the plan and the PM approve it again.
+#[tokio::test]
+async fn a_subtask_that_waits_for_a_parts_card_joins_the_plan_after_it_and_the_plan_can_still_be_revised() {
+    use TaskState::{AwaitingReview, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, copy, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    let before = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    let rows_card = format!("{}:rows", parts.id);
+    let added = p.h.engine.create_work_item(subtask(&delivery, "Sort the rows by date", &[&rows_card])).unwrap();
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert_eq!(run.control, before.control, "the plan keeps the PM's approval and choice");
+    assert_eq!(
+        part_states(&p, &parts),
+        [("button".into(), AwaitingReview), ("rows".into(), Waiting), (key_of(&added), Waiting)]
+    );
+
+    let requested = control(&p, &parts, PartsAction::RevisePlan { comment: "Name the columns".into() });
+    let mut rows = requested.tasks[1].spec.clone();
+    rows.instructions = "Build R2 with named columns.".into();
+    let update = sonata_core::orchestration::Update { replace: vec![rows], ..Default::default() };
+    let revised = p.h.engine.update_orchestration(&parts.id, requested.revision, "revised-plan", update, None).unwrap();
+    assert!(!revised.control.as_ref().unwrap().approved, "a plan the planner changed needs the PM's approval again");
+    assert!(control(&p, &parts, PartsAction::ApprovePlan).control.unwrap().approved);
+}
+
+/// Subtasks the PM adds while the task plan is a draft wait on the board, as the draft has no cards yet, and the
+/// passes over the board go on. Approving the plan adds them after its parts, each after the one it waits for.
+#[tokio::test]
+async fn subtasks_the_pm_adds_to_a_draft_plan_wait_and_join_it_once_approved() {
+    use TaskState::Waiting;
+    let p = project().await;
+    let Planned { task: delivery, parts, .. } = large_feature_draft(&p).await;
+    let tooltip = p.h.engine.create_work_item(subtask(&delivery, "Add a tooltip to the button", &[])).unwrap();
+    let translated = p.h.engine.create_work_item(subtask(&delivery, "Translate the tooltip", &[&tooltip.id])).unwrap();
+    for added in [&tooltip, &translated] {
+        let card = item(&p, &added.id).await;
+        assert_eq!((card.state.as_str(), card.orchestration_id.as_deref()), ("pending", None));
+    }
+
+    let approved = control(&p, &parts, PartsAction::ApprovePlan);
+    assert!(approved.control.unwrap().approved);
+    assert_eq!(
+        part_states(&p, &parts),
+        [
+            ("button".into(), Waiting),
+            ("rows".into(), Waiting),
+            (key_of(&tooltip), Waiting),
+            (key_of(&translated), Waiting)
+        ]
+    );
+    for added in [&tooltip, &translated] {
+        assert_eq!(item(&p, &added.id).await.orchestration_id.as_deref(), Some(parts.id.as_str()));
+    }
+}
+
+/// A subtask that can't join its plan, here because the card it waits for is gone, waits on the board and holds up
+/// nothing else: the plan is approved and starts.
+#[tokio::test]
+async fn a_subtask_that_cant_join_its_plan_holds_up_nothing_else() {
+    use TaskState::{Running, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, parts, .. } = large_feature_draft(&p).await;
+    let tooltip = p.h.engine.create_work_item(subtask(&delivery, "Add a tooltip to the button", &[])).unwrap();
+    let translated = p.h.engine.create_work_item(subtask(&delivery, "Translate the tooltip", &[&tooltip.id])).unwrap();
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    db.execute("DELETE FROM work_item_dependencies WHERE task_id=?1", [&translated.id]).unwrap();
+
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::All });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    assert_eq!(item(&p, &translated.id).await.state, "pending");
+}
+
 /// The run of the part `key` of `parts`.
 fn part_run(p: &Project, parts: &Orchestration, key: &str) -> String {
     let task = p.h.engine.orchestration_view(&parts.id).unwrap().run.tasks.into_iter().find(|t| t.spec.key == key);

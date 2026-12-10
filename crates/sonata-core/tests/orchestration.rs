@@ -2090,6 +2090,7 @@ async fn whole_batch_cancellation_discards_even_an_all_successful_held_result() 
             vec![],
             &[Review { task: "child".into(), succeeded: true, explanation: "Checked".into() }],
             None,
+            false,
         )
         .unwrap();
     assert!(store.has_pending_task_result(&run.session_id).unwrap());
@@ -2582,8 +2583,9 @@ async fn a_repeated_create_or_update_reports_that_it_recorded_nothing() {
     assert!(!created, "a replayed start creates nothing");
     assert_eq!(again.id, run.id);
     let key = format!("update:{}:extend", run.id);
-    let (again, applied) =
-        store.update_orchestration(&run.id, run.revision, &key, &fingerprint(&key), vec![], vec![], &[], None).unwrap();
+    let (again, applied) = store
+        .update_orchestration(&run.id, run.revision, &key, &fingerprint(&key), vec![], vec![], &[], None, false)
+        .unwrap();
     assert!(!applied, "a replayed update applies nothing");
     assert_eq!(again.revision, updated.revision);
 }

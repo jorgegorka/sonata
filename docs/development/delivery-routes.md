@@ -706,6 +706,13 @@ creates.
   its execution history, and reruns implementation and bot review for that task.
   Later tasks remain pending. Review actions identify the current result message;
   stale revisions or result IDs cannot approve newer work.
+- **A subtask the PM adds.** A subtask the PM adds to the delivery on the board is
+  the PM's own decision. It joins the approved plan as its last task, after any
+  part it waits for, even while a part runs. The plan keeps its approval and
+  execution choice, and the subtask runs when its turn comes. While the plan is
+  still a draft, the subtask waits on the board and joins the plan once the PM
+  approves it. A subtask that can't join waits on the board and holds up no other
+  delivery.
 - **Enforced in the engine.** Controlled plans carry approval, execution mode and
   an audit trail. Ordinary orchestration updates cannot accept their results or
   grant execution permission; generic child-start controls cannot bypass the

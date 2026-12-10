@@ -440,7 +440,7 @@ impl Store {
                 if control.changes_requested {
                     return Err(invalid("Wait for the revised task plan before approving it."));
                 }
-                orch::validate_part_order(&run.tasks)?;
+                orch::validate_part_order(&work_items::part_order(&run))?;
                 control.approved = true;
                 control.materialized = true;
                 control.legacy = false;
@@ -635,7 +635,9 @@ impl Store {
     }
 
     /// Applies the update, or returns the run as it is when `key` already applied the same input. The flag says
-    /// whether this call applied it.
+    /// whether this call applied it. With `user_added`, `add` holds subtasks the user put on the board: the user's own
+    /// decision, so a plan the user controls keeps its approval and execution choice, even while a part runs, and they
+    /// wait at its end for their turn.
     pub fn update_orchestration(
         &self,
         id: &str,
@@ -646,6 +648,7 @@ impl Store {
         replace: Vec<orch::Task>,
         reviews: &[orch::Review],
         answered: Option<&str>,
+        user_added: bool,
     ) -> Result<(Orchestration, bool)> {
         self.get_orchestration(id)?;
         let mut conn = self.conn.lock().unwrap();
@@ -660,7 +663,7 @@ impl Store {
                 "These parts require the user's review. Use the task review controls on a user request.",
             ));
         }
-        if let Some(control) = &mut run.control {
+        if let Some(control) = run.control.as_mut().filter(|_| !user_added) {
             if run.tasks.iter().any(|t| t.state == TaskState::Running) {
                 return Err(invalid("Wait for the running part before revising its task plan."));
             }
@@ -686,10 +689,15 @@ impl Store {
             task.work_item_id = old.work_item_id.clone();
             *old = task;
         }
+        let joined: Vec<String> = if user_added && run.control.is_some() {
+            add.iter().map(|t| work_items::execution_id(&run.id, t)).collect()
+        } else {
+            vec![]
+        };
         run.tasks.extend(add);
         orch::validate_graph(&work_items::dependency_context(&tx, &run)?.tasks)?;
         if run.control.is_some() {
-            orch::validate_part_order(&run.tasks)?;
+            orch::validate_part_order(&work_items::part_order(&run))?;
             for task in &mut run.tasks {
                 task.spec.manual_start = false;
             }
@@ -720,6 +728,11 @@ impl Store {
         orch::block_dependents(&mut run);
         run.revision += 1;
         save(&tx, &run)?;
+        // A plan's order is its cards' order (`graph_tasks`). A subtask the user made while the plan was a draft is
+        // older than the plan's cards: it joins last all the same.
+        for id in &joined {
+            tx.execute("UPDATE work_items SET rowid=(SELECT MAX(rowid)+1 FROM work_items) WHERE id=?1", [id])?;
+        }
         record_operation(&tx, &run, key, fingerprint)?;
         acknowledge(&tx, answered, &run.id)?;
         ready_notice(&tx, &run)?;

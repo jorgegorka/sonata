@@ -134,7 +134,10 @@ impl Engine {
                 let Some(item) = items.iter().find(|w| w.id == parent) else { continue };
                 let engine = self.for_project(&item.project_id)?;
                 if engine.current_project()?.archived_at.is_none() {
-                    engine.attach_pending_children(&parent)?;
+                    // Subtasks that can't join their task's work wait on the board; they hold up no other task.
+                    if let Err(error) = engine.attach_pending_children(&parent) {
+                        tracing::warn!(task = %parent, %error, "could not add the task's waiting subtasks to its work; a later pass tries again");
+                    }
                 }
             }
             for run in self.store.list_orchestrations()? {
@@ -405,6 +408,10 @@ impl Engine {
             return Ok(());
         }
         let (run, _) = if let Some(run) = self.store.own_orchestration(session_id)? {
+            // A task plan the user controls has no cards while a draft: the subtasks join it once the user approves it.
+            if run.control.as_ref().is_some_and(|c| !c.materialized) {
+                return Ok(());
+            }
             let key = children[0].spec.key.clone();
             self.store.update_orchestration(
                 &run.id,
@@ -415,6 +422,7 @@ impl Engine {
                 vec![],
                 &[],
                 None,
+                true,
             )?
         } else {
             let message = self.queue_user_message_to_session(
