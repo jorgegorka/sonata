@@ -499,8 +499,18 @@ impl Store {
                 if matches!(next.state, TaskState::Cancelled | TaskState::Failed | TaskState::Blocked) {
                     run_again(&tx, id, next, None)?;
                 }
+                let released = (*mode == orch::ExecutionMode::One).then(|| next.spec.key.clone());
+                // Starting is the user's permission to run what it releases, the next task or every waiting one, also
+                // a task set to start by hand: an older plan has such tasks, and their cards no longer start them.
+                for task in run
+                    .tasks
+                    .iter_mut()
+                    .filter(|t| t.state == TaskState::Waiting && released.as_ref().is_none_or(|key| *key == t.spec.key))
+                {
+                    task.spec.manual_start = false;
+                }
                 control.mode = Some(*mode);
-                control.released_task = (*mode == orch::ExecutionMode::One).then(|| next.spec.key.clone());
+                control.released_task = released;
             }
             orch::PartsAction::Pause => {
                 control.mode = Some(orch::ExecutionMode::One);

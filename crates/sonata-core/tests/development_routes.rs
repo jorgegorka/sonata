@@ -773,6 +773,66 @@ async fn an_existing_automatic_delivery_finishes_its_current_part_and_holds_the_
     assert_eq!(run.tasks[1].state, TaskState::Waiting);
 }
 
+/// A plan of an older delivery, from before the PM approved plans, whose parts were all set to start by hand. Such a
+/// part's card has no Start of its own any more: the plan's controls start it.
+async fn older_plan_started_by_hand(p: &Project) -> Planned {
+    let planned = large_feature_draft(p).await;
+    control(p, &planned.parts, PartsAction::ApprovePlan);
+    let db = rusqlite::Connection::open(p.h.paths.db_path()).unwrap();
+    db.execute("UPDATE orchestrations SET data=json_remove(data,'$.control') WHERE id=?1", [&planned.parts.id])
+        .unwrap();
+    db.execute(
+        "UPDATE work_items SET manual_start=1,execution=json_set(execution,'$.spec.manual_start',json('true')) \
+         WHERE orchestration_id=?1",
+        [&planned.parts.id],
+    )
+    .unwrap();
+    let run = p.h.engine.orchestration_view(&planned.parts.id).unwrap().run;
+    assert!(run.control.as_ref().unwrap().legacy);
+    assert!(run.tasks.iter().all(|t| t.spec.manual_start));
+    planned
+}
+
+/// Starting a part is the PM's permission to run it, also a part that was set to start by hand. Before, the plan
+/// recorded the start but the part never ran, and nothing else could start it.
+#[tokio::test]
+async fn an_older_plans_part_set_to_start_by_hand_runs_once_the_pm_starts_it() {
+    use TaskState::{Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { copy, parts, .. } = older_plan_started_by_hand(&p).await;
+
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    approve_part(&p, &parts, "button");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+}
+
+/// Working on all tasks lets each part of an older plan that was set to start by hand run in its turn.
+#[tokio::test]
+async fn an_older_plans_parts_set_to_start_by_hand_all_run_once_the_pm_starts_all() {
+    use TaskState::{Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, copy, parts, .. } = older_plan_started_by_hand(&p).await;
+
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::All });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Succeeded)]);
+    assert!(p
+        .h
+        .engine
+        .list_work_items()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|w| w.parent_id.as_deref() == Some(&delivery.id))
+        .all(|w| !w.manual_start));
+}
+
 #[tokio::test]
 async fn task_controls_accept_explicit_chat_requests_but_not_the_planners_original_bot_turn() {
     let p = project().await;

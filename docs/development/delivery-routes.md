@@ -724,7 +724,8 @@ creates.
   revisioned control method. Chat uses `sbot orchestration control`; automated
   events cannot grant permission. On recovery, older active Large feature
   deliveries retain existing cards and running work but hold remaining tasks
-  until the PM chooses a mode.
+  until the PM chooses a mode. The mode starts their tasks in turn, also those
+  set to start by hand, whose cards no longer start them.
 - **The planner stays idle during review.** Completed task results are visible in
   the parent's chat without waking the planner. User feedback on the plan wakes
   it explicitly. Once every task is accepted, the held plan result releases the
