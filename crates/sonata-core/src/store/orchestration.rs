@@ -225,6 +225,23 @@ fn controlled_parts_conn(conn: &Connection, session: &str) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM workflow_visits v JOIN workflow_runs r ON r.id=v.run_id, json_each(r.definition,'$.steps') s WHERE v.session_id=?1 AND v.ended_at IS NULL AND json_extract(s.value,'$.id')=v.step_id AND json_extract(s.value,'$.automatic_child_review')=1 AND json_extract(s.value,'$.role')='writer')", [session], |r| r.get(0))?)
 }
 
+/// Ends the user's request for changes to the plan that the chat `session` coordinates, as its bot hands in the plan
+/// again: it made the changes it could with `update`, or none. Until then the user can't approve the plan; after, the
+/// user can approve it or ask again. An update alone can't express every change, such as dropping a task.
+pub(super) fn plan_handed_in(conn: &Connection, session: &str) -> Result<()> {
+    let id: Option<String> = conn
+        .query_row("SELECT id FROM orchestrations WHERE session_id=?1 AND status='active'", [session], |r| r.get(0))
+        .optional()?;
+    let Some(id) = id else { return Ok(()) };
+    let mut run = read(conn, &id)?;
+    if let Some(control) = run.control.as_mut().filter(|c| c.changes_requested) {
+        control.changes_requested = false;
+        run.revision += 1;
+        save(conn, &run)?;
+    }
+    Ok(())
+}
+
 fn passed_result(conn: &Connection, task: &orch::Task) -> Result<bool> {
     let result = task.result_message_id.as_deref().map(|id| get_message_conn(conn, id)).transpose()?.flatten();
     Ok(result.and_then(|m| m.workflow_mark).and_then(|m| m.verdict) == Some(bridge_proto::receipt::Verdict::Passed))
@@ -491,7 +508,7 @@ impl Store {
                 control.mode = None;
                 control.released_task = None;
                 discard_owner_results(&tx, &run)?;
-                notice(&tx, &run, &format!("plan-feedback:{revision}"), &format!("The user requests changes to the task plan: {comment}\nUpdate the waiting tasks with orchestration update, then hand in the revised plan. Do not start implementation."))?;
+                notice(&tx, &run, &format!("plan-feedback:{revision}"), &format!("The user requests changes to the task plan: {comment}\nMake the changes you can to the waiting tasks with orchestration update, then hand in the plan with sbot result. Hand in also when you changed nothing: the user can approve the plan again only after your hand-in. Say in your result which requested changes you couldn't make, and why. Do not start implementation."))?;
             }
             orch::PartsAction::Start { mode } => {
                 if !(control.approved || control.legacy) || !control.materialized {

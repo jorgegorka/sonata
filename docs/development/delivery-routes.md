@@ -692,8 +692,10 @@ creates.
   task board. Approving the current revision creates one pending child per task,
   without starting implementation. Each task normally runs Dev: Quick fix with
   the approved spec attached and shares the delivery's project branch. Requesting
-  plan changes wakes the planner; a revised plan requires fresh approval and a
-  new execution choice.
+  plan changes wakes the planner. It makes the changes it can, then hands in the
+  plan again, also when it changed nothing, such as for a task it can't drop.
+  Until it hands in, the plan can't be approved. A revised plan requires fresh
+  approval and a new execution choice.
 - **Two execution modes.** Start next task runs the first unfinished task through
   implementation and bot review, then waits for the PM's approval. Approving its
   result leaves the next task pending until the PM starts it. Run all tasks

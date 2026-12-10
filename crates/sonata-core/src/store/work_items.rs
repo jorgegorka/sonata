@@ -756,6 +756,7 @@ impl Store {
             let decision = report.and_then(|r| r.decision.as_ref()).map(serde_json::to_string).transpose()?;
             let lesson = report.and_then(|r| r.lesson.as_ref()).map(serde_json::to_string).transpose()?;
             tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts,verdict,decision,lesson) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts,verdict=excluded.verdict,decision=excluded.decision,lesson=excluded.lesson",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?,verdict,decision,lesson])?;
+            orchestration::plan_handed_in(&tx, session)?;
         }
         tx.commit()?;
         Ok(waiting)

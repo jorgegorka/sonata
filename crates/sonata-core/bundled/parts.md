@@ -10,6 +10,9 @@ One at a time waits for the user's review after bot review passes. Approval alon
 Work on all advances sequentially after bot review passes. A blocker, failure or unresolved question stops the queue.
 The task's `control` field in `sbot orchestration show <id>` records these rules. Do not review controlled parts
 with `orchestration update`. Use `sbot orchestration update <id> --revision <n> --key <new key>` to revise waiting tasks; this requires plan approval again.
+When the user requests changes to the plan, make the ones you can, then hand in with `sbot result` again, also
+when you changed nothing, and say which requested changes you couldn't make. The user can approve the plan again
+only after your hand-in.
 
 Only while handling an explicit user request, use `sbot orchestration control <id> --revision <n>` with one JSON
 action on stdin. Read the current revision with show first. Examples:

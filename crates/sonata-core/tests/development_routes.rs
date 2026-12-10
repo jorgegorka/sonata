@@ -922,6 +922,62 @@ async fn revising_a_plan_revokes_start_permission_and_requires_a_new_snapshot_ap
     );
 }
 
+/// The planner, woken by the PM's request for changes to the plan, hands in its plan again with `body`.
+async fn plan_handed_in_again(p: &Project, plan: &Session, body: &str) {
+    p.h.engine.pump_session(&plan.id).await;
+    let held = hand_in(p, plan, result(body, &[], None, Some(Verdict::Passed))).await;
+    assert_eq!(
+        held.output.as_deref(),
+        Some("Final result saved. Waiting for subtasks and required reviews. End your turn."),
+        "{held:?}"
+    );
+}
+
+/// A change the planner can't make with an update, such as dropping a part, ends with its hand-in all the same, and
+/// the PM can approve the plan again. Before, only an update ended the request: the plan could never be approved
+/// again and the delivery waited for good.
+#[tokio::test]
+async fn the_planners_hand_in_ends_a_request_for_changes_it_could_not_make_and_the_pm_approves_the_plan() {
+    use TaskState::Waiting;
+    let p = project().await;
+    let Planned { plan, parts, .. } = large_feature_draft(&p).await;
+    let requested = control(&p, &parts, PartsAction::RevisePlan { comment: "Drop the rows task.".into() });
+    let early = p.h.engine.control_parts(&parts.id, requested.revision, PartsAction::ApprovePlan, None);
+    assert!(early.unwrap_err().to_string().contains("Wait for the revised task plan"), "none before the hand-in");
+
+    let mut ui = p.h.engine.subscribe_ui();
+    plan_handed_in_again(&p, &plan, "Two parts still: a plan can't drop a part, so the rows task stays.").await;
+    let revised = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    assert!(!revised.control.as_ref().unwrap().changes_requested);
+    assert!(events(&mut ui).iter().any(
+        |e| matches!(e, sonata_core::engine::UiEvent::OrchestrationChanged { run_id, .. } if *run_id == parts.id)
+    ));
+    let stale = p.h.engine.control_parts(&parts.id, requested.revision, PartsAction::ApprovePlan, None);
+    assert!(stale.is_err(), "an approval read before the hand-in is stale");
+    assert!(control(&p, &parts, PartsAction::ApprovePlan).control.unwrap().approved);
+    assert_eq!(part_states(&p, &parts), [("button".into(), Waiting), ("rows".into(), Waiting)]);
+    let plan_pane = pane(&p.h, &plan);
+    let told = |text: &str| text.contains("Drop the rows task.") && text.contains("also when you changed nothing");
+    assert!(p.h.rt.state().prompts.iter().any(|(to, text)| *to == plan_pane && told(text)), "the planner hands in");
+}
+
+/// The planner revises the plan with an update and hands it in: the PM approves the revised plan.
+#[tokio::test]
+async fn the_planner_revises_the_plan_hands_it_in_and_the_pm_approves_it() {
+    let p = project().await;
+    let Planned { plan, parts, .. } = large_feature_draft(&p).await;
+    let requested = control(&p, &parts, PartsAction::RevisePlan { comment: "Name the columns".into() });
+    let mut rows = requested.tasks[1].spec.clone();
+    rows.instructions = "Build R2 with named columns.".into();
+    let update = sonata_core::orchestration::Update { replace: vec![rows], ..Default::default() };
+    p.h.engine.update_orchestration(&parts.id, requested.revision, "revised-plan", update, None).unwrap();
+
+    plan_handed_in_again(&p, &plan, "Two parts: the button, then the rows with named columns.").await;
+    let approved = control(&p, &parts, PartsAction::ApprovePlan);
+    assert!(approved.control.unwrap().approved);
+    assert_eq!(approved.tasks[1].spec.instructions, "Build R2 with named columns.");
+}
+
 #[tokio::test]
 async fn pause_after_current_prevents_automatic_acceptance_and_blocks_unrelated_later_parts() {
     let p = project().await;
