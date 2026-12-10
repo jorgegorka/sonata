@@ -594,6 +594,11 @@ struct Planned {
 }
 
 async fn large_feature_draft(p: &Project) -> Planned {
+    large_feature_draft_by(p, json!({"kind": "workflow", "name": "Dev: Quick fix"})).await
+}
+
+/// As `large_feature_draft`, with each part run by `executor`.
+async fn large_feature_draft_by(p: &Project, executor: Value) -> Planned {
     use TaskState::Waiting;
     let task = start(p, "Dev: Large feature", "Export notes as CSV").await;
     let copy = copy_of(p, &task);
@@ -605,7 +610,7 @@ async fn large_feature_draft(p: &Project) -> Planned {
     let part = |key: &str, title: &str, requirement: &str, after: &[&str]| {
         json!({"key": key, "title": title, "instructions": format!("Build {requirement} of the attached spec."),
                "acceptance_criteria": [format!("csv-export:{requirement}")],
-               "executor": {"kind": "workflow", "name": "Dev: Quick fix"}, "depends_on": after, "files": [spec]})
+               "executor": executor, "depends_on": after, "files": [spec]})
     };
     let plan_json = json!({"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.",
         "tasks": [part("button", "Add the button", "R1", &[]), part("rows", "Write the rows", "R2", &["button"])]});
@@ -692,6 +697,7 @@ async fn manual_parts_require_user_acceptance_and_a_separate_next_start() {
     assert_eq!(run.tasks[0].state, TaskState::AwaitingReview);
     assert_eq!(run.tasks[1].state, TaskState::Waiting);
     assert_eq!(item(&p, &format!("{}:button", parts.id)).await.state, "needs_you");
+    assert_eq!((approvable(&p, &parts), unreviewed(&p, &parts)), (vec!["button".to_string()], vec![]));
     assert!(p
         .h
         .engine
@@ -1006,6 +1012,109 @@ async fn a_part_that_could_not_start_runs_again() {
     assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
 }
 
+/// The chat of the bot that runs the part `key` of `parts` on its own, ready for its result. No workflow runs the
+/// part, so no bot reviews its result.
+async fn bot_part(p: &Project, parts: &Orchestration, key: &str) -> Session {
+    let task = p.h.engine.orchestration_view(&parts.id).unwrap().run.tasks.into_iter().find(|t| t.spec.key == key);
+    let session = task.and_then(|t| t.session_id).expect("a bot runs the part");
+    let session = p.h.engine.find_session_view(&session).await.unwrap().session;
+    p.h.engine.pump_session(&session.id).await;
+    session
+}
+
+/// The bot of the part `key` of `parts` hands in its result, with no verdict.
+async fn bot_part_done(p: &Project, parts: &Orchestration, key: &str) {
+    let chat = bot_part(p, parts, key).await;
+    let handed = hand_in(p, &chat, result(&format!("Built the {key}."), &[], None, None)).await;
+    assert!(handed.ok, "{handed:?}");
+}
+
+/// The parts of `parts` whose result the PM can approve.
+fn approvable(p: &Project, parts: &Orchestration) -> Vec<String> {
+    p.h.engine.orchestration_view(&parts.id).unwrap().approvable_tasks
+}
+
+/// Of those, the parts whose result no bot review passed.
+fn unreviewed(p: &Project, parts: &Orchestration) -> Vec<String> {
+    p.h.engine.orchestration_view(&parts.id).unwrap().unreviewed_tasks
+}
+
+fn bot_parts(p: &Project) -> Value {
+    json!({"kind": "bot", "handle": p.writer.handle})
+}
+
+/// No bot reviews a part a bot runs on its own, so the PM does: the PM approves each result and the plan finishes.
+/// Before, only a result that passed a bot review could be approved, and the plan waited for good.
+#[tokio::test]
+async fn the_pm_approves_a_part_no_bot_reviewed_and_the_plan_finishes() {
+    use TaskState::{AwaitingReview, Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, parts, .. } = large_feature_draft_by(&p, bot_parts(&p)).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    bot_part_done(&p, &parts, "button").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), AwaitingReview), ("rows".into(), Waiting)]);
+    assert_eq!(approvable(&p, &parts), ["button"]);
+    assert_eq!(unreviewed(&p, &parts), ["button"], "the PM learns no bot reviewed it");
+
+    approve_part(&p, &parts, "button");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+    bot_part_done(&p, &parts, "rows").await;
+    approve_part(&p, &parts, "rows");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// Working on all tasks accepts only a result that passed its bot review. A part no bot reviewed waits for the PM and
+/// holds the parts after it. Approving it, as any approval, leaves the next part to the PM, who works on all tasks
+/// again.
+#[tokio::test]
+async fn working_on_all_tasks_waits_for_the_pm_on_a_part_no_bot_reviewed_and_goes_on_once_approved() {
+    use TaskState::{AwaitingReview, Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, parts, .. } = large_feature_draft_by(&p, bot_parts(&p)).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::All });
+    bot_part_done(&p, &parts, "button").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), AwaitingReview), ("rows".into(), Waiting)]);
+    assert_eq!(item(&p, &delivery.id).await.state, "needs_you");
+    assert_eq!(approvable(&p, &parts), ["button"]);
+
+    approve_part(&p, &parts, "button");
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Waiting)]);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::All });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+    bot_part_done(&p, &parts, "rows").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), AwaitingReview)]);
+    approve_part(&p, &parts, "rows");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// A result that reports the part blocked can't be approved, reviewed or not: the PM requests changes to it.
+#[tokio::test]
+async fn a_part_whose_result_reports_it_blocked_cannot_be_approved() {
+    let p = project().await;
+    let Planned { copy, parts, .. } = large_feature_draft_by(&p, bot_parts(&p)).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    let chat = bot_part(&p, &parts, "button").await;
+    let notes = evidence(&copy, "blocked.md", "No test data.");
+    let blocked = receipt("implement_change", "blocked", &[], &notes, &[]);
+    let handed = hand_in(&p, &chat, result("Blocked: no test data.", &[&notes], Some(blocked), None)).await;
+    assert!(handed.ok, "{handed:?}");
+    assert_eq!(part_states(&p, &parts)[0], ("button".into(), TaskState::AwaitingReview));
+    assert!(approvable(&p, &parts).is_empty());
+
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    let result_message_id = run.tasks[0].result_message_id.clone().unwrap();
+    let approve = PartsAction::ApproveTask { task: "button".into(), result_message_id: result_message_id.clone() };
+    let refused = p.h.engine.control_parts(&run.id, run.revision, approve, None).unwrap_err();
+    assert!(refused.to_string().contains("blocked"), "{refused}");
+    let feedback = "Add test data.".to_string();
+    control(&p, &parts, PartsAction::ReviseTask { task: "button".into(), result_message_id, comment: feedback });
+    assert_eq!(part_states(&p, &parts)[0], ("button".into(), TaskState::Running));
+}
+
 /// A Quick fix the PM adds on the board under `delivery`, after its sibling cards `after`.
 fn subtask(delivery: &WorkItem, title: &str, after: &[&str]) -> NewWorkItem {
     NewWorkItem {
@@ -1049,6 +1158,29 @@ async fn a_subtask_the_pm_adds_to_a_plan_working_on_all_its_tasks_runs_last_and_
     make_change(&p, &run, &copy, "src/tooltip.js", "// tooltip\n").await;
     review_change(&p, &run, &copy, "passed").await;
     assert!(part_states(&p, &parts).iter().all(|(_, state)| *state == Succeeded));
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// A subtask the PM adds for one bot joins the plan, and no bot reviews its result: it waits for the PM, who approves
+/// it, and the plan finishes.
+#[tokio::test]
+async fn a_subtask_the_pm_adds_for_one_bot_waits_for_the_pm_who_approves_it_and_the_plan_finishes() {
+    use TaskState::{AwaitingReview, Running};
+    let p = project().await;
+    let Planned { task: delivery, copy, parts, .. } = large_feature_planned(&p).await;
+    let by_bot = NewWorkItem {
+        executor: Executor::Bot { handle: p.writer.handle.clone() },
+        ..subtask(&delivery, "Add a tooltip to the button", &[])
+    };
+    let tooltip = key_of(&p.h.engine.create_work_item(by_bot).unwrap());
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    assert_eq!(part_states(&p, &parts)[2], (tooltip.clone(), Running));
+
+    bot_part_done(&p, &parts, &tooltip).await;
+    assert_eq!(part_states(&p, &parts)[2], (tooltip.clone(), AwaitingReview));
+    assert_eq!(approvable(&p, &parts), [tooltip.as_str()]);
+    approve_part(&p, &parts, &tooltip);
     at(&p, run_of(&delivery), "check", &p.qa).await;
 }
 

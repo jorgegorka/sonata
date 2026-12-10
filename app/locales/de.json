@@ -1498,6 +1498,7 @@
     "revisingPlan": "Der Aufgabenplan wird anhand deines Feedbacks überarbeitet.",
     "awaitingReview": "Wartet auf deine Prüfung",
     "stopped": "Diese Aufgabe wurde angehalten: {{title}}. Die Aufgaben danach warten, bis du sie erneut ausführst.",
-    "runAgain": "Diese Aufgabe erneut ausführen"
+    "runAgain": "Diese Aufgabe erneut ausführen",
+    "unreviewed": "Keine Bot-Prüfung hat dieses Ergebnis freigegeben. Prüfe es, bevor du es genehmigst."
   }
 }

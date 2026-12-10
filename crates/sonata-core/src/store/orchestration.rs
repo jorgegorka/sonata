@@ -259,6 +259,14 @@ fn reported_failure(conn: &Connection, task: &orch::Task, result: Option<&Messag
     })
 }
 
+/// The blocked or failed verdict that the current result of `task`, a part of a plan the user controls, reports.
+/// Without one the user can approve the result, also one no bot review passed: nothing reviewed a part a bot runs on
+/// its own, or a subtask the user added for one bot, so the user is its reviewer.
+fn approval_refused(conn: &Connection, task: &orch::Task) -> Result<Option<&'static str>> {
+    let result = task.result_message_id.as_deref().map(|id| get_message_conn(conn, id)).transpose()?.flatten();
+    reported_failure(conn, task, result.as_ref())
+}
+
 /// Records `result` for the running task `key`. A step that accepts its subtasks automatically accepts it only when
 /// it reports no blocked or failed verdict; otherwise, and without automatic acceptance, it waits for review.
 ///
@@ -280,6 +288,8 @@ fn collect(conn: &Connection, id: &str, key: &str, result: &Message, evidence: &
     task.receipts = result.receipts.clone();
     let controlled = run.control.is_some();
     let accepted = if let Some(control) = &run.control {
+        // Working on all tasks accepts only a result a bot review passed. Any other waits for the user, also one no
+        // bot reviewed, and holds the parts after it.
         control.mode == Some(orch::ExecutionMode::All) && passed_result(conn, task)?
     } else {
         automatic && reported_failure(conn, task, Some(result))?.is_none()
@@ -414,19 +424,23 @@ pub(super) fn workflow_stopped_conn(conn: &Connection, workflow: &str) -> Result
 }
 
 impl Store {
-    pub fn approvable_parts(&self, id: &str) -> Result<Vec<String>> {
+    /// The parts of the plan `id` whose result the user can approve, and of those the ones no bot review passed.
+    pub fn approvable_parts(&self, id: &str) -> Result<(Vec<String>, Vec<String>)> {
         self.get_orchestration(id)?;
         let conn = self.conn.lock().unwrap();
         let run = read(&conn, id)?;
-        let mut keys = vec![];
+        let (mut keys, mut unreviewed) = (vec![], vec![]);
         if run.control.is_some() {
             for task in run.tasks.iter().filter(|t| t.state == TaskState::AwaitingReview) {
-                if passed_result(&conn, task)? {
+                if approval_refused(&conn, task)?.is_none() {
                     keys.push(task.spec.key.clone());
+                    if !passed_result(&conn, task)? {
+                        unreviewed.push(task.spec.key.clone());
+                    }
                 }
             }
         }
-        Ok(keys)
+        Ok((keys, unreviewed))
     }
 
     /// Atomic user decision, shared by native controls and chat. Replays are safe; stale, different decisions fail.
@@ -537,8 +551,14 @@ impl Store {
                     control.mode = Some(orch::ExecutionMode::One);
                     control.released_task = Some(task.clone());
                 } else {
-                    if part.state != TaskState::AwaitingReview || !passed_result(&tx, part)? {
-                        return Err(invalid("Only a task that passed its bot review can be approved."));
+                    if part.state != TaskState::AwaitingReview {
+                        return Err(invalid("Only a task whose result waits for review can be approved."));
+                    }
+                    if let Some(verdict) = approval_refused(&tx, part)? {
+                        return Err(invalid(format!(
+                            "This result reports a {verdict} verdict, so it can't be approved. \
+                             Request changes to this task instead."
+                        )));
                     }
                     part.state = TaskState::Succeeded;
                     part.review = Some("Approved by the user.".into());

@@ -1498,6 +1498,7 @@
     "revisingPlan": "Le plan des tâches est en cours de révision selon vos commentaires.",
     "awaitingReview": "En attente de votre validation",
     "stopped": "Cette tâche s’est arrêtée : {{title}}. Les tâches suivantes attendent que vous la relanciez.",
-    "runAgain": "Relancer cette tâche"
+    "runAgain": "Relancer cette tâche",
+    "unreviewed": "Aucun bot n’a validé ce résultat. Vérifiez-le avant de l’approuver."
   }
 }

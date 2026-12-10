@@ -235,6 +235,8 @@ pub struct OrchestrationView {
     pub run: Orchestration,
     pub executions: Vec<TaskView>,
     pub approvable_tasks: Vec<String>,
+    /// Of `approvable_tasks`, those whose result no bot review passed: the user is its only reviewer.
+    pub unreviewed_tasks: Vec<String>,
 }
 
 pub fn validate_graph(tasks: &[Task]) -> Result<()> {

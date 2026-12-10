@@ -698,15 +698,21 @@ creates.
   implementation and bot review, then waits for the PM's approval. Approving its
   result leaves the next task pending until the PM starts it. Run all tasks
   sequentially explicitly authorizes advancement after each task's bot review
-  passes. Both modes run only one task at a time, including independent tasks.
-  A failure, blocker or unanswered question holds later tasks. Pause after this
-  task lets current work finish and returns to manual review.
+  passes. A result no bot review passed waits for the PM's approval in this mode
+  too. Approving it, like any approval, returns the plan to one task at a time,
+  so the next task waits until the PM starts it. Both modes run only one task at
+  a time, including independent tasks. A failure, blocker or unanswered question
+  holds later tasks. Pause after this task lets current work finish and returns
+  to manual review.
 - **A task that stopped.** A task the PM cancelled, whose run was stopped or that
   couldn't start holds the tasks after it. Run this task again starts it over on
   the same card, which keeps its chats, one task at a time. In chat it is the
   start control.
-- **Review and revisions.** Only a result that passed its bot review can be
-  approved. Request changes records feedback, preserves the same child card and
+- **Review and revisions.** A result that reports its task blocked or failed
+  can't be approved. Any other result can, also one no bot review passed, such as
+  the result of a part a bot runs on its own or of a subtask the PM added for one
+  bot: the PM is its reviewer, and the review says no bot review passed it.
+  Request changes records feedback, preserves the same child card and
   its execution history, and reruns implementation and bot review for that task.
   Later tasks remain pending. Review actions identify the current result message;
   stale revisions or result IDs cannot approve newer work.

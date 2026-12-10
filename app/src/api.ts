@@ -224,6 +224,8 @@ export interface Orchestration {
   control?: { approved: boolean; changes_requested?: boolean; materialized: boolean; legacy: boolean; mode: "one" | "all" | null; released_task: string | null };
   tasks: OrchestrationTask[]; executions: OrchestrationExecution[];
   approvable_tasks?: string[];
+  /** Of approvable_tasks, those whose result no bot review passed. */
+  unreviewed_tasks?: string[];
   final_message_id: string | null; final_report: string | null; final_files: Attachment[]; final_receipts?: RecordedReceipt[];
   created_at: string; ended_at: string | null;
 }

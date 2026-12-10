@@ -55,6 +55,19 @@ describe("delivery task controls", () => {
     expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3,
       action: { kind: "approve_task", task: "button", result_message_id: "result-1" } });
   });
+  it("says when no bot review passed the result it offers to approve", async () => {
+    const run = plan(); run.control!.approved = true; run.control!.mode = "all"; run.tasks[0] = part("button", "awaiting_review");
+    await mount(run);
+    expect(host.textContent).not.toContain("No bot review passed this result.");
+    expect(button("Approve task")!.disabled).toBe(false);
+    await act(async () => root.unmount()); host.remove();
+    run.unreviewed_tasks = ["button"];
+    await mount(run);
+    expect(host.textContent).toContain("No bot review passed this result. Check it before you approve it.");
+    await click("Approve task");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3,
+      action: { kind: "approve_task", task: "button", result_message_id: "result-1" } });
+  });
   it("sends feedback for the same result and requires nonempty feedback", async () => {
     const run = plan(); run.tasks[0] = part("button", "awaiting_review");
     await mount(run, "button");

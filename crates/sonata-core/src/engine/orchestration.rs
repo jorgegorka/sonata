@@ -443,8 +443,8 @@ impl Engine {
                 Ok(TaskView { task: task.clone(), session_ids: ids })
             })
             .collect::<Result<Vec<_>>>()?;
-        let approvable_tasks = self.store.approvable_parts(id)?;
-        Ok(OrchestrationView { run, executions, approvable_tasks })
+        let (approvable_tasks, unreviewed_tasks) = self.store.approvable_parts(id)?;
+        Ok(OrchestrationView { run, executions, approvable_tasks, unreviewed_tasks })
     }
 
     pub fn list_orchestrations(&self) -> Result<Vec<OrchestrationView>> {

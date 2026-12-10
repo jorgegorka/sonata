@@ -1498,6 +1498,7 @@
     "revisingPlan": "Revising the task plan from your feedback.",
     "awaitingReview": "Awaiting your review",
     "stopped": "This task stopped: {{title}}. The tasks after it wait until you run it again.",
-    "runAgain": "Run this task again"
+    "runAgain": "Run this task again",
+    "unreviewed": "No bot review passed this result. Check it before you approve it."
   }
 }

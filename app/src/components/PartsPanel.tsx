@@ -87,6 +87,7 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
     </>}
     {review && <>
       <p role="status">{t("parts.reviewNeeded", { title: reviewing.spec.title })}</p>
+      {run.unreviewed_tasks?.includes(reviewing.spec.key) && <p>{t("parts.unreviewed")}</p>}
       {reviewing.result && <div className="markdown"><ReactMarkdown components={{ a: MessageLink }}>{reviewing.result}</ReactMarkdown></div>}
       <ReceiptDetails receipts={reviewing.receipts} messageId={review} onError={onError} />
       {reviewing.attachments.length > 0 && <ul className="attachments">{reviewing.attachments.map((file, i) => <li key={file.path} className="attachment">

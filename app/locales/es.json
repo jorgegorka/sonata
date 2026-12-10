@@ -1498,6 +1498,7 @@
     "revisingPlan": "Revisando el plan de tareas con tus comentarios.",
     "awaitingReview": "Esperando tu revisión",
     "stopped": "Esta tarea se detuvo: {{title}}. Las tareas siguientes esperan hasta que la vuelvas a ejecutar.",
-    "runAgain": "Ejecutar esta tarea de nuevo"
+    "runAgain": "Ejecutar esta tarea de nuevo",
+    "unreviewed": "Ninguna revisión de un bot ha aprobado este resultado. Revísalo antes de aprobarlo."
   }
 }
