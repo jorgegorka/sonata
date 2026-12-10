@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+## 2.0.4 — 2026-12-10
+
+x86_64 Omarchy package. The signed Apple Silicon download on the homepage
+remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
+The first launch upgrades the database. Sonata 2.0.3 and earlier cannot open
+that upgraded database. AppImage and DEB packages are still pending.
+
+### Bots
+
+- Bots have their own page. The left rail opens it; it no longer lists every
+  bot itself. The page shows each bot's tool, model, and whether it is waiting
+  for you. Create a bot from that page. Opening a bot still opens its chat.
+
+### Effort
+
+- Each bot can have an effort, chosen in Delivery setup and on the bot form.
+  **Default** follows that tool's own settings on this computer. Claude Code,
+  Codex and Grok receive the level you choose when that tool offers it.
+  OpenCode has no effort setting, so its job shows none.
+- The Effort and tool menus stay wide enough to read in every language.
+
+### Problems bots reported
+
+- A bot can report something it cannot fix, such as a missing tool, file or
+  sign-in, without ending its turn. The Overview lists the project's open
+  reports under **Problems bots reported**, newest first: the bot's words, the
+  delivery and step they came from, and how often they were reported.
+  **Dismiss** takes one off the list once you have dealt with it. A delivery's
+  card quotes its newest report on one line.
+- Write the spec, Make the change and Fix the defect can stop as blocked. The
+  delivery then waits for you, the same way a review that cannot continue does.
+
 ## 2.0.3 — 2026-12-09
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage
