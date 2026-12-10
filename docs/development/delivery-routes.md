@@ -701,6 +701,10 @@ creates.
   passes. Both modes run only one task at a time, including independent tasks.
   A failure, blocker or unanswered question holds later tasks. Pause after this
   task lets current work finish and returns to manual review.
+- **A task that stopped.** A task the PM cancelled, whose run was stopped or that
+  couldn't start holds the tasks after it. Run this task again starts it over on
+  the same card, which keeps its chats, one task at a time. In chat it is the
+  start control.
 - **Review and revisions.** Only a result that passed its bot review can be
   approved. Request changes records feedback, preserves the same child card and
   its execution history, and reruns implementation and bot review for that task.

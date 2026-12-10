@@ -868,6 +868,84 @@ async fn pause_after_current_prevents_automatic_acceptance_and_blocks_unrelated_
     );
 }
 
+/// The PM approves the current result of the part `key` of `parts`.
+fn approve_part(p: &Project, parts: &Orchestration, key: &str) {
+    let run = p.h.engine.orchestration_view(&parts.id).unwrap().run;
+    let part = run.tasks.iter().find(|t| t.spec.key == key).expect("the part");
+    let result_message_id = part.result_message_id.clone().expect("a result");
+    control(p, parts, PartsAction::ApproveTask { task: key.into(), result_message_id });
+}
+
+/// A part the PM cancels holds the plan: the parts after it wait and the delivery needs the PM, who runs the part
+/// again on its card. Once its new result is approved the plan goes on. Before, nothing could start the part again,
+/// so the delivery waited for good.
+#[tokio::test]
+async fn a_cancelled_part_runs_again_on_its_card_and_the_plan_goes_on() {
+    use TaskState::{Cancelled, Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, copy, plan, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    let button = format!("{}:button", parts.id);
+    let stopped = part_run(&p, &parts, "button");
+    let change = at(&p, &stopped, "change", &p.writer).await;
+    p.h.engine.cancel_work_item(&button).await.unwrap();
+    assert_eq!(part_states(&p, &parts), [("button".into(), Cancelled), ("rows".into(), Waiting)]);
+    assert_eq!(item(&p, &delivery.id).await.state, "needs_you");
+
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    assert_ne!(part_run(&p, &parts, "button"), stopped, "the part runs again from its first step");
+    assert!(item(&p, &button).await.session_ids.contains(&change.id), "its card keeps the chats of the stopped run");
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    approve_part(&p, &parts, "button");
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    approve_part(&p, &parts, "rows");
+    assert_eq!(
+        p.h.engine
+            .list_work_items()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|w| w.orchestration_id.as_deref() == Some(&parts.id))
+            .count(),
+        2,
+        "no card was added"
+    );
+
+    // Sonata dropped the planner's held result when the part stopped: the step goes on once the planner hands in.
+    assert_eq!(path(&p, run_of(&delivery)).last().unwrap(), "plan");
+    let handed =
+        hand_in(&p, &plan, result("Two parts: the button, then the rows.", &[], None, Some(Verdict::Passed))).await;
+    assert!(handed.ok, "{handed:?}");
+    at(&p, run_of(&delivery), "check", &p.qa).await;
+}
+
+/// A part that could not start has no result to review or to send back. The PM runs it again, and the plan goes on.
+#[tokio::test]
+async fn a_part_that_could_not_start_runs_again() {
+    use TaskState::{Failed, Running, Succeeded, Waiting};
+    let p = project().await;
+    let Planned { task: delivery, copy, parts, .. } = large_feature_draft(&p).await;
+    control(&p, &parts, PartsAction::ApprovePlan);
+    p.h.engine.set_paused(true).await.unwrap();
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::One });
+    // As the engine records a part whose start failed (`dispatch_orchestration`).
+    let waiting = p.h.engine.orchestration_view(&parts.id).unwrap().run.tasks[0].clone();
+    let store = Store::open(&p.h.paths.db_path()).unwrap();
+    store.fail_orchestration_dispatch(&parts.id, &waiting, "The bot for workflow step Change was deleted.").unwrap();
+    p.h.engine.set_paused(false).await.unwrap();
+    assert_eq!(part_states(&p, &parts), [("button".into(), Failed), ("rows".into(), Waiting)]);
+    assert_eq!(item(&p, &delivery.id).await.state, "needs_you");
+
+    control(&p, &parts, PartsAction::Start { mode: ExecutionMode::All });
+    assert_eq!(part_states(&p, &parts), [("button".into(), Running), ("rows".into(), Waiting)]);
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    assert_eq!(part_states(&p, &parts), [("button".into(), Succeeded), ("rows".into(), Running)]);
+}
+
 /// A Quick fix the PM adds on the board under `delivery`, after its sibling cards `after`.
 fn subtask(delivery: &WorkItem, title: &str, after: &[&str]) -> NewWorkItem {
     NewWorkItem {

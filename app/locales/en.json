@@ -1496,6 +1496,8 @@
     "feedback": "Feedback",
     "requestChanges": "Request changes",
     "revisingPlan": "Revising the task plan from your feedback.",
-    "awaitingReview": "Awaiting your review"
+    "awaitingReview": "Awaiting your review",
+    "stopped": "This task stopped: {{title}}. The tasks after it wait until you run it again.",
+    "runAgain": "Run this task again"
   }
 }

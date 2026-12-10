@@ -1496,6 +1496,8 @@
     "feedback": "Commentaires",
     "requestChanges": "Demander des modifications",
     "revisingPlan": "Le plan des tâches est en cours de révision selon vos commentaires.",
-    "awaitingReview": "En attente de votre validation"
+    "awaitingReview": "En attente de votre validation",
+    "stopped": "Cette tâche s’est arrêtée : {{title}}. Les tâches suivantes attendent que vous la relanciez.",
+    "runAgain": "Relancer cette tâche"
   }
 }

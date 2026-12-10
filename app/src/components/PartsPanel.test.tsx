@@ -73,6 +73,24 @@ describe("delivery task controls", () => {
     await mount(run); await click("Pause after this task");
     expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "pause" } });
   });
+  it.each(["cancelled", "failed"] as const)("runs a %s next task again, which holds the tasks after it", async state => {
+    const run = plan(); run.control!.approved = true; run.control!.materialized = true; run.control!.mode = "all"; run.tasks[0] = part("button", state);
+    await mount(run);
+    expect(host.textContent).toContain("This task stopped: button. The tasks after it wait until you run it again.");
+    expect(button("Work one task at a time")).toBeUndefined();
+    expect(button("Work on all tasks")).toBeUndefined();
+    await click("Run this task again");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "start", mode: "one" } });
+    expect(changed).toHaveBeenCalledOnce();
+  });
+  it("offers to run a stopped task again on its own card only", async () => {
+    const run = plan(); run.control!.approved = true; run.control!.materialized = true; run.tasks[0] = part("button", "cancelled");
+    await mount(run, "button");
+    expect(button("Run this task again")).toBeDefined();
+    await act(async () => root.unmount()); host.remove();
+    await mount(run, "rows");
+    expect(button("Run this task again")).toBeUndefined();
+  });
   it("cannot approve a plan that is still being revised", async () => {
     const run = plan(); run.control!.changes_requested = true;
     await mount(run);

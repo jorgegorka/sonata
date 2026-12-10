@@ -55,6 +55,8 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
     await api.controlParts(run.id, run.revision, action); setComment(""); onChanged();
   });
   const review = reviewing?.state === "awaiting_review" && reviewing.result_message_id;
+  // The plan waits on its next task; once that stopped, only the PM can run it again.
+  const stopped = approved && !running && reviewing === next && ["cancelled", "failed", "blocked"].includes(next?.state ?? "") ? next : undefined;
   return <section className="parts-controls" aria-label={t("parts.title")}>
     {!taskKey && <>
       <h3>{t("parts.title")}</h3>
@@ -78,6 +80,10 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
         {control.mode === "all" ? <button disabled={busy} onClick={() => submit({ kind: "pause" })}>{t("parts.pause")}</button>
           : <button disabled={busy || !approved} onClick={() => submit({ kind: "start", mode: "all" })}>{t("parts.startAll")}</button>}
       </div>}
+    </>}
+    {stopped && <>
+      <p role="status">{t("parts.stopped", { title: stopped.spec.title })}</p>
+      <div className="task-actions"><button disabled={busy} onClick={() => submit({ kind: "start", mode: "one" })}>{t("parts.runAgain")}</button></div>
     </>}
     {review && <>
       <p role="status">{t("parts.reviewNeeded", { title: reviewing.spec.title })}</p>

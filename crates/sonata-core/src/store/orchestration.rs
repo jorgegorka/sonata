@@ -230,6 +230,20 @@ fn passed_result(conn: &Connection, task: &orch::Task) -> Result<bool> {
     Ok(result.and_then(|m| m.workflow_mark).and_then(|m| m.verdict) == Some(bridge_proto::receipt::Verdict::Passed))
 }
 
+/// Puts `task`, a part of the plan `id` the user sends back with `feedback` or runs again, back to waiting on its
+/// card, which keeps its chats: it runs from its first step again, implementation and bot review.
+fn run_again(conn: &Connection, id: &str, task: &mut orch::Task, feedback: Option<String>) -> Result<()> {
+    task.state = TaskState::Waiting;
+    task.review = feedback;
+    task.session_id = None;
+    task.workflow_run_id = None;
+    task.request_message_id = None;
+    task.archived_at = None;
+    task.spec.manual_start = false;
+    conn.execute("DELETE FROM orchestration_executions WHERE run_id=?1 AND task_key=?2", params![id, task.spec.key])?;
+    Ok(())
+}
+
 /// The blocked or failed verdict that `result`, the result of `task`, reports: the verdict its workflow run ended
 /// with, else the latest receipt one of the task's own chats handed in. Such a result never counts as succeeded.
 fn reported_failure(conn: &Connection, task: &orch::Task, result: Option<&Message>) -> Result<Option<&'static str>> {
@@ -474,14 +488,16 @@ impl Store {
                 }
                 let next = run
                     .tasks
-                    .iter()
+                    .iter_mut()
                     .find(|t| t.state != TaskState::Succeeded)
                     .ok_or_else(|| invalid("All parts are already accepted."))?;
-                if !matches!(next.state, TaskState::Waiting | TaskState::Running) {
-                    return Err(invalid("Resolve the stopped task before continuing the plan."));
-                }
                 if next.state == TaskState::Running && *mode == orch::ExecutionMode::One {
                     return Err(invalid("A task is already running. Use Pause after this task."));
+                }
+                // The plan waits on its next task: once it stopped (cancelled, or failed to start or to finish),
+                // starting runs it again, as nothing else can.
+                if matches!(next.state, TaskState::Cancelled | TaskState::Failed | TaskState::Blocked) {
+                    run_again(&tx, id, next, None)?;
                 }
                 control.mode = Some(*mode);
                 control.released_task = (*mode == orch::ExecutionMode::One).then(|| next.spec.key.clone());
@@ -507,18 +523,7 @@ impl Store {
                     if !matches!(part.state, TaskState::AwaitingReview | TaskState::Succeeded | TaskState::Failed) {
                         return Err(invalid("This task has no completed execution to revise."));
                     }
-                    // Keep the card and all messages/visits; run its full implementation and review again.
-                    part.state = TaskState::Waiting;
-                    part.review = Some(comment.clone());
-                    part.session_id = None;
-                    part.workflow_run_id = None;
-                    part.request_message_id = None;
-                    part.archived_at = None;
-                    part.spec.manual_start = false;
-                    tx.execute(
-                        "DELETE FROM orchestration_executions WHERE run_id=?1 AND task_key=?2",
-                        params![id, task],
-                    )?;
+                    run_again(&tx, id, part, Some(comment.clone()))?;
                     control.mode = Some(orch::ExecutionMode::One);
                     control.released_task = Some(task.clone());
                 } else {

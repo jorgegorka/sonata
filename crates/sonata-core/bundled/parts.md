@@ -26,6 +26,7 @@ approves the plan or result being discussed. Never infer run-all permission from
 a previous plan, or a request to start one task. If the user explicitly approves and starts work in one message,
 apply those two actions in order using the latest revision. No second confirmation is needed.
 Requesting changes to a result revises that same task and reruns its bot review; later tasks remain paused.
+A next task that stopped (cancelled, or it could not start) holds the plan; a start request runs it again.
 
 Your coordinating step hands in once with `sbot result`, as its instructions say, and ends its turn. Sonata holds
 that result until the tasks and their required reviews finish. Do not poll, submit progress as a new result, or
