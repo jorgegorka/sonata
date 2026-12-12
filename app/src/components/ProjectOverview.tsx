@@ -293,7 +293,7 @@ function DeliveryCard({ plans, onPlansChanged, delivery, lessons, onLessons, pro
       <figcaption>{t("overview.asks", { handle: shown.handle })}</figcaption>
       <blockquote>{shown.question}</blockquote>
     </figure>}
-    {plans.map(run => <PartsPanel key={run.id} run={run} onChanged={onPlansChanged} onError={onError} />)}
+    {plans.map(run => <PartsPanel key={run.id} run={run} deliveryId={delivery.task.id} onChanged={onPlansChanged} onError={onError} />)}
     {parts && <div className="delivery-parts"><p>{t("overview.parts", { done: parts.done, total: parts.total })}</p>
       {/* The part that runs, unless the headline already names it. */}
       {running && <p className="delivery-part">{partText(running, t)}</p>}

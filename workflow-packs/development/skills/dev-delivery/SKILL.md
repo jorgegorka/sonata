@@ -32,6 +32,11 @@ Each step's message says what to do and what to hand in. This is the judgment be
 - Name each problem with its file and line and what would fix it. Ask for changes only for what must change; mention the rest as suggestions.
 - Suggest a lesson only when the changes you asked for taught a fact about this project that later work should know, such as a helper to use or two places that must change together: one or two sentences that stand on their own, never a summary of the change.
 
+## Independent plan review
+- On a planning step configured for independent review, hand in the complete draft and wait. Use the same plan for revisions. Explain how each blocking finding was addressed, using its F-number.
+- In the separate review conversation, inspect source and the actual dependencies. Leave the specification, plan and application untouched. Report missing prerequisites even when the graph is valid. Use the review_plan contract in references/receipts.md.
+- Plan review is mandatory at every review depth. A pass lets the user approve the plan. Only a separate execution decision releases tasks.
+
 ## Sizing and ordering parts
 - A part is one change a reviewer can read in one sitting: one behaviour, a few files, its own tests.
 - Build what others rely on first: data before the screens that show it.

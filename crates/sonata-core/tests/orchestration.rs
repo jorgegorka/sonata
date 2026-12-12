@@ -204,6 +204,8 @@ async fn atomic_followup_edit_and_review_hold_downstream_work() {
     result_of(&h, &run, "a", "Initial result").await;
     let revision = current(&h, &run).revision;
     let edit = Update {
+        remove: vec![],
+        order: vec![],
         add: vec![bot_spec("followup", &bot, &["a"])],
         replace: vec![bot_spec("downstream", &bot, &["followup"])],
         reviews: vec![Review { task: "a".into(), succeeded: true, explanation: "Checked".into() }],
@@ -271,6 +273,8 @@ async fn a_failed_task_is_tried_once_more_and_its_dependents_wait_for_the_copy()
     let run = start(&h, vec![bot_spec("a", &bot, &[]), bot_spec("b", &bot, &["a"])]);
     result_of(&h, &run, "a", "Stopped: usage limit reached").await;
     let retry = Update {
+        remove: vec![],
+        order: vec![],
         reviews: vec![rejected("a")],
         add: vec![retry_spec("a-2", &bot, "a", &[])],
         replace: vec![bot_spec("b", &bot, &["a-2"])],
@@ -2089,6 +2093,8 @@ async fn whole_batch_cancellation_discards_even_an_all_successful_held_result() 
             vec![],
             vec![],
             &[Review { task: "child".into(), succeeded: true, explanation: "Checked".into() }],
+            &[],
+            &[],
             None,
             false,
         )
@@ -2584,7 +2590,19 @@ async fn a_repeated_create_or_update_reports_that_it_recorded_nothing() {
     assert_eq!(again.id, run.id);
     let key = format!("update:{}:extend", run.id);
     let (again, applied) = store
-        .update_orchestration(&run.id, run.revision, &key, &fingerprint(&key), vec![], vec![], &[], None, false)
+        .update_orchestration(
+            &run.id,
+            run.revision,
+            &key,
+            &fingerprint(&key),
+            vec![],
+            vec![],
+            &[],
+            &[],
+            &[],
+            None,
+            false,
+        )
         .unwrap();
     assert!(!applied, "a replayed update applies nothing");
     assert_eq!(again.revision, updated.revision);

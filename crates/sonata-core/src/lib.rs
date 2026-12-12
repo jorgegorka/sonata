@@ -15,6 +15,7 @@ pub mod model;
 pub mod orchestration;
 pub mod overview;
 pub mod paths;
+pub mod plan_review;
 mod project_error;
 pub mod provider;
 pub use project_error::ProjectError;

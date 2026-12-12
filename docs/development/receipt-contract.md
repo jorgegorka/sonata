@@ -9,6 +9,18 @@ from a prerequisite or child): a parent cannot accept a `blocked` or `failed`
 result as succeeded, only reject it; and a board task or standalone workflow whose
 own receipt is `blocked` or `failed` finishes with that outcome instead of success.
 
+## Independent implementation plan review
+
+Only the assigned review conversation submits a version 2 `review_plan` receipt.
+Use `sbot result --receipt receipt.json --file inspection.md`. On stdin supply a JSON object with a nonempty
+`summary` and an array of `findings`. Each finding has a severity (`critical`, `major` or `suggestion`),
+arrays of task keys (`tasks`) and qualified IDs (`requirements`), and strings for `problem`,
+`consequence`, `evidence` and `recommendation`. Cite the source files and lines inspected.
+Use `changes_needed` for any critical or major issue, `passed` for suggestions only or no findings,
+and `blocked` with a reason when access or information is missing. Attach inspection notes as check evidence
+unless blocked. Leave implementation coverage empty. Sonata records the reviewer, round and exact draft.
+A plan pass enables user approval only.
+
 ## Submission and identity
 
 `sbot result --receipt receipt.json --file evidence.txt` reads the human report
@@ -24,7 +36,7 @@ empty list). It gives only what the bot knows; Sonata records the rest itself (s
 "What Sonata records"). A version 2 receipt leaves `scope_key` and `review_round`
 out: Sonata refuses one that has either with "Sonata records the review round.
 Leave scope_key and review_round out of a version 2 receipt." Stages are
-`define_spec`, `review_spec`, `break_down_spec`, `implement_change`,
+`define_spec`, `review_spec`, `review_plan`, `break_down_spec`, `implement_change`,
 `review_change`, `verify_completion`, `prepare_pr`, `deliver_batch`, and
 `qa_probe`. Verdicts are `passed`, `changes_needed`, `blocked`, and `failed`.
 Successfully reporting findings is a completed review execution; it does not mean

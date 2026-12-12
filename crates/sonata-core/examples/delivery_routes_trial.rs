@@ -4475,7 +4475,14 @@ impl Ctx<'_> {
         for view in engine.list_orchestrations().map_err(why)? {
             let run = view.run;
             if run.status != sonata_core::orchestration::Status::Active
-                || !run.control.as_ref().is_some_and(|c| !c.approved && !c.legacy && c.decisions.is_empty())
+                || !run.control.as_ref().is_some_and(|c| {
+                    !c.approved
+                        && !c.legacy
+                        && c.decisions.is_empty()
+                        && c.plan_review
+                            .as_ref()
+                            .is_none_or(|r| r.phase == sonata_core::plan_review::Phase::AwaitingApproval)
+                })
                 || !self.store().root_task_of_session(&run.session_id).map_err(why)?.is_some_and(|w| w.id == task)
             {
                 continue;

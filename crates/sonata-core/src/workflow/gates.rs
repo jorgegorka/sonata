@@ -956,7 +956,7 @@ pub fn verified(approved: &[(Attachment, String)], receipt: &RecordedReceipt) ->
 /// reference, or the file's name without its extension when the receipt cites no such version. A file without an
 /// `## Acceptance Criteria` section has none. Err: the English refusal for a file whose requirement bullets don't
 /// parse.
-fn requirements(
+pub(crate) fn requirements(
     approved: &[(Attachment, String)],
     receipt: Option<&RecordedReceipt>,
 ) -> Result<Vec<(String, bool)>, String> {

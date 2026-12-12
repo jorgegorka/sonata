@@ -118,3 +118,57 @@ describe("delivery task controls", () => {
     expect(host.textContent).toContain("Revising the task plan");
   });
 });
+
+describe("independent implementation plan review", () => {
+  function reviewed(phase: import("../api").PlanReview["phase"]) {
+    const run = plan();
+    run.control!.plan_review = {
+      phase, round: 2, config: { max_rounds: 3 }, accepted: ["csv:R1"],
+      requirements: { "csv:R1": "sha", "csv:R2": "sha" }, assignments: { "csv:R2": ["rows"] }, error: null,
+      history: [{ session_id: "review", number: 2, reviewer: "dev-reviewer", started_at: run.created_at,
+        tasks: run.tasks, writer_response: "F1: Added API prerequisite.", result: null }],
+    };
+    return run;
+  }
+
+  it.each(["drafting", "validating", "reviewing", "revising", "blocked", "review_limit_reached"] as const)(
+    "offers no approval or execution during %s", async phase => {
+      const run = reviewed(phase);
+      run.control!.approved = true; // even a stale flag must not re-enable execution
+      await mount(run);
+      expect(button("Approve task plan")).toBeUndefined();
+      expect(button("Work on all tasks")).toBeUndefined();
+      expect(button("Work one task at a time")).toBeUndefined();
+      expect(host.textContent).toContain("@dev-reviewer");
+      if (phase === "blocked" || phase === "review_limit_reached") {
+        await click(phase === "blocked" ? "Retry review" : "Request another round");
+        expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "retry_plan_review" } });
+      }
+    },
+  );
+
+  it("shows assigned and accepted requirements, responses and suggestions before approval", async () => {
+    const run = reviewed("awaiting_approval");
+    const round = run.control!.plan_review!.history[0];
+    round.result = {
+      message_id: "m", receipt: { report: { stage: "review_plan", verdict: "passed", specs: [], checks: [], coverage: [], limitations: [] },
+        artifacts: [], submitted_at: "2026-01-01" } as unknown as import("../api").RecordedReceipt,
+      report: { summary: "Ready", findings: [{ severity: "suggestion", tasks: ["rows"], requirements: ["csv:R2"],
+        problem: "Missing example", consequence: "Harder to read", evidence: "csv.ts:12", recommendation: "Show one row" }] },
+    };
+    await mount(run);
+    for (const text of ["2/2", "Previously accepted", "F1: Added API prerequisite.", "Suggestions", "csv.ts:12", "Show one row"]) {
+      expect(host.textContent).toContain(text);
+    }
+    await click("Approve task plan");
+    expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith("control_parts", { runId: "plan", revision: 3, action: { kind: "approve_plan" } });
+  });
+
+  it("keeps historical rounds visible on a completed delivery without controls", async () => {
+    const run = reviewed("approved"); run.status = "completed";
+    await mount(run);
+    expect(host.textContent).toContain("Plan review history");
+    expect(host.textContent).toContain("F1: Added API prerequisite.");
+    expect(host.querySelector("button")).toBeNull();
+  });
+});

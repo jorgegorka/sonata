@@ -14,7 +14,7 @@ DESCRIPTION = ("Judgment for the Dev routes of Sonata. How to write a spec a pro
 # gives the writer another AI company than the reviewer and the tester.
 BOTS = {
     "dev-writer": ("Dev Writer", "#2563eb", "Write specs, make code changes and plan the parts of large features."),
-    "dev-reviewer": ("Dev Reviewer", "#7c3aed", "Independently review specs and code changes; leave fixes to the writer, "
+    "dev-reviewer": ("Dev Reviewer", "#7c3aed", "Independently review specs, implementation plans and code changes; leave fixes to the writer, "
                      "since your verdict is on the writer's work as they left it."),
     "dev-qa": ("Dev QA", "#15803d", "Check finished work against the approved requirements, with evidence you observed."),
 }
@@ -50,7 +50,11 @@ def step(source):
     """A step of routes.json as the config file holds it: no bot of its own, and its instructions' text."""
     built = {}
     for key, value in source.items():
-        if key == "instructions_file":
+        if key == "plan_review":
+            review = value.copy()
+            review["instructions"] = (ROOT / review.pop("instructions_file")).read_text().strip()
+            built[key] = review
+        elif key == "instructions_file":
             built["instructions"] = (ROOT / value).read_text().strip()
         else:
             built[key] = value

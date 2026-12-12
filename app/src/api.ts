@@ -119,7 +119,7 @@ export interface Attachment {
   /** Where the file is in its delivery's copy of the code, `/`-separated. */
   repo_path?: string;
 }
-export type ReceiptStage = "define_spec" | "review_spec" | "break_down_spec" | "implement_change" | "review_change" | "verify_completion" | "prepare_pr" | "deliver_batch" | "qa_probe";
+export type ReceiptStage = "define_spec" | "review_spec" | "review_plan" | "break_down_spec" | "implement_change" | "review_change" | "verify_completion" | "prepare_pr" | "deliver_batch" | "qa_probe";
 /** `failed_before`: the check fails as it did before the change, as the setup check recorded it; checks only.
  * `failed_as_expected`: a new test fails because of the defect it shows, at a step that proves one; checks only. */
 export type EvidenceStatus = "passed" | "failed" | "skipped" | "blocked" | "failed_before" | "failed_as_expected";
@@ -218,10 +218,26 @@ export interface OrchestrationTask {
   archived_at: string | null;
 }
 export interface OrchestrationExecution extends OrchestrationTask { session_ids: string[] }
+export interface PlanFinding {
+  severity: "critical" | "major" | "suggestion";
+  tasks: string[]; requirements: string[];
+  problem: string; consequence: string; evidence: string; recommendation: string;
+}
+export interface PlanReview {
+  phase: "drafting" | "validating" | "reviewing" | "revising" | "blocked" | "review_limit_reached" | "awaiting_approval" | "approved";
+  config: { max_rounds: number }; round: number;
+  requirements: Record<string, string>; accepted: string[]; assignments: Record<string, string[]>;
+  error: string | null;
+  history: {
+    number: number; reviewer: string; started_at: string; session_id: string; writer_response: string;
+    tasks: Pick<OrchestrationTask, "spec">[];
+    result: { message_id: string; receipt: RecordedReceipt; report: { summary: string; findings: PlanFinding[] } } | null;
+  }[];
+}
 export interface Orchestration {
   id: string; project_id: string; session_id: string; request_message_id: string;
   title: string; goal: string; revision: number; status: "active" | "completed" | "cancelled";
-  control?: { approved: boolean; changes_requested?: boolean; materialized: boolean; legacy: boolean; mode: "one" | "all" | null; released_task: string | null };
+  control?: { plan_review?: PlanReview; approved: boolean; changes_requested?: boolean; materialized: boolean; legacy: boolean; mode: "one" | "all" | null; released_task: string | null };
   tasks: OrchestrationTask[]; executions: OrchestrationExecution[];
   approvable_tasks?: string[];
   /** Of approvable_tasks, those whose result no bot review passed. */
@@ -230,7 +246,7 @@ export interface Orchestration {
   created_at: string; ended_at: string | null;
 }
 
-export type PartsAction = { kind: "approve_plan" | "pause" }
+export type PartsAction = { kind: "approve_plan" | "pause" | "retry_plan_review" }
   | { kind: "revise_plan"; comment: string }
   | { kind: "start"; mode: "one" | "all" }
   | { kind: "approve_task"; task: string; result_message_id: string }
@@ -582,6 +598,7 @@ export interface ReviewLoop {
  * the bot the Delivery setup chose for it, and has `bot_id` "" in a saved workflow. */
 export interface WorkflowStep {
   automatic_child_review?: boolean;
+  plan_review?: { role: "reviewer"; max_rounds: number; instructions: string };
   id: string;
   name: string;
   bot_id: string;

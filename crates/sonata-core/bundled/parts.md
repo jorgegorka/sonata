@@ -14,9 +14,16 @@ When the user requests changes to the plan, make the ones you can, then hand in 
 when you changed nothing, and say which requested changes you couldn't make. The user can approve the plan again
 only after your hand-in.
 
+When `control.plan_review` is present, Sonata checks the approved spec and gets an independent review
+before approval. Put qualified requirement IDs in each task's acceptance criteria. Use add and replace
+for full definitions, remove for keys without cards, and order for all keys in execution order.
+Hand in with `sbot result --verdict passed`. Address each blocker on its own F1:, F2:, etc. line.
+When blocked or at the round limit, wait for the user to request a retry, give guidance or cancel.
+
 Only while handling an explicit user request, use `sbot orchestration control <id> --revision <n>` with one JSON
 action on stdin. Read the current revision with show first. Examples:
 {"kind":"approve_plan"}
+{"kind":"retry_plan_review"}
 {"kind":"revise_plan","comment":"Split the export into smaller tasks."}
 {"kind":"start","mode":"one"}
 {"kind":"start","mode":"all"}

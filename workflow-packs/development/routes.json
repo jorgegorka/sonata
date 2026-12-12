@@ -157,6 +157,7 @@
         "name": "Plan the parts",
         "role": "writer",
         "automatic_child_review": true,
+        "plan_review": {"role": "reviewer", "max_rounds": 3, "instructions_file": "steps/review_plan.md"},
         "instructions_file": "steps/plan_parts.md",
         "verdict": {"evidence": "none"},
         "arrows": [{"to": "check", "outcome": "passed"}]

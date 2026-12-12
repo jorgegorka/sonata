@@ -293,6 +293,7 @@ fn resolved_workflow(
             };
             Ok(Step {
                 automatic_child_review: step.automatic_child_review,
+                plan_review: step.plan_review.clone(),
                 id: step.id.clone(),
                 name: step.name.clone(),
                 bot_id,
@@ -370,6 +371,7 @@ fn file_workflow(workflow: &Workflow, handles: &HashMap<String, String>) -> File
                 .iter()
                 .map(|step| FileStep {
                     automatic_child_review: step.automatic_child_review,
+                    plan_review: step.plan_review.clone(),
                     id: step.id.clone(),
                     name: step.name.clone(),
                     bot: handles.get(&step.bot_id).cloned(),

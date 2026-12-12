@@ -417,6 +417,7 @@ export default function WorkflowEditor({ workflow, bots, otherNames, onSaved, on
                 <input
                   type="checkbox"
                   checked={step.automatic_child_review ?? false}
+                  disabled={!!step.plan_review}
                   onChange={(e) => editStep(step.id, { automatic_child_review: e.target.checked })}
                 />
                 {t("work.automaticReview")}

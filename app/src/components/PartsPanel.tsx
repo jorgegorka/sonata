@@ -5,6 +5,7 @@ import { ofOtherProject, type Orchestration, type PartsAction } from "../api";
 import { useProjectApi } from "../projectContext";
 import { useAct } from "./useAct";
 import { MessageLink } from "./MessageLink";
+import PlanReviewDetails from "./PlanReviewDetails";
 import ReceiptDetails from "./ReceiptDetails";
 import { opensPrograms } from "../files";
 
@@ -24,7 +25,7 @@ export function usePartsPlans(onError: (error: unknown) => void) {
         again = false;
         try {
           const rows = await api.listOrchestrations();
-          if (live) setPlans((rows ?? []).filter(r => r.control && r.status === "active"));
+          if (live) setPlans((rows ?? []).filter(r => r.control && (r.status === "active" || r.control.plan_review?.history.length)));
         } catch (e) { if (live) errors.current(e); }
       } while (live && again);
       reading = false;
@@ -39,22 +40,29 @@ export function usePartsPlans(onError: (error: unknown) => void) {
   return { plans, reload };
 }
 
-export default function PartsPanel({ run, taskKey, onChanged, onError }: {
-  run: Orchestration; taskKey?: string; onChanged: () => void; onError: (e: unknown) => void;
+export default function PartsPanel({ run, taskKey, deliveryId, onChanged, onError }: {
+  run: Orchestration; taskKey?: string; deliveryId?: string; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const api = useProjectApi(), { t } = useTranslation();
   const { busy, act } = useAct(onError);
   const [comment, setComment] = useState("");
   const control = run.control;
-  if (!control || run.status !== "active") return null;
+  if (!control) return null;
+  const gate = control.plan_review;
+  if (run.status !== "active") return !taskKey && gate ? <details className="parts-controls">
+    <summary>{t("planReview.history")} · {run.title}</summary>
+    <PlanReviewDetails review={gate} tasks={run.tasks} onError={onError} />
+  </details> : null;
+  const paused = gate && ["blocked", "review_limit_reached"].includes(gate.phase);
+  const ready = !gate || gate.phase === "awaiting_approval";
   const next = run.tasks.find(task => task.state !== "succeeded");
   const reviewing = taskKey ? run.tasks.find(task => task.spec.key === taskKey) : next;
   const running = run.tasks.some(task => task.state === "running");
-  const approved = control.approved || control.legacy;
+  const approved = gate ? control.approved && gate.phase === "approved" : control.approved || control.legacy;
   const submit = (action: PartsAction) => act(async () => {
     await api.controlParts(run.id, run.revision, action); setComment(""); onChanged();
   });
-  const review = reviewing?.state === "awaiting_review" && reviewing.result_message_id;
+  const review = (!gate || approved) && reviewing?.state === "awaiting_review" && reviewing.result_message_id;
   // The plan waits on its next task; once that stopped, only the PM can run it again.
   const stopped = approved && !running && reviewing === next && ["cancelled", "failed", "blocked"].includes(next?.state ?? "") ? next : undefined;
   // A task's own card shows only what the PM can do on that task.
@@ -62,7 +70,16 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
   return <section className="parts-controls" aria-label={t("parts.title")}>
     {!taskKey && <>
       <h3>{t("parts.title")}</h3>
-      <p>{t(control.changes_requested ? "parts.revisingPlan" : !approved ? "parts.approvalNeeded" : control.mode === "all" ? "parts.modeAll" : "parts.modeOne")}</p>
+      {gate && <PlanReviewDetails review={gate} tasks={run.tasks} onError={onError} />}
+      {paused && <div className="task-actions">
+        <button disabled={busy} onClick={() => submit({ kind: "retry_plan_review" })}>
+          {t(gate.phase === "blocked" ? "planReview.retry" : "planReview.another")}
+        </button>
+        {deliveryId && <button disabled={busy} onClick={() => act(async () => {
+          await api.cancelWorkItem(deliveryId); onChanged();
+        })}>{t("planReview.cancel")}</button>}
+      </div>}
+      {(approved || ready) && <p>{t(control.changes_requested ? "parts.revisingPlan" : !approved ? "parts.approvalNeeded" : control.mode === "all" ? "parts.modeAll" : "parts.modeOne")}</p>}
       {control.legacy && <p className="muted">{t("parts.existingHeld")}</p>}
       <ol className="parts-plan">{run.tasks.map(task => <li key={task.spec.key}>
         <details><summary>{task.spec.title} · {t(task.state === "waiting" ? "work.pending" : task.state === "awaiting_review" ? "parts.awaitingReview" : `orchestration.state.${task.state}`)}</summary>
@@ -72,8 +89,8 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
           {task.result && <ReactMarkdown components={{ a: MessageLink }}>{task.result}</ReactMarkdown>}
         </details>
       </li>)}</ol>
-      {next && <p>{t("parts.next", { title: next.spec.title })}</p>}
-      {!approved && <div className="task-actions"><button disabled={busy || running || control.changes_requested} onClick={() => submit({ kind: "approve_plan" })}>{t("parts.approvePlan")}</button></div>}
+      {next && (approved || ready) && <p>{t("parts.next", { title: next.spec.title })}</p>}
+      {!approved && ready && <div className="task-actions"><button disabled={busy || running || control.changes_requested} onClick={() => submit({ kind: "approve_plan" })}>{t("parts.approvePlan")}</button></div>}
       {approved && next?.state === "waiting" && !running && <div className="task-actions">
         <button disabled={busy} onClick={() => submit({ kind: "start", mode: "one" })}>{t("parts.startOne")}</button>
         <button disabled={busy} onClick={() => submit({ kind: "start", mode: "all" })}>{t("parts.startAll")}</button>
@@ -99,7 +116,7 @@ export default function PartsPanel({ run, taskKey, onChanged, onError }: {
       <button disabled={busy || running || !run.approvable_tasks?.includes(reviewing.spec.key)} onClick={() => submit({ kind: "approve_task", task: reviewing.spec.key, result_message_id: review })}>{t("parts.approveTask")}</button>
       <p className="muted">{t("parts.approvalDoesNotStart")}</p>
     </>}
-    {((!taskKey && !running && !approved) || review) && <div className="parts-feedback">
+    {((!taskKey && !running && (gate ? (ready || paused || approved && !!next && !review) : !approved)) || review) && <div className="parts-feedback">
       <label>{t("parts.feedback")}<textarea value={comment} onChange={event => setComment(event.target.value)} /></label>
       <button disabled={busy || running || !comment.trim()} onClick={() => submit(review
         ? { kind: "revise_task", task: reviewing!.spec.key, result_message_id: review, comment }

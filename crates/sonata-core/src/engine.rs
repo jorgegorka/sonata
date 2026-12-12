@@ -49,6 +49,7 @@ mod master;
 mod messaging;
 mod orchestration;
 mod overview;
+mod plan_review;
 mod problems;
 pub mod processes;
 mod projects;
@@ -447,7 +448,11 @@ impl Engine {
         for m in self.store.unanswered_deliveries()? {
             if m.recipient_session.as_ref().and_then(|s| in_flight.get(s)) != Some(&m.id) {
                 let message = self.store.set_message_status(&m.id, MessageStatus::Interrupted)?;
-                self.report_interrupted(message);
+                // The review request below resumes automatically. A manual retry would
+                // compete with the original request in the same reviewer conversation.
+                if message.system_code.as_deref() != Some("plan_review") {
+                    self.report_interrupted(message);
+                }
             }
         }
         self.pause_runs_missing_a_session(None);
@@ -457,6 +462,20 @@ impl Engine {
                 engine.stop_cancelled_orchestration(&run, None).await?;
             }
             if run.status == crate::orchestration::Status::Active {
+                // Restore interrupted hand-offs even while dispatch is paused. The normal
+                // pump starts queued turns only after the user resumes Sonata.
+                if let Some(review) = run.control.as_ref().and_then(|c| c.plan_review.as_ref()) {
+                    use crate::plan_review::Phase;
+                    match review.phase {
+                        Phase::Reviewing => {
+                            if let Some(round) = review.history.last() {
+                                engine.store.resume_plan_message(&run.id, &round.request_id)?;
+                            }
+                        }
+                        Phase::Revising => engine.store.resume_plan_feedback(&run.id)?,
+                        _ => {}
+                    }
+                }
                 engine.dispatch_orchestration(&run.id)?;
             }
         }
@@ -848,6 +867,14 @@ impl Engine {
             trust: adapter.trust_prompt(),
             sign_in: adapter.sign_in_text(),
         };
+        let _launcher = match self.guard_review(session_id, &mut spec) {
+            Ok(launcher) => launcher,
+            Err(e) => {
+                self.block_review_session(session_id, &e.to_string())?;
+                self.set_status(session_id, BotStatus::NeedsAttention).await;
+                return Ok(false);
+            }
+        };
         let help = if adapter.reads_help() {
             self.inner.runtime.cli_help(adapter.executable()).await.map(CliHelp::new).unwrap_or_default()
         } else {
@@ -916,6 +943,7 @@ impl Engine {
                 Ok(true)
             }
             Err(e) => {
+                self.block_review_session(session_id, &e.to_string())?;
                 self.set_status(session_id, BotStatus::NeedsAttention).await;
                 self.notice(session_id, "bot_start_failed", json!({"error": e.to_string()}));
                 Ok(false)
@@ -1587,6 +1615,13 @@ impl Engine {
             tracing::info!(bot = %who.bot, session = who.session, message_id = %flight.message_id, "turn on another bot's answer ended without a message to it; an answer needs no answer, so no fallback");
         }
         if let Some(rt) = &rt {
+            if !flight.replied
+                && self
+                    .block_review_session(session_id, "The reviewer ended without a valid receipt. Retry the review.")
+                    .unwrap_or(false)
+            {
+                return;
+            }
             if let (Some(text), false) = (fallback_text, flight.replied) {
                 self.post_fallback(session_id, &text, &flight);
             }

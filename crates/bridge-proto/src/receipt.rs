@@ -10,6 +10,7 @@ pub const RECEIPT_VERSION: u32 = 2;
 pub enum Stage {
     DefineSpec,
     ReviewSpec,
+    ReviewPlan,
     BreakDownSpec,
     ImplementChange,
     ReviewChange,
@@ -20,7 +21,7 @@ pub enum Stage {
 }
 impl Stage {
     pub fn is_review(self) -> bool {
-        matches!(self, Self::ReviewSpec | Self::ReviewChange | Self::VerifyCompletion)
+        matches!(self, Self::ReviewSpec | Self::ReviewPlan | Self::ReviewChange | Self::VerifyCompletion)
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +113,9 @@ pub struct Receipt {
 
 impl Receipt {
     pub fn validate(&self) -> Result<(), String> {
+        if self.stage == Stage::ReviewPlan && (self.version != 2 || self.verdict == Verdict::Failed) {
+            return Err("Use a version 2 review_plan receipt with passed, changes_needed or blocked.".into());
+        }
         match self.version {
             1 => self.validate_v1()?,
             2 => {
@@ -452,6 +456,16 @@ mod tests {
             let receipt = Receipt { candidate: Some(broken.clone()), ..passed_v2(Stage::ReviewChange) };
             assert_eq!(receipt.validate(), Err(bad.into()), "{broken:?}");
         }
+    }
+
+    #[test]
+    fn plan_review_uses_only_v2_and_the_three_review_verdicts() {
+        let valid = passed_v2(Stage::ReviewPlan);
+        assert!(valid.validate().is_ok());
+        assert!(valid.stage.is_review());
+        assert_eq!(serde_json::to_string(&valid.stage).unwrap(), r#""review_plan""#);
+        assert!(Receipt { stage: Stage::ReviewPlan, ..passed() }.validate().is_err());
+        assert!(Receipt { verdict: Verdict::Failed, ..valid }.validate().is_err());
     }
 
     #[test]

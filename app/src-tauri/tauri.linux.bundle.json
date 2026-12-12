@@ -12,7 +12,7 @@
       "licenses/herdr-LICENSE.txt": "licenses/herdr-LICENSE.txt"
     },
     "linux": {
-      "deb": { "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1", "xdg-utils"] },
+      "deb": { "depends": ["bubblewrap", "libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1", "xdg-utils"] },
       "appimage": { "bundleMediaFramework": true }
     }
   }

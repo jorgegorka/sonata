@@ -131,6 +131,23 @@ impl Engine {
             self.fill_session_id_from_sbot(&req.pane_id, cli_id).await;
         }
         if let Some((caller, _)) = self.caller(&req.pane_id).await {
+            if self.store.plan_review_owner(&caller.session_id).map_or(true, |r| r.is_some())
+                && !matches!(
+                    &req.command,
+                    BridgeCommand::Result { .. }
+                        | BridgeCommand::Skills
+                        | BridgeCommand::Workflows
+                        | BridgeCommand::WorkflowShow { .. }
+                        | BridgeCommand::OrchestrationCatalog
+                        | BridgeCommand::Bots
+                        | BridgeCommand::BotShow { .. }
+                )
+            {
+                return refuse(
+                    ErrorCode::NotAllowed,
+                    "Plan reviews are read-only. Submit only your own review with sbot result.",
+                );
+            }
             if self.is_onboarding_session(&caller.session_id).unwrap_or(true)
                 && !matches!(
                     &req.command,

@@ -222,6 +222,12 @@ impl Engine {
         for run in self.store.list_orchestrations()?.into_iter().filter(|r| r.status == orch::Status::Active) {
             let Some(control) = &run.control else { continue };
             let next = run.tasks.iter().find(|t| t.state != orch::TaskState::Succeeded);
+            use crate::plan_review::Phase;
+            if control.plan_review.as_ref().is_some_and(|r| {
+                matches!(r.phase, Phase::Drafting | Phase::Validating | Phase::Reviewing | Phase::Revising)
+            }) {
+                continue;
+            }
             let needs_user = !(control.approved || control.legacy)
                 || next.is_some_and(|t| match t.state {
                     orch::TaskState::Waiting => {
@@ -421,10 +427,17 @@ impl Engine {
                 children,
                 vec![],
                 &[],
+                &[],
+                &[],
                 None,
                 true,
             )?
         } else {
+            if self.store.open_visit_of_session(session_id)?.is_some_and(|(r, v)| {
+                crate::workflow::step(&r.def, &v.step_id).is_some_and(|s| s.plan_review.is_some())
+            }) {
+                return Ok(());
+            }
             let message = self.queue_user_message_to_session(
                 session_id,
                 "Coordinate the planned subtasks and report their results.",

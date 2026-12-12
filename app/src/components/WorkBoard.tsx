@@ -93,7 +93,7 @@ export default function WorkBoard(props: Props) {
       {detailed && mayPublish(item) && <TaskPublication key={item.id} item={item} onError={onError} />}
       {/* The plan and its controls are too big for a card; the card's column already says when they wait for the PM. */}
       {detailed && plans.filter(run => item.session_ids.includes(run.session_id) || item.orchestration_id === run.id).map(run =>
-        <PartsPanel key={run.id} run={run} taskKey={item.orchestration_id === run.id ? item.execution?.spec.key : undefined} onChanged={reloadPlans} onError={onError} />)}
+        <PartsPanel key={run.id} run={run} deliveryId={item.id} taskKey={item.orchestration_id === run.id ? item.execution?.spec.key : undefined} onChanged={reloadPlans} onError={onError} />)}
       {includeActions && actions(item)}
     </div>;
   };

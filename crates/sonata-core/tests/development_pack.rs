@@ -464,6 +464,12 @@ async fn the_pack_imports_into_a_project_before_its_delivery_setup_exists() {
         for step in &flow.def.steps {
             assert!(step.bot_id.is_empty(), "{}: {} takes its bot from Delivery setup", flow.name, step.name);
             assert_eq!(step.role.is_some(), step.kind.is_bot(), "{}: {}", flow.name, step.name);
+            assert_eq!(step.plan_review.is_some(), flow.name == "Dev: Large feature" && step.id == "plan");
+            if let Some(review) = &step.plan_review {
+                assert_eq!((review.role, review.max_rounds), (DeliveryRole::Reviewer, 3));
+                assert!(review.instructions.contains("missing dependencies"));
+                assert!(review.instructions.contains("review_plan"));
+            }
         }
     }
     let skill = h.paths.skills_dir().join("dev-delivery");

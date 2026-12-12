@@ -689,6 +689,7 @@ export function setWho(
     arrows.push({ to: before[0], outcome: CHANGES_REQUESTED });
   const {
     automatic_child_review: _a,
+    plan_review: _p,
     verdict: _v,
     review: _r,
     independent_of: _i,

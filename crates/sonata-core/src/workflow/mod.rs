@@ -94,6 +94,20 @@ fn check_step(def: &WorkflowDef, s: &Step, names: &mut HashSet<String>, roster: 
         return Err(Refusal::WorkflowStepNameTaken(name.to_string()));
     }
     let step_name = || name.to_string();
+    if let Some(review) = &s.plan_review {
+        use crate::model::DeliveryRole;
+        if !s.kind.is_bot()
+            || !s.automatic_child_review
+            || s.role != Some(DeliveryRole::Writer)
+            || review.role != DeliveryRole::Reviewer
+            || review.instructions.trim().is_empty()
+        {
+            return Err(Refusal::WorkflowBadDefinition);
+        }
+        if !(1..=REVIEW_ROUNDS_MAX).contains(&review.max_rounds) {
+            return Err(Refusal::WorkflowReviewRounds { step: step_name(), max: REVIEW_ROUNDS_MAX });
+        }
+    }
     if s.kind.is_bot() && s.role.is_some() && !s.bot_id.is_empty() {
         return Err(Refusal::WorkflowStepRoleAndBot { step: step_name() });
     }

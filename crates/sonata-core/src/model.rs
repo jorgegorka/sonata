@@ -976,9 +976,18 @@ impl ReviewDepth {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanReviewConfig {
+    pub role: DeliveryRole,
+    pub max_rounds: u32,
+    pub instructions: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     #[serde(default)]
     pub automatic_child_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_review: Option<crate::model::PlanReviewConfig>,
     pub id: String,
     pub name: String,
     /// Empty for an approval step.
@@ -1010,6 +1019,7 @@ impl Step {
     pub fn bot(id: impl Into<String>, name: impl Into<String>, bot_id: impl Into<String>) -> Step {
         Step {
             automatic_child_review: false,
+            plan_review: None,
             id: id.into(),
             name: name.into(),
             bot_id: bot_id.into(),

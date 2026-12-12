@@ -4,7 +4,7 @@ use bridge_proto::{BridgeResponse, DecisionRequest, ErrorCode};
 use super::messaging::{conversation_removed, file_error_code, internal, not_a_bot, refuse, Caller, PostKind, Target};
 use super::*;
 use crate::receipts::Stamp;
-use crate::store::Question;
+use crate::store::{Question, ResultStage};
 use crate::workflow::gates::{self, ProposedLesson, StepReport};
 
 const NO_STEP_FOR_OUTCOME: &str = "--outcome is only for a workflow step, and this conversation has no open step.";
@@ -175,6 +175,33 @@ impl Engine {
                 return refuse(ErrorCode::BadRequest, why);
             }
         }
+        match self.store.plan_review_owner(&from.session_id) {
+            Ok(Some(id)) => {
+                let [receipt] = receipts else { return refuse(ErrorCode::BadRequest, "Submit a review_plan receipt.") };
+                let result = self.store.get_orchestration(&id).and_then(|run| {
+                    self.check_plan_inputs(&run)?;
+                    self.store.record_plan_review(&run, &body, files, receipt.clone())
+                });
+                return match result {
+                    Ok(message) => {
+                        self.emit_message(message);
+                        if let Some(f) = flight {
+                            self.set_replied(&from.session_id, &f.message_id, true).await;
+                        }
+                        BridgeResponse::output("Plan review recorded. End your turn.")
+                    }
+                    Err(e) => refuse(ErrorCode::BadRequest, e.to_string()),
+                };
+            }
+            Err(e) => return internal(e),
+            Ok(None) if receipts.iter().any(|r| r.report.stage == bridge_proto::receipt::Stage::ReviewPlan) => {
+                return refuse(
+                    ErrorCode::NotAllowed,
+                    "Only the independent review conversation can submit review_plan.",
+                )
+            }
+            Ok(None) => {}
+        }
         let mut stamped = receipts.to_vec();
         let report = match self.store.open_visit_of_session(&from.session_id) {
             Ok(Some((run, visit))) => {
@@ -197,6 +224,24 @@ impl Engine {
                     Ok(report) => report,
                     Err(error) => return refuse(ErrorCode::BadRequest, error),
                 };
+                if step.is_some_and(|s| s.plan_review.is_some()) {
+                    let plan = match self.store.own_orchestration(&from.session_id) {
+                        Ok(plan) => plan,
+                        Err(e) => return internal(e),
+                    };
+                    let reviewing =
+                        plan.as_ref().and_then(|p| p.control.as_ref()).is_some_and(|c| c.plan_review.is_some());
+                    if report.verdict == Some(Verdict::Passed) && !reviewing {
+                        return refuse(
+                            ErrorCode::BadRequest,
+                            "Submit an implementation plan with sbot orchestration start before handing in passed.",
+                        );
+                    }
+                    if reviewing && report.verdict != Some(Verdict::Passed) {
+                        return refuse(ErrorCode::BadRequest,
+                            "Only hand in a complete proposed plan with --verdict passed. Ask for help if you cannot finish it.");
+                    }
+                }
                 // A check that fails as expected stands only where the step proves a defect with it.
                 if let Some(why) = receipts.iter().find_map(|r| gates::shows_defect(step, &r.report).err()) {
                     return refuse(ErrorCode::BadRequest, why);
@@ -252,14 +297,20 @@ impl Engine {
             _ => StepReport::default(),
         };
         let receipts = &stamped[..];
-        let staged = self.store.stage_work_item_result(&from.session_id, &body, files, Some(&report), receipts);
+        let staged = self.store.stage_result(&from.session_id, &body, files, Some(&report), receipts);
         match staged {
-            Ok(true) => {
-                let who = self.who(&from.session_id);
-                tracing::info!(bot = %who.bot, session = who.session, "Sonata holds the result until the subtasks are done");
+            Ok(ResultStage::Immediate) => {}
+            Ok(stage) => {
                 if let Some(f) = flight {
                     self.set_replied(&from.session_id, &f.message_id, true).await;
                 }
+                if matches!(stage, ResultStage::PlanRevised) {
+                    return BridgeResponse::output(
+                        "Revised plan submitted. A part stopped, so hand in a fresh result when every part is accepted. End your turn.",
+                    );
+                }
+                let who = self.who(&from.session_id);
+                tracing::info!(bot = %who.bot, session = who.session, "Sonata holds the result until the subtasks are done");
                 return BridgeResponse::output(
                     "Final result saved. Waiting for subtasks and required reviews. End your turn.",
                 );
@@ -271,7 +322,6 @@ impl Engine {
                 }
                 return refuse(ErrorCode::BadRequest, e.to_string());
             }
-            _ => {}
         }
         match self.store.own_orchestration(&from.session_id) {
             Ok(own) if own.is_some() || self.store.session_is_task_followup(&from.session_id).unwrap_or(false) => {

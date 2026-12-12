@@ -107,7 +107,15 @@ which you can change and create; it doesn't start the work itself.
   because of a typo or another defect; it can send the test back twice. Then a
   bot fixes the defect, and another bot reviews the fix and runs the same test
   again: Sonata accepts the review only when that test now passes.
-- **Plan the parts** (Large feature) proposes a breakdown for your approval.
+- **Plan the parts** (Large feature) checks each proposed breakdown against the
+  approved spec. A separate Reviewer bot inspects the code, dependencies and
+  acceptance criteria. The Writer and Reviewer may use the same provider.
+  Critical and major findings go back to the Writer. After three unsuccessful
+  rounds you can give guidance, request another round or cancel. A blocked
+  review can be retried. Suggestions stay visible when you approve the plan.
+  Every revision and follow-up plan goes through these checks again.
+  Updating the installed pack applies this to new deliveries. Active deliveries
+  keep the workflow they started with.
   Approving the task plan creates one pending subtask per part. **Work one task
   at a time** starts one part, runs its Quick fix and bot review, then waits for
   your approval. Approving its result leaves the next task pending until you

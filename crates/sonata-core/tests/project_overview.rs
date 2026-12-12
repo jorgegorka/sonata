@@ -519,7 +519,7 @@ async fn large_feature_with_parts(p: &Project) -> (WorkItem, PathBuf) {
     let plan = at(p, &run, "plan").await;
     let part = |key: &str, title: &str, after: &[&str]| {
         json!({"key": key, "title": title, "instructions": format!("{title}, from the attached spec."),
-               "acceptance_criteria": ["csv-export:R1"], "executor": {"kind": "workflow", "name": "Dev: Quick fix"},
+               "acceptance_criteria": [if key=="button" { "csv-export:R1" } else { "csv-export:R2 csv-export:R3 csv-export:R4 csv-export:R5" }], "executor": {"kind": "workflow", "name": "Dev: Quick fix"},
                "depends_on": after, "files": [spec]})
     };
     let plan_json = json!({"title": "Export notes as CSV", "goal": "Build the approved spec in two parts.",
@@ -533,6 +533,13 @@ async fn large_feature_with_parts(p: &Project) -> (WorkItem, PathBuf) {
     use sonata_core::orchestration::{ExecutionMode, PartsAction};
     let parts =
         p.h.engine.list_orchestrations().unwrap().into_iter().find(|r| r.run.session_id == plan.id).unwrap().run;
+    let round = parts.control.as_ref().unwrap().plan_review.as_ref().unwrap().history.last().unwrap();
+    let session = p.h.engine.find_session_view(&round.session_id).await.unwrap().session;
+    p.h.engine.pump_session(&session.id).await;
+    let notes = evidence(&copy, "plan.md", "Checked the order in src/export.js.");
+    let review = receipt("review_plan", "passed", &[], &notes, &[]);
+    hand_in(p, &session, result(r#"{"summary":"Ready","findings":[]}"#, &[&notes], Some(review), None)).await;
+    let parts = p.h.engine.orchestration_view(&parts.id).unwrap().run;
     let approved = p.h.engine.control_parts(&parts.id, parts.revision, PartsAction::ApprovePlan, None).unwrap();
     p.h.engine
         .control_parts(&parts.id, approved.revision, PartsAction::Start { mode: ExecutionMode::All }, None)

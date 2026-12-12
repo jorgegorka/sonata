@@ -60,6 +60,10 @@ pub struct Update {
     pub replace: Vec<TaskSpec>,
     #[serde(default)]
     pub reviews: Vec<Review>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +119,7 @@ pub struct Task {
     pub review: Option<String>,
     pub archived_at: Option<String>,
     /// For a part of a delivery that works in a copy of the code: the commit of the delivery's branch when the part
-    /// first started, retained across reruns. Its steps' Code section names it as where the part's work starts
+    /// started, retained across consecutive attempts. Its steps' Code section names it as where the part's work starts
     /// (`CodeBrief::part_start`). For a delivery's root task on the project's branch: the commit of that branch when
     /// the delivery started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +180,8 @@ pub enum ExecutionMode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PartsControl {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_review: Option<crate::plan_review::PlanReview>,
     pub approved: bool,
     #[serde(default)]
     pub changes_requested: bool,
@@ -184,18 +190,42 @@ pub struct PartsControl {
     pub legacy: bool,
     pub mode: Option<ExecutionMode>,
     pub released_task: Option<String>,
+    /// Last part actually dispatched, even if a retry has since been requested and paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_started_task: Option<String>,
     pub decisions: Vec<ControlDecision>,
 }
 
 impl PartsControl {
+    pub fn can_execute(&self, tasks: &[Task]) -> bool {
+        self.materialized
+            && match &self.plan_review {
+                None => self.approved || self.legacy,
+                Some(review) => {
+                    self.approved
+                        && review.phase == crate::plan_review::Phase::Approved
+                        && review.passed(tasks)
+                        && self
+                            .decisions
+                            .iter()
+                            .rev()
+                            .find(|d| d.action == PartsAction::ApprovePlan)
+                            .and_then(|d| d.review_request.as_deref())
+                            .is_some_and(|id| review.history.last().is_some_and(|r| r.request_id == id))
+                }
+            }
+    }
+
     pub fn new(legacy: bool) -> Self {
         Self {
+            plan_review: None,
             approved: false,
             changes_requested: false,
             materialized: legacy,
             legacy,
             mode: None,
             released_task: None,
+            last_started_task: None,
             decisions: vec![],
         }
     }
@@ -209,6 +239,9 @@ pub struct ControlDecision {
     pub action: PartsAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_tasks: Option<Vec<TaskSpec>>,
+    /// The exact independent review the user approved, including after an unchanged resubmission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_request: Option<String>,
 }
 
 /// Both native UI and user-requested CLI actions use this contract. Ordinary bot updates cannot grant these rights.
@@ -216,6 +249,7 @@ pub struct ControlDecision {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PartsAction {
     ApprovePlan,
+    RetryPlanReview,
     RevisePlan { comment: String },
     Start { mode: ExecutionMode },
     Pause,
@@ -356,7 +390,7 @@ pub fn ready(run: &Orchestration, task: &Task) -> bool {
 
 fn controlled_ready(run: &Orchestration, task: &Task) -> bool {
     let Some(control) = &run.control else { return true };
-    if !(control.approved || control.legacy) || !control.materialized {
+    if !control.can_execute(&run.tasks) {
         return false;
     }
     // Acceptance, not just execution finishing, releases the next part, including independent parts.

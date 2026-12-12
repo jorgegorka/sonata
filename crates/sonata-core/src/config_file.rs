@@ -97,6 +97,8 @@ pub struct FileDef {
 pub struct FileStep {
     #[serde(default)]
     pub automatic_child_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_review: Option<crate::model::PlanReviewConfig>,
     pub id: String,
     pub name: String,
     pub bot: Option<String>,
@@ -126,6 +128,7 @@ impl FileStep {
         !self.kind.is_bot()
             || self.verdict.is_some()
             || self.review.is_some()
+            || self.plan_review.is_some()
             || !self.independent_of.is_empty()
             || self.role.is_some()
     }
@@ -439,6 +442,7 @@ mod tests {
     fn plain_step() -> FileStep {
         FileStep {
             automatic_child_review: false,
+            plan_review: None,
             id: "s1".into(),
             name: "Plan".into(),
             bot: Some("plan".into()),

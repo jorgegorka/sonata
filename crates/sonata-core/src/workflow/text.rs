@@ -13,7 +13,8 @@ const VERDICT: &str = "Verdict:";
 const REVIEWS: &str = "Reviews:";
 const DIFFERENT: &str = "Different company from:";
 /// The keys of the lines that set a step's gates, between its Bot line and its arrows.
-const GATE_KEYS: [&str; 3] = [VERDICT, REVIEWS, DIFFERENT];
+const PLAN_REVIEW: &str = "Plan review:";
+const GATE_KEYS: [&str; 4] = [VERDICT, REVIEWS, DIFFERENT, PLAN_REVIEW];
 const REQUIRED: &str = "required";
 const WITH_EVIDENCE: &str = "with evidence";
 const COVERING: &str = "with evidence for every approved requirement";
@@ -33,6 +34,9 @@ pub fn format_text(name: &str, when: &str, def: &WorkflowDef, handle_of: impl Fn
         out.push_str(&format!("\n## {}\n{doer}\n", s.name.trim()));
         if s.automatic_child_review {
             out.push_str("Subtasks: automatic\n");
+        }
+        if let Some(review) = &s.plan_review {
+            out.push_str(&format!("Plan review: {}\n", serde_json::to_string(review).unwrap()));
         }
         for line in gate_lines(def, s) {
             out.push_str(&format!("{line}\n"));
@@ -135,6 +139,7 @@ enum Doer {
 #[derive(Default)]
 struct Header {
     automatic_child_review: Option<bool>,
+    plan_review: Option<crate::model::PlanReviewConfig>,
     verdict: Option<VerdictRule>,
     reviews: Option<String>,
     different: Vec<String>,
@@ -153,6 +158,11 @@ impl Header {
                 "review" => false,
                 _ => return Err("Subtasks must be automatic or review.".into()),
             });
+        } else if let Some(value) = line.strip_prefix(PLAN_REVIEW) {
+            if self.plan_review.is_some() {
+                return twice(PLAN_REVIEW);
+            }
+            self.plan_review = Some(serde_json::from_str(value).map_err(|e| format!("Invalid plan review: {e}"))?);
         } else if let Some(value) = line.strip_prefix(VERDICT) {
             if self.verdict.is_some() {
                 return twice(VERDICT);
@@ -184,7 +194,7 @@ impl Header {
     }
 
     fn has_gates(&self) -> bool {
-        self.verdict.is_some() || self.reviews.is_some() || !self.different.is_empty()
+        self.plan_review.is_some() || self.verdict.is_some() || self.reviews.is_some() || !self.different.is_empty()
     }
 }
 
@@ -350,6 +360,7 @@ pub fn parse_text(
         let independent_of = b.header.different.iter().map(|name| id_of(name)).collect::<Result<Vec<_>, _>>()?;
         let pos = kept(&b.name).filter(|s| &s.id == id).and_then(|s| s.pos.clone());
         steps.push(Step {
+            plan_review: b.header.plan_review.clone().or_else(|| kept(&b.name)?.plan_review.clone()),
             automatic_child_review: b
                 .header
                 .automatic_child_review
@@ -652,6 +663,22 @@ mod tests {
         let implement = &mut w.def.steps[1];
         (implement.bot_id, implement.role) = (String::new(), Some(DeliveryRole::Writer));
         w
+    }
+
+    #[test]
+    fn plan_review_survives_text_edits_and_round_trips() {
+        let mut w = by_role();
+        let step = &mut w.def.steps[1];
+        step.automatic_child_review = true;
+        step.plan_review = Some(crate::model::PlanReviewConfig {
+            role: DeliveryRole::Reviewer,
+            max_rounds: 3,
+            instructions: "Inspect code.\nCheck dependencies.".into(),
+        });
+        let text = write(&w);
+        assert_eq!(parse_text(&text, bot_id_of, Some(&w.def)).unwrap(), w);
+        let edited = text.lines().filter(|l| !l.starts_with(PLAN_REVIEW)).collect::<Vec<_>>().join("\n");
+        assert_eq!(parse_text(&edited, bot_id_of, Some(&w.def)).unwrap(), w);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub use delivery::RootTask;
 pub use gates::{Answered, ApprovalOpen, DecisionAnswer, DecisionOpen, Override, SentBack};
 pub use problems::ProblemAt;
 pub use projects::DEFAULT_PROJECT;
+pub(crate) use work_items::ResultStage;
 pub use work_items::{EVIDENCE_DOCUMENTS, RESULT_HELD, TASK_STAYS_OPEN};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};

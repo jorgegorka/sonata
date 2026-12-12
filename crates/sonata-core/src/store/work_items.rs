@@ -3,6 +3,12 @@ use crate::orchestration::{self as orch, invalid, Orchestration, TaskState};
 use crate::work_items::WorkItem;
 use crate::workflow::gates::{verdict_of, verdict_word, StepReport};
 
+pub(crate) enum ResultStage {
+    Immediate,
+    Held,
+    PlanRevised,
+}
+
 /// Migration 26 gives each task its review depth (`ReviewDepth`); a task stored before it, with none, has one reviewer.
 pub(super) fn review_depth(conn: &Connection) -> rusqlite::Result<()> {
     add_column(conn, "work_items", "review_depth", "TEXT")
@@ -233,6 +239,7 @@ pub(super) fn dependency_context(conn: &Connection, run: &Orchestration) -> Resu
                 continue;
             }
             let mut reference = run.tasks.iter().find(|t| execution_id(&run.id, t) == id).cloned().unwrap_or(saved);
+            reference.work_item_id = Some(id); // Context only, never a generated plan definition.
             reference.spec.key = key;
             reference.spec.depends_on.clear();
             context.tasks.push(reference);
@@ -724,6 +731,7 @@ impl Store {
         )?)
     }
 
+    /// Returns true if the hand-in was handled here and the caller must wait before completing the step.
     pub fn stage_work_item_result(
         &self,
         session: &str,
@@ -732,36 +740,53 @@ impl Store {
         report: Option<&StepReport>,
         receipts: &[crate::receipts::RecordedReceipt],
     ) -> Result<bool> {
+        Ok(!matches!(self.stage_result(session, body, files, report, receipts)?, ResultStage::Immediate))
+    }
+
+    pub(crate) fn stage_result(
+        &self,
+        session: &str,
+        body: &str,
+        files: &[Attachment],
+        report: Option<&StepReport>,
+        receipts: &[crate::receipts::RecordedReceipt],
+    ) -> Result<ResultStage> {
         self.check_owner("sessions", session)?;
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let item = owner(&tx, session)?;
         let owns_completion:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE id=?1 AND (primary_session_id=?2 OR followup_session_id=?2)) OR EXISTS(SELECT 1 FROM workflow_visits WHERE session_id=?2 AND ended_at IS NULL) OR EXISTS(SELECT 1 FROM orchestrations WHERE session_id=?2 AND status='active')",params![item,session],|r|r.get(0))?;
         if !owns_completion {
-            return Ok(false);
+            return Ok(ResultStage::Immediate);
         }
         let waiting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=?1 AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND (state!='finished' OR json_extract(execution,'$.state')='awaiting_review'))",[&item],|r|r.get(0))?;
         let waiting = waiting || tx.query_row("SELECT EXISTS(SELECT 1 FROM orchestrations WHERE session_id=?1 AND status='active' AND json_extract(data,'$.control') IS NOT NULL AND (json_extract(data,'$.control.materialized')=0 OR json_extract(data,'$.control.approved')=0 AND json_extract(data,'$.control.legacy')=0))", [session], |r| r.get::<_,bool>(0))?;
         if waiting {
+            if held_for_parts(&tx, session, item.as_deref())? {
+                return Err(invalid(RESULT_HELD));
+            }
+            let revised = orchestration::plan_handed_in(&tx, session, body)?;
             let unsuccessful: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM work_items WHERE parent_id=(SELECT work_item_id FROM work_item_sessions WHERE session_id=?1) AND ((orchestration_id IS NULL AND state!='finished') OR orchestration_id IN (SELECT id FROM orchestrations WHERE status='active')) AND outcome IN ('failed','cancelled','blocked'))",
                 [session], |r| r.get(0),
             )?;
             if unsuccessful {
+                // Approval must be possible before the user can retry a stopped part. The planner will be
+                // asked for a fresh step result once every part succeeds (accepted_notice).
+                if revised {
+                    tx.commit()?;
+                    return Ok(ResultStage::PlanRevised);
+                }
                 return Err(invalid("A child finished unsuccessfully. Wait for the remaining children, assess their outcomes, and submit a fresh result."));
-            }
-            if held_for_parts(&tx, session, item.as_deref())? {
-                return Err(invalid(RESULT_HELD));
             }
             let outcome = report.and_then(|r| r.outcome.as_deref());
             let verdict = report.and_then(|r| r.verdict).map(verdict_word);
             let decision = report.and_then(|r| r.decision.as_ref()).map(serde_json::to_string).transpose()?;
             let lesson = report.and_then(|r| r.lesson.as_ref()).map(serde_json::to_string).transpose()?;
             tx.execute("INSERT INTO work_item_pending_results (session_id,body,files,outcome,created_at,receipts,verdict,decision,lesson) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(session_id) DO UPDATE SET body=excluded.body,files=excluded.files,outcome=excluded.outcome,created_at=excluded.created_at,receipts=excluded.receipts,verdict=excluded.verdict,decision=excluded.decision,lesson=excluded.lesson",params![session,body,serde_json::to_string(files)?,outcome,now(),serde_json::to_string(receipts)?,verdict,decision,lesson])?;
-            orchestration::plan_handed_in(&tx, session)?;
         }
         tx.commit()?;
-        Ok(waiting)
+        Ok(if waiting { ResultStage::Held } else { ResultStage::Immediate })
     }
 
     pub fn ready_work_item_results(

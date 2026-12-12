@@ -34,11 +34,12 @@ impl Engine {
         user_message: Option<&str>,
     ) -> Result<Orchestration> {
         self.store.require_active()?;
-        if matches!(action, orch::PartsAction::ApprovePlan | orch::PartsAction::Start { .. }) {
+        if matches!(
+            action,
+            orch::PartsAction::ApprovePlan | orch::PartsAction::Start { .. } | orch::PartsAction::ReviseTask { .. }
+        ) {
             let run = self.store.get_orchestration(id)?;
-            for task in &run.tasks {
-                unchanged("task plan", &task.inputs)?;
-            }
+            self.check_plan_inputs(&run)?;
         }
         let run = self.store.control_parts(id, revision, &action, user_message)?;
         self.emit_orchestration(&run);
@@ -120,8 +121,12 @@ impl Engine {
         }
         let (mut tasks, mut snapshots) = self.prepare_orchestration_tasks(&session, plan.tasks)?;
         orch::validate_graph(&tasks)?;
-        let control = self.store.user_controls_parts(session_id)?.then(|| orch::PartsControl::new(false));
-        if control.is_some() {
+        let mut control = self.store.user_controls_parts(session_id)?.then(|| orch::PartsControl::new(false));
+        if let Some(c) = control.as_mut() {
+            c.plan_review = self.plan_review(session_id)?;
+            if let Some(review) = &mut c.plan_review {
+                review.validate(&tasks)?;
+            }
             orch::validate_part_order(&tasks)?;
             for task in &mut tasks {
                 task.spec.manual_start = false;
@@ -168,8 +173,13 @@ impl Engine {
         if key.trim().is_empty() {
             return Err(invalid("An operation key is required."));
         }
-        if input.add.is_empty() && input.replace.is_empty() && input.reviews.is_empty() {
-            return Err(invalid("An update must add tasks, replace pending tasks or review results."));
+        if input.add.is_empty()
+            && input.replace.is_empty()
+            && input.reviews.is_empty()
+            && input.remove.is_empty()
+            && input.order.is_empty()
+        {
+            return Err(invalid("An update must add, replace, remove or reorder tasks, or review results."));
         }
         let fp = fingerprint(&("update", id, revision, &input))?;
         let operation = format!("update:{id}:{key}");
@@ -189,6 +199,8 @@ impl Engine {
             add,
             replace,
             &input.reviews,
+            &input.remove,
+            &input.order,
             answered,
             false,
         )?;
@@ -262,6 +274,9 @@ impl Engine {
             return Ok(());
         }
         let run = self.store.reconcile_work_item_dependencies(id)?;
+        if let Some(review) = run.control.as_ref().and_then(|c| c.plan_review.as_ref()) {
+            self.dispatch_plan_review(&run, review)?;
+        }
         let context = self.store.work_item_dependency_context(&run)?;
         let turns = self.delivery_of_session(&run.session_id)?;
         for task in run.tasks.iter().filter(|t| orch::ready(&context, t)) {
@@ -270,7 +285,13 @@ impl Engine {
             if self.waits_turn(&run, turns.as_deref())? {
                 break;
             }
-            match self.dispatch_orchestration_task(&context, task, turns.as_deref()) {
+            // The input of a later task may have changed while execution was paused.
+            let inputs = if run.control.as_ref().is_some_and(|c| c.plan_review.is_some()) {
+                self.check_plan_inputs(&run)
+            } else {
+                Ok(())
+            };
+            match inputs.and_then(|()| self.dispatch_orchestration_task(&context, task, turns.as_deref())) {
                 Ok(Some(routed)) => {
                     self.emit_routed(&routed);
                     if let Some(item) = self.store.work_item_of_session(&routed.session.id)? {
@@ -309,17 +330,17 @@ impl Engine {
 
     /// Starts `task`; with `turns`, the delivery its parts take turns in, only while no other part of it runs. Such a
     /// part starts from the commit its delivery's branch is at (`part_start`): its steps name that commit, so that
-    /// its change is told apart from the earlier parts' below it. A rerun keeps the part's first start: its earlier
-    /// commits remain on the branch and still belong in the review.
+    /// its change is told apart from the earlier parts' below it. Only consecutive attempts share a base.
     fn dispatch_orchestration_task(
         &self,
         run: &Orchestration,
         task: &orch::Task,
         turns: Option<&str>,
     ) -> Result<Option<Routed>> {
+        let last = run.control.as_ref().and_then(|c| c.last_started_task.as_ref());
         let started_from = match (turns, &task.started_from) {
-            (Some(_), Some(start)) => Some(start.clone()),
-            (Some(_), None) => self.part_start(&run.session_id)?,
+            (Some(_), Some(start)) if last.is_none_or(|key| key == &task.spec.key) => Some(start.clone()),
+            (Some(_), _) => self.part_start(&run.session_id)?,
             (None, _) => None,
         };
         let (body, files, receipts) = self.task_brief(run, task, started_from.as_deref())?;
@@ -605,6 +626,14 @@ impl Engine {
     }
 
     pub(super) fn orchestration_cancelled_session(&self, session: &str) -> Result<bool> {
+        if let Some(id) = self.store.plan_review_owner(session)? {
+            let run = self.store.get_orchestration(&id)?;
+            return Ok(run.status != Status::Active
+                || !run.control.and_then(|c| c.plan_review).is_some_and(|r| {
+                    r.phase == crate::plan_review::Phase::Reviewing
+                        && r.history.last().is_some_and(|round| round.session_id == session)
+                }));
+        }
         if self.store.work_item_cancelled_session(session)? {
             return Ok(true);
         }
@@ -809,7 +838,7 @@ impl Engine {
 
 /// Refuses a prerequisite's file that is no longer the one the parent accepted. Results collected before the engine
 /// kept its own snapshot name the parent's inbox copies, which the parent can edit or delete.
-fn unchanged(key: &str, files: &[Attachment]) -> Result<()> {
+pub(super) fn unchanged(key: &str, files: &[Attachment]) -> Result<()> {
     for file in files {
         let path = Path::new(&file.path);
         let same = match &file.sha256 {

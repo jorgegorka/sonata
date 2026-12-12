@@ -901,3 +901,10 @@ button.link-button:enabled:hover, button.session-name:enabled:hover, .task-card 
 .parts-feedback label { display: grid; gap: .375rem; }
 .parts-feedback textarea { width: 100%; min-height: 5rem; resize: vertical; }
 .parts-controls .task-actions { flex-wrap: wrap; }
+
+.plan-review { overflow-wrap: anywhere; }
+.plan-review summary { cursor: pointer; padding-block: .35rem; }
+.plan-review p { margin-block: .35rem; white-space: pre-wrap; }
+.plan-round { padding: .5rem 0 .75rem .85rem; border-left: 2px solid var(--border); }
+.plan-round > small { display: block; margin-bottom: .5rem; }
+.plan-finding { padding-block: .5rem; border-top: 1px solid var(--border); }
