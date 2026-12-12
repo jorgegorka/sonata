@@ -13,6 +13,7 @@ type Change = (api: Api) => Promise<Lesson[]>;
 type Run = (change: Change, refused?: (e: unknown) => void) => Promise<boolean>;
 
 interface Props {
+  origin?: (lesson: Lesson) => React.ReactNode;
   /** The project's lessons, as last read or answered; null until read. */
   lessons: Lesson[] | null;
   /** Shows the list a change answered with. */
@@ -56,7 +57,7 @@ const onEnter = (then: () => void) => (event: KeyboardEvent<HTMLInputElement>) =
 
 /** The Overview's Lessons list: every lesson of the project with who wrote it, whether it reaches the bots, and what the
  * user can do with it. Only kept lessons are sent, the `LESSONS_SENT` newest; the engine says which (`sent`). */
-export default function LessonsPanel({ lessons, onAnswer, onError }: Props) {
+export default function LessonsPanel({ origin, lessons, onAnswer, onError }: Props) {
   const { t } = useTranslation();
   const { busy, run } = useChange(onAnswer, onError);
   const [text, setText] = useState("");
@@ -70,7 +71,7 @@ export default function LessonsPanel({ lessons, onAnswer, onError }: Props) {
     <div className="overview-section-heading"><h2>{t("lessons.title")}</h2></div>
     <p className="muted">{t("lessons.intro")}</p>
     {lessons && (lessons.length === 0 ? <p className="muted">{t("lessons.empty")}</p>
-      : <ul className="lesson-list">{lessons.map(lesson => <LessonRow key={lesson.id} lesson={lesson} busy={busy} run={run} />)}</ul>)}
+      : <ul className="lesson-list">{lessons.map(lesson => <LessonRow origin={origin?.(lesson)} key={lesson.id} lesson={lesson} busy={busy} run={run} />)}</ul>)}
     <div className="lesson-add">
       <input aria-label={t("lessons.new")} value={text} onChange={e => setText(e.target.value)} onKeyDown={onEnter(() => void add())} />
       <Button disabled={busy || !text.trim()} onClick={() => void add()}>{t("lessons.add")}</Button>
@@ -81,7 +82,7 @@ export default function LessonsPanel({ lessons, onAnswer, onError }: Props) {
 
 /** A lesson in the list. A suggested one is kept or discarded; a kept one retired; a retired or discarded one kept again.
  * Any but a discarded one can be edited, and then reads as the user's. */
-function LessonRow({ lesson, busy, run }: { lesson: Lesson; busy: boolean; run: Run }) {
+function LessonRow({ lesson, busy, run, origin }: { origin?: React.ReactNode; lesson: Lesson; busy: boolean; run: Run }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState<string | null>(null);
   const [refused, setRefused] = useState<unknown>(null);
@@ -100,6 +101,7 @@ function LessonRow({ lesson, busy, run }: { lesson: Lesson; busy: boolean; run: 
   const status = state === "retired" ? t("lessons.retired") : state === "discarded" ? t("lessons.discarded")
     : state === "kept" && !lesson.sent ? t("lessons.notSent", { count: LESSONS_SENT }) : null;
   return <li className={`lesson ${state}`}>
+    {origin}
     {editing === null ? <LessonQuote lesson={lesson} /> : <div className="lesson-edit">
       <input aria-label={t("lessons.text")} value={editing} autoFocus onChange={e => setEditing(e.target.value)}
         onKeyDown={onEnter(() => void save())} />

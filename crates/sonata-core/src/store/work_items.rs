@@ -844,6 +844,18 @@ impl Store {
         dependencies: &[String],
         review_depth: ReviewDepth,
     ) -> Result<WorkItem> {
+        self.insert_linked_item(id, task, parent, dependencies, review_depth, None)
+    }
+
+    pub(crate) fn insert_linked_item(
+        &self,
+        id: &str,
+        task: &orch::Task,
+        parent: Option<&str>,
+        dependencies: &[String],
+        review_depth: ReviewDepth,
+        feature: Option<&str>,
+    ) -> Result<WorkItem> {
         self.require_active()?;
         let mut task = task.clone();
         task.work_item_id = Some(id.into());
@@ -861,6 +873,9 @@ impl Store {
         let created_at = now();
         tx.execute("INSERT INTO work_items (id,project_id,parent_id,title,instructions,state,execution,manual_start,created_at,review_depth) VALUES (?1,?2,?3,?4,?5,'pending',?6,?7,?8,?9)",
             params![id,self.project_key(),parent,task.spec.title,task.spec.instructions,serde_json::to_string(&task)?,task.spec.manual_start,created_at,review_depth.as_str()])?;
+        if let Some(feature) = feature {
+            super::roadmap::link(&tx, self.project_key(), id, feature)?;
+        }
         for dep in dependencies {
             let sibling: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM work_items WHERE id=?1 AND parent_id=?2 AND project_id=?3)",

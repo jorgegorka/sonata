@@ -43,6 +43,7 @@ mod evidence;
 mod follow_up;
 mod gates;
 pub mod git;
+mod hub;
 mod lessons;
 mod limits;
 mod master;

@@ -3,8 +3,7 @@ import UpdatePrompt from "./components/UpdatePrompt";
 import { useUpdates, updateIsVisible } from "./updates";
 import ProjectsView from "./components/ProjectsView";
 import DeliverySetup from "./components/DeliverySetup";
-import ProjectOverview from "./components/ProjectOverview";
-import { NEW_DELIVERY_ROUTE } from "./delivery";
+import WorkflowHub from "./hub/WorkflowHub";
 import { ProjectApiContext, ProjectContext } from "./projectContext";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -42,7 +41,6 @@ import ThreadView from "./components/ThreadView";
 import WorkflowEditor from "./components/WorkflowEditor";
 import type { TaskCreation } from "./components/WorkItemForm";
 import type { Proposal } from "./proposals";
-import WorkflowsView from "./components/WorkflowsView";
 import type { BoardData } from "./components/useBoardData";
 import {
   chatShown,
@@ -85,7 +83,7 @@ type Page =
   | { kind: "onboarding" }
   | { kind: "edit"; id: string }
   | { kind: "archive" }
-  | { kind: "workflows" }
+  | { kind: "workflows"; definitions?: boolean }
   | { kind: "newWorkflow" }
   | { kind: "editWorkflow"; id: string }
   | { kind: "tasks" }
@@ -417,14 +415,6 @@ export default function App() {
     setCreation({ id: ++creationSequence.current, executor: flow && { kind: "workflow", id: flow.id }, title: proposal.title,
       instructions: proposal.request, files: proposal.files, drafted: { bot: proposal.bot, workflow: proposal.workflow, review: proposal.review } });
   };
-  /** Opens the task form for a new delivery on the route that agrees the spec first, found by name in this project. */
-  const beginDelivery = () => {
-    if (projectRef.current !== projectId) return;
-    const flow = workflows.find((w) => w.name === NEW_DELIVERY_ROUTE);
-    if (!flow) { navigate({ kind: "workflows" }); return; }
-    navigate({ kind: "board" }); setDrawer(null); setBoardItemId(null);
-    setCreation({ id: ++creationSequence.current, executor: { kind: "workflow", id: flow.id } });
-  };
   const skillsTab: Page = { kind: "settings", tab: "skills" };
 
   const openFull = (view: DrawerView): boolean => {
@@ -633,9 +623,11 @@ export default function App() {
                 void loadBots(true); refreshSkills(); refreshWorkflows();
                 navigate(showWorkflows ? { kind: "workflows" } : { kind: "settings", tab: "settings" });
               }} />
-          ) : page?.kind === "overview" ? (
-            <ProjectOverview workflows={workflows} bots={state.bots} onBoard={() => navigate({ kind: "board" })}
-              onWorkflows={() => navigate({ kind: "workflows" })} onNew={beginDelivery}
+          ) : page?.kind === "overview" || page?.kind === "workflows" ? (
+            <WorkflowHub entry={page} sessions={state.sessions} workflows={workflows} bots={state.bots} onBoard={() => navigate({ kind: "board" })}
+              onNew={() => navigate({ kind: "newWorkflow" })} onEdit={id => navigate({ kind: "editWorkflow", id })}
+              onRequested={followWorkflowRequest}
+              onImported={() => { void loadBots(true); refreshSkills(); refreshWorkflows(); }}
               onDeliverySetup={() => navigate({ kind: "delivery", projectId })} onError={fail}
               onOpenTask={item => { navigate({ kind: "board" }); setBoardItemId(item.id); }} />
           ) : page?.kind === "board" ? (
@@ -692,29 +684,15 @@ export default function App() {
                 navigate({ kind: "bots" });
               }}
             />
-          ) : page?.kind === "workflows" ? (
-            <WorkflowsView
-              workflows={workflows}
-                  bots={state.bots}
-              onNew={() => navigate({ kind: "newWorkflow" })}
-              onEdit={(id) => navigate({ kind: "editWorkflow", id })}
-              onRun={(id) => createTask(undefined, { kind: "workflow", id })}
-              onRequested={followWorkflowRequest}
-              onImported={() => {
-                void loadBots(true);
-                void refreshSkills();
-                void refreshWorkflows();
-              }}
-            />
           ) : page?.kind === "newWorkflow" ? (
             <WorkflowEditor
               workflow={null}
               bots={state.bots}
               otherNames={workflows.map((workflow) => workflow.name)}
-              onCancel={() => navigate({ kind: "workflows" })}
+              onCancel={() => navigate({ kind: "workflows", definitions: true })}
               onSaved={() => {
                 refreshWorkflows();
-                navigate({ kind: "workflows" });
+                navigate({ kind: "workflows", definitions: true });
               }}
             />
           ) : editingWorkflow ? (
@@ -723,10 +701,10 @@ export default function App() {
               workflow={editingWorkflow}
               bots={state.bots}
               otherNames={workflows.filter((w) => w.id !== editingWorkflow.id).map((w) => w.name)}
-              onCancel={() => navigate({ kind: "workflows" })}
+              onCancel={() => navigate({ kind: "workflows", definitions: true })}
               onSaved={() => {
                 refreshWorkflows();
-                navigate({ kind: "workflows" });
+                navigate({ kind: "workflows", definitions: true });
               }}
             />
           ) : page?.kind === "tasks" || page?.kind === "newTask" || page?.kind === "editTask" ? (

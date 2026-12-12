@@ -120,6 +120,83 @@ fn finish_project_setup(engine: State<'_, Engine>, input: ProjectInput) -> Resul
 }
 
 #[tauri::command]
+async fn project_hub(engine: State<'_, Engine>, project_id: String) -> Result<serde_json::Value, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(tokio::task::spawn_blocking(move || project.project_hub()).await.map_err(CommandError::internal)??)
+}
+
+#[tauri::command]
+async fn project_roadmap(
+    engine: State<'_, Engine>,
+    project_id: String,
+) -> Result<sonata_core::store::roadmap::Roadmap, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.roadmap()?)
+}
+
+#[tauri::command]
+async fn change_roadmap(
+    engine: State<'_, Engine>,
+    project_id: String,
+    change: sonata_core::store::roadmap::Change,
+) -> Result<String, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.change_roadmap(change)?)
+}
+
+#[tauri::command]
+async fn workflow_history(
+    engine: State<'_, Engine>,
+    project_id: String,
+    filter: sonata_core::store::hub::RunFilter,
+) -> Result<Vec<sonata_core::store::hub::RunRow>, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.workflow_history(&filter)?)
+}
+
+#[tauri::command]
+async fn run_detail(
+    engine: State<'_, Engine>,
+    project_id: String,
+    run_id: String,
+) -> Result<serde_json::Value, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.run_detail(&run_id)?)
+}
+
+#[tauri::command]
+async fn hub_message(
+    engine: State<'_, Engine>,
+    project_id: String,
+    message_id: String,
+) -> Result<Option<Message>, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.hub_message(&message_id)?)
+}
+
+#[tauri::command]
+async fn specification_text(
+    engine: State<'_, Engine>,
+    project_id: String,
+    run_id: String,
+    message_id: String,
+    index: usize,
+) -> Result<Option<String>, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.specification_text(&run_id, &message_id, index)?)
+}
+
+#[tauri::command]
+async fn plan_detail(
+    engine: State<'_, Engine>,
+    project_id: String,
+    plan_id: String,
+) -> Result<sonata_core::orchestration::OrchestrationView, CommandError> {
+    let project = engine.request_project(Some(&project_id), &[])?;
+    Ok(project.orchestration_view(&plan_id)?)
+}
+
+#[tauri::command]
 async fn project_overview(
     engine: State<'_, Engine>,
     project_id: Option<String>,
@@ -318,8 +395,9 @@ async fn create_work_item(
     engine: State<'_, Engine>,
     project_id: Option<String>,
     input: sonata_core::work_items::NewWorkItem,
+    feature: Option<String>,
 ) -> Result<sonata_core::work_items::WorkItem, CommandError> {
-    Ok(engine.request_project(project_id.as_deref(), &[])?.create_work_item(input)?)
+    Ok(engine.request_project(project_id.as_deref(), &[])?.create_delivery(input, feature.as_deref())?)
 }
 #[tauri::command]
 async fn start_work_item(
@@ -1460,6 +1538,14 @@ fn main() {
             list_orchestrations,
             control_parts,
             project_overview,
+            project_hub,
+            project_roadmap,
+            change_roadmap,
+            workflow_history,
+            run_detail,
+            hub_message,
+            specification_text,
+            plan_detail,
             get_delivery_settings,
             save_delivery_settings,
             check_delivery_setup,

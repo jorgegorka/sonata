@@ -2345,6 +2345,8 @@ async fn a_quick_fix_that_asked_for_no_review_skips_it_on_the_writers_clean_test
         (Some("skipped"), Some(Verdict::Passed), None, true),
         "Sonata records the skipped review with no bot: {review:?}"
     );
+    let hub = p.h.engine.project_hub().unwrap();
+    assert!(hub["reviews"].as_array().unwrap().iter().any(|r| r["step"] == "review" && r["status"] == "skipped"));
     let stood_in = receipt_at(&p, run, "review", 1);
     assert_eq!(stood_in, receipt_at(&p, run, "change", 1), "the writer's receipt is the skipped review's evidence");
     assert_eq!(stood_in.bot_id, p.writer.id);
@@ -3433,4 +3435,63 @@ async fn plan_review_after_qa_only_schedules_the_affected_requirement_and_qa_sti
     let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &notes, &["R1", "R2"]);
     assert!(hand_in(&p, &qa, result("CSV works.", &[&spec, &notes], Some(report), None)).await.ok);
     assert_done(&p, &task).await;
+    let hub = p.h.engine.project_hub().unwrap();
+    let specs = hub["specs"].as_array().unwrap();
+    assert!(specs.iter().all(|s| s["name"] == "csv-export.md"), "{specs:?}");
+    let current = specs.iter().find(|s| s["current"] == true && s["status"] == "approved").expect("approved version");
+    let rows = current["requirements"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|r| r["planned"] == true && r["implemented"] == true && r["verified"] == true),
+        "{rows:?}"
+    );
+    let reviews = hub["reviews"].as_array().unwrap();
+    assert!(reviews.iter().any(|r| r["stage"] == "verify_completion" && r["status"] == "changes_needed"));
+    assert!(!reviews.iter().any(|r| r["step"] == "plan" && r["status"] == "passed"));
+    assert_eq!(hub["plans"].as_array().unwrap().len(), 2);
+    let history = p.h.engine.workflow_history(&Default::default()).unwrap();
+    assert!(history.iter().any(|r| r.id == run_of(&task) && r.delivery.as_ref() == Some(&task.id)));
+    assert_eq!(p.h.engine.run_detail(run_of(&task)).unwrap()["view"]["run"]["status"], "finished");
+}
+
+#[tokio::test]
+async fn hub_separates_approval_implementation_and_verification_across_a_qa_retry() {
+    let p = project().await;
+    let Planned { task, parts, copy, spec, .. } = large_feature_draft(&p).await;
+    let e = &p.h.engine;
+    let rows = || {
+        let hub = e.project_hub().unwrap();
+        let specs = hub["specs"].as_array().unwrap();
+        specs.iter().find(|s| s["current"] == true).unwrap()["requirements"].as_array().unwrap().clone()
+    };
+    assert_eq!(e.project_hub().unwrap()["plans"][0]["status"], "proposed");
+    control(&p, &parts, PartsAction::ApprovePlan);
+    assert_eq!(e.project_hub().unwrap()["plans"][0]["status"], "approved");
+    assert_eq!(rows().len(), 2);
+    assert!(rows().iter().all(|r| r["planned"] == true && r["implemented"] == false && r["verified"] == false));
+    let parts = control(&p, &parts, PartsAction::Start { mode: ExecutionMode::All });
+    quick_fix_part(&p, &parts, "button", &copy, "src/button.js").await;
+    quick_fix_part(&p, &parts, "rows", &copy, "src/rows.js").await;
+    let run = run_of(&task);
+    let qa = at(&p, run, "check", &p.qa).await;
+    let notes = evidence(&copy, "qa.log", "Browser unavailable.");
+    let report = receipt("verify_completion", "blocked", &[("csv-export", &spec)], &notes, &[]);
+    assert!(hand_in(&p, &qa, result("Browser unavailable.", &[&spec, &notes], Some(report), None)).await.ok);
+    assert!(rows().iter().all(|r| r["implemented"] == true && r["verified"] == false));
+    e.retry_step(run, None).unwrap();
+    settle().await;
+    let qa = at(&p, run, "check", &p.qa).await;
+    let notes = evidence(&copy, "qa2.log", "Both criteria passed.");
+    let report = receipt("verify_completion", "passed", &[("csv-export", &spec)], &notes, &["R1", "R2"]);
+    assert!(hand_in(&p, &qa, result("Both criteria passed.", &[&spec, &notes], Some(report), None)).await.ok);
+    assert_done(&p, &task).await;
+    assert!(rows().iter().all(|r| r["verified"] == true && !r["qa"].is_null()));
+    let hub = e.project_hub().unwrap();
+    let history = hub["reviews"].as_array().unwrap();
+    for verdict in ["blocked", "passed"] {
+        assert!(history.iter().any(|r| r["stage"] == "verify_completion" && r["status"] == verdict));
+    }
+    let root = item(&p, &task.id).await.primary_session_id.unwrap();
+    e.queue_user_message_to_session(&root, "Revisit the CSV format", &[]).unwrap();
+    assert!(rows().iter().all(|r| r["verified"] == false && !r["qa"].is_null()));
 }

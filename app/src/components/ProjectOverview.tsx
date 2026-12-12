@@ -27,6 +27,9 @@ import ReceiptDetails from "./ReceiptDetails";
 import WorkflowPause from "./WorkflowPause";
 
 interface Props {
+  dashboard?: React.ReactNode;
+  activePlanIds?: string[];
+  actions?: React.ReactNode;
   workflows: Workflow[];
   /** The project's bots, which name the bot that wrote a finished delivery's result. */
   bots: BotView[];
@@ -151,13 +154,22 @@ function taskStatus(item: WorkItem, t: Translate): string {
   return t(`overview.taskStatus.${item.state}`);
 }
 
-export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
+export default function ProjectOverview({ dashboard, activePlanIds, actions, workflows, bots, onBoard, onWorkflows, onNew, onDeliverySetup, onOpenTask, onError }: Props) {
   const { t } = useTranslation(); const project = useProject(); const api = useProjectApi();
   const { data, error, reload } = useProjectOverview();
-  const { plans, reload: reloadPlans } = usePartsPlans(onError);
+  const { plans, reload: reloadPlans } = usePartsPlans(onError, activePlanIds);
   const { lessons, answered: lessonsAnswered } = useLessons(onError);
   const { problems, of: problemsOf, answered: problemsAnswered } = useProblems(data?.deliveries.map(d => d.task.id) ?? null, onError);
   const setUp = useSetUp(onError);
+  const [focus, setFocus] = useState<string | null>(null);
+  const summary = (label: string, count: number) => {
+    const content = <><strong>{count}</strong><span>{t("overview." + label)}</span></>;
+    const className = label === "needsYou" && count ? "has-attention" : "";
+    return dashboard ? <button className={className} aria-pressed={focus === label}
+      onClick={() => setFocus(focus === label ? null : label)}>{content}</button>
+      : <div className={className}>{content}</div>;
+  };
+  const deliveries = data?.deliveries.filter(d => !focus || !finished(d)) ?? [];
   const [opened, setOpened] = useState<Opened | null>(null);
   const shown = opened?.api === api ? opened : null;
   const author = bots.find(b => b.id === shown?.message?.sender);
@@ -178,34 +190,35 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
   const onCards = new Set(data?.deliveries.flatMap(d => [answered(d).pause?.run_id, d.parts?.waiting?.run_id]) ?? []);
   const taskRow = (item: WorkItem, resolve = false) => <li key={item.id} className="overview-task">
     <div><button className="link-button" onClick={() => onOpenTask(item)}>{item.title}</button><span className="muted">{taskStatus(item, t)}</span>
-      {resolve && item.waiting?.pause && !onCards.has(item.waiting.run_id) && <WorkflowPause key={item.waiting.run_id} glance={item.waiting} onError={onError} headline={false} />}
+      {resolve && item.waiting?.pause && (focus === "needsYou" || !onCards.has(item.waiting.run_id)) && <WorkflowPause key={item.waiting.run_id} glance={item.waiting} onError={onError} headline={false} />}
     </div>
   </li>;
   return <section className="page project-overview">
-    <PageHeader title={t("overview.title")} description={t("overview.intro", { project: project?.name ?? "" })} actions={<>
+    <PageHeader title={t(dashboard ? "hub.dashboard" : "overview.title")} description={t("overview.intro", { project: project?.name ?? "" })} actions={<>
       <Button onClick={onBoard}><Icon name="board" />{t("overview.openBoard")}</Button>
-      {primary}
+      {primary}{actions}
     </>} />
+    {dashboard}
     {routes && setUp === false && <p className="overview-note muted">{t("overview.needsSetup")}</p>}
     {error != null && <div className="error" role="alert">{t("overview.loadFailed")} {errorMessage(t, error)} <button onClick={reload}>{t("work.retry")}</button></div>}
     {!data && error == null && <p role="status">{t("overview.loading")}</p>}
     {data && <>
       <div className="overview-summary" aria-label={t("overview.summary")}>
-        <div><strong>{data.deliveries.filter(d => !finished(d)).length}</strong><span>{t("overview.activeDeliveries")}</span></div>
-        <div className={data.needs_you.length ? "has-attention" : ""}><strong>{data.needs_you.length}</strong><span>{t("overview.needsYou")}</span></div>
-        <div><strong>{data.waiting.length}</strong><span>{t("overview.waitingToStart")}</span></div>
+        {summary("activeDeliveries", data.deliveries.filter(d => !finished(d)).length)}
+        {summary("needsYou", data.needs_you.length)}
+        {summary("waitingToStart", data.waiting.length)}
       </div>
-      <div className="overview-layout">
-        <div className="overview-deliveries">
+      <div className={focus ? "overview-layout filtered" : "overview-layout"}>
+        {(!focus || focus === "activeDeliveries") && <div className="overview-deliveries">
           <ProjectBranchPanel branch={data.branch ?? null} earlier={data.earlier_branches ?? []} onChanged={reload} onError={onError} />
           <div className="overview-section-heading"><h2>{t("overview.deliveries")}</h2></div>
-          {data.deliveries.length === 0
+          {deliveries.length === 0
             ? <div className="overview-empty"><Icon name="workflow" /><h2>{t("overview.emptyTitle")}</h2><p>{t("overview.emptyHint")}</p>{primary}</div>
-            : <ul className="delivery-list">{data.deliveries.map(d =>
+            : <ul className="delivery-list">{deliveries.map(d =>
               <DeliveryCard key={d.task.id} plans={plans.filter(run => d.task.session_ids.includes(run.session_id))} onPlansChanged={reloadPlans} delivery={d} lessons={lessons} onLessons={lessonsAnswered}
                 problems={ownProblems(problems, problemsOf, d)} onOpenTask={onOpenTask} onResult={openResult} onChanged={reload}
                 onError={onError} />)}</ul>}
-          {data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
+          {!focus && data.earlier.length > 0 && <details className="overview-earlier"><summary>{t("overview.earlier")}</summary>
             <p className="muted">{t("overview.earlierHint")}</p>
             <ul className="overview-task-list">{data.earlier.map(earlier => {
               const root = earlier.tasks.find(w => w.id === earlier.root_task_id);
@@ -216,13 +229,13 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
               </div></li>;
             })}</ul>
           </details>}
-        </div>
-        <aside className="overview-attention">
-          <h2>{t("overview.needsYou")}</h2>
-          {data.needs_you.length > 0 ? <ul className="overview-task-list">{data.needs_you.map(item => taskRow(item, true))}</ul> : <p className="muted">{t("overview.noAttention")}</p>}
-          <h2>{t("overview.waitingToStart")}</h2>
-          {data.waiting.length > 0 ? <ul className="overview-task-list">{data.waiting.map(item => taskRow(item))}</ul> : <p className="muted">{t("overview.noPending")}</p>}
-        </aside>
+        </div>}
+        {focus !== "activeDeliveries" && <aside className="overview-attention">
+          {focus !== "waitingToStart" && <><h2>{t("overview.needsYou")}</h2>
+          {data.needs_you.length > 0 ? <ul className="overview-task-list">{data.needs_you.map(item => taskRow(item, true))}</ul> : <p className="muted">{t("overview.noAttention")}</p>}</>}
+          {focus !== "needsYou" && <><h2>{t("overview.waitingToStart")}</h2>
+          {data.waiting.length > 0 ? <ul className="overview-task-list">{data.waiting.map(item => taskRow(item))}</ul> : <p className="muted">{t("overview.noPending")}</p>}</>}
+        </aside>}
       </div>
       {shown && <section className="overview-results"><div className="overview-section-heading"><h2>{shown.delivery.task.title}</h2><Button onClick={() => setOpened(null)}>{t("board.close")}</Button></div>
         {/* The result is the bot's words: named as its own, and shown in its block as the chat shows them. */}
@@ -238,7 +251,7 @@ export default function ProjectOverview({ workflows, bots, onBoard, onWorkflows,
       </section>}
       <ProblemsPanel problems={problems} of={problemsOf} deliveries={data.deliveries} workflows={workflows} onAnswer={problemsAnswered}
         onOpenTask={onOpenTask} onError={onError} />
-      <LessonsPanel lessons={lessons} onAnswer={lessonsAnswered} onError={onError} />
+      {!dashboard && <LessonsPanel lessons={lessons} onAnswer={lessonsAnswered} onError={onError} />}
     </>}
   </section>;
 }

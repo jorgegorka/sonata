@@ -11,6 +11,8 @@ import { inRouteOrder } from "../delivery";
 import { botOf, isApproval, provesDefect, scalesReview, usesRoles } from "../workflows";
 
 export interface TaskCreation {
+  feature?: string;
+  workflowOnly?: boolean;
   id: number;
   parent?: WorkItem;
   executor?: { kind: "bot" | "workflow"; id: string };
@@ -46,7 +48,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
   const [title, setTitle] = useState(creation.title ?? "");
   const [instructions, setInstructions] = useState(creation.instructions ?? "");
   const [initialExecutor] = useState(() => creation.executor
-    ? `${creation.executor.kind}:${creation.executor.id}` : creation.drafted ? "" : `bot:${bots[0]?.id ?? ""}`);
+    ? `${creation.executor.kind}:${creation.executor.id}` : creation.drafted || creation.workflowOnly ? "" : `bot:${bots[0]?.id ?? ""}`);
   const [executor, setExecutor] = useState(initialExecutor);
   const [manual, setManual] = useState(false);
   const [review, setReview] = useState<ReviewDepth>("one");
@@ -156,7 +158,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
     };
     inFlight.current = true; setBusy(true); setError(null);
     try {
-      const item = await api.createWorkItem(input);
+      const item = await (creation.feature ? api.createWorkItem(input, creation.feature) : api.createWorkItem(input));
       if (mounted.current) onSaved(item);
     } catch (e) { if (mounted.current) setError(e); }
     finally { inFlight.current = false; if (mounted.current) setBusy(false); }
@@ -179,7 +181,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
             <select value={executor} disabled={locked} title={selectedBot?.display_name ?? selectedWorkflow?.name ?? t("work.selectExecutor")} aria-describedby={whenToUse ? `${id}-when` : undefined} onChange={(e) => setExecutor(e.target.value)}>
               {!selectedBot && !selectedWorkflow && <option value={executor}>{t("work.selectExecutor")}</option>}
               {routes.length > 0 && <optgroup label={t("work.routeGroup")}>{routes.map(workflowOption)}</optgroup>}
-              <optgroup label={t("board.pickBots")}>{bots.map((b) => <option key={b.id} value={`bot:${b.id}`}>{b.display_name}</option>)}</optgroup>
+              {!creation.workflowOnly && <optgroup label={t("board.pickBots")}>{bots.map((b) => <option key={b.id} value={`bot:${b.id}`}>{b.display_name}</option>)}</optgroup>}
               {otherWorkflows.length > 0 && <optgroup label={t("board.pickWorkflows")}>{otherWorkflows.map(workflowOption)}</optgroup>}
             </select>
           </label>

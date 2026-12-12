@@ -1046,6 +1046,8 @@ export interface OnboardingPreview {
 }
 export interface OnboardingApplyResult { state: OnboardingState; created: OnboardingCreated[]; changed: boolean }
 
+import type { Change, HubData, Roadmap, RunRow, RunDetail, Filter, Specification } from "./hub/types";
+
 export function projectApi(projectId?: string) {
   const invoke = <T>(command: string, args?: Record<string, unknown>): Promise<T> =>
     tauriInvoke<T>(command, { ...(projectId ? { projectId } : {}), ...args });
@@ -1069,6 +1071,16 @@ export function projectApi(projectId?: string) {
   createBot: (input: CreateBotInput) => invoke<Bot>("create_bot", { input }),
   listSessions: () => invoke<SessionView[]>("list_sessions"),
   listWorkItems: () => invoke<WorkItem[]>("list_work_items"),
+  projectHub: () => invoke<HubData>("project_hub"),
+  projectRoadmap: () => invoke<Roadmap>("project_roadmap"),
+  changeRoadmap: (change: Change) => invoke<string>("change_roadmap", { change }),
+  workflowHistory: (filter: Filter) => invoke<RunRow[]>("workflow_history", { filter }),
+  runDetail: (runId: string) => invoke<RunDetail>("run_detail", { runId }),
+  hubMessage: (messageId: string) => invoke<Message | null>("hub_message", { messageId }),
+  specificationText: (spec: Specification) => invoke<string | null>("specification_text", {
+    runId: spec.run, messageId: spec.message, index: spec.index,
+  }),
+  planDetail: (planId: string) => invoke<Orchestration>("plan_detail", { planId }),
   projectOverview: () => invoke<ProjectOverview>("project_overview"),
   getDeliverySettings: () => invoke<DeliveryView>("get_delivery_settings"),
   saveDeliverySettings: (input: DeliverySettingsInput) => invoke<DeliveryView>("save_delivery_settings", { input }),
@@ -1104,7 +1116,7 @@ export function projectApi(projectId?: string) {
   problems: (taskId?: string) => invoke<ProblemReport[]>("list_problems", { taskId: taskId ?? null }),
   /** Dismisses the open problem report `problemId`; answers with the project's open reports. */
   dismissProblem: (problemId: string) => invoke<ProblemReport[]>("dismiss_problem", { problemId }),
-  createWorkItem: (input: NewWorkItem) => invoke<WorkItem>("create_work_item", { input }),
+  createWorkItem: (input: NewWorkItem, feature?: string) => invoke<WorkItem>("create_work_item", { input, ...(feature ? { feature } : {}) }),
   startWorkItem: (taskId: string) => invoke<void>("start_work_item", { taskId }),
   controlParts: (runId: string, revision: number, action: PartsAction) =>
     invoke<Orchestration>("control_parts", { runId, revision, action }),

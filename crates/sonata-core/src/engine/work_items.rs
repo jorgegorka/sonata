@@ -287,6 +287,14 @@ impl Engine {
     }
 
     pub fn create_work_item(&self, input: NewWorkItem) -> Result<WorkItem> {
+        self.create_delivery(input, None)
+    }
+    pub fn create_delivery(&self, input: NewWorkItem, feature: Option<&str>) -> Result<WorkItem> {
+        if feature.is_some()
+            && (input.parent_id.is_some() || !matches!(input.executor, orch::Executor::Workflow { .. }))
+        {
+            return Err(invalid("A feature delivery needs a root workflow."));
+        }
         self.store.require_active()?;
         let default_title = session_title(&input.instructions).ok_or_else(|| invalid("Instructions are required."))?;
         let title = match input.title.trim() {
@@ -367,12 +375,13 @@ impl Engine {
         spec.files = attachments::snapshot_task_inputs(&files, &input_dir).map_err(Refusal::Attachment)?;
         let mut task = orch::Task::new(spec, assignment);
         task.inputs = attachments::snapshot_metadata(&task.spec.files).map_err(Refusal::Attachment)?;
-        let inserted = self.store.insert_pending_work_item(
+        let inserted = self.store.insert_linked_item(
             &id,
             &task,
             input.parent_id.as_deref(),
             &input.depends_on,
             input.review_depth,
+            feature,
         );
         if inserted.is_err() && !files.is_empty() {
             let _ = std::fs::remove_dir_all(&input_dir);

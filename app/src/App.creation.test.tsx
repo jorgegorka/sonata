@@ -217,7 +217,7 @@ describe("one task creation interface", () => {
     expect(form().textContent).toContain("Title (optional)");
     expect(form().querySelector("select")?.value).toBe("bot:master");
     await click(button("Close"));
-    await click(button("Workflows")); await click(button("Run"));
+    await click(button("Workflows")); await click(button("Workflow definitions")); await click(button("Run"));
     expect(dialog().open).toBe(true);
     expect(form().querySelector("select")?.value).toBe("workflow:flow");
     expect(host.querySelector(".workflow-start-map")).toBeNull();
@@ -235,7 +235,7 @@ describe("one task creation interface", () => {
     bridge.answers.preview_builtin_pack = () => ({ preview: { providers: [], can_add_new: true, can_replace: true, token: "t", skills: [], bots: [],
       workflows: [] }, changes: [], retired: [], unused: [], old_tasks: [], workflow_id: "feature" });
     await act(async () => root.render(<App />));
-    await click(button("Workflows"));
+    await click(button("Workflows")); await click(button("Workflow definitions"));
     await click(button("Install Development Delivery"));
     await click(button("Start a development task"));
     expect(dialog().open).toBe(true);
@@ -394,5 +394,133 @@ describe("one task creation interface", () => {
     await act(async () => { read.resolve([item("old")]); create.resolve(item("late")); });
     expect(form().querySelector("textarea")?.value).toBe("Second project");
     expect(host.querySelectorAll(".task-title")).toHaveLength(0);
+  });
+});
+
+describe("project workflow hub", () => {
+  const snapshot = { runs: [], plans: [], reviews: [], specs: [] };
+  const blank = { features: [], milestones: [], deliveries: [] };
+  const open = async () => { await act(async () => root.render(<App />)); };
+  const current = () => host.querySelector(".hub-nav [aria-current=page]")?.textContent;
+  const search = () => host.querySelector<HTMLInputElement>('.workflow-hub input[type="search"]')!;
+  beforeEach(() => {
+    bridge.answers.project_hub = () => snapshot;
+    bridge.answers.project_roadmap = () => blank;
+    bridge.answers.workflow_history = () => [];
+    bridge.answers.list_lessons = () => [];
+  });
+
+  it("uses the same dashboard for both entry points and retains filters across all pages", async () => {
+    await open();
+    expect(current()).toBe("Dashboard");
+    await click(button("Workflow runs"));
+    await fill(search(), "retired custom route");
+    expect(calls("workflow_history").pop()).toMatchObject({ projectId: "default", filter: { search: "retired custom route" } });
+    for (const page of ["Specifications", "Execution plans", "Reviews & QA", "Lessons learned", "Roadmap", "Workflow definitions"]) {
+      await click(button(page));
+      expect(current()).toBe(page);
+    }
+    await click(button("Workflow runs"));
+    expect(search().value).toBe("retired custom route");
+    await click(button("Workflows"));
+    expect(current()).toBe("Dashboard");
+    await click(button("Roadmap"));
+    await click(button("Overview"));
+    expect(current()).toBe("Dashboard");
+    await project("second");
+    await click(button("Workflow runs"));
+    expect(search().value).toBe("");
+    expect(calls("workflow_history").pop()).toMatchObject({ projectId: "second" });
+  });
+
+  it("plans a future feature independently and offers an explicit linked workflow form", async () => {
+    let roadmap = blank as {features: unknown[]; milestones: never[]; deliveries: never[]};
+    bridge.answers.project_roadmap = () => roadmap;
+    bridge.answers.change_roadmap = ({ change }) => {
+      roadmap = { ...blank, features: [{ ...change, id: "future", updated_at: "2026-12-01" }] };
+      return "future";
+    };
+    await open();
+    await click(button("New feature"));
+    await fill(host.querySelector('input[name="title"]')!, "Import notes");
+    host.querySelector<HTMLSelectElement>('select[name="priority"]')!.value = "1";
+    await click(button("Save"));
+    expect(calls("change_roadmap")).toMatchObject([{projectId:"default",change:{title:"Import notes",priority:1,position:"next"}}]);
+    expect(calls("create_work_item")).toEqual([]);
+    expect(calls("start_work_item")).toEqual([]);
+    await click(button("Run workflow"));
+    expect(form().querySelector("textarea")?.value).toBe("Import notes");
+    expect(calls("create_work_item")).toEqual([]);
+    await act(async () => { form().dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(calls("create_work_item")).toMatchObject([{projectId:"default", feature:"future",
+      input:{parent_id:null, executor:{kind:"workflow",name:"Review"}, instructions:"Import notes"}}]);
+    await click(button("Run workflow"));
+    expect(dialog().open).toBe(true);
+    await project("second");
+    expect(dialog()).toBeNull();
+  });
+
+  it("recovers a failed hub read and coalesces current-project updates", async () => {
+    bridge.answers.project_hub = () => { throw Error("Read failed"); };
+    await open();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Read failed");
+    bridge.answers.project_hub = () => snapshot;
+    await click(button("Retry"));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    vi.useFakeTimers();
+    try {
+      const reads = calls("project_hub").length;
+      await emit({type:"work_items_changed",project_id:"second"});
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(calls("project_hub")).toHaveLength(reads);
+      await refresh(); await refresh();
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(calls("project_hub")).toHaveLength(reads + 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("requires a fresh, separate action to start work on an approved plan", async () => {
+    let approved = false;
+    const plan = {id:"plan", title:"CSV", controlled:true, date:"2026-12-01", done:0, total:1};
+    bridge.answers.project_hub = () => ({ ...snapshot, plans:[{...plan,status:approved?"approved":"proposed"}] });
+    bridge.answers.plan_detail = () => ({ ...plan, status:"active", revision:approved?8:7, control:{approved},
+      tasks:[{spec:{key:"first",title:"Button",acceptance_criteria:["CSV:R1"],depends_on:[]},state:"waiting"}] });
+    bridge.answers.control_parts = ({ action }) => { approved = action.kind === "approve_plan"; };
+    await open();
+    await click(button("Execution plans"));
+    expect(calls("plan_detail")).toHaveLength(0);
+    await click(host.querySelector<HTMLButtonElement>(".hub-index button")!);
+    expect(host.textContent).not.toContain("Work on all tasks");
+    await click(button("Approve task plan"));
+    expect(calls("control_parts")).toEqual([{projectId:"default", runId:"plan", revision:7, action:{kind:"approve_plan"}}]);
+    await click(button("Work on all tasks"));
+    expect(calls("control_parts").pop()).toEqual({projectId:"default", runId:"plan", revision:8, action:{kind:"start",mode:"all"}});
+  });
+
+  it("keeps historical blockers in Reviews after the run ends", async () => {
+    const run = {id:"r", name:"Export",status:"finished",started:"2026-12-01",ended:"2026-12-02"};
+    const review = {run:"r",step:"plan",title:"Old blocker",date:"2026-12-01",severity:[],checks:[],status:"blocked"};
+    bridge.answers.project_hub = () => ({ ...snapshot, runs:[run], reviews:[review] });
+    await open();
+    expect(host.querySelector(".hub-attention")?.textContent ?? "").not.toContain("Old blocker");
+    await click(button("Reviews & QA"));
+    expect(host.querySelector(".hub-index")?.textContent).toContain("Old blocker");
+  });
+
+  it("drills into skipped and failed checks without counting the parent verdict twice", async () => {
+    const row = {run:"run",bot:"worker",date:"2026-12-01",severity:[],stage:"review_change",status:"passed"};
+    bridge.answers.project_hub = () => ({ ...snapshot, reviews: [
+      {...row,step:"qa",title:"Browser",checks:[{name:"Sign in",status:"skipped"}]},
+      {...row,step:"tests",title:"Unit tests",checks:[{name:"Baseline",status:"failed_before"}]},
+    ] });
+    await open();
+    await click(button("Reviews & QA"));
+    expect(button("0Passed")).toBeDefined();
+    await click(button("1Skipped"));
+    expect(host.querySelector(".hub-index")?.textContent).toContain("Browser");
+    expect(host.querySelector(".hub-index")?.textContent).not.toContain("Unit tests");
+    await click(button("1Failed"));
+    expect(host.querySelector(".hub-index")?.textContent).toContain("Baseline");
+    expect(host.querySelector(".hub-index")?.textContent).not.toContain("Browser");
   });
 });

@@ -299,6 +299,11 @@ async fn a_feature_reads_as_the_pm_sees_it_at_every_step_and_ends_verified_again
     let approval =
         DeliveryNow::Approval { step: "Approve the spec".into(), files: vec!["csv-export.md".into()], changed: true };
     assert_eq!(again.now, approval, "the spec changed after the user approved it");
+    let hub = p.h.engine.project_hub().unwrap();
+    let versions = hub["specs"].as_array().unwrap();
+    assert!(versions.iter().any(|v| v["status"] == "outdated"));
+    assert!(versions.iter().any(|v| v["status"] == "waiting"));
+    assert!(versions.iter().all(|v| v["requirements"].is_null()));
 
     approve(&p, &task).await;
     let review = card(&p, &task).await;
@@ -1469,4 +1474,52 @@ async fn a_held_delivery_names_the_work_sonata_saved_aside() {
     assert!(!copy.join("src-export.js").exists(), "the uncommitted work isn't on the branch");
     git_in(p.repo.path(), &["rev-parse", "--verify", "--quiet", &saved]);
     assert_eq!(overview(&p).await.branch.map(|b| b.deliveries), Some(1), "the kept commit counts");
+}
+
+#[tokio::test]
+async fn roadmap_and_pending_work_are_atomic_and_moving_never_dispatches() {
+    use sonata_core::store::roadmap::Change;
+    let p = project().await;
+    let e = &p.h.engine;
+    let input = NewWorkItem {
+        parent_id: None,
+        title: "Export".into(),
+        instructions: "Export".into(),
+        executor: Executor::Workflow { name: "Dev: Feature".into() },
+        manual_start: true,
+        files: vec![],
+        depends_on: vec![],
+        review_depth: Default::default(),
+    };
+    assert!(e.create_delivery(input.clone(), Some("missing")).is_err());
+    assert!(e.list_work_items().await.unwrap().is_empty());
+    let feature = e
+        .change_roadmap(Change::Feature {
+            id: None,
+            title: "Export".into(),
+            description: String::new(),
+            priority: 1,
+            position: "later".into(),
+            starts: None,
+            target: None,
+            milestone: None,
+            dependencies: vec![],
+        })
+        .unwrap();
+    let pending = e.create_work_item(input.clone()).unwrap();
+    let task = e.create_delivery(input, Some(&feature)).unwrap();
+    let map = e.roadmap().unwrap();
+    assert!(map.deliveries.iter().any(|d| d.id == pending.id && d.feature.is_none()));
+    e.change_roadmap(Change::Move { id: feature.clone(), position: "now".into(), before: None }).unwrap();
+    e.change_roadmap(Change::Complete { id: feature.clone(), value: true }).unwrap();
+    e.change_roadmap(Change::Complete { id: feature.clone(), value: false }).unwrap();
+    e.change_roadmap(Change::Archive { id: feature.clone(), value: true }).unwrap();
+    let next = relaunch(&p.h);
+    let roadmap = next.engine.roadmap().unwrap();
+    assert_eq!(roadmap.features[0].position, "now");
+    assert!(roadmap.features[0].archived_at.is_some());
+    assert!(roadmap.features[0].completed_at.is_none());
+    assert_eq!(roadmap.deliveries.iter().find(|d| d.id == task.id).unwrap().feature.as_ref(), Some(&feature));
+    assert_eq!(item(&p, &task.id).await.state, "pending");
+    assert!(e.workflow_history(&Default::default()).unwrap().is_empty());
 }

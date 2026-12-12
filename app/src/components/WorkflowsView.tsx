@@ -10,7 +10,9 @@ import { isApproval } from "../workflows";
 import WorkflowImportPanel from "./WorkflowImportPanel";
 import BuiltinPackInstaller from "./BuiltinPackInstaller";
 
-interface Props {
+export interface Props {
+  summary?: (workflow: Workflow) => React.ReactNode;
+  onDeliverySetup?: () => void;
   workflows: Workflow[];
   bots: BotView[];
   onNew: () => void;
@@ -20,7 +22,7 @@ interface Props {
   onRequested: (sent: SentMessage) => void;
 }
 
-export default function WorkflowsView({ workflows, bots, onNew, onEdit, onRun, onRequested, onImported }: Props) {
+export default function WorkflowsView({ summary, onDeliverySetup, workflows, bots, onNew, onEdit, onRun, onRequested, onImported }: Props) {
   const api = useProjectApi();
   const { t } = useTranslation();
   const exportAllHintId = useId();
@@ -117,7 +119,8 @@ export default function WorkflowsView({ workflows, bots, onNew, onEdit, onRun, o
 
   return (
     <div className="page resource-page">
-      <PageHeader title={t("workflows.title")} description={t("workflows.intro")} actions={<>
+      <PageHeader title={t(summary ? "hub.definitions" : "workflows.title")} description={t("workflows.intro")} actions={<>
+        {onDeliverySetup && <button onClick={onDeliverySetup}>{t("overview.setupDelivery")}</button>}
         <button className="primary" onClick={onNew}>
           {t("workflows.new")}
         </button>
@@ -163,6 +166,7 @@ export default function WorkflowsView({ workflows, bots, onNew, onEdit, onRun, o
               <strong>{workflow.name}</strong>
               {workflow.when_to_use && <span>{workflow.when_to_use}</span>}
               <span className="muted">{workflow.def.steps.map((s) => s.name).join(" → ")}</span>
+              {summary?.(workflow)}
               {botless.map((s) => (
                 <span key={s.id} className="error-text">
                   {t("errors.workflowStepNoBot", { step: s.name })}

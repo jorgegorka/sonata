@@ -9,7 +9,8 @@ import PlanReviewDetails from "./PlanReviewDetails";
 import ReceiptDetails from "./ReceiptDetails";
 import { opensPrograms } from "../files";
 
-export function usePartsPlans(onError: (error: unknown) => void) {
+export function usePartsPlans(onError: (error: unknown) => void, selected?: string[]) {
+  const ids = selected?.join("\n");
   const api = useProjectApi();
   const [plans, setPlans] = useState<Orchestration[]>([]);
   const errors = useRef(onError); errors.current = onError;
@@ -24,7 +25,8 @@ export function usePartsPlans(onError: (error: unknown) => void) {
       do {
         again = false;
         try {
-          const rows = await api.listOrchestrations();
+          const rows = ids === undefined ? await api.listOrchestrations()
+            : await Promise.all(ids.split("\n").filter(Boolean).map(id => api.planDetail(id)));
           if (live) setPlans((rows ?? []).filter(r => r.control && (r.status === "active" || r.control.plan_review?.history.length)));
         } catch (e) { if (live) errors.current(e); }
       } while (live && again);
@@ -36,11 +38,12 @@ export function usePartsPlans(onError: (error: unknown) => void) {
       if (!ofOtherProject(event, api.projectId) && ["orchestration_changed", "work_items_changed"].includes(event.type)) void read();
     }).then(unlisten => { if (live) stop = unlisten; else unlisten(); }).catch(e => { if (live) errors.current(e); });
     return () => { live = false; stop?.(); };
-  }, [api]);
+  }, [api, ids]);
   return { plans, reload };
 }
 
-export default function PartsPanel({ run, taskKey, deliveryId, onChanged, onError }: {
+export default function PartsPanel({ run, taskKey, deliveryId, onChanged, onError, showList = true }: {
+  showList?: boolean;
   run: Orchestration; taskKey?: string; deliveryId?: string; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const api = useProjectApi(), { t } = useTranslation();
@@ -81,14 +84,14 @@ export default function PartsPanel({ run, taskKey, deliveryId, onChanged, onErro
       </div>}
       {(approved || ready) && <p>{t(control.changes_requested ? "parts.revisingPlan" : !approved ? "parts.approvalNeeded" : control.mode === "all" ? "parts.modeAll" : "parts.modeOne")}</p>}
       {control.legacy && <p className="muted">{t("parts.existingHeld")}</p>}
-      <ol className="parts-plan">{run.tasks.map(task => <li key={task.spec.key}>
+      {showList && <ol className="parts-plan">{run.tasks.map(task => <li key={task.spec.key}>
         <details><summary>{task.spec.title} · {t(task.state === "waiting" ? "work.pending" : task.state === "awaiting_review" ? "parts.awaitingReview" : `orchestration.state.${task.state}`)}</summary>
           <p>{task.spec.instructions}</p>
           <ul>{task.spec.acceptance_criteria.map((criterion, i) => <li key={i}>{criterion}</li>)}</ul>
           {task.spec.depends_on.length > 0 && <p>{t("orchestration.dependencies", { names: task.spec.depends_on.map(key => run.tasks.find(part => part.spec.key === key)?.spec.title ?? key).join(", ") })}</p>}
           {task.result && <ReactMarkdown components={{ a: MessageLink }}>{task.result}</ReactMarkdown>}
         </details>
-      </li>)}</ol>
+      </li>)}</ol>}
       {next && (approved || ready) && <p>{t("parts.next", { title: next.spec.title })}</p>}
       {!approved && ready && <div className="task-actions"><button disabled={busy || running || control.changes_requested} onClick={() => submit({ kind: "approve_plan" })}>{t("parts.approvePlan")}</button></div>}
       {approved && next?.state === "waiting" && !running && <div className="task-actions">

@@ -5,11 +5,13 @@ mod branch;
 mod delivery;
 mod development;
 mod gates;
+pub mod hub;
 mod lessons;
 mod orchestration;
 mod problems;
 mod projects;
 mod publication;
+pub mod roadmap;
 mod work_items;
 pub use branch::{BranchClaim, BranchRetire, Taken, TurnDecision, TurnEnd, TurnToEnd, Wait};
 pub use delivery::RootTask;
@@ -216,6 +218,7 @@ ALTER TABLE messages ADD COLUMN workflow_mark TEXT;
     Migration::Sql(publication::BRANCH_SCHEMA),
     Migration::Sql(problems::SCHEMA),
     Migration::Code(bot_effort),
+    Migration::Sql(roadmap::SCHEMA),
 ];
 
 const GATES_SCHEMA: &str = "
