@@ -9,6 +9,8 @@ report = json.loads(Path(sys.argv[1]).read_text())
 cases = {}
 for suite in report["testResults"]:
     file = suite["name"].rsplit("/app/src/", 1)[1]
+    if file == "solid/updates.test.ts":
+        file = "updates.test.tsx"
     cases[file] = sorted(t["fullName"] for t in suite["assertionResults"] if t["status"] == "passed")
 
 if "--record" in sys.argv:

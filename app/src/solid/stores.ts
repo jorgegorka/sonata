@@ -192,6 +192,9 @@ export function createApplication(fail: Fail, backend = api, scope = projectApi)
       stores.clear();
     };
   });
-  return { projects, selected, select, ready, skills, settings, providers, paused, limits, receive,
+  function needsAttention(id: string) {
+    return stores.get(id)?.store.sessions.list().some(s => !s.archived_at && (s.waiting_since || s.status === "needs_attention"));
+  }
+  return { projects, selected, select, ready, skills, settings, providers, paused, limits, receive, needsAttention,
     refreshProjects: projectsRead.refresh, refreshSettings: settingsRead.refresh, checkProviders: providerRead.refresh };
 }

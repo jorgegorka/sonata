@@ -4,13 +4,13 @@ import {pathToFileURL} from 'node:url'
 import {readFileSync,copyFileSync} from 'node:fs'
 
 const [name,dir] = process.argv.slice(2)
-if(!['base','solid'].includes(name)||!dir) throw Error('Expected base|solid path/to/app')
+if(!['base','solid','shell'].includes(name)||!dir) throw Error('Expected base|solid|shell path/to/app')
 const root=resolve(dir)
 const vite=await import(pathToFileURL(createRequire(resolve(root,'package.json')).resolve('vite')))
 const seen=new Set()
 const outDir=resolve('dist',name)
 await vite.build({
- root, ...(name==='solid'?{configFile:resolve(root,'vite.solid.ts')}:{}), base:'./',
+ root, ...(name!=='base'?{configFile:resolve(root,'vite.solid.ts')}:{}), base:'./',
  plugins:[{
    name:'benchmark',enforce:'pre',
    resolveId(id){ if(id.startsWith('@tauri-apps/')) return resolve('mock.js') },
@@ -26,7 +26,7 @@ await vite.build({
  }],
  build:{outDir,emptyOutDir:true}
 })
-if(seen.size!==2) throw Error('Both probes are required')
+if(name!=='shell'&&seen.size!==2) throw Error('Both probes are required')
 for(const file of ['index.html','driver.js']) copyFileSync(file,'dist/'+file)
 const html=readFileSync(outDir+'/index.html','utf8')
 if(!html.includes('type="module"')) throw Error('No app entry')

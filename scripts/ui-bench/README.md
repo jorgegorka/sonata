@@ -27,3 +27,5 @@ To audit test coverage run the following from app. Keep test names and paths sta
 npm test -- --reporter=json --outputFile=../vitest.json
 python3 ../scripts/ui-bench/coverage.py ../vitest.json
 ```
+
+For the shell checks, run `node build.mjs shell ../../app` followed by `node browser.mjs shell`. This checks project selection, navigation, localized project management and native dialog dismissal in both browsers. It skips card instrumentation and performance measurement.

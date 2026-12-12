@@ -3,7 +3,7 @@ import {mkdirSync} from 'node:fs'
 import assert from 'node:assert/strict'
 const {chromium,webkit}=createRequire(process.env.PLAYWRIGHT_ROOT?process.env.PLAYWRIGHT_ROOT+'/package.json':import.meta.url)('playwright')
 const name=process.argv[2]
-assert(['base','solid'].includes(name))
+assert(['base','solid','shell'].includes(name))
 const out='results/'+name
 mkdirSync(out,{recursive:true})
 const palette={mode:'dark',background:'#1a1b26',panel:'#24283b',text:'#c0caf5',muted:'#a9b1d6',border:'#414868',accent:'#7aa2f7',mine:'#283457',red:'#f7768e',green:'#9ece6a',yellow:'#e0af68',orange:'#ff9e64',console_bg:'#16161e',console_text:'#c0caf5'}
@@ -20,6 +20,29 @@ for(const [engine,browser] of [['chrome',chromium],['webkit',webkit]]){
    return url.origin==='https://probe.test' && /^\/[\w./-]+$/.test(url.pathname)?r.fulfill({path:'dist'+url.pathname}):r.abort()
  })
  await p.addInitScript(()=>Object.assign(window,JSON.parse(sessionStorage.options??'{}')))
+ if(name==='shell'){
+   p.setDefaultTimeout(4500)
+   p.on("pageerror", e => console.error(e))
+   for(const language of ['en','es','de','fr']){
+     await p.goto('https://probe.test/index.html?shell,50,'+language+'#capture')
+     await p.locator('.rail-board').waitFor()
+     await p.locator('select').first().selectOption('second')
+     await p.locator('.sidebar > button').nth(2).click()
+     await p.locator('.bot-card').first().waitFor()
+     assert.equal(await p.locator('.bot-card').count(),6)
+     await p.locator('.project-header button').last().click()
+     await p.locator('.project-list').waitFor()
+     await p.locator('.project-header button').first().click()
+     await p.locator('dialog input').first().waitFor()
+     await p.keyboard.press('Escape')
+     await p.locator('dialog').waitFor({state:'detached'})
+     assert.equal(await p.locator('html').getAttribute('lang'),language)
+     await p.screenshot({path:out+'/'+engine+'-'+language+'.png'})
+     await p.evaluate(opts=>{sessionStorage.options=JSON.stringify(opts)},{language:({en:'es',es:'de',de:'fr',fr:'en'})[language],palette})
+   }
+   assert.deepEqual(errors,[])
+   continue
+ }
  const done=p.waitForEvent('console',{predicate:m=>m.text().startsWith('{"')&&JSON.parse(m.text()).end,timeout:25000})
  await p.goto('https://probe.test/index.html?'+name+',50')
  const result=JSON.parse((await done).text())

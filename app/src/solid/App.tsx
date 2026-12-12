@@ -1,0 +1,114 @@
+import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { api } from "../api";
+import { errorMessage } from "../errors";
+import type { Selection } from "../selection";
+import { ProjectContext } from "./context";
+import { createApplication } from "./stores";
+import { subscribe } from "./resources";
+import { createUpdates, updateIsVisible } from "./updates";
+import i18n, { t } from "./i18n";
+import { Button, Icon } from "./ui";
+import UpdatePrompt from "./UpdatePrompt";
+import AboutView from "./AboutView";
+import ArchiveView from "./ArchiveView";
+import BotsView from "./BotsView";
+import ProjectsView from "./ProjectsView";
+import Rail from "./Rail";
+import TasksView from "./TasksView";
+
+type Page = Selection | { kind: "overview" | "board" | "workflows" | "bots" | "tasks" | "archive" | "settings" | "about" | "onboarding" }
+  | { kind: "projects"; adding: boolean }
+  | { kind: "delivery" | "editBot" | "editTask"; id: string };
+
+export default function App() {
+  const [error, setError] = createSignal<string | null>(null);
+  const fail = (reason: unknown) => setError(errorMessage(t, reason));
+  const app = createApplication(fail);
+  const [page, navigate] = createSignal<Page>({ kind: "overview" });
+  const active = createMemo(() => app.projects.list().filter(p => !p.archived_at));
+  const updates = createUpdates(() => !!app.settings());
+  const firstRun = () => !app.settings()?.setup_done || !!app.settings()?.onboarding_pending;
+  createEffect(() => app.settings()?.language_resolved, language => {
+    if (language) void i18n.changeLanguage(language).catch(fail);
+  });
+  onSettled(() => {
+    const stopSettings = subscribe<void>(api.onOpenSettings, () => navigate({ kind: "settings" }), fail);
+    const stopAbout = subscribe<void>(api.onOpenAbout, () => navigate({ kind: "about" }), fail);
+    return () => { stopSettings(); stopAbout(); };
+  });
+  function select(id: string) {
+    app.select(id);
+    navigate({ kind: "overview" });
+  }
+  function changed(id?: string) {
+    const previous = app.selected();
+    void app.refreshProjects().then(() => {
+      if (id && previous === app.selected() && active().some(project => project.id === id)) select(id);
+    });
+  }
+  const projects = (adding: boolean) => <ProjectsView projects={app.projects.list()} adding={adding}
+    onChanged={changed} onClose={() => navigate({ kind: "overview" })} onError={fail}
+    onDeliverySetup={project => navigate({ kind: "delivery", id: project.id })} />;
+  const banner = () => error() && <div class="error" role="alert" onClick={() => setError(null)}>{error()}</div>;
+  return <Show when={app.settings() && app.ready()} fallback={<main class="main">{banner()}</main>}>
+    <Show when={!firstRun()} fallback={<main class="main setup-page">{banner()}</main>}>
+      <Show when={page().kind !== "onboarding" && updateIsVisible(updates()) && updates()}>
+        {state => <UpdatePrompt state={state()} onError={fail} />}
+      </Show>
+      <div class="app">
+        <Rail boardOpen={page().kind === "board"} botsOpen={["bots","editBot"].includes(page().kind)}
+          overviewOpen={page().kind === "overview"} workflowsOpen={page().kind === "workflows"}
+          tasksOpen={["tasks","editTask"].includes(page().kind)} archiveOpen={page().kind === "archive"}
+          settingsOpen={page().kind === "settings"}
+          onOverview={() => navigate({kind:"overview"})} onBoard={() => navigate({kind:"board"})}
+          onBots={() => navigate({kind:"bots"})} onWorkflows={() => navigate({kind:"workflows"})}
+          onTasks={() => navigate({kind:"tasks"})} onArchive={() => navigate({kind:"archive"})}
+          onSettings={() => navigate({kind:"settings"})} />
+        <main class="main">
+          <header class="project-header">
+            <div class="project-switcher">
+              <Show when={active().length > 1} fallback={<strong>{active()[0]?.name ?? t("projects.none")}</strong>}>
+                <label><span class="sr-only">{t("projects.select")}</span>
+                  <select aria-label={t("projects.select")} value={app.selected()?.id ?? ""}
+                    onChange={event => select(event.currentTarget.value)}>
+                    <For each={active()}>{project => <option value={project.id}>
+                      {project.name}{app.needsAttention(project.id) ? ` · ${t("sidebar.waitingForYou")}` : ""}
+                    </option>}</For>
+                  </select>
+                </label>
+              </Show>
+            </div>
+            <div class="header-actions">
+              <Button variant="ghost" onClick={() => navigate({kind:"projects",adding:true})}><Icon name="plus" />{t("projects.add")}</Button>
+              <Button variant="ghost" onClick={() => navigate({kind:"projects",adding:false})}><Icon name="folder" />{t("projects.manage")}</Button>
+            </div>
+          </header>
+          {banner()}
+          <Show when={app.selected()} keyed fallback={projects(false)}>
+            {project => <ProjectContext value={project}>
+              <Switch>
+                <Match when={page().kind === "about"}><AboutView onError={fail} /></Match>
+                <Match when={page().kind === "projects" && page()} keyed>
+                  {route => projects(route.kind === "projects" && route.adding)}
+                </Match>
+                <Match when={["bots","editBot"].includes(page().kind)}>
+                  <BotsView bots={project.bots.list()} sessions={project.sessions.list()}
+                    onOpen={id => navigate({kind:"editBot",id})} onNew={() => navigate({kind:"editBot",id:""})} />
+                </Match>
+                <Match when={["tasks","editTask"].includes(page().kind)}>
+                  <TasksView tasks={project.tasks.list()} bots={project.bots.list()} sessions={project.sessions.list()}
+                    onOpenSession={id => navigate({kind:"session",id})} onError={fail}
+                    onEdit={id => navigate({kind:"editTask",id})} onNew={() => navigate({kind:"editTask",id:""})} />
+                </Match>
+                <Match when={page().kind === "archive"}>
+                  <ArchiveView bots={project.bots.list()} sessions={project.sessions.list()}
+                    threads={project.threads.list()} onOpen={navigate} />
+                </Match>
+              </Switch>
+            </ProjectContext>}
+          </Show>
+        </main>
+      </div>
+    </Show>
+  </Show>;
+}
