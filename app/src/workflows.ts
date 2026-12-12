@@ -1,5 +1,17 @@
 import dagre from "@dagrejs/dagre";
-import type { Edge, Node } from "@xyflow/react";
+/** Serializable diagram projection. Measurements, gestures and selection belong to the canvas. */
+export interface GraphNode<Data> {
+  id: string;
+  type: string;
+  position: WorkflowPos;
+  data: Data;
+}
+export interface GraphEdge {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+}
 import type {
   BotView,
   DeliveryRoles,
@@ -1019,20 +1031,20 @@ export function toFlow(
   problems: WorkflowProblem[],
   t?: Translate,
   roles: DeliveryRoles | null = null,
-): { nodes: Node<FlowNodeData>[]; edges: Edge[] } {
+): { nodes: GraphNode<FlowNodeData>[]; edges: GraphEdge[] } {
   const bad = new Set(
     problems
       .map((p) => p.stepId)
       .filter((id): id is string => id !== undefined),
   );
   const zero = { x: 0, y: 0 };
-  const end = (id: string, pos: WorkflowPos | null): Node<FlowNodeData> => ({
+  const end = (id: string, pos: WorkflowPos | null): GraphNode<FlowNodeData> => ({
     id,
     type: id,
     position: pos ?? zero,
     data: { name: "", handle: "", color: "", problem: false, approval: false },
   });
-  const nodes: Node<FlowNodeData>[] = [
+  const nodes: GraphNode<FlowNodeData>[] = [
     end(START, def.start_pos),
     end(DONE, def.done_pos),
   ];
@@ -1053,12 +1065,12 @@ export function toFlow(
       },
     });
   }
-  const edges: Edge[] = [];
+  const edges: GraphEdge[] = [];
   if (def.start)
     edges.push({ id: `${START}:0`, source: START, target: def.start });
   for (const s of def.steps) {
     s.arrows.forEach((a, i) => {
-      const edge: Edge = { id: `${s.id}:${i}`, source: s.id, target: a.to };
+      const edge: GraphEdge = { id: `${s.id}:${i}`, source: s.id, target: a.to };
       if (a.outcome) edge.label = arrowLabel(s, a, t);
       edges.push(edge);
     });

@@ -33,3 +33,11 @@ For the shell checks, run `node build.mjs shell ../../app` followed by `node bro
 Use `node browser.mjs solid board` after building the Solid fixture to check ten active and ten background events against 200 cards before running the long comparison.
 
 Use `python3 compare.py` with ImageMagick installed to identify varying screenshot pairs. Moving the pointer off the card before capturing the drawer avoids measuring a hover underline during navigation.
+
+## Canvas interactions
+
+Run `node build.mjs flow ../../app` followed by `node browser.mjs flow` to exercise the editor with
+a two-step fixture in Chrome and WebKit. It checks continuous typing into the inspector, selection,
+mouse dragging, arrow-key movement, saving a definition, reloading, adding a step, deleting it,
+drawing a connection and editing its outcome. This test stores its own JSON in an ephemeral browser
+context. Tauri and SQLite compatibility must be verified separately.

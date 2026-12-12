@@ -2,6 +2,7 @@ import {data} from './data'
 const {projects,bots,sessions,items,msg,messages}=data(window.size),listeners=new Set()
 export async function invoke(cmd,a={}){
  switch(cmd){
+ case 'update_workflow':return {...a.input,id:a.workflowId}
  case 'get_settings':return {setup_done:true,language_resolved:window.language||'en'}
  case 'omarchy_theme':return window.palette??null
  case 'list_projects':return projects

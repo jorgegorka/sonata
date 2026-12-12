@@ -11,7 +11,7 @@ import Conversation, { type ConversationActions } from "./Conversation";
 import SessionName from "./SessionName";
 import RestoreTaskButton from "./RestoreTaskButton";
 import { saysPause, stateText, toneOf } from "./TaskCard";
-import WorkflowPause, { StopRun } from "./WorkflowPause";
+import RunPanel from "./RunPanel";
 
 interface Props extends ConversationActions {
   task: BoardTask;
@@ -98,10 +98,10 @@ export default function TaskDrawer(props: Props) {
       {(props.actions || chat) && <div class="drawer-toolbar">{props.actions}
         {chat && <div class="drawer-session-actions">{chat.actions}</div>}
       </div>}
-      <Show when={task().column !== "done" && task().workflow}>{run => <>
-        {run().status === "paused" && <WorkflowPause glance={run()} headline={!saysPause(task())} onError={props.onError} />}
-        {run().status === "running" && <StopRun glance={run()} onError={props.onError} />}
-      </>}</Show>
+      <Show keyed when={task().workflow?.run_id}>{_runId =>
+        <RunPanel glance={task().workflow!} bots={bots()} headline={!saysPause(task())} onShow={show} onError={props.onError}
+          archivedMembers={task().column==="done"?task().members.map(m=>m.id):undefined}/>}
+      </Show>
       <div class="drawer-body">{props.details}{content}</div>
     </aside>;
   return <Show keyed when={full()} fallback={layout(
