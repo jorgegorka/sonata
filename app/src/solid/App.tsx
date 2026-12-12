@@ -1,3 +1,9 @@
+import BotForm from "./BotForm";
+import SettingsPage, { type SettingsTab } from "./SettingsPage";
+import SettingsView from "./SettingsView";
+import SkillsView from "./SkillsView";
+import SkillForm from "./SkillForm";
+import OnboardingView from "./OnboardingView";
 import DeliverySetup from "./DeliverySetup";
 import { lazy, Loading } from "solid-js";
 import WorkflowHub from "./hub/WorkflowHub";
@@ -15,7 +21,7 @@ import { api } from "../api";
 import { errorMessage } from "../errors";
 import type { Selection } from "../selection";
 import { ProjectContext } from "./context";
-import { createApplication } from "./stores";
+import { createApplication, createProjectStore } from "./stores";
 import { subscribe } from "./resources";
 import { createUpdates, updateIsVisible } from "./updates";
 import i18n, { t } from "./i18n";
@@ -30,10 +36,11 @@ import TasksView from "./TasksView";
 
 type Page =
   | Selection
-  | { kind: "overview" | "board" | "bots" | "tasks" | "archive" | "settings" | "about" | "onboarding" }
+  | { kind: "overview" | "board" | "bots" | "tasks" | "archive" | "about" | "onboarding" }
+  | { kind: "settings"; tab?: SettingsTab }
   | { kind: "workflows"; definitions?: boolean }
   | { kind: "projects"; adding: boolean }
-  | { kind: "delivery" | "editBot" | "editTask" | "editWorkflow"; id: string };
+  | { kind: "delivery" | "editSkill" | "editBot" | "editTask" | "editWorkflow"; id: string };
 
 export default function App() {
   const [error, setError] = createSignal<string | null>(null);
@@ -108,8 +115,36 @@ export default function App() {
   function changed(id?: string) {
     const previous = app.selected();
     void app.refreshProjects().then(() => {
-      if (id && previous === app.selected() && active().some((project) => project.id === id)) select(id);
+      if (id && (previous === app.selected() || (!previous && app.selected()?.id === id)) && app.storeFor(id))
+        select(id);
     });
+  }
+  const skills = () => navigate({ kind: "settings", tab: "skills" });
+  const onboarding = (initial: boolean) => (
+    <OnboardingView
+      firstRun={initial}
+      providers={app.providers()}
+      onCheckProviders={app.checkProviders}
+      onDone={async (show) => {
+        const current = app.selected();
+        await Promise.all([app.refreshProjects(), app.refreshSkills(), app.refreshSettings()]);
+        if (initial && app.storeFor("default")) app.select("default");
+        if (!initial && (current !== app.selected() || page().kind !== "onboarding")) return;
+        void app.selected()?.refresh();
+        navigate({ kind: show ? "workflows" : initial ? "overview" : "settings" });
+      }}
+    />
+  );
+  function Setup() {
+    const initial = app.storeFor("default") ?? createProjectStore("default", fail);
+    return (
+      <ProjectContext value={initial}>
+        <main class="main setup-page">
+          {banner()}
+          {onboarding(true)}
+        </main>
+      </ProjectContext>
+    );
   }
   const projects = (adding: boolean) => (
     <ProjectsView
@@ -129,7 +164,7 @@ export default function App() {
     );
   return (
     <Show when={app.settings() && app.ready()} fallback={<main class="main">{banner()}</main>}>
-      <Show when={!firstRun()} fallback={<main class="main setup-page">{banner()}</main>}>
+      <Show when={!firstRun()} fallback={<Setup />}>
         <Show when={page().kind !== "onboarding" && updateIsVisible(updates()) && updates()}>
           {(state) => <UpdatePrompt state={state()} onError={fail} />}
         </Show>
@@ -144,7 +179,7 @@ export default function App() {
             workflowsOpen={["workflows", "editWorkflow"].includes(page().kind)}
             tasksOpen={["tasks", "editTask"].includes(page().kind)}
             archiveOpen={page().kind === "archive"}
-            settingsOpen={page().kind === "settings"}
+            settingsOpen={["settings", "editSkill"].includes(page().kind)}
             onOverview={() => navigate({ kind: "overview" })}
             onBoard={() => navigate({ kind: "board" })}
             onBots={() => navigate({ kind: "bots" })}
@@ -294,7 +329,93 @@ export default function App() {
                     <Match when={page().kind === "projects" && page()} keyed>
                       {(route) => projects(route.kind === "projects" && route.adding)}
                     </Match>
-                    <Match when={["bots", "editBot"].includes(page().kind)}>
+                    <Match when={page().kind === "onboarding"}>{onboarding(false)}</Match>
+                    <Match when={page().kind === "settings" && page()} keyed>
+                      {(route) => {
+                        if (route.kind !== "settings") return null;
+                        return (
+                          <SettingsPage
+                            tab={route.tab ?? "settings"}
+                            onTab={(tab) => navigate({ kind: "settings", tab })}
+                          >
+                            {route.tab === "skills" ? (
+                              <SkillsView
+                                skills={app.skills.list()}
+                                onNew={() => navigate({ kind: "editSkill", id: "" })}
+                                onOpen={(id) => navigate({ kind: "editSkill", id })}
+                                onImported={async (skill) => {
+                                  await app.refreshSkills();
+                                  if (project === app.selected() && page() === route && app.skills.byId[skill.id])
+                                    navigate({ kind: "editSkill", id: skill.id });
+                                }}
+                                onError={fail}
+                              />
+                            ) : (
+                              <SettingsView
+                                onPersonalize={() => navigate({ kind: "onboarding" })}
+                                providers={app.providers()}
+                                onCheckProviders={app.checkProviders}
+                                onBotsChanged={() => {
+                                  void project.refresh();
+                                  void app.refreshSkills();
+                                }}
+                                onError={fail}
+                              />
+                            )}
+                          </SettingsPage>
+                        );
+                      }}
+                    </Match>
+                    <Match when={page().kind === "editSkill" && page()} keyed>
+                      {(route) => {
+                        if (route.kind !== "editSkill") return null;
+                        const done = () => {
+                          void app.refreshSkills();
+                          if (page() === route && project === app.selected()) skills();
+                        };
+                        return (
+                          <SkillForm
+                            skill={app.skills.byId[route.id]}
+                            onCancel={skills}
+                            onSaved={done}
+                            onDeleted={done}
+                            onError={fail}
+                          />
+                        );
+                      }}
+                    </Match>
+                    <Match when={page().kind === "editBot" && page()} keyed>
+                      {(route) => {
+                        if (route.kind !== "editBot") return null;
+                        const close = () => {
+                          if (page() === route && project === app.selected()) navigate({ kind: "bots" });
+                        };
+                        return (
+                          <BotForm
+                            defaultProvider={app.projects.byId[project.id]?.default_provider ?? undefined}
+                            bot={project.bots.byId[route.id]}
+                            bots={project.bots.list()}
+                            providers={app.providers()}
+                            skills={app.skills.list()}
+                            taskCount={project.tasks.list().filter((t) => t.bot_id === route.id).length}
+                            onError={fail}
+                            onCancel={close}
+                            onSaved={(bot) => {
+                              project.dispatch({ type: route.id ? "bot_updated" : "bot_created", bot });
+                              void app.refreshSkills();
+                              close();
+                            }}
+                            onDeleted={(botId) => {
+                              project.dispatch({ type: "bot_deleted", botId });
+                              void app.refreshSkills();
+                              void project.reloadTasks();
+                              close();
+                            }}
+                          />
+                        );
+                      }}
+                    </Match>
+                    <Match when={page().kind === "bots"}>
                       <BotsView
                         bots={project.bots.list()}
                         sessions={project.sessions.list()}

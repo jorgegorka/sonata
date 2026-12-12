@@ -70,6 +70,29 @@ for(const [engine,browser] of [['chrome',chromium],['webkit',webkit]]){
    assert.deepEqual(errors,[])
    continue
  }
+ if(process.argv[3]==='admin'){
+   p.setDefaultTimeout(5000)
+   p.on('pageerror',e=>console.error(e))
+   await p.goto('https://probe.test/index.html?'+name+',50,fresh#capture')
+   await p.locator('#onboarding-job').pressSequentially('Writer')
+   await p.locator('#onboarding-tasks').pressSequentially('Compare drafts')
+   assert.equal(await p.locator('#onboarding-job').inputValue(),'Writer')
+   await p.getByText('Skip personalization',{exact:true}).click()
+   await p.getByText('Choose…',{exact:true}).click()
+   await p.locator('.setup .primary').click()
+   await p.locator('.sidebar > button').nth(2).click()
+   await p.getByText('New bot',{exact:true}).click()
+   await p.locator('.editor-title').fill('Writer')
+   assert.equal(await p.locator('form select').first().inputValue(),'default')
+   await p.locator('.sidebar-footer button').last().click()
+   await p.locator('.updates-checkbox input').uncheck()
+   await p.locator('#settings-tab-skills').click()
+   await p.locator('.tab-panel .primary').click()
+   await p.locator('.editor-title').fill('Summarize')
+   await p.screenshot({path:out+'/'+engine+'-skill.png'})
+   assert.deepEqual(errors,[])
+   continue
+ }
  if(process.argv[3]==='hub'){
    p.setDefaultTimeout(4500)
    p.on('pageerror',e=>console.error(e))

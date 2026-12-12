@@ -1,6 +1,6 @@
-import { createSignal } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import { t } from "./i18n";
-import { useProjectApi } from "./context";
+import { api } from "../api";
 import { type SessionView } from "../api";
 import { renamedTo } from "../state";
 
@@ -13,24 +13,32 @@ interface Props {
 export default function SessionName(props: Props) {
   const [editing, setEditing] = createSignal(false);
 
-  return !editing() ? (
-    <button class="session-name" title={t("chat.rename")} onClick={() => setEditing(true)}>
-      {props.label}
-    </button>
-  ) : (
-    <SessionNameInput
-      session={props.session}
-      label={props.label}
-      onDone={() => setEditing(false)}
-      onError={props.onError}
-    />
+  return (
+    <>
+      {!editing() ? (
+        <button class="session-name" title={t("chat.rename")} onClick={() => setEditing(true)}>
+          {props.label}
+        </button>
+      ) : (
+        <SessionNameInput
+          session={props.session}
+          label={props.label}
+          onDone={() => setEditing(false)}
+          onError={props.onError}
+        />
+      )}
+    </>
   );
 }
 
 export function SessionNameInput(props: Props & { onDone: () => void }) {
   const shown = props.session.title?.trim() ? props.session.title : props.label;
   const [draft, setDraft] = createSignal(shown);
-  const api = useProjectApi();
+
+  let input!: HTMLInputElement;
+  onSettled(() => {
+    input.focus();
+  });
   let cancelled = false;
 
   function finish() {
@@ -50,6 +58,7 @@ export function SessionNameInput(props: Props & { onDone: () => void }) {
 
   return (
     <input
+      ref={input}
       class="session-name-input"
       type="text"
       autofocus

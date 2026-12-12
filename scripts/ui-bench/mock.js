@@ -1,9 +1,16 @@
 import {data} from './data'
 const {projects,bots,sessions,items,msg,messages}=data(window.size),listeners=new Set()
+let setup=!location.search.includes('fresh')
+let progress={profile:{job:'',tasks:''},stage:'profile',project:null,selected:[],skip:false}
 export async function invoke(cmd,a={}){
  switch(cmd){
  case 'update_workflow':return {...a.input,id:a.workflowId}
- case 'get_settings':return {setup_done:true,language_resolved:window.language||'en'}
+ case 'get_onboarding':return {progress,status:'idle'}
+ case 'save_onboarding':progress=a.progress;return {progress,status:'idle'}
+ case 'finish_project_setup':setup=true;return projects[0]
+ case 'herdr_status':return {error:null,version:'test',protocol:1}
+ case 'session_terminal':return 'test'
+ case 'get_settings':return {setup_done:setup,language:'en',hop_limit:3,language_system:'en',automatic_updates:true,bots_root:'/test',language_resolved:window.language||'en'}
  case 'omarchy_theme':return window.palette??null
  case 'list_projects':return projects
  case 'list_bots':return bots
@@ -20,7 +27,7 @@ export async function invoke(cmd,a={}){
 }
 export async function listen(name,cb){if(name==='ui-event')listeners.add(cb);return ()=>listeners.delete(cb)}
 export const getCurrentWebview=()=>({onDragDropEvent:async()=>()=>()=>{}})
-export const open=async()=>null,ask=async()=>false,openUrl=async()=>{}
+export const open=async()=>setup?null:"/test/work",ask=async()=>false,openUrl=async()=>{}
 window.send=(j,p='default')=>{
  const post=payload=>listeners.forEach(f=>f({payload}))
  post({type:'session_status',session_id:p+'-'+(1+j%(size-1)),status:'starting',project_id:p})

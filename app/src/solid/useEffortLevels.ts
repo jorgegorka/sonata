@@ -12,10 +12,11 @@ export const EFFORT_SETTLE_MS = 350;
  * is not asked. */
 export function useEffortLevels(tool: Accessor<Provider>, model: Accessor<string>) {
   const api = useProjectApi();
+  const provider = createMemo(tool);
   const name = createMemo(() => model().trim());
   const [read, setRead] = createSignal<{ provider: Provider; levels: string[] } | null>(null);
   createEffect(
-    () => ({ provider: tool(), wanted: name() }),
+    () => ({ provider: provider(), wanted: name() }),
     ({ provider, wanted }) => {
       const fixed = EFFORT_LEVELS[provider] ?? [];
       if (fixed.length === 0) return;
