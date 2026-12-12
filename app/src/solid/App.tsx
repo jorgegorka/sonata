@@ -1,3 +1,6 @@
+import { gridColumns } from "../browser";
+import BrowserPanel from "./BrowserPanel";
+import { createBrowserController } from "./browserController";
 import Conversation, { type ConversationActions } from "./Conversation";
 import { isChat } from "../selection";
 import Board from "./Board";
@@ -29,15 +32,17 @@ export default function App() {
   const app = createApplication(fail);
   const [page, navigate] = createSignal<Page>({ kind: "overview" });
   const selection = createMemo(() => { const route = page(); return isChat(route) ? route : null; });
+  const updates = createUpdates(() => !!app.settings());
+  const panel = createBrowserController(app.selected, selection, () => updateIsVisible(updates()), fail);
   const conversation: ConversationActions = {
     onError: fail,
     onOpen: navigate,
     onBack: kind => navigate({kind}),
     onEdit: id => navigate({kind:"editBot", id}),
-    onBrowser: route => navigate(route),
+    onBrowser: (route, url) => { navigate(route); panel.open(url); },
+    get browserOpen() { return panel.state().open; },
   };
   const active = createMemo(() => app.projects.list().filter(p => !p.archived_at));
-  const updates = createUpdates(() => !!app.settings());
   const firstRun = () => !app.settings()?.setup_done || !!app.settings()?.onboarding_pending;
   createEffect(() => app.settings()?.language_resolved, language => {
     if (language) void i18n.changeLanguage(language).catch(fail);
@@ -66,7 +71,7 @@ export default function App() {
       <Show when={page().kind !== "onboarding" && updateIsVisible(updates()) && updates()}>
         {state => <UpdatePrompt state={state()} onError={fail} />}
       </Show>
-      <div class="app">
+      <div class="app" style={panel.shown() ? { "grid-template-columns": gridColumns(panel.state().width) } : undefined}>
         <Rail boardOpen={page().kind === "board"} botsOpen={["bots","editBot"].includes(page().kind)}
           overviewOpen={page().kind === "overview"} workflowsOpen={page().kind === "workflows"}
           tasksOpen={["tasks","editTask"].includes(page().kind)} archiveOpen={page().kind === "archive"}
@@ -121,6 +126,13 @@ export default function App() {
             </ProjectContext>}
           </Show>
         </main>
+        <Show when={panel.shown() && app.selected()} keyed>{project =>
+          <ProjectContext value={project}>
+            <BrowserPanel state={panel.state()} onPage={panel.page} onClose={panel.close} onError={fail}
+              onStalled={panel.stalled} onResize={panel.resize} picking={panel.state().picking}
+              pickAvailable={!!panel.target()} onPick={panel.pick} onShown={panel.ready} />
+          </ProjectContext>}
+        </Show>
       </div>
     </Show>
   </Show>;

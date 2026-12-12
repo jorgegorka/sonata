@@ -1,0 +1,30 @@
+base 50 5 passes, startup ms 66
+type CPU 473.1 ms, RSS 151.3 MB, frame p95 19.0 ms cards 1500 executions 1500
+mixed CPU 374.2 ms, RSS 268.7 MB, frame p95 19.0 ms cards 2050 executions 2550
+background CPU 70.1 ms, RSS 285.5 MB, frame p95 19.0 ms cards 500 executions 500
+drawer CPU 269.3 ms, RSS 292.3 MB, frame p95 31.0 ms cards 750 executions 1000
+solid 50 5 passes, startup ms 67
+type CPU 185.0 ms, RSS 97.0 MB, frame p95 19.0 ms cards 0 executions 0
+mixed CPU 220.6 ms, RSS 102.1 MB, frame p95 19.0 ms cards 0 executions 20
+background CPU 27.2 ms, RSS 102.5 MB, frame p95 19.0 ms cards 0 executions 0
+drawer CPU 245.6 ms, RSS 139.2 MB, frame p95 42.0 ms cards 0 executions 0
+base 200 5 passes, startup ms 81
+type CPU 570.5 ms, RSS 379.6 MB, frame p95 19.0 ms cards 6000 executions 6000
+mixed CPU 535.3 ms, RSS 432.5 MB, frame p95 18.0 ms cards 8200 executions 10000
+background CPU 131.0 ms, RSS 433.6 MB, frame p95 19.0 ms cards 2000 executions 2000
+drawer CPU 275.5 ms, RSS 437.9 MB, frame p95 32.0 ms cards 3000 executions 4000
+solid 200 5 passes, startup ms 91
+type CPU 169.2 ms, RSS 124.7 MB, frame p95 19.0 ms cards 0 executions 0
+mixed CPU 252.6 ms, RSS 137.3 MB, frame p95 19.0 ms cards 0 executions 20
+background CPU 47.9 ms, RSS 139.1 MB, frame p95 19.0 ms cards 0 executions 0
+drawer CPU 244.7 ms, RSS 191.8 MB, frame p95 40.0 ms cards 0 executions 0
+base 500 5 passes, startup ms 107
+type CPU 743.8 ms, RSS 457.4 MB, frame p95 18.0 ms cards 15000 executions 15000
+mixed CPU 697.4 ms, RSS 465.2 MB, frame p95 25.0 ms cards 20500 executions 25000
+background CPU 160.5 ms, RSS 465.5 MB, frame p95 18.0 ms cards 5000 executions 5000
+drawer CPU 382.8 ms, RSS 487.6 MB, frame p95 39.0 ms cards 7500 executions 10000
+solid 500 5 passes, startup ms 141
+type CPU 188.2 ms, RSS 185.4 MB, frame p95 19.0 ms cards 0 executions 0
+mixed CPU 370.0 ms, RSS 204.3 MB, frame p95 19.0 ms cards 0 executions 20
+background CPU 46.2 ms, RSS 208.6 MB, frame p95 19.0 ms cards 0 executions 0
+drawer CPU 221.7 ms, RSS 259.3 MB, frame p95 41.0 ms cards 0 executions 0

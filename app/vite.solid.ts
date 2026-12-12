@@ -20,7 +20,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["src/solid/**/*.test.{ts,tsx}"],
+    include: ["src/solid/**/*.test.{ts,tsx}", "src/*.test.ts", "src/pickbox/*.test.ts"],
     environment: "happy-dom",
     setupFiles: ["./src/solid/testSetup.ts"],
     css: { include: [/styles\.css/] },
