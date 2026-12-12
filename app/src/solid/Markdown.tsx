@@ -56,11 +56,26 @@ function nodeView(node: RootContent, surface: Surface): JSX.Element {
   </Tag>;
 }
 
-export function Markdown(props: { text: string; surface?: Surface }) {
+// Retain the parsed tree only while the owning immutable message is live.
+// Reopening a drawer still mounts fresh DOM under the new layout and link context.
+const cached = new WeakMap<object, Map<string, RootContent[]>>();
+function parse(text: string, surface: Surface, owner?: object) {
+  const parser = surface === "parts" ? standard : gfm;
+  const read = () => parser.runSync(parser.parse(text)).children;
+  if (!owner || surface !== "message") return read();
+  let entries = cached.get(owner);
+  if (!entries) cached.set(owner, entries = new Map());
+  const existing = entries.get(text);
+  if (existing) return existing;
+  const nodes = read();
+  entries.set(text, nodes);
+  return nodes;
+}
+
+export function Markdown(props: { text: string; surface?: Surface; owner?: object }) {
   const content = createMemo(() => {
     const surface = props.surface ?? "message";
-    const parser = surface === "parts" ? standard : gfm;
-    return parser.runSync(parser.parse(props.text)).children.map(node => nodeView(node, surface));
+    return parse(props.text, surface, props.owner).map(node => nodeView(node, surface));
   });
   return <>{content()}</>;
 }

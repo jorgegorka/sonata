@@ -27,7 +27,7 @@ export function createProjectStore(id: string, fail: Fail, backend = projectApi(
   const items = createIndex<WorkItem>();
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<unknown>(null);
-  const [messages, setMessages] = createStore<Record<string, Message[]>>({});
+  const [messages, setMessages] = createStore<Record<string, Message[]>>({}, { shallow: true });
   const [drafts, setDrafts] = createStore<Record<string, Draft>>({});
   let current = initialState;
   let alive = true;
@@ -119,7 +119,7 @@ export function createProjectStore(id: string, fail: Fail, backend = projectApi(
     const live = new Map(current.messages[key.id]?.map(m => [m.id, m]));
     dispatch({ type: "messages_loaded", key: key.id, messages: rows.map(m => {
       const newer = live.get(m.id);
-      return newer && newer !== before.get(m.id) ? newer : m;
+      return newer && (newer !== before.get(m.id) || JSON.stringify(newer) === JSON.stringify(m)) ? newer : m;
     }) });
   }, fail);
   function openConversation(key: string | null, thread = false) {

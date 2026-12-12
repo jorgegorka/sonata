@@ -11,10 +11,13 @@ import { t } from "./i18n";
 import TaskCard from "./TaskCard";
 import { Button, Icon, PageHeader } from "./ui";
 
-interface Props {
+import TaskDrawer from "./TaskDrawer";
+import type { ConversationActions } from "./Conversation";
+
+interface Props extends ConversationActions {
   paused: boolean;
   limits: UsageLimit[];
-  onError: (e: unknown) => void;
+
   onCreate: (parent?: WorkItem) => void;
 }
 
@@ -43,7 +46,6 @@ export default function Board(props: Props) {
   const active = createMemo(() => model.byId().get(selected() ?? ""));
   const open = (item: WorkItem) => setSelected(item.id);
   const bots = createMemo(project.bots.list);
-  const sessions = createMemo(project.sessions.list);
 
   function Actions(p: { item: WorkItem }) {
     const start = () => p.item.state === "pending" && p.item.manual_start && !p.item.orchestration_id;
@@ -104,7 +106,7 @@ export default function Board(props: Props) {
         {item().state === "finished" && <button disabled={busy()} onClick={() => archive(item().id,true)}>{t("board.markDone")}</button>}
         {item().archived_at && <button disabled={busy()} onClick={() => archive(item().id,false)}>{t("archive.restore")}</button>}
       </article>
-    }>{task => <TaskCard task={task()} bots={bots()} sessions={sessions()} activity={data.activity} glances={data.glances}
+    }>{task => <TaskCard task={task()} bots={bots()} sessions={task().members} activity={data.activity} glances={data.glances}
       now={now()} onOpen={() => open(item())} onMarkDone={() => archive(item().id,true)} onError={props.onError}>
       <Context row={p.row} />
     </TaskCard>}</Show>;
@@ -154,12 +156,15 @@ export default function Board(props: Props) {
       <For each={columns()}>{column => <Lane column={column} />}</For>
     </div>
     <Show keyed when={active()}>{row =>
-      <aside class="drawer" aria-label={row.item().title}>
+      <Show when={row.execution()} fallback={<aside class="drawer" aria-label={row.item().title}>
         <header class="drawer-header"><div class="drawer-top"><h2 class="drawer-title">{row.item().title}</h2>
           <Button variant="ghost" class="icon-button" aria-label={t("board.close")} onClick={() => setSelected(null)}><Icon name="close" /></Button>
         </div></header>
         <div class="drawer-body work-details"><Context row={row} detailed /></div>
-      </aside>}
+      </aside>}>{task => <TaskDrawer {...props} activity={data.activity} task={task()} now={now()}
+        onClose={() => setSelected(null)} onMarkDone={() => archive(row.id, true)}
+        actions={<Actions item={row.item()} />}
+        details={<div class="work-details drawer-work-details"><Context row={row} detailed hideActions /></div>} />}</Show>}
     </Show>
   </div>;
 }

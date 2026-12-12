@@ -1,3 +1,5 @@
+import Conversation, { type ConversationActions } from "./Conversation";
+import { isChat } from "../selection";
 import Board from "./Board";
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { api } from "../api";
@@ -26,6 +28,14 @@ export default function App() {
   const fail = (reason: unknown) => setError(errorMessage(t, reason));
   const app = createApplication(fail);
   const [page, navigate] = createSignal<Page>({ kind: "overview" });
+  const selection = createMemo(() => { const route = page(); return isChat(route) ? route : null; });
+  const conversation: ConversationActions = {
+    onError: fail,
+    onOpen: navigate,
+    onBack: kind => navigate({kind}),
+    onEdit: id => navigate({kind:"editBot", id}),
+    onBrowser: route => navigate(route),
+  };
   const active = createMemo(() => app.projects.list().filter(p => !p.archived_at));
   const updates = createUpdates(() => !!app.settings());
   const firstRun = () => !app.settings()?.setup_done || !!app.settings()?.onboarding_pending;
@@ -88,7 +98,8 @@ export default function App() {
           <Show when={app.selected()} keyed fallback={projects(false)}>
             {project => <ProjectContext value={project}>
               <Switch>
-                <Match when={page().kind === "board"}><Board paused={app.paused()} limits={app.limits()} onError={fail} onCreate={() => navigate({kind:"board"})} /></Match>
+                <Match when={page().kind === "board"}><Board {...conversation} paused={app.paused()} limits={app.limits()} onError={fail} onCreate={() => navigate({kind:"board"})} /></Match>
+                <Match when={selection()} keyed>{route => <Conversation {...conversation} selection={route} />}</Match>
                 <Match when={page().kind === "about"}><AboutView onError={fail} /></Match>
                 <Match when={page().kind === "projects" && page()} keyed>
                   {route => projects(route.kind === "projects" && route.adding)}

@@ -48,7 +48,7 @@ export function subscribe<T>(listen: (handler: (event: T) => void) => Promise<()
 /** IPC rows are JSON. Compare replaced rows only, keeping both unchanged
  * objects and the presentation order stable across whole-list refreshes. */
 export function createIndex<T extends { id: string }>() {
-  const [byId, change] = createStore<Record<string, T>>({});
+  const [byId, change] = createStore<Record<string, T>>({}, { shallow: true });
   const [ids, setIds] = createStore<string[]>([]);
   let previous = new Map<string, T>();
   function replace(rows: T[]) {

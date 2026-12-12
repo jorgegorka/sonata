@@ -86,6 +86,7 @@ for(const [engine,browser] of [['chrome',chromium],['webkit',webkit]]){
        const path=out+'/'+[engine,width,height,theme,language].join('-')
        await p.screenshot({path:path+'-board.png',animations:'disabled'})
        await p.locator('.task-title').first().click()
+       await p.mouse.move(0,0)
        await p.locator('.composer textarea').fill('Review the plan')
        await p.screenshot({path:path+'-drawer.png',animations:'disabled'})
      }

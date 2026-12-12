@@ -22,7 +22,7 @@ async function test(){
  script.onerror=()=>fail('load '+name)
  document.head.append(script)
  if(location.hash==='#capture')return
- const board=()=>[...document.querySelectorAll('button')].find(x=>x.textContent.trim()==='Task board'||x.ariaLabel==='Task board'||x.getAttribute('aria-label')==='Task board')
+ const board=()=>q('button.rail-board')
  await wait(board);board().click()
  const count=()=>document.querySelectorAll('.task-card').length
  await wait(()=>count()===size)

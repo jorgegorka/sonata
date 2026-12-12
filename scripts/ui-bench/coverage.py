@@ -11,6 +11,10 @@ for suite in report["testResults"]:
     file = suite["name"].rsplit("/app/src/", 1)[1]
     if file == "solid/updates.test.ts":
         file = "updates.test.tsx"
+    elif file.startswith("solid/") and file.split("/")[-1] in {
+        "TaskCard.test.tsx", "MessageItem.test.tsx", "Chat.test.tsx", "WorkflowPause.test.tsx", "Composer.test.tsx", "SessionName.test.tsx", "Chat.proposal.test.tsx",
+    }:
+        file = file.replace("solid/", "components/")
     cases[file] = sorted(t["fullName"] for t in suite["assertionResults"] if t["status"] == "passed")
 
 if "--record" in sys.argv:
