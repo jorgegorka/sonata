@@ -2,8 +2,8 @@ import { createMemo, For } from "solid-js";
 import { t } from "../i18n";
 import { useLessons } from "../feedback";
 import { byDate, DateTime, requirements, reviewId, specId, Status, useHub, type Page } from "./shared";
-import { Progress, progress } from "./Roadmap";
-import { Answer } from "./Runs";
+import { Progress, progress } from "./Progress";
+import { Answer } from "./Answer";
 import type { Filter } from "../../hub/types";
 
 export default function Dashboard() {

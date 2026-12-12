@@ -70,6 +70,39 @@ for(const [engine,browser] of [['chrome',chromium],['webkit',webkit]]){
    assert.deepEqual(errors,[])
    continue
  }
+ if(process.argv[3]==='views'){
+   p.setDefaultTimeout(6000)
+   const path='results/views/'+name
+   mkdirSync(path,{recursive:true})
+   const capture=async (label,selector)=>{
+     await p.locator(selector).first().waitFor()
+     await p.mouse.move(0,0)
+     await p.waitForTimeout(300)
+     await p.screenshot({path:path+'/'+engine+'-'+label+'.png',animations:'disabled'})
+     console.log(engine,label)
+   }
+   await p.goto('https://probe.test/index.html?'+name+',50#capture')
+   await capture('dashboard','.hub-dashboard')
+   for(const [index,label] of ['roadmap','specs','plans','runs','reviews','lessons','definitions'].entries()){
+     await p.locator('.hub-nav button').nth(index+1).click()
+     await capture(label,'.workflow-hub .hub-tools input[type=search]')
+   }
+   await p.locator('.sidebar > button').nth(2).click()
+   await capture('bots','.bot-card')
+   await p.locator('.project-header button').last().click()
+   await capture('projects','.project-list')
+   for(const [index,label] of ['recurring','archive','settings'].entries()){
+     await p.locator('.sidebar-footer button').nth(index+1).click()
+     await capture(label,'main h1')
+   }
+   await p.locator('#settings-tab-skills').click()
+   await capture('skills','.tab-panel .primary')
+   await p.locator('.rail-board').click()
+   await p.locator('.board-header .primary').click()
+   await capture('new-task','dialog textarea')
+   assert.deepEqual(errors,[])
+   continue
+ }
  if(process.argv[3]==='admin'){
    p.setDefaultTimeout(5000)
    p.on('pageerror',e=>console.error(e))

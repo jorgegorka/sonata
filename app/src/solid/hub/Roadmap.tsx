@@ -1,56 +1,15 @@
+import { Progress, progress } from "./Progress";
 import { t } from "../i18n";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { useProjectApi } from "../context";
 import { createAction } from "../actions";
 import type { Change, Delivery, Feature, Milestone, Position } from "../../hub/types";
-import { matches, requirements, Search, Select, Status, Trace, useHub, useMounted, Views, type Hub } from "./shared";
+import { matches, Search, Select, Status, Trace, useHub, useMounted, Views } from "./shared";
 import { lazy, Show, untrack } from "solid-js";
 const Graph = lazy(() => import("./Graph"));
 
 const positions: Position[] = ["now", "next", "later"];
 const lane = (f: Feature) => (f.completed_at ? "completed" : f.position);
-export function progress(h: Hub, f: Feature) {
-  const deliveries = h.deliveries.filter((d) => d.feature === f.id);
-  const links = new Set(deliveries.map((d) => d.id));
-  const plans = h.plans.filter((p) => p.delivery && links.has(p.delivery) && p.status !== "cancelled");
-  const runs = h.runs.filter((r) => r.delivery && links.has(r.delivery));
-  const rows = requirements(h.specs.filter((s) => runs.some((r) => r.id === s.run)));
-  const dependencies = h.features.filter((d) => f.dependencies.includes(d.id) && !d.completed_at);
-  const pending = deliveries.filter((d) => d.outcome !== "succeeded");
-  const verified = rows.filter(({ row }) => row.verified).length;
-  const done = plans.reduce((n, p) => n + p.done, 0),
-    total = plans.reduce((n, p) => n + p.total, 0);
-  return { deliveries, pending, runs, plans, dependencies, verified, rows, done, total };
-}
-export function Progress(props: { feature: Feature }) {
-  const hub = useHub();
-  return <>{content()}</>;
-  function content() {
-    const { deliveries, pending, dependencies, rows, verified, done, total } = progress(hub, props.feature);
-    return (
-      <span class="hub-progress">
-        {total > 0 ? (
-          <span>{t("overview.parts", { done, total })}</span>
-        ) : (
-          <span>
-            {t("overview.deliveries")} ·{" "}
-            {deliveries.length ? deliveries.length - pending.length + "/" + deliveries.length : 0}
-          </span>
-        )}
-        {rows.length > 0 && (
-          <span>
-            {t("hub.verified")} · {verified}/{rows.length}
-          </span>
-        )}
-        {dependencies.length > 0 && (
-          <span class="warning-text">
-            {t("hub.depends")} · {dependencies.map((d) => d.title).join(", ")}
-          </span>
-        )}
-      </span>
-    );
-  }
-}
 function useChange() {
   const api = useProjectApi(),
     _hub = useHub(),
