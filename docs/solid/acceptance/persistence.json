@@ -1,0 +1,185 @@
+{
+  "write": {
+    "workflow": {
+      "project_id": "default",
+      "id": "01M9NXD1R7G3G636CSVB1HB7XG",
+      "name": "Offline migration probe",
+      "when_to_use": "Smoke only",
+      "def": {
+        "version": 1,
+        "start": "draft",
+        "steps": [
+          {
+            "automatic_child_review": false,
+            "id": "draft",
+            "name": "Edited step",
+            "bot_id": "01M9NXD1QVXW29D5B3R49RBPGZ",
+            "instructions": "Write a note",
+            "arrows": [
+              {
+                "to": "done",
+                "outcome": null
+              }
+            ],
+            "pos": {
+              "x": 0,
+              "y": 128
+            }
+          }
+        ],
+        "start_pos": {
+          "x": 40,
+          "y": 0
+        },
+        "done_pos": {
+          "x": 40,
+          "y": 272
+        }
+      },
+      "created_at": "2026-12-12T19:59:11.111Z",
+      "updated_at": "2026-12-12T19:59:11.277Z"
+    },
+    "item": "01M9NXD1XH9XT3J063VT6M871Y",
+    "events": [
+      "paused",
+      "workflows_changed",
+      "workflows_changed",
+      "work_items_changed"
+    ]
+  },
+  "read": {
+    "workflow": {
+      "project_id": "default",
+      "id": "01M9NXD1R7G3G636CSVB1HB7XG",
+      "name": "Offline migration probe",
+      "when_to_use": "Smoke only",
+      "def": {
+        "version": 1,
+        "start": "draft",
+        "steps": [
+          {
+            "automatic_child_review": false,
+            "id": "draft",
+            "name": "Edited step",
+            "bot_id": "01M9NXD1QVXW29D5B3R49RBPGZ",
+            "instructions": "Write a note",
+            "arrows": [
+              {
+                "to": "done",
+                "outcome": null
+              }
+            ],
+            "pos": {
+              "x": 0,
+              "y": 128
+            }
+          }
+        ],
+        "start_pos": {
+          "x": 40,
+          "y": 0
+        },
+        "done_pos": {
+          "x": 40,
+          "y": 272
+        }
+      },
+      "created_at": "2026-12-12T19:59:11.111Z",
+      "updated_at": "2026-12-12T19:59:11.277Z"
+    },
+    "item": "01M9NXD1XH9XT3J063VT6M871Y",
+    "events": [],
+    "ipcMs": {
+      "listWorkflows": [
+        2,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        6,
+        9,
+        1,
+        1,
+        1,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "listWorkItems": [
+        1,
+        2,
+        1,
+        2,
+        2,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        1,
+        2,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0
+      ]
+    }
+  },
+  "rollback": {
+    "workflow": {
+      "project_id": "default",
+      "id": "01M9NXD1R7G3G636CSVB1HB7XG",
+      "name": "Offline migration probe",
+      "when_to_use": "Smoke only",
+      "def": {
+        "version": 1,
+        "start": "draft",
+        "steps": [
+          {
+            "automatic_child_review": false,
+            "id": "draft",
+            "name": "Edited step",
+            "bot_id": "01M9NXD1QVXW29D5B3R49RBPGZ",
+            "instructions": "Write a note",
+            "arrows": [
+              {
+                "to": "done",
+                "outcome": null
+              }
+            ],
+            "pos": {
+              "x": 0,
+              "y": 128
+            }
+          }
+        ],
+        "start_pos": {
+          "x": 40,
+          "y": 0
+        },
+        "done_pos": {
+          "x": 40,
+          "y": 272
+        }
+      },
+      "created_at": "2026-12-12T19:59:11.111Z",
+      "updated_at": "2026-12-12T19:59:11.277Z"
+    },
+    "item": "01M9NXD1XH9XT3J063VT6M871Y",
+    "session": "01M9NXD34GATADKR6PQWJPT5PV",
+    "run": "01M9NXD34FTRZXMMJA83MQFJ1K",
+    "messages": 3,
+    "status": "finished"
+  }
+}

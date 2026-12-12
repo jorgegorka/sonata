@@ -103,3 +103,22 @@ For packaged Linux tests, `scripts/linux-smoke.py` invokes the WebKitGTK picker 
 a temporary HOME. The test checks a real file watcher against a synthetic Omarchy theme tree.
 It also types a profile, reloads the WebView, skips personalization, seeds the workspace
 directory via IPC, reloads again and finishes setup through the UI. No external provider is used.
+
+For the second set of screenshots, build both frontends with the same copy of the bridge and
+run the following from this directory. The captures use a fixed English 1100×720 viewport.
+
+```sh
+node browser.mjs base views
+node browser.mjs solid views
+python3 compare.py --views
+```
+
+This covers the dashboard, seven other Hub pages, bots, projects, schedules, archive,
+settings, skills and task creation in each engine. Regenerate the reference if you change
+any fixture defaults. See the [acceptance record](../../docs/solid/acceptance.md) for scope.
+
+Use `python3 startup.py results/startup.jsonl` on macOS to split synthetic startup at the board
+click. It adds a timing marker to the generated driver, repacks the local probe, runs five
+alternating rounds per size, then restores the driver and repacks the probe. Do not run
+another build or benchmark concurrently. Use `--summary` to read archived data without
+building. This is diagnostic evidence separate from the primary paired comparison.

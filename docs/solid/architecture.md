@@ -34,3 +34,8 @@ original surfaces. `tests.json` pins the original test names and their multiplic
 `coverage.py` against a Vitest JSON report to check those names. The activity tests inspect
 row identity and serialized trailing refreshes under the new store model. A name match alone
 cannot establish that assertions or manual journeys are equivalent.
+
+The [acceptance record](acceptance.md) identifies the measured app tree and open checks.
+The dashboard uses shared Answer and Progress components. Importing these from the Runs or
+Roadmap route would include both routes in the initial bundle. Keep the Hub styles ahead of
+the general stylesheet to preserve the cascade on dashboard headings and page spacing.
