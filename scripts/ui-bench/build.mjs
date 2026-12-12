@@ -1,0 +1,32 @@
+import {createRequire} from 'node:module'
+import {resolve} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {readFileSync,copyFileSync} from 'node:fs'
+
+const [name,dir] = process.argv.slice(2)
+if(!['base','solid'].includes(name)||!dir) throw Error('Expected base|solid path/to/app')
+const root=resolve(dir)
+const vite=await import(pathToFileURL(createRequire(resolve(root,'package.json')).resolve('vite')))
+const seen=new Set()
+const outDir=resolve('dist',name)
+await vite.build({
+ root, base:'./',
+ plugins:[{
+   name:'benchmark',enforce:'pre',
+   resolveId(id){ if(id.startsWith('@tauri-apps/')) return resolve('mock.js') },
+   transform(code,id){
+     for(const [file,fn,key] of [['TaskCard.tsx','TaskCard','cards'],['workItems.ts','taskExecution','execs']]){
+       if(!id.endsWith('/'+file)) continue
+       const pattern=new RegExp('function '+fn+'\\([^)]*\\)[^{]*\\{')
+       if(!pattern.test(code)) throw Error('Missing probe '+fn)
+       seen.add(fn)
+       return code.replace(pattern,'$& window.'+key+'++;')
+     }
+   }
+ }],
+ build:{outDir,emptyOutDir:true}
+})
+if(seen.size!==2) throw Error('Both probes are required')
+for(const file of ['index.html','driver.js']) copyFileSync(file,'dist/'+file)
+const html=readFileSync(outDir+'/index.html','utf8')
+if(!html.includes('type="module"')) throw Error('No app entry')
