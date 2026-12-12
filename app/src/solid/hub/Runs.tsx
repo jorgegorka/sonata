@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { t } from "../i18n";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { answerBody } from "../../answer";
@@ -25,6 +25,14 @@ import {
 } from "./shared";
 
 export function Answer(props: { session: SessionView }) {
+  // Start fresh when the same bot asks a different question.
+  return (
+    <Show keyed when={JSON.stringify([props.session.id, props.session.waiting_question_id])}>
+      {(_question) => <Reply session={props.session} />}
+    </Show>
+  );
+}
+function Reply(props: { session: SessionView }) {
   const api = useProjectApi(),
     _hub = useHub();
   const [text, set] = createSignal("");

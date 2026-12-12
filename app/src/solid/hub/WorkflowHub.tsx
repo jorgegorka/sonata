@@ -1,5 +1,5 @@
 import { createEffect, onSettled, Loading } from "solid-js";
-import { lazy, createSignal } from "solid-js";
+import { lazy, createSignal, untrack, Show } from "solid-js";
 import { t } from "../i18n";
 import { ofOtherProject, type SessionView, type WorkItem } from "../../api";
 import { NEW_DELIVERY_ROUTE } from "../../delivery";
@@ -46,7 +46,7 @@ const initial = (entry: Props["entry"]) =>
 export default function WorkflowHub(props: Props) {
   const api = useProjectApi();
 
-  const [page, setPage] = createSignal<Page>(initial(props.entry));
+  const [page, setPage] = createSignal<Page>(untrack(() => initial(props.entry)));
   const [filters, setFilters] = createSignal<Partial<Record<Page, Filter>>>({});
   const [trail, setTrail] = createSignal<{ page: Page; filter: Filter }[]>([]);
   const [creation, setCreation] = createSignal<TaskCreation | null>(null);
@@ -60,8 +60,8 @@ export default function WorkflowHub(props: Props) {
 
   createEffect(
     () => props.entry,
-    () => {
-      setPage(initial(props.entry));
+    (entry) => {
+      setPage(initial(entry));
       setTrail([]);
       setCreation(null);
     },
@@ -226,7 +226,11 @@ export default function WorkflowHub(props: Props) {
                   .filter((p) => p.controlled && p.delivery && p.status !== "completed" && p.status !== "cancelled")
                   .map((p) => p.id)}
                 actions={add}
-                dashboard={state.data ? <Dashboard /> : state.error ? <></> : <Feedback {...state} />}
+                dashboard={
+                  <Show when={!!state.data} fallback={state.error ? <></> : <Feedback {...state} />}>
+                    <Dashboard />
+                  </Show>
+                }
               />
             ) : page() === "definitions" ? (
               <>
@@ -284,14 +288,11 @@ export default function WorkflowHub(props: Props) {
               siblings={[]}
               onClose={() => setCreation(null)}
               onSaved={(item) => {
+                const feature = creation()?.feature;
                 setCreation(null);
                 reload();
                 if (item.workflow_run_id) go("runs", { selected: item.workflow_run_id });
-                else
-                  go(
-                    "roadmap",
-                    item.id && creation()!.feature ? { selected: creation()!.feature } : { view: "deliveries" },
-                  );
+                else go("roadmap", item.id && feature ? { selected: feature } : { view: "deliveries" });
               }}
             />
           )}

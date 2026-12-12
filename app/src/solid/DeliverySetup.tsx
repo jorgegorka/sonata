@@ -113,8 +113,8 @@ export default function DeliverySetup(props: Props) {
 
   // The check task's result comes in when the task finishes: read the check again whenever tasks change meanwhile.
   const running = () => view()?.check.status === "checking";
-  createEffect(running, () => {
-    if (!running()) return;
+  createEffect(running, (checking) => {
+    if (!checking) return;
     let disposed = false;
     let stop: (() => void) | undefined;
     api
@@ -634,9 +634,12 @@ function BotControls(props: {
   );
   const levels = () => effortOptions(effort(), props.edit.effort);
   let select: HTMLSelectElement | undefined;
-  createEffect(levels, () => {
-    if (select) select.value = props.edit.effort;
-  });
+  createEffect(
+    () => [levels(), props.edit.effort] as const,
+    ([, value]) => {
+      if (select) select.value = value;
+    },
+  );
   return (
     <>
       <select
@@ -686,22 +689,22 @@ function BotControls(props: {
 
 /** Who does a step: the user, or its bot with the job it does the step for, or as the workflow names it. */
 function StepWho(props: { doer: StepDoer<BotView> }) {
-  if (props.doer.kind === "approval") return <span class="delivery-route-who">{t("deliverySetup.youApprove")}</span>;
-  const how =
-    props.doer.kind === "job"
-      ? t(`deliverySetup.${props.doer.role}`)
-      : props.doer.bot && t("deliverySetup.setInWorkflow");
-  return (
-    <span class="delivery-route-who">
-      {props.doer.bot?.display_name ?? t("deliverySetup.noBot")}
-      {how && (
-        <>
-          {" "}
-          <span class="muted">{how}</span>
-        </>
-      )}
-    </span>
-  );
+  function label(doer: StepDoer<BotView>) {
+    if (doer.kind === "approval") return t("deliverySetup.youApprove");
+    const how = doer.kind === "job" ? t(`deliverySetup.${doer.role}`) : doer.bot && t("deliverySetup.setInWorkflow");
+    return (
+      <>
+        {doer.bot?.display_name ?? t("deliverySetup.noBot")}
+        {how && (
+          <>
+            {" "}
+            <span class="muted">{how}</span>
+          </>
+        )}
+      </>
+    );
+  }
+  return <span class="delivery-route-who">{label(props.doer)}</span>;
 }
 
 /** A checkbox, with what it means below it. */

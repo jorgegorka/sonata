@@ -61,6 +61,7 @@ it("disables the checkbox while saving", async () => {
   await render();
   await interact(async () => checkbox().click());
   expect(checkbox().disabled).toBe(true);
+  expect(checkbox().checked).toBe(false);
   await interact(async () => finish());
   expect(checkbox().checked).toBe(false);
 });

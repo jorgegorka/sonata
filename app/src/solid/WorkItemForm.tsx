@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, onSettled } from "solid-js";
+import { untrack, createEffect, onCleanup, onSettled } from "solid-js";
 import { createUniqueId, createSignal } from "solid-js";
 import { t } from "./i18n";
 import { Dialog, DialogHeader, Icon, PropertyButton } from "./ui";
@@ -49,14 +49,14 @@ export default function WorkItemForm(props: Props) {
   const [attempt, setAttempt] = createSignal(0);
   const [title, setTitle] = createSignal(props.creation.title ?? "");
   const [instructions, setInstructions] = createSignal(props.creation.instructions ?? "");
-  const [initialExecutor] = createSignal(() =>
+  const initialExecutor = untrack(() =>
     props.creation.executor
       ? `${props.creation.executor.kind}:${props.creation.executor.id}`
       : props.creation.drafted || props.creation.workflowOnly
         ? ""
         : `bot:${props.bots[0]?.id ?? ""}`,
   );
-  const [executor, setExecutor] = createSignal(initialExecutor());
+  const [executor, setExecutor] = createSignal(initialExecutor);
   const [manual, setManual] = createSignal(false);
   const [review, setReview] = createSignal<ReviewDepth>("one");
   const [dependencies, setDependencies] = createSignal<string[]>([]);
@@ -126,9 +126,9 @@ export default function WorkItemForm(props: Props) {
   let executorSelect!: HTMLSelectElement;
   // The selected option may arrive after the initial value.
   createEffect(
-    () => [workflows(), props.bots, executor()],
-    () => {
-      executorSelect.value = executor();
+    () => [workflows(), props.bots, executor()] as const,
+    ([, , value]) => {
+      executorSelect.value = value;
     },
   );
   const selectedBot = () => props.bots.find((b) => executor() === `bot:${b.id}`);
@@ -169,7 +169,7 @@ export default function WorkItemForm(props: Props) {
     files().length !== initialFiles.length ||
     files().some((file, i) => file !== initialFiles[i]) ||
     dependencies().length > 0 ||
-    executor() !== initialExecutor() ||
+    executor() !== initialExecutor ||
     depth() !== "one";
   async function requestClose() {
     if (inFlight || closing) return;

@@ -124,12 +124,22 @@ function nowText(now: DeliveryNow, t: Translate): string {
     // The bot is named by its handle alone: the dialog's words stay in its terminal, and the task's board card shows them.
     case "dialog":
       return now.round
-        ? t("overview.now.dialogRound", { bot: now.handle, step: now.step, round: now.round.round, max: now.round.max })
+        ? t("overview.now.dialogRound", {
+            bot: now.handle,
+            step: now.step,
+            round: now.round.round,
+            max: now.round.max,
+          })
         : t("overview.now.dialog", { bot: now.handle, step: now.step });
     // A bot whose terminal is not running: the task's chat says so, and restarts it.
     case "stuck":
       return now.round
-        ? t("overview.now.stuckRound", { bot: now.handle, step: now.step, round: now.round.round, max: now.round.max })
+        ? t("overview.now.stuckRound", {
+            bot: now.handle,
+            step: now.step,
+            round: now.round.round,
+            max: now.round.max,
+          })
         : t("overview.now.stuck", { bot: now.handle, step: now.step });
     case "approval":
       return t(now.changed ? "overview.now.approvalChanged" : "overview.now.approval");
@@ -244,8 +254,44 @@ export default function ProjectOverview(props: Props) {
       onError={props.onError}
     />
   );
+  const primary = () =>
+    !hasRoutes(props.workflows) ? (
+      <Button variant="primary" onClick={props.onWorkflows}>
+        <Icon name="plus" />
+        {t("overview.setup")}
+      </Button>
+    ) : hasSetup() === false ? (
+      <Button variant="primary" onClick={props.onDeliverySetup}>
+        <Icon name="settings" />
+        {t("overview.setupDelivery")}
+      </Button>
+    ) : hasSetup() ? (
+      <Button variant="primary" onClick={props.onNew}>
+        <Icon name="plus" />
+        {t("overview.newDelivery")}
+      </Button>
+    ) : null;
   const lessonList = <LessonsPanel lessons={allLessons()} onAnswer={lessonsAnswered} onError={props.onError} />;
-  return <>{content()}</>;
+  return (
+    <section class="page project-overview">
+      <PageHeader
+        title={t(props.dashboard ? "hub.dashboard" : "overview.title")}
+        description={t("overview.intro", { project: props.projectName ?? project.id })}
+        actions={
+          <>
+            <Button onClick={props.onBoard}>
+              <Icon name="board" />
+              {t("overview.openBoard")}
+            </Button>
+            {primary()}
+            {props.actions}
+          </>
+        }
+      />
+      {props.dashboard}
+      {content()}
+    </section>
+  );
   function content() {
     const data = overview(),
       error = failure(),
@@ -278,22 +324,6 @@ export default function ProjectOverview(props: Props) {
     const shown = opened()?.api === api ? opened() : null;
     const author = props.bots.find((b) => b.id === shown?.message?.sender);
     const routes = hasRoutes(props.workflows);
-    const primary = !routes ? (
-      <Button variant="primary" onClick={props.onWorkflows}>
-        <Icon name="plus" />
-        {t("overview.setup")}
-      </Button>
-    ) : setUp === false ? (
-      <Button variant="primary" onClick={props.onDeliverySetup}>
-        <Icon name="settings" />
-        {t("overview.setupDelivery")}
-      </Button>
-    ) : setUp ? (
-      <Button variant="primary" onClick={props.onNew}>
-        <Icon name="plus" />
-        {t("overview.newDelivery")}
-      </Button>
-    ) : null;
     const openResult = (delivery: DeliveryGlance) => {
       const ref = delivery.result;
       if (!ref) return;
@@ -328,22 +358,7 @@ export default function ProjectOverview(props: Props) {
       </li>
     );
     return (
-      <section class="page project-overview">
-        <PageHeader
-          title={t(props.dashboard ? "hub.dashboard" : "overview.title")}
-          description={t("overview.intro", { project: props.projectName ?? project.id })}
-          actions={
-            <>
-              <Button onClick={props.onBoard}>
-                <Icon name="board" />
-                {t("overview.openBoard")}
-              </Button>
-              {primary}
-              {props.actions}
-            </>
-          }
-        />
-        {props.dashboard}
+      <>
         {routes && setUp === false && <p class="overview-note muted">{t("overview.needsSetup")}</p>}
         {error != null && (
           <div class="error" role="alert">
@@ -370,7 +385,7 @@ export default function ProjectOverview(props: Props) {
                       <Icon name="workflow" />
                       <h2>{t("overview.emptyTitle")}</h2>
                       <p>{t("overview.emptyHint")}</p>
-                      {primary}
+                      {primary()}
                     </div>
                   ) : (
                     <ul class="delivery-list">
@@ -496,7 +511,7 @@ export default function ProjectOverview(props: Props) {
             {!props.dashboard && lessonList}
           </>
         )}
-      </section>
+      </>
     );
   }
 }

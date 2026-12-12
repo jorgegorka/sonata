@@ -28,7 +28,7 @@ export default function SettingsView(props: Props) {
   const [settings, setSettings] = createSignal<AppSettings | null>(null);
   const [hopLimit, setHopLimit] = createSignal("");
   const [saved, setSaved] = createSignal(false);
-  const [updatesSaving, setUpdatesSaving] = createSignal(false);
+  const [pendingUpdates, setPendingUpdates] = createSignal<boolean | null>(null);
   const [checkoutKept, setCheckoutKept] = createSignal<string[] | null>(null);
 
   const [exported, setExported] = createSignal<string | null>(null);
@@ -137,14 +137,14 @@ export default function SettingsView(props: Props) {
   }
 
   async function changeAutomaticUpdates(enabled: boolean) {
-    setUpdatesSaving(true);
+    setPendingUpdates(enabled);
     try {
       await api.setAutomaticUpdates(enabled);
       setSettings((s) => s && { ...s, automatic_updates: enabled });
     } catch (error) {
       props.onError(error);
     } finally {
-      setUpdatesSaving(false);
+      setPendingUpdates(null);
     }
   }
 
@@ -177,8 +177,8 @@ export default function SettingsView(props: Props) {
         <label class="updates-checkbox">
           <input
             type="checkbox"
-            checked={settings()!.automatic_updates}
-            disabled={updatesSaving()}
+            checked={pendingUpdates() ?? settings()!.automatic_updates}
+            disabled={pendingUpdates() !== null}
             aria-describedby="automatic-updates-hint"
             onChange={(event) => void changeAutomaticUpdates(event.target.checked)}
           />

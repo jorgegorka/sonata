@@ -4,7 +4,7 @@ import { useProjectApi } from "../context";
 import { createAction } from "../actions";
 import type { Change, Delivery, Feature, Milestone, Position } from "../../hub/types";
 import { matches, requirements, Search, Select, Status, Trace, useHub, useMounted, Views, type Hub } from "./shared";
-import { lazy } from "solid-js";
+import { lazy, Show, untrack } from "solid-js";
 const Graph = lazy(() => import("./Graph"));
 
 const positions: Position[] = ["now", "next", "later"];
@@ -66,6 +66,9 @@ function useChange() {
 function Editor(props: { feature?: Feature; milestone?: Milestone; isMilestone: boolean; close: () => void }) {
   const _hub2 = useHub(),
     { change, busy } = useChange();
+  // Snapshot the options with the draft. A Hub refresh must not replace the
+  // selected milestone or recreate checked dependencies halfway through an edit.
+  const { features, milestones } = untrack(() => ({ features: _hub2.features, milestones: _hub2.milestones }));
   const source = props.feature ?? props.milestone;
   function save(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
     event.preventDefault();
@@ -93,13 +96,13 @@ function Editor(props: { feature?: Feature; milestone?: Milestone; isMilestone: 
       <h2>{t(props.isMilestone ? "hub.milestone" : props.feature ? "workflows.edit" : "hub.new")}</h2>
       <label>
         {t("hub.title")}
-        <input autofocus name="title" value={source?.title} required pattern=".*\S.*" />
+        <input autofocus name="title" defaultValue={source?.title} required pattern=".*\S.*" />
       </label>
       {!props.isMilestone && (
         <>
           <label>
             {t("hub.description")}
-            <textarea name="description" rows={3} value={props.feature?.description} />
+            <textarea name="description" rows={3} defaultValue={props.feature?.description} />
           </label>
           <div class="hub-tools">
             <label>
@@ -122,7 +125,7 @@ function Editor(props: { feature?: Feature; milestone?: Milestone; isMilestone: 
               {t("hub.milestone")}
               <select name="milestone" value={props.feature?.milestone ?? ""}>
                 <option value="">—</option>
-                {_hub2.milestones.map((m) => (
+                {milestones.map((m) => (
                   <option value={m.id}>{m.title}</option>
                 ))}
               </select>
@@ -130,18 +133,18 @@ function Editor(props: { feature?: Feature; milestone?: Milestone; isMilestone: 
           </div>
           <label>
             {t("hub.starts")}
-            <input type="date" name="starts" value={props.feature?.starts ?? ""} />
+            <input type="date" name="starts" defaultValue={props.feature?.starts ?? ""} />
           </label>
         </>
       )}
       <label>
         {t("hub.target")}
-        <input type="date" name="target" value={source?.target ?? ""} />
+        <input type="date" name="target" defaultValue={source?.target ?? ""} />
       </label>
-      {!props.isMilestone && _hub2.features.some((f) => f.id !== props.feature?.id) && (
+      {!props.isMilestone && features.some((f) => f.id !== props.feature?.id) && (
         <fieldset>
           <legend>{t("hub.dependencies")}</legend>
-          {_hub2.features
+          {features
             .filter((f) => f.id !== props.feature?.id && (!f.archived_at || props.feature?.dependencies.includes(f.id)))
             .map((f) => (
               <label>
@@ -149,7 +152,7 @@ function Editor(props: { feature?: Feature; milestone?: Milestone; isMilestone: 
                   type="checkbox"
                   name="dependencies"
                   value={f.id}
-                  checked={props.feature?.dependencies.includes(f.id)}
+                  defaultChecked={props.feature?.dependencies.includes(f.id)}
                 />
 
                 {f.title}
@@ -320,6 +323,10 @@ function FeatureDetail(props: { feature: Feature }) {
 export default function Roadmap() {
   const h = useHub();
   const { busy, change } = useChange();
+  function editKey() {
+    const key = h.filter.selected;
+    return key && ["edit", "new", "milestone"].includes(key.split(":")[0]) ? key : undefined;
+  }
   const search = (
     <Search feature={h.filter.view === "deliveries"}>
       <Select
@@ -339,7 +346,31 @@ export default function Roadmap() {
         <button onClick={() => h.update({ selected: "milestone" })}>+ {t("hub.milestone")}</button>
       </div>
       {!h.filter.selected && search}
-      {content()}
+      <Show keyed when={editKey()} fallback={content()}>
+        {(key) => {
+          const [mode, id] = key.split(":");
+          const close = () => h.update({ selected: mode === "edit" ? id : undefined });
+          const feature = untrack(() => h.features.find((f) => f.id === id));
+          const milestone = untrack(() => h.milestones.find((m) => m.id === id));
+          return (
+            <article class="hub-sheet">
+              <button class="hub-close" onClick={close}>
+                {t("board.close")}
+              </button>
+              <Editor feature={feature} milestone={milestone} isMilestone={mode === "milestone"} close={close} />
+              {mode === "milestone" && id && (
+                <button
+                  class="danger"
+                  disabled={busy()}
+                  onClick={() => change({ kind: "remove_milestone", id }, close)}
+                >
+                  {t("workflows.delete")}
+                </button>
+              )}
+            </article>
+          );
+        }}
+      </Show>
     </>
   );
   function content() {
@@ -350,9 +381,8 @@ export default function Roadmap() {
         matches(q.search, f.title, f.description) &&
         (!q.status || q.status === "archived" || q.status === lane(f) || (q.status === "active" && !f.completed_at)),
     );
-    const selected = q.selected ?? "",
-      [mode, id] = selected.split(":");
-    const close = () => update({ selected: mode === "edit" ? id : undefined });
+    const selected = q.selected ?? "";
+    const close = () => update({ selected: undefined });
     const select = (selected: string) => update({ selected });
     const selectedFeature = features.find((f) => f.id === selected);
     const due = (f: Feature) => f.target ?? milestones.find((m) => m.id === f.milestone)?.target;
@@ -369,23 +399,7 @@ export default function Roadmap() {
             <button class="hub-close" onClick={close}>
               {t("board.close")}
             </button>
-            {selectedFeature ? (
-              <FeatureDetail feature={selectedFeature} />
-            ) : ["edit", "new", "milestone"].includes(mode) ? (
-              <Editor
-                feature={features.find((f) => f.id === id)}
-                milestone={milestones.find((m) => m.id === id)}
-                isMilestone={mode === "milestone"}
-                close={close}
-              />
-            ) : (
-              <p>{t("overview.loading")}</p>
-            )}
-            {mode === "milestone" && id && (
-              <button class="danger" disabled={busy()} onClick={() => change({ kind: "remove_milestone", id }, close)}>
-                {t("workflows.delete")}
-              </button>
-            )}
+            {selectedFeature ? <FeatureDetail feature={selectedFeature} /> : <p>{t("overview.loading")}</p>}
           </article>
         ) : (
           <>
@@ -454,7 +468,12 @@ export default function Roadmap() {
                                 disabled={busy() || !i}
                                 aria-label={t("hub.up")}
                                 onClick={() =>
-                                  change({ kind: "move", id: f.id, position: f.position, before: column[i - 1].id })
+                                  change({
+                                    kind: "move",
+                                    id: f.id,
+                                    position: f.position,
+                                    before: column[i - 1].id,
+                                  })
                                 }
                               >
                                 ↑
@@ -463,7 +482,12 @@ export default function Roadmap() {
                                 disabled={busy() || i === column.length - 1}
                                 aria-label={t("hub.down")}
                                 onClick={() =>
-                                  change({ kind: "move", id: f.id, position: f.position, before: column[i + 2]?.id })
+                                  change({
+                                    kind: "move",
+                                    id: f.id,
+                                    position: f.position,
+                                    before: column[i + 2]?.id,
+                                  })
                                 }
                               >
                                 ↓

@@ -8,6 +8,18 @@ const expected=EXPECTED_ROOT;
 const report=result=>fetch("/result",{method:"POST",body:JSON.stringify(result)});
 const fail=e=>report({error:e instanceof Error?e.message:e});
 const check=(condition,message)=>{if(!condition)throw Error(message)};
+// Wall time in the real debug WebView, including IPC and deserialization.
+// Keep these small SQLite profile measurements separate from the release fixture.
+async function measure(read){
+ const samples=[];
+ for(let i=0;i<20;i++){
+   const start=performance.now();
+   const rows=await read();
+   check(Array.isArray(rows)&&rows.length>0,"Expected populated profile");
+   samples.push(performance.now()-start);
+ }
+ return samples;
+}
 async function run(){
  const mode=await (await fetch("/phase")).text();
  const settings=await api.getSettings();
@@ -59,7 +71,11 @@ async function run(){
  const item=(await backend.listWorkItems()).find(w=>w.title==="Isolated task");
  check(item?.state==="pending","Task missing or unexpectedly started");
  stop();dispose();
- await report({workflow:record,item:item.id,events});
+ const ipcMs=mode==="read"?{
+   listWorkflows:await measure(backend.listWorkflows),
+   listWorkItems:await measure(backend.listWorkItems),
+ }:undefined;
+ await report({workflow:record,item:item.id,events,ipcMs});
 }
 window.addEventListener("error",event=>fail(event.message));
 window.addEventListener("unhandledrejection",event=>fail(event.reason));

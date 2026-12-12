@@ -1,12 +1,15 @@
-import BotForm from "./BotForm";
 import SettingsPage, { type SettingsTab } from "./SettingsPage";
-import SettingsView from "./SettingsView";
-import SkillsView from "./SkillsView";
-import SkillForm from "./SkillForm";
 import OnboardingView from "./OnboardingView";
-import DeliverySetup from "./DeliverySetup";
 import { lazy, Loading } from "solid-js";
 import WorkflowHub from "./hub/WorkflowHub";
+const BotForm = lazy(() => import("./BotForm"));
+const SettingsView = lazy(() => import("./SettingsView"));
+const SkillsView = lazy(() => import("./SkillsView"));
+const SkillForm = lazy(() => import("./SkillForm"));
+const DeliverySetup = lazy(() => import("./DeliverySetup"));
+const ArchiveView = lazy(() => import("./ArchiveView"));
+const BotsView = lazy(() => import("./BotsView"));
+const TasksView = lazy(() => import("./TasksView"));
 const WorkflowEditor = lazy(() => import("./WorkflowEditor"));
 import TaskForm from "./TaskForm";
 import type { TaskCreation } from "./WorkItemForm";
@@ -28,11 +31,8 @@ import i18n, { t } from "./i18n";
 import { Button, Icon } from "./ui";
 import UpdatePrompt from "./UpdatePrompt";
 import AboutView from "./AboutView";
-import ArchiveView from "./ArchiveView";
-import BotsView from "./BotsView";
 import ProjectsView from "./ProjectsView";
 import Rail from "./Rail";
-import TasksView from "./TasksView";
 
 type Page =
   | Selection
@@ -236,6 +236,7 @@ export default function App() {
             <Show when={app.selected()} keyed fallback={projects(false)}>
               {(project) => (
                 <ProjectContext value={project}>
+                  <Loading>
                   <Switch>
                     <Match when={page().kind === "board"}>
                       <Board
@@ -454,6 +455,7 @@ export default function App() {
                       />
                     </Match>
                   </Switch>
+                  </Loading>
                   <Show when={page()} keyed>
                     {(route) =>
                       route.kind === "editTask" && (

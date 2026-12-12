@@ -427,7 +427,15 @@ describe("one task creation interface", () => {
       route("large", "Dev: Large feature"),
     ];
     bridge.answers.preview_builtin_pack = () => ({
-      preview: { providers: [], can_add_new: true, can_replace: true, token: "t", skills: [], bots: [], workflows: [] },
+      preview: {
+        providers: [],
+        can_add_new: true,
+        can_replace: true,
+        token: "t",
+        skills: [],
+        bots: [],
+        workflows: [],
+      },
       changes: [],
       retired: [],
       unused: [],
@@ -457,7 +465,9 @@ describe("one task creation interface", () => {
     await fill(form().querySelector("textarea")!, "Child instructions");
     await click(form().querySelector<HTMLInputElement>("fieldset input")!);
     await click(button("Create task"));
-    expect(calls("create_work_item")[0]).toMatchObject({ input: { parent_id: "parent", depends_on: ["sibling"] } });
+    expect(calls("create_work_item")[0]).toMatchObject({
+      input: { parent_id: "parent", depends_on: ["sibling"] },
+    });
   });
 
   it("keeps drafts and attachments through delayed loading, a failure, and retry", async () => {
@@ -479,7 +489,9 @@ describe("one task creation interface", () => {
     await click(button("Retry"));
     expect(form().querySelectorAll(".chip")).toHaveLength(2);
     await click(button("Create task"));
-    expect(calls("create_work_item")[0]).toMatchObject({ input: { files: ["/tmp/report.txt", "/tmp/image.png"] } });
+    expect(calls("create_work_item")[0]).toMatchObject({
+      input: { files: ["/tmp/report.txt", "/tmp/image.png"] },
+    });
     expect(form()).toBeNull();
   });
 
@@ -709,6 +721,69 @@ describe("project workflow hub", () => {
     expect(calls("workflow_history").pop()).toMatchObject({ projectId: "second" });
   });
 
+  it("keeps a dashboard reply during refresh and clears it for a new question", async () => {
+    const waiting: SessionView = {
+      id: "waiting",
+      project_id: "default",
+      bot_id: "worker",
+      number: 1,
+      title: null,
+      provider_session_id: null,
+      session_config_version: null,
+      opened_by: null,
+      created_at: "t",
+      last_activity_at: "t",
+      archived_at: null,
+      waiting_question_id: "q",
+      waiting_options: [],
+      waiting_since: "t",
+      open_request_id: null,
+      seen_at: null,
+      status: "idle",
+    };
+    bridge.answers.list_sessions = () => [waiting];
+    bridge.answers.session_activity = () => [{ session_id: waiting.id, question: "Continue?" }];
+    await open();
+    const box = () => host.querySelector<HTMLTextAreaElement>(".hub-attention textarea")!;
+    box().closest("details")!.open = true;
+    await fill(box(), "In progress");
+    box().focus();
+    vi.useFakeTimers();
+    try {
+      await refresh();
+      await interact(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(box().value).toBe("In progress");
+      expect(document.activeElement).toBe(box());
+      await emit({ type: "session_updated", session: { ...waiting, waiting_question_id: "next" } });
+      expect(box().value).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a focused roadmap draft through an incoming work item refresh", async () => {
+    await open();
+    await click(button("New feature"));
+    const title = host.querySelector<HTMLInputElement>('input[name="title"]')!;
+    await fill(title, "In progress");
+    title.focus();
+    vi.useFakeTimers();
+    try {
+      const reads = calls("project_roadmap").length;
+      await refresh();
+      await interact(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(calls("project_roadmap")).toHaveLength(reads + 1);
+      expect(document.activeElement).toBe(title);
+      expect(title.value).toBe("In progress");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("plans a future feature independently and offers an explicit linked workflow form", async () => {
     let roadmap = blank as { features: unknown[]; milestones: never[]; deliveries: never[] };
     bridge.answers.project_roadmap = () => roadmap;
@@ -786,7 +861,10 @@ describe("project workflow hub", () => {
       revision: approved ? 8 : 7,
       control: { approved },
       tasks: [
-        { spec: { key: "first", title: "Button", acceptance_criteria: ["CSV:R1"], depends_on: [] }, state: "waiting" },
+        {
+          spec: { key: "first", title: "Button", acceptance_criteria: ["CSV:R1"], depends_on: [] },
+          state: "waiting",
+        },
       ],
     });
     bridge.answers.control_parts = ({ action }) => {

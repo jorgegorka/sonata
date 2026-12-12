@@ -33,6 +33,7 @@ export async function listen(name,cb){
 }
 export const getCurrentWebview=()=>({onDragDropEvent:async()=>()=>()=>{}})
 export const open=async()=>setup?null:"/test/work",ask=async()=>false,openUrl=async()=>{}
+window.refreshHub=()=>listeners.forEach(f=>f({payload:{type:'work_items_changed',project_id:'default'}}))
 window.subscriptions=()=>listeners.size
 window.registered=()=>registered.size
 window.send=(j,p='default')=>{
