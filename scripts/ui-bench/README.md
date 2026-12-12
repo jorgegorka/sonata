@@ -75,3 +75,31 @@ drawer and full-chat navigation, draft isolation across sessions, incoming messa
 panel navigation and real xterm instances. Each cycle checks the fixture's event listeners,
 outstanding timers, and created, attached and disposed terminals. Browser commands use the
 fixture bridge. The packaged native page and picker require separate checks.
+
+## Acceptance reports
+
+Run these commands after the paired builds and the long workload. Repack the standalone probe
+whenever you change either frontend or the workload. Use separate output paths for repeat runs.
+
+```sh
+python3 memory.py results/memory.jsonl
+python3 acceptance.py results/comparison.jsonl --soak results/long-run.jsonl
+```
+
+The memory check keeps one release WebView open for five minutes per build with 200 tasks per
+project. Each cycle types, sends events to both projects and reopens the drawer. Every fifth
+cycle also switches to the second project and back. The target cadence is one cycle per 2.5
+seconds. It records resident WebContent bytes after the drawer settles. The second-half median
+must stay within 10% of the reference. This separate sequential sample does not measure
+whole-system memory or the Rust process. Use `memory.py LOG --summary` to read an existing log.
+
+The acceptance script validates the order and completeness of the five paired rounds. It checks
+the CPU and frame limits, sampled RSS, unrelated task work and the soak counters. Evaluate
+drawer and startup materiality separately. The IPC smoke also captures 20 sequential reads
+of both the workflow list and the work item list on its reopened SQLite profile. Millisecond
+resolution may yield zero for a short request. These are development WebView measurements.
+
+For packaged Linux tests, `scripts/linux-smoke.py` invokes the WebKitGTK picker checks with
+a temporary HOME. The test checks a real file watcher against a synthetic Omarchy theme tree.
+It also types a profile, reloads the WebView, skips personalization, seeds the workspace
+directory via IPC, reloads again and finishes setup through the UI. No external provider is used.
