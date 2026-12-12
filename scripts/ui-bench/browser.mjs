@@ -70,6 +70,30 @@ for(const [engine,browser] of [['chrome',chromium],['webkit',webkit]]){
    assert.deepEqual(errors,[])
    continue
  }
+ if(process.argv[3]==='hub'){
+   p.setDefaultTimeout(4500)
+   p.on('pageerror',e=>console.error(e))
+   await p.goto('https://probe.test/index.html?'+name+',50#capture')
+   for(let page=1; page<8; page++){
+     console.log(engine,page)
+     await p.locator('.hub-nav button').nth(page).click()
+     const search=p.locator('.hub-tools input[type=search]')
+     await search.click()
+     await p.keyboard.type('draft',{delay:30})
+     assert.equal(await search.inputValue(),'draft')
+     if(page===1){
+       await p.locator('.hub-content .primary').first().click()
+       await p.locator('.hub-form input[name=title]').fill('Feature')
+       await p.locator('.hub-close').click()
+       await p.locator(".hub-back").click()
+       assert.equal(await search.inputValue(),'draft')
+     }
+   }
+   await p.locator('.hub-nav button').nth(1).click()
+   assert.equal(await p.locator('.hub-tools input[type=search]').inputValue(),'draft')
+   assert.deepEqual(errors,[])
+   continue
+ }
  if(process.argv[3]==='forms'){
    p.setDefaultTimeout(4500)
    p.on('pageerror',e=>console.error(e))

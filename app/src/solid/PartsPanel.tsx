@@ -1,4 +1,4 @@
-import { onSettled } from "solid-js";
+import { createEffect, onSettled } from "solid-js";
 import { createRead, subscribe } from "./resources";
 import { createSignal } from "solid-js";
 import { t } from "./i18n";
@@ -11,19 +11,27 @@ import PlanReviewDetails from "./PlanReviewDetails";
 import ReceiptDetails from "./ReceiptDetails";
 import { opensPrograms } from "../files";
 
-export function usePartsPlans(onError: (error: unknown) => void, selected?: string[]) {
+export function usePartsPlans(onError: (error: unknown) => void, selected?: () => string[] | undefined) {
   const api = useProjectApi();
   const [plans, setPlans] = createSignal<Orchestration[]>([]);
   const { refresh: reload } = createRead(
-    () => (selected ? Promise.all(selected.map((id) => api.planDetail(id))) : api.listOrchestrations()),
+    () => {
+      const ids = selected?.();
+      return ids ? Promise.all(ids.map((id) => api.planDetail(id))) : api.listOrchestrations();
+    },
     (rows) =>
       setPlans(
         (rows ?? []).filter((r) => r.control && (r.status === "active" || r.control.plan_review?.history.length)),
       ),
     onError,
   );
+  createEffect(
+    () => JSON.stringify(selected?.()),
+    () => {
+      void reload();
+    },
+  );
   onSettled(() => {
-    void reload();
     return subscribe(
       api.onUiEvent,
       (event) => {

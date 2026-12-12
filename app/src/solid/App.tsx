@@ -1,5 +1,6 @@
+import DeliverySetup from "./DeliverySetup";
 import { lazy, Loading } from "solid-js";
-import WorkflowsView from "./WorkflowsView";
+import WorkflowHub from "./hub/WorkflowHub";
 const WorkflowEditor = lazy(() => import("./WorkflowEditor"));
 import TaskForm from "./TaskForm";
 import type { TaskCreation } from "./WorkItemForm";
@@ -29,7 +30,8 @@ import TasksView from "./TasksView";
 
 type Page =
   | Selection
-  | { kind: "overview" | "board" | "workflows" | "bots" | "tasks" | "archive" | "settings" | "about" | "onboarding" }
+  | { kind: "overview" | "board" | "bots" | "tasks" | "archive" | "settings" | "about" | "onboarding" }
+  | { kind: "workflows"; definitions?: boolean }
   | { kind: "projects"; adding: boolean }
   | { kind: "delivery" | "editBot" | "editTask" | "editWorkflow"; id: string };
 
@@ -206,13 +208,49 @@ export default function App() {
                     <Match when={selection()} keyed>
                       {(route) => <Conversation {...conversation} selection={route} />}
                     </Match>
-                    <Match when={page().kind === "workflows"}>
-                      <WorkflowsView
+                    <Match when={page().kind === "delivery" && page()} keyed>
+                      {(route) => {
+                        if (route.kind !== "delivery") return null;
+                        const target = app.storeFor(route.id);
+                        if (!target) return projects(false);
+                        return (
+                          <ProjectContext value={target}>
+                            <DeliverySetup
+                              project={app.projects.byId[target.id]}
+                              bots={target.bots.list()}
+                              workflows={target.workflows.list()}
+                              providers={app.providers()}
+                              chatting={target.sessions
+                                .list()
+                                .filter((s) => !s.archived_at)
+                                .map((s) => s.bot_id)}
+                              onBotSaved={(bot) => target.dispatch({ type: "bot_updated", bot })}
+                              onBack={() => navigate({ kind: "projects", adding: false })}
+                              onOpenTask={(itemId) => {
+                                app.select(target.id);
+                                setOpening({ itemId });
+                                navigate({ kind: "board" });
+                              }}
+                            />
+                          </ProjectContext>
+                        );
+                      }}
+                    </Match>
+                    <Match when={["overview", "workflows"].includes(page().kind)}>
+                      <WorkflowHub
+                        entry={page() as { kind: "overview" } | { kind: "workflows"; definitions?: boolean }}
+                        projectName={app.projects.byId[project.id]?.name}
+                        sessions={project.sessions.list()}
+                        onError={fail}
+                        onBoard={() => navigate({ kind: "board" })}
+                        onOpenTask={(item) => {
+                          setOpening({ itemId: item.id });
+                          navigate({ kind: "board" });
+                        }}
                         workflows={project.workflows.list()}
                         bots={project.bots.list()}
                         onNew={() => navigate({ kind: "editWorkflow", id: "" })}
                         onEdit={(id) => navigate({ kind: "editWorkflow", id })}
-                        onRun={(id) => createTask({ executor: { kind: "workflow", id } })}
                         onDeliverySetup={() => navigate({ kind: "delivery", id: project.id })}
                         onImported={() => {
                           void project.refresh();
@@ -230,7 +268,7 @@ export default function App() {
                     <Match when={page().kind === "editWorkflow" && page()} keyed>
                       {(route) => {
                         if (route.kind !== "editWorkflow") return null;
-                        const close = () => navigate({ kind: "workflows" });
+                        const close = () => navigate({ kind: "workflows", definitions: true });
                         return (
                           <Loading>
                             <WorkflowEditor

@@ -12,6 +12,7 @@ export async function invoke(cmd,a={}){
  case 'get_session_messages':return messages(a.sessionId)
  case 'get_paused':return false
  case 'project_overview':return {deliveries:[],earlier:[],needs_you:[],waiting:[]}
+ case 'lessons':case 'problems':case 'workflow_history':return []
  case 'project_hub':return {runs:[],specs:[],reviews:[],plans:[]}
  case 'project_roadmap':return {features:[],milestones:[],deliveries:[]}
  default:return cmd.startsWith('list_')||['session_activity','session_glances','detect_providers','usage_limits'].includes(cmd)?[]:null
