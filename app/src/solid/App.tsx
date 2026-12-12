@@ -1,3 +1,6 @@
+import { lazy, Loading } from "solid-js";
+import WorkflowsView from "./WorkflowsView";
+const WorkflowEditor = lazy(() => import("./WorkflowEditor"));
 import TaskForm from "./TaskForm";
 import type { TaskCreation } from "./WorkItemForm";
 import { gridColumns } from "../browser";
@@ -28,7 +31,7 @@ type Page =
   | Selection
   | { kind: "overview" | "board" | "workflows" | "bots" | "tasks" | "archive" | "settings" | "about" | "onboarding" }
   | { kind: "projects"; adding: boolean }
-  | { kind: "delivery" | "editBot" | "editTask"; id: string };
+  | { kind: "delivery" | "editBot" | "editTask" | "editWorkflow"; id: string };
 
 export default function App() {
   const [error, setError] = createSignal<string | null>(null);
@@ -41,6 +44,7 @@ export default function App() {
   });
   const updates = createUpdates(() => !!app.settings());
   const panel = createBrowserController(app.selected, selection, () => updateIsVisible(updates()), fail);
+  const [opening, setOpening] = createSignal<{ itemId?: string; sessionId?: string } | null>(null);
   let sequence = 0;
   const [creation, setCreation] = createSignal<TaskCreation | null>(null);
   function createTask(input: Omit<TaskCreation, "id">) {
@@ -135,7 +139,7 @@ export default function App() {
             boardOpen={page().kind === "board"}
             botsOpen={["bots", "editBot"].includes(page().kind)}
             overviewOpen={page().kind === "overview"}
-            workflowsOpen={page().kind === "workflows"}
+            workflowsOpen={["workflows", "editWorkflow"].includes(page().kind)}
             tasksOpen={["tasks", "editTask"].includes(page().kind)}
             archiveOpen={page().kind === "archive"}
             settingsOpen={page().kind === "settings"}
@@ -192,6 +196,8 @@ export default function App() {
                         paused={app.paused()}
                         limits={app.limits()}
                         onError={fail}
+                        opening={opening()}
+                        onOpened={() => setOpening(null)}
                         creation={creation()}
                         onCloseCreation={() => setCreation(null)}
                         onCreate={(parent) => createTask({ parent })}
@@ -199,6 +205,50 @@ export default function App() {
                     </Match>
                     <Match when={selection()} keyed>
                       {(route) => <Conversation {...conversation} selection={route} />}
+                    </Match>
+                    <Match when={page().kind === "workflows"}>
+                      <WorkflowsView
+                        workflows={project.workflows.list()}
+                        bots={project.bots.list()}
+                        onNew={() => navigate({ kind: "editWorkflow", id: "" })}
+                        onEdit={(id) => navigate({ kind: "editWorkflow", id })}
+                        onRun={(id) => createTask({ executor: { kind: "workflow", id } })}
+                        onDeliverySetup={() => navigate({ kind: "delivery", id: project.id })}
+                        onImported={() => {
+                          void project.refresh();
+                          void app.refreshSkills();
+                        }}
+                        onRequested={(sent) => {
+                          project.receive({ type: "session_added", session: sent.session });
+                          project.receive({ type: "message_added", message: sent.message });
+                          if (app.selected() !== project) return;
+                          setOpening({ sessionId: sent.session.id });
+                          navigate({ kind: "board" });
+                        }}
+                      />
+                    </Match>
+                    <Match when={page().kind === "editWorkflow" && page()} keyed>
+                      {(route) => {
+                        if (route.kind !== "editWorkflow") return null;
+                        const close = () => navigate({ kind: "workflows" });
+                        return (
+                          <Loading>
+                            <WorkflowEditor
+                              workflow={project.workflows.byId[route.id] ?? null}
+                              bots={project.bots.list()}
+                              otherNames={project.workflows
+                                .list()
+                                .filter((w) => w.id !== route.id)
+                                .map((w) => w.name)}
+                              onCancel={close}
+                              onSaved={() => {
+                                void project.reloadWorkflows();
+                                close();
+                              }}
+                            />
+                          </Loading>
+                        );
+                      }}
                     </Match>
                     <Match when={page().kind === "about"}>
                       <AboutView onError={fail} />

@@ -128,7 +128,7 @@ export function createProjectStore(id: string, fail: Fail, backend = projectApi(
     if (conversation) void history.refresh();
   }
   return { id, api: scoped, sessions, bots, tasks, workflows, items, threads, messages, drafts, updateDraft,
-    receive, dispatch, refresh, openConversation, reloadItems: work.refresh, reloadTasks: taskRead.refresh, loaded, error };
+    receive, dispatch, refresh, openConversation, reloadItems: work.refresh, reloadTasks: taskRead.refresh, reloadWorkflows: workflowRead.refresh, loaded, error };
 }
 
 export type ProjectStore = ReturnType<typeof createProjectStore>;
@@ -196,5 +196,5 @@ export function createApplication(fail: Fail, backend = api, scope = projectApi)
     return stores.get(id)?.store.sessions.list().some(s => !s.archived_at && (s.waiting_since || s.status === "needs_attention"));
   }
   return { projects, selected, select, ready, skills, settings, providers, paused, limits, receive, needsAttention,
-    refreshProjects: projectsRead.refresh, refreshSettings: settingsRead.refresh, checkProviders: providerRead.refresh };
+    refreshProjects: projectsRead.refresh, refreshSkills: skillsRead.refresh, refreshSettings: settingsRead.refresh, checkProviders: providerRead.refresh };
 }

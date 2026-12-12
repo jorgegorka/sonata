@@ -1,3 +1,4 @@
+import { createEffect } from "solid-js";
 import PartsPanel, { usePartsPlans } from "./PartsPanel";
 import WorkItemReceipts from "./WorkItemReceipts";
 import { mayPublish, TaskPublication } from "./PublicationPanel";
@@ -25,6 +26,8 @@ interface Props extends ConversationActions {
   paused: boolean;
   limits: UsageLimit[];
 
+  opening?: { sessionId?: string; itemId?: string } | null;
+  onOpened?: () => void;
   creation: TaskCreation | null;
   onCloseCreation: () => void;
   onCreate: (parent?: WorkItem) => void;
@@ -111,6 +114,18 @@ export function WorkBoard(
   );
   const columns = createMemo(() =>
     (Object.keys(labels) as Column[]).filter((key) => (key !== "pending" || pending()) && (key !== "done" || done())),
+  );
+  createEffect(
+    () => {
+      const next = props.opening;
+      if (!next) return;
+      return next.itemId ? model.byId().get(next.itemId) : model.forSession(next.sessionId ?? "");
+    },
+    (row) => {
+      if (!row) return;
+      setSelected(row.id);
+      props.onOpened?.();
+    },
   );
   const active = createMemo(() => model.byId().get(selected() ?? ""));
   const open = (item: WorkItem) => setSelected(item.id);

@@ -41,3 +41,18 @@ a two-step fixture in Chrome and WebKit. It checks continuous typing into the in
 mouse dragging, arrow-key movement, saving a definition, reloading, adding a step, deleting it,
 drawing a connection and editing its outcome. This test stores its own JSON in an ephemeral browser
 context. Tauri and SQLite compatibility must be verified separately.
+
+## Real workflow storage
+
+On a macOS development host, build sbot and sonata-app in the debug profile, set
+SONATA_HERDR_BIN to the local Herdr executable, leave localhost port 1420 available and
+run `node persistence.mjs` here. The test makes fresh data and bot directories, verifies
+them from inside the main Tauri webview and pauses workers before setup. It captures
+ui-event notifications, edits a workflow through the Solid inspector, creates a pending
+task, exits, starts a new process and compares the stored workflow and task. It uses
+Sonata's debug executable, without a provider run or release bundle.
+
+SOL-11 passed on macOS arm64 with the debug Tauri app. The write phase received paused,
+two workflows_changed events and work_items_changed. The second launch returned the identical
+edited definition, positions, timestamps and pending task ID. The Solid candidate passed 811
+tests including 791 original cases. Workflow execution and independent review remain open.
