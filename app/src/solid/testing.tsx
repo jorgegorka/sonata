@@ -4,13 +4,21 @@ import { api } from "../api";
 import { ProjectContext } from "./context";
 import { createProjectStore } from "./stores";
 
+const roots = new WeakMap<HTMLElement, () => void>();
 export function mountView(host: HTMLElement, view: () => JSX.Element) {
+  roots.get(host)?.();
   const dispose = render(() => {
     const project = createProjectStore("default", error => { throw error; }, api);
     return <ProjectContext value={project}>{view()}</ProjectContext>;
   }, host);
   flush();
-  return dispose;
+  const cleanup = () => {
+    if (roots.get(host) !== cleanup) return;
+    roots.delete(host);
+    dispose();
+  };
+  roots.set(host, cleanup);
+  return cleanup;
 }
 
 export function markup(view: () => JSX.Element) {

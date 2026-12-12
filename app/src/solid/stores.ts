@@ -128,7 +128,7 @@ export function createProjectStore(id: string, fail: Fail, backend = projectApi(
     if (conversation) void history.refresh();
   }
   return { id, api: scoped, sessions, bots, tasks, workflows, items, threads, messages, drafts, updateDraft,
-    receive, dispatch, refresh, openConversation, reloadItems: work.refresh, loaded, error };
+    receive, dispatch, refresh, openConversation, reloadItems: work.refresh, reloadTasks: taskRead.refresh, loaded, error };
 }
 
 export type ProjectStore = ReturnType<typeof createProjectStore>;
