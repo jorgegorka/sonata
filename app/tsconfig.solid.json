@@ -2,6 +2,7 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "jsx": "preserve",
+    "types": ["vite/client"],
     "jsxImportSource": "@solidjs/web"
   },
   "include": ["src/solid", "src/pickbox", "locales"],
