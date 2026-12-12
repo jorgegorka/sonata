@@ -1,3 +1,4 @@
+import Board from "./Board";
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import { api } from "../api";
 import { errorMessage } from "../errors";
@@ -87,6 +88,7 @@ export default function App() {
           <Show when={app.selected()} keyed fallback={projects(false)}>
             {project => <ProjectContext value={project}>
               <Switch>
+                <Match when={page().kind === "board"}><Board paused={app.paused()} limits={app.limits()} onError={fail} onCreate={() => navigate({kind:"board"})} /></Match>
                 <Match when={page().kind === "about"}><AboutView onError={fail} /></Match>
                 <Match when={page().kind === "projects" && page()} keyed>
                   {route => projects(route.kind === "projects" && route.adding)}

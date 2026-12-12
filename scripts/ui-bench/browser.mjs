@@ -20,6 +20,32 @@ for(const [engine,browser] of [['chrome',chromium],['webkit',webkit]]){
    return url.origin==='https://probe.test' && /^\/[\w./-]+$/.test(url.pathname)?r.fulfill({path:'dist'+url.pathname}):r.abort()
  })
  await p.addInitScript(()=>Object.assign(window,JSON.parse(sessionStorage.options??'{}')))
+ if(process.argv[3]==='board'){
+   p.setDefaultTimeout(5000)
+   p.on('pageerror',e=>console.error(e))
+   await p.goto('https://probe.test/index.html?'+name+',200#capture')
+   await p.locator('.rail-board').click()
+   await p.locator('.task-title').first().waitFor()
+   assert.equal(await p.locator('.task-card').count(),200)
+   await p.screenshot({path:out+'/'+engine+'-board.png'})
+   const post=project=>p.evaluate(async project=>{
+     window.cards=window.execs=0
+     for(let i=0;i<10;i++)window.send(200+i,project)
+     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+     return [window.cards,window.execs]
+   },project)
+   const background=await post("second")
+   const active=await post("default")
+   console.log({background,active})
+   assert.deepEqual(background,[0,0])
+   assert.equal(active[1],10)
+   await p.locator('.task-title').first().click()
+   await p.locator('.drawer').waitFor()
+   await p.locator('.drawer [aria-label="Close"]').click()
+   await p.locator('.drawer').waitFor({state:'detached'})
+   assert.deepEqual(errors,[])
+   continue
+ }
  if(name==='shell'){
    p.setDefaultTimeout(4500)
    p.on("pageerror", e => console.error(e))
