@@ -16,5 +16,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "locales"]
+  "include": ["src", "locales"],
+  "exclude": ["src/solid"]
 }

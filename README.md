@@ -551,7 +551,7 @@ Check the manifest with `omarchy plugin validate .`. Remove the button with `oma
 
 ## Build from source
 
-You need stable Rust (CI uses 1.100.0), Node.js 20.19+, 22.12+ or 24+, and platform build tools.
+You need stable Rust (CI uses 1.100.0), Node.js 22.12 or later, and platform build tools.
 On Mac, install Xcode Command Line Tools. On Ubuntu/Debian:
 
 ```sh

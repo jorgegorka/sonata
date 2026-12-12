@@ -10,7 +10,7 @@ const vite=await import(pathToFileURL(createRequire(resolve(root,'package.json')
 const seen=new Set()
 const outDir=resolve('dist',name)
 await vite.build({
- root, base:'./',
+ root, ...(name==='solid'?{configFile:resolve(root,'vite.solid.ts')}:{}), base:'./',
  plugins:[{
    name:'benchmark',enforce:'pre',
    resolveId(id){ if(id.startsWith('@tauri-apps/')) return resolve('mock.js') },
