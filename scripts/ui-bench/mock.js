@@ -25,9 +25,16 @@ export async function invoke(cmd,a={}){
  default:return cmd.startsWith('list_')||['session_activity','session_glances','detect_providers','usage_limits'].includes(cmd)?[]:null
  }
 }
-export async function listen(name,cb){if(name==='ui-event')listeners.add(cb);return ()=>listeners.delete(cb)}
+const registered=new Set()
+export async function listen(name,cb){
+ registered.add(cb)
+ if(name==='ui-event')listeners.add(cb)
+ return ()=>{registered.delete(cb);listeners.delete(cb)}
+}
 export const getCurrentWebview=()=>({onDragDropEvent:async()=>()=>()=>{}})
 export const open=async()=>setup?null:"/test/work",ask=async()=>false,openUrl=async()=>{}
+window.subscriptions=()=>listeners.size
+window.registered=()=>registered.size
 window.send=(j,p='default')=>{
  const post=payload=>listeners.forEach(f=>f({payload}))
  post({type:'session_status',session_id:p+'-'+(1+j%(size-1)),status:'starting',project_id:p})

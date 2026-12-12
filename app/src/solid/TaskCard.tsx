@@ -100,7 +100,7 @@ const bare = (bots: BotView[], botId: string) => bots.find((b) => b.id === botId
 export default function TaskCard(props: Props) {
   const tone = () =>
     props.task.kind === "orchestration" && props.task.column === "needs_you" ? "waits" : toneOf(props.task.kind);
-  const title = () => sessionLabel(props.task.root, props.sessions, props.bots, t);
+  const title = createMemo(() => sessionLabel(props.task.root, props.sessions, props.bots, t));
   return (
     <article class={`task-card ${props.task.column}`}>
       <div class="task-card-head">

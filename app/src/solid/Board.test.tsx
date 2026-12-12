@@ -49,6 +49,7 @@ const s = (id: string, bot_id: string, extra: Partial<SessionView> = {}): Sessio
 });
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => [] }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) }));
 const nothing = () => {};
 const empty: BoardData = { activity: {}, glances: {}, attentionSince: {} };
 

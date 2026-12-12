@@ -10,12 +10,16 @@ const vite=await import(pathToFileURL(createRequire(resolve(root,'package.json')
 const seen=new Set()
 const outDir=resolve('dist',name)
 await vite.build({
- root, ...(name!=='base'?{configFile:resolve(root,'vite.solid.ts')}:{}), base:'./',
+ root, ...(name!=='base'?{configFile:resolve(root,'vite.config.ts')}:{}), base:'./',
  plugins:[{
    name:'benchmark',enforce:'pre',
    resolveId(id){ if(id.startsWith('@tauri-apps/')) return resolve('mock.js') },
    load(id){if(name==='flow'&&id.endsWith('/solid/main.tsx'))return readFileSync('flow.tsx','utf8')},
    transform(code,id){
+     if(name==='solid'&&id.endsWith('/solid/TerminalView.tsx')){
+       return code.replace('instance.open(host);','instance.open(host);window.openTerminals++;')
+         .replace('instance.dispose();','instance.dispose();window.closedTerminals++;')
+     }
      for(const [file,fn,key] of [['TaskCard.tsx','TaskCard','cards'],['workItems.ts','taskExecution','execs']]){
        if(!id.endsWith('/'+file)) continue
        const pattern=new RegExp('function '+fn+'\\([^)]*\\)[^{]*\\{')

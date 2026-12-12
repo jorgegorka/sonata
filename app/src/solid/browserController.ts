@@ -12,13 +12,15 @@ export function createBrowserController(
   route: Accessor<Selection | null>,
   blocked: Accessor<boolean>,
   fail: (e: unknown) => void,
+  archiving: Accessor<string | null> = () => null,
 ) {
   const [state, set] = createSignal(initialBrowser(panelStorage()));
   const dispatch = (action: BrowserAction) => set((previous) => browserReducer(previous, action));
   const shown = createMemo(() => state().open && !!route() && !blocked());
   const target = createMemo(() => {
     const project = selected();
-    return project && pickTarget(route(), project.sessions.list(), project.bots.list(), null, t);
+    const chat = route();
+    return project && chat && pickTarget(chat, project.sessions.list(), project.bots.list(), archiving(), t);
   });
   const label = createMemo(() => (target() ? t("pick.to", { target: target()!.label }) : null));
   let pending = false;

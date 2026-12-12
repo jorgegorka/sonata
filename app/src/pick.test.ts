@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { BotView, PickedElement, SessionView } from "./api";
-import i18n from "./i18n";
+import i18n from "./solid/i18n";
 import {
   PICK_INTRO,
   PendingSessions,

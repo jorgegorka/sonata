@@ -18,7 +18,9 @@ async function run(){
  if(mode==="write"){
    check(!settings.setup_done&&!settings.bots_exist,"Expected pristine profile");
    await api.setPaused(true);
+   await api.setAutomaticUpdates(false);
    await api.finishSetup(null);
+   await api.finishOnboarding();
  }
  check(await api.getPaused(),"Worker not paused");
  const bots=await backend.listBots();

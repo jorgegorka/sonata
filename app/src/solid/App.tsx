@@ -52,7 +52,9 @@ export default function App() {
     return isChat(route) ? route : null;
   });
   const updates = createUpdates(() => !!app.settings());
-  const panel = createBrowserController(app.selected, selection, () => updateIsVisible(updates()), fail);
+  const [archiving, setArchiving] = createSignal<string | null>(null);
+  const [followed, setFollowed] = createSignal<string | undefined>(undefined);
+  const panel = createBrowserController(app.selected, selection, () => updateIsVisible(updates()), fail, archiving);
   const [opening, setOpening] = createSignal<{ itemId?: string; sessionId?: string } | null>(null);
   let sequence = 0;
   const [creation, setCreation] = createSignal<TaskCreation | null>(null);
@@ -63,12 +65,19 @@ export default function App() {
   createEffect(
     () => [app.selected()?.id, page().kind] as const,
     ([, kind]) => {
-      if (kind !== "board") setCreation(null);
+      if (kind !== "board") {
+        setCreation(null);
+        setOpening(null);
+      }
     },
   );
   const conversation: ConversationActions = {
     onError: fail,
     onOpen: navigate,
+    onArchiving: setArchiving,
+    get focusSession() {
+      return followed();
+    },
     onProposal: (proposal) => {
       const flow = app
         .selected()
@@ -109,6 +118,7 @@ export default function App() {
     };
   });
   function select(id: string) {
+    setFollowed(undefined);
     app.select(id);
     navigate({ kind: "overview" });
   }
@@ -295,6 +305,7 @@ export default function App() {
                           project.receive({ type: "session_added", session: sent.session });
                           project.receive({ type: "message_added", message: sent.message });
                           if (app.selected() !== project) return;
+                          setFollowed(sent.session.id);
                           setOpening({ sessionId: sent.session.id });
                           navigate({ kind: "board" });
                         }}

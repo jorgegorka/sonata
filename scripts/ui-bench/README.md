@@ -52,7 +52,26 @@ ui-event notifications, edits a workflow through the Solid inspector, creates a 
 task, exits, starts a new process and compares the stored workflow and task. It uses
 Sonata's debug executable, without a provider run or release bundle.
 
-SOL-11 passed on macOS arm64 with the debug Tauri app. The write phase received paused,
-two workflows_changed events and work_items_changed. The second launch returned the identical
-edited definition, positions, timestamps and pending task ID. The Solid candidate passed 811
-tests including 791 original cases. Workflow execution and independent review remain open.
+Pass a clean checkout's app path at de25fbf as the argument to also verify rollback.
+The Rust integration test opens this disposable database and uses the existing fake runtime to
+finish a run from the exact saved definition. It restores the pause before exiting. The reference
+build reopens the profile, checks the finished session and messages, opens Pending, and opens the
+edited definition in the original editor. The probe adds assertions in memory without modifying
+the checkout. Keep the temporary profile paths printed by the script for local inspection.
+
+## Interaction and lifetime checks
+
+After building the Solid fixture, run each check using the Playwright installation above.
+
+```sh
+node browser.mjs solid forms
+node browser.mjs solid admin
+node browser.mjs solid hub
+node soak.mjs 1800 results/long-run.jsonl
+```
+
+The soak must use a new log path. It runs in WebKit with two 200-task projects and exercises
+drawer and full-chat navigation, draft isolation across sessions, incoming messages, browser
+panel navigation and real xterm instances. Each cycle checks the fixture's event listeners,
+outstanding timers, and created, attached and disposed terminals. Browser commands use the
+fixture bridge. The packaged native page and picker require separate checks.

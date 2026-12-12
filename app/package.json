@@ -11,40 +11,31 @@
     "bundle": "sh scripts/bundle.sh",
     "bundle:unsigned": "sh scripts/bundle.sh --unsigned",
     "dmg": "sh scripts/make-dmg.sh",
-    "dmg:unsigned": "env -u APPLE_SIGNING_IDENTITY -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH sh scripts/make-dmg.sh",
-    "solid:dev": "vite --config vite.solid.ts",
-    "solid:build": "tsc -p tsconfig.solid.json && vite build --config vite.solid.ts",
-    "solid:test": "vitest run --config vite.solid.ts"
+    "dmg:unsigned": "env -u APPLE_SIGNING_IDENTITY -u APPLE_ID -u APPLE_PASSWORD -u APPLE_TEAM_ID -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH sh scripts/make-dmg.sh"
   },
   "dependencies": {
     "@dagrejs/dagre": "^1.1.8",
+    "@dschz/solid-flow": "1.0.1",
+    "@solidjs/web": "2.0.5",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.1",
     "@tauri-apps/plugin-opener": "^2.7.0",
     "@xterm/xterm": "^5.5.0",
-    "@xyflow/react": "^12.12.1",
-    "i18next": "^23",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-i18next": "^15",
-    "react-markdown": "^9",
+    "i18next": "26.3.4",
     "remark-gfm": "^4",
-    "solid-js": "2.0.5",
-    "@solidjs/web": "2.0.5",
-    "@dschz/solid-flow": "1.0.1",
     "remark-parse": "11.0.0",
     "remark-rehype": "11.1.2",
+    "solid-js": "2.0.5",
     "unified": "11.0.5"
   },
   "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
     "@tauri-apps/cli": "^2",
-    "@types/react": "^18.3.3",
-    "@types/react-dom": "^18.3.0",
+    "@types/node": "26.6.5",
     "happy-dom": "^21.0.4",
     "typescript": "^5.5.3",
     "vite": "8.4.2",
-    "vitest": "^4.1.12",
-    "@solidjs/vite-plugin": "3.0.1"
+    "vitest": "^4.1.12"
   },
   "license": "MIT",
   "engines": {

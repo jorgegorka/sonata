@@ -26,8 +26,6 @@ jobs:
       - run: npm --prefix app ci --engine-strict
       - run: npm --prefix app test
       - run: npm --prefix app run build
-      - run: npm --prefix app run solid:test
-      - run: npm --prefix app run solid:build
       - name: Test Rust and the pinned herdr runtime
         run: |
           runtime="$(sh scripts/fetch-herdr.sh)"

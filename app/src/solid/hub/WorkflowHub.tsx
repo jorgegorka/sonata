@@ -1,5 +1,5 @@
 import { createEffect, onSettled, Loading } from "solid-js";
-import { createSignal } from "solid-js";
+import { lazy, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { ofOtherProject, type SessionView, type WorkItem } from "../../api";
 import { NEW_DELIVERY_ROUTE } from "../../delivery";
@@ -10,11 +10,12 @@ import WorkItemForm, { type TaskCreation } from "../WorkItemForm";
 import { Icon, PageHeader, type IconName } from "../ui";
 import { DateTime, Feedback, HubContext, matches, pages, Search, Status, useRead, type Hub, type Page } from "./shared";
 import type { Filter, HubData, Roadmap as RoadmapData } from "../../hub/types";
-import Runs from "./Runs";
-import Roadmap from "./Roadmap";
-import Specifications from "./Specifications";
-import Plans from "./Plans";
-import { Lessons, Reviews } from "./Quality";
+const Runs = lazy(() => import("./Runs"));
+const Roadmap = lazy(() => import("./Roadmap"));
+const Specifications = lazy(() => import("./Specifications"));
+const Plans = lazy(() => import("./Plans"));
+const Lessons = lazy(async () => ({ default: (await import("./Quality")).Lessons }));
+const Reviews = lazy(async () => ({ default: (await import("./Quality")).Reviews }));
 import Dashboard from "./Dashboard";
 import "../../hub/hub.css";
 
