@@ -615,3 +615,19 @@ pub fn name_only_in(db: &rusqlite::Connection, (table, column): (&str, &str), pa
     db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
     db.execute(&sql, [path]).unwrap();
 }
+
+/// Exercise the actual format-3 routes from de25fbf with the installed helpers.
+pub fn install_legacy_routes(h: &Harness) {
+    use sonata_core::engine::{ImportMode, ImportOutcome};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/development-de25fbf.sonata.yaml");
+    let preview = h.engine.preview_config_import(&path).unwrap();
+    let ImportOutcome::Done { report } =
+        h.engine.import_config(&path, ImportMode::AddAndReplace, &preview.token).unwrap()
+    else {
+        panic!("stale preview")
+    };
+    assert!(report.error.is_none(), "{report:?}");
+    let routes = h.engine.list_workflows().unwrap();
+    assert_eq!(routes.len(), 4);
+    assert!(routes.iter().flat_map(|w| &w.def.steps).all(|s| s.quality.is_none()));
+}

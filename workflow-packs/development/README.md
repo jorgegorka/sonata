@@ -59,15 +59,16 @@ setup** and chooses:
   or GitLab, the remote to push to and the branch to merge into.
 
 Then choose **Check setup**. A bot runs the tests and, if you asked for it, opens
-a page in a browser. Later tasks are told whether that check could open a browser.
+a page in a browser. Only the bot that attempted that check learns verified or unavailable. Other bots have unknown capability and must try their own isolated browser when needed.
+
+Enter startup, shutdown, sign-in instructions without credentials, important journeys, logs and documentation in **Project QA guide**. Sonata stores this with the project settings. Check setup exercises each section and dates the results. Editing instructions makes previous results outdated.
 
 A change to a screen is checked on the page the user reaches, by following the
 button and the redirect. A control that exists only on another page does not
 count, and an HTTP test of that other page does not either. The writer, the
 review and the requirement check open that screen in a browser of their own.
 A review or a requirement check that did not open it does not pass. If the
-browser cannot be opened, the result is blocked and names the screen. A line
-that says a bot can't use a browser does not excuse a screen it did not open.
+writer cannot open the browser, record the gap. A reviewer must complete it against the same candidate or report blocked.
 They never use your own browser.
 
 The routes always work on the project's code, so they need this setup before
@@ -80,10 +81,10 @@ off, they take turns in your own folder.
 
 | Route | Steps | Use it for |
 |---|---|---|
-| Dev: Quick fix | Make the change → Review the change | A small, clear change with nothing new to agree on, such as a wording change. |
-| Dev: Fix a defect | Reproduce the defect → Check the reproduction → Fix the defect → Review the fix | Something that worked, or should work, and doesn't. |
-| Dev: Feature | Write the spec → Review the spec → **Approve the spec** → Make the change → Review the change → Check the requirements | A change you want to agree on before any code is written. |
-| Dev: Large feature | Write the spec → Review the spec → **Approve the spec** → Plan the parts → Check the requirements | A feature too big to build in one go. |
+| Dev: Quick fix | Make the change → Review the change | A small, clear, reversible change with no open product decisions. |
+| Dev: Fix a defect | Reproduce the defect → Check the reproduction → Fix the defect → Review the fix | A defect: something that worked, or should work, and doesn't. Choose this when existing behavior is demonstrably wrong and can be reproduced. |
+| Dev: Feature | Write the spec → Review the spec → **Approve the spec** → Make the change → Review the change → Check the requirements | One cohesive outcome that can be delivered from a single approved specification. |
+| Dev: Large feature | Write the spec → Review the spec → **Approve the spec** → Plan the parts → Check the requirements | Meaningful dependencies, independently verifiable outcomes or deliberate staged supervision justify a reviewed task plan. Prefer Feature for a single cohesive outcome. |
 
 Start one from the project's **Overview** with **New delivery**, which selects
 Dev: Feature, or from the board: **New task**, then pick the route under "Change
@@ -128,7 +129,7 @@ which you can change and create; it doesn't start the work itself.
   until you choose how to continue.
 - **No review.** When Delivery setup lets tasks skip the review of small changes,
   the task form's **Review** offers **No review** for Quick fix and Feature. The
-  review of the change is then skipped only if the writer's own run of the test
+  writer and the engine must agree on low risk for isolated documentation, wording or verified presentation. The review can only be skipped if the writer’s run of the test
   command passed on committed work, and the code hasn't changed since, for
   example by a subtask; otherwise the reviewer still runs, and the task's chat
   says why. Feature still checks the requirements.
@@ -167,7 +168,7 @@ offers **Open a draft pull request** once a delivery on the branch succeeded.
 There is one draft pull request for the branch, and it lists every finished
 delivery on it. As more deliveries finish, the button reads **Update pull
 request (N new deliveries)**. The person running deliveries chooses it; nothing
-opens or updates one on its own. Sonata pushes up to the newest reviewed
+opens or updates one on its own. Sonata pushes up to the newest eligible
 delivery, never one still working, to the remote chosen in Delivery setup, which
 runs your `pre-push` hook, and opens or updates the draft with your own `gh` or
 `glab` sign-in. Sonata only ever opens drafts and never merges.

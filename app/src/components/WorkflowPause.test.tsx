@@ -149,6 +149,12 @@ describe("a paused run's block", () => {
   const actions = () => tauri.invoked.filter(([command]) => command !== "get_session_messages");
 
   describe("an approval", () => {
+    it("puts inferred requirements before files and keeps one approval", async () => {
+      await mount(approval({inferred:["R2 — Filtered rows"]}));
+      expect(host.textContent).toContain("Inferred requirements");
+      expect(host.textContent!.indexOf("R2 — Filtered rows")).toBeLessThan(host.textContent!.indexOf("Files to check"));
+      expect(buttons().filter(b => b.textContent === "Approve")).toHaveLength(1);
+    });
     it("names the step, lists the files to check and what to check, then Approve, Request changes and Stop", async () => {
       await mount(approval());
       expect(host.textContent).toContain("Needs your approval: Approve spec");
@@ -287,6 +293,11 @@ describe("a paused run's block", () => {
         { kind: "review_rounds", step_id: "review", rounds: 3 },
         { gated: true, round: { step: "Review spec", round: 3, max: 3 } },
       );
+
+    it("keeps a mandatory review open until another round or a stop", async () => {
+      await mount({ ...rounds(), mandatory_review: true });
+      expect(buttons().map((b) => b.textContent)).toEqual(["Another round", "Stop the run"]);
+    });
 
     it("offers another round, going on anyway and stopping", async () => {
       await mount(rounds());

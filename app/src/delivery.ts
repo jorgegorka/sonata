@@ -50,6 +50,7 @@ export interface DeliveryDraft {
   workflows: string[];
   test_command: string;
   test_environment: string;
+  qa_guide?: Record<string,string>;
   browser_qa: boolean;
   /** Tasks may ask for no review of a small change, where the writer's own test run stands in for it. */
   allow_no_review: boolean;
@@ -79,6 +80,7 @@ export function draftOf(settings: DeliverySettings | null, bots: Pick<BotView, "
     separate_copies: settings?.separate_copies ?? true,
     workflows: settings?.workflows ?? [],
     test_command: settings?.test_command ?? "",
+    ...(settings?.qa_guide ? {qa_guide:settings.qa_guide} : {}),
     test_environment: settings?.test_environment ?? "",
     browser_qa: settings?.browser_qa ?? false,
     allow_no_review: settings?.allow_no_review ?? false,
@@ -114,6 +116,7 @@ export function inputOf(draft: DeliveryDraft, workflows: Pick<Workflow, "id">[])
     workflows: draft.workflows.filter((id) => workflows.some((w) => w.id === id)),
     test_command: draft.test_command,
     test_environment: draft.test_environment,
+    ...(draft.qa_guide ? {qa_guide:draft.qa_guide}:{}),
     browser_qa: draft.browser_qa,
     allow_no_review: draft.allow_no_review,
     roles: { writer: draft.roles.writer || null, reviewer: draft.roles.reviewer || null, qa: draft.roles.qa || null },

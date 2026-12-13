@@ -190,7 +190,8 @@ impl Store {
  json_extract(s.value,'$.name'),coalesce(json_extract(s.value,'$.bot_id'),''),json_extract(s.value,'$.verdict.covers_approved'),
  (SELECT j.value FROM json_each(m.receipts) j WHERE json_extract(j.value,'$.session_id')=v.session_id
  AND coalesce(json_extract(j.value,'$.stamp.run_id'),v.run_id)=v.run_id ORDER BY j.key DESC LIMIT 1),
- v.ended_at IS NULL, json_extract(s.value,'$.review') IS NOT NULL, json_extract(s.value,'$.verdict.proves') IS NOT NULL
+ v.ended_at IS NULL, json_extract(s.value,'$.review') IS NOT NULL, json_extract(s.value,'$.verdict.proves') IS NOT NULL,
+ v.n, EXISTS (SELECT 1 FROM workflow_decisions d WHERE d.visit_id=v.id AND d.kind='override' AND d.status='answered')
  FROM workflow_runs r JOIN workflow_visits v ON v.run_id=r.id
  JOIN json_each(r.definition,'$.steps') s ON json_extract(s.value,'$.id')=v.step_id
  LEFT JOIN messages m ON m.id=v.result_message
@@ -215,6 +216,8 @@ impl Store {
                     open: r.get(12)?,
                     review: r.get(13)?,
                     proof: r.get(14)?,
+                    round: r.get(15)?,
+                    overridden: r.get(16)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -264,4 +267,6 @@ pub(crate) struct Check {
     pub open: bool,
     pub review: bool,
     pub proof: bool,
+    pub round: u32,
+    pub overridden: bool,
 }

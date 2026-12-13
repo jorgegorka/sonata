@@ -37,7 +37,12 @@ case "$1 $2" in
       while [ ! -f "$state/release" ]; do sleep 0.05; done
     fi
     if [ -f "$state/list_fails" ]; then cat "$state/list_fails" >&2; exit 1; fi
-    if [ -f "$state/list.json" ]; then cat "$state/list.json"; else echo "[]"; fi
+    if [ -f "$state/list.json" ] && [ -f "$state/body.md" ]; then
+      python3 -c 'import json,sys
+rows=json.load(open(sys.argv[1]))
+for row in rows: row.setdefault("description",open(sys.argv[2]).read())
+print(json.dumps(rows))' "$state/list.json" "$state/body.md"
+    elif [ -f "$state/list.json" ]; then cat "$state/list.json"; else echo "[]"; fi
     exit 0;;
   "mr create")
     for argument in "$@"; do

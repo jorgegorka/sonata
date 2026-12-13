@@ -219,6 +219,35 @@ impl Engine {
                     }
                     None => Ok(StepReport { outcome, verdict, decision: None, lesson: None }),
                 };
+                let mut decision = decision;
+                if step.is_some_and(|s| s.quality == Some(QualityRule::Specify)) {
+                    if let Some(q) = receipts.iter().find_map(|r| r.report.quality.as_ref()?.question.as_ref()) {
+                        if verdict != Some(Verdict::Blocked) || decision.is_some() {
+                            return refuse(ErrorCode::BadRequest, "Use --verdict blocked with quality.question alone.");
+                        }
+                        decision = Some(DecisionRequest {
+                            question: format!("{} — {} (recommended: {})", q.owner, q.question, q.recommendation),
+                            options: (q.recommendation.chars().count() <= 60)
+                                .then(|| q.recommendation.clone())
+                                .into_iter()
+                                .collect(),
+                        });
+                    } else if decision.is_some() {
+                        return refuse(ErrorCode::BadRequest, "Use quality.question with owner and recommendation.");
+                    }
+                }
+                if step.is_some_and(|s| s.quality.is_some()) {
+                    if decision.is_some() && verdict != Some(Verdict::Blocked) {
+                        return refuse(ErrorCode::BadRequest, "Request a decision with a blocked verdict.");
+                    }
+                    if let Some(q) = receipts.iter().find_map(|r| r.report.quality.as_ref()) {
+                        match self.dispute(&run, q) {
+                            Ok(Some(request)) => decision = Some(request),
+                            Err(e) => return internal(e),
+                            _ => {}
+                        }
+                    }
+                }
                 let asked = decision.map(decision_of).transpose();
                 let mut report = match checked.and_then(|report| Ok(StepReport { decision: asked?, ..report })) {
                     Ok(report) => report,
@@ -260,6 +289,18 @@ impl Engine {
                     match self.stamp(&run, &visit) {
                         Ok(stamp) => stamped.iter_mut().for_each(|receipt| receipt.stamp = Some(stamp.clone())),
                         Err(e) => return internal(e),
+                    }
+                }
+                if let Some(step) = step.filter(|s| s.quality.is_some()) {
+                    let own = stamped.iter().find(|r| r.session_id == from.session_id);
+                    if matches!(step.quality, Some(QualityRule::Specify | QualityRule::ReviewSpec))
+                        && report.verdict != Some(Verdict::Blocked)
+                        && gates::deliverables(files, &stamped).len() != 1
+                    {
+                        return refuse(ErrorCode::BadRequest, "Attach only the specification and cited evidence.");
+                    }
+                    if let Err(why) = self.quality_gate(&run, step, report.verdict, own) {
+                        return refuse(ErrorCode::BadRequest, why);
                     }
                 }
                 // A passed verdict at a step that proves a defect proves it from its own stamped receipt and the

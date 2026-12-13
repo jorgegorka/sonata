@@ -173,11 +173,28 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("the Delivery setup screen", () => {
+  it("loads the project QA guide without putting it into the test command", async () => {
+    current=view({...saved,qa_guide:{startup:"npm start",shutdown:"Stop the test server"}});
+    await render();
+    expect(control<HTMLTextAreaElement>("Start the app").value).toBe("npm start");
+    expect(control<HTMLTextAreaElement>("Stop the app").value).toBe("Stop the test server");
+    expect(control("Test command").value).toBe("npm test");
+  });
+
   it("says who it is for", async () => {
     await render();
     expect(host.querySelector("h1")?.textContent).toBe("Delivery setup");
     expect(host.textContent).toContain("For whoever looks after the project's code. Set it up once.");
     expect(host.textContent).toContain("Shop");
+  });
+
+  it("keeps the QA guide in project settings and submits each edited instruction", async () => {
+    await render();
+    await click(host.querySelector("details summary")!);
+    await type(control<HTMLTextAreaElement>("Key user journeys"), "Export filtered records.");
+    await type(control<HTMLTextAreaElement>("Sign-in steps"), "Use local SSO.");
+    await click(button("Save"));
+    expect(saves()[0].input.qa_guide).toEqual({ journeys: "Export filtered records.", sign_in: "Use local SSO." });
   });
 
   it("loads the saved setup and saves what the admin changed", async () => {

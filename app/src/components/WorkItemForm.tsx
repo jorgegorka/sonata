@@ -196,7 +196,7 @@ export default function WorkItemForm({ creation, bots, siblings, onClose, onSave
           <label className="work-check"><input type="radio" name={`${id}-start-mode`} checked={!manual} onChange={() => setManual(false)} />{t("work.automaticStart")}</label>
           <label className="work-check"><input type="radio" name={`${id}-start-mode`} checked={manual} onChange={() => setManual(true)} />{t("work.manual")}</label>
         </fieldset>}
-        {property === "review" && reviewOffered && <fieldset id={`${id}-review`} className="property-panel" disabled={locked}><legend>{t("work.reviewDepth")}</legend>
+        {property === "review" && reviewOffered && <fieldset id={`${id}-review`} className="property-panel" disabled={locked}><legend>{t("work.reviewDepth")}</legend><p>{t("work.reviewPolicy")}</p>
           {(["one", "none"] as const).map((value) => <label key={value} className="work-check"><input type="radio" name={`${id}-review`} checked={depth === value} onChange={() => setReview(value)} />{t(`work.reviewDepth_${value}`)}</label>)}
         </fieldset>}
         {property === "dependencies" && <fieldset id={`${id}-dependencies`} className="property-panel" disabled={locked}><legend className="sr-only">{t("work.dependenciesLabel")}</legend>{siblings.map((w) => <label key={w.id} className="work-check"><input type="checkbox" checked={dependencies.includes(w.id)} onChange={(e) => setDependencies((ids) => e.target.checked ? [...ids, w.id] : ids.filter((value) => value !== w.id))} /><span>{w.title}</span></label>)}</fieldset>}

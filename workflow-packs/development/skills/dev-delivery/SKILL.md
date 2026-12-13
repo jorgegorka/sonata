@@ -11,7 +11,7 @@ Each step's message says what to do and what to hand in. This is the judgment be
 - Start with the user's problem and the change in plain words; put code details after.
 - Make each requirement something a person can observe: `- **R1:** On the notes page, Export CSV downloads a file with one row per note.`, not "CSV export works". One behaviour per requirement.
 - Requirements describe what the product does for its users, never who checks it, which bot runs or how Sonata works.
-- Keep IDs stable when you edit; a requirement added later gets a new ID (`R2a`, `R5`).
+- Mark assumptions as - **R2:** [inferred] ... and summarize them first. Keep IDs for clarifications and assign fresh IDs to replacements; a requirement added later gets a new ID (`R2a`, `R5`).
 - Say what is out of scope, and give a recommended answer to every open product question.
 - Template: [assets/spec.md](assets/spec.md).
 
@@ -39,12 +39,12 @@ Each step's message says what to do and what to hand in. This is the judgment be
 
 ## Sizing and ordering parts
 - A part is one change a reviewer can read in one sitting: one behaviour, a few files, its own tests.
-- Build what others rely on first: data before the screens that show it.
+- Keep one useful outcome together across layers. Split foundations only with an explicit dependent task and verification.
 - Chain a part to the one before it when it makes no sense without it.
 
 ## Testing what a user sees
 - When the work changes a screen, open the page the user reaches and do what the user would do. Follow the button and the redirect. A control that exists only on another page is not the screen you were asked about.
-- Open that screen in a browser of your own. Keep screenshots. HTTP tests and unit tests support that look and do not replace it. The Code section may say you can't use a browser here. That does not excuse a screen you did not open.
+- Open that screen in a browser of your own. Keep screenshots. HTTP tests and unit tests support that look and do not replace it. Browser capability is specific to you. If unknown, try your own isolated browser. If unavailable, record the gap.
 - A review or a requirement check that did not open the screen the user reaches does not pass. If the browser cannot be opened, the result is blocked and names the screen.
 - Never use the user's own browser, screen or apps, for example through a computer-use or desktop-control tool: the user is working on them. A browser tool that opens its own browser is fine.
 

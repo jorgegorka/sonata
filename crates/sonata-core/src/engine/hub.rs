@@ -9,7 +9,7 @@ use crate::workflow::gates;
 use bridge_proto::receipt::{Stage, Verdict};
 use sha2::{Digest, Sha256};
 
-fn snapshot(file: &Attachment) -> Option<String> {
+pub(super) fn snapshot(file: &Attachment) -> Option<String> {
     let hash = file.sha256.as_ref()?;
     let meta = std::fs::symlink_metadata(&file.path).ok()?;
     if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
@@ -90,10 +90,19 @@ fn coverage(doc: &Document, file: &Attachment, plans: &[Orchestration], checks: 
             "implementation":implementation.filter(|_|proven).and_then(|c|c.message.as_ref())
         }));
     }
+    rows.sort_by_key(|row| !row["label"].as_str().is_some_and(|label| label.starts_with("[inferred]")));
     Some(rows)
 }
 
-fn review(c: &Check) -> Value {
+fn review(c: &Check, checks: &[Check]) -> Value {
+    let writer = checks.iter().find(|w| {
+        c.outcome.as_deref() == Some("skipped")
+            && c.message.is_some()
+            && w.run == c.run
+            && w.message == c.message
+            && w.ord < c.ord
+    });
+    let stamp = writer.and_then(|w| w.receipt.as_ref()).or(c.receipt.as_ref()).and_then(|r| r.stamp.as_ref());
     let receipt = c.receipt.as_ref();
     let status = if c.outcome.as_deref() == Some("skipped") {
         "skipped"
@@ -107,9 +116,13 @@ fn review(c: &Check) -> Value {
         .map(|r| r.report.checks.iter().map(|k| json!({"name":k.name,"status":k.status})).collect::<Vec<_>>())
         .unwrap_or_default();
     json!({
-        "run":c.run, "step":c.step, "title":c.name, "bot":c.bot, "date":c.date, "message":c.message,
+        "run":c.run, "step":c.step, "title":c.name, "bot":if status=="skipped" { "" } else { &c.bot },
+        "writer":writer.map(|w|&w.bot), "overridden":c.overridden,
+        "round":stamp.and_then(|s|s.review_round).unwrap_or(c.round),
+        "commit":stamp.and_then(|s|s.candidate.as_ref()).filter(|c|!c.dirty).map(|c|&c.head_sha), "date":c.date, "message":c.message,
         "status":status, "stage":receipt.map(|r|r.report.stage), "receipt":receipt.map(|r|&r.id),
-        "checks":checks, "severity":[], "proof":c.proof || receipt.and_then(|r|r.stamp.as_ref()).is_some_and(|s|s.proof.is_some())
+        "quality":receipt.and_then(|r|r.report.quality.as_ref()),
+        "checks":checks, "severity":receipt.and_then(|r|r.report.quality.as_ref()).map(|q|q.findings.iter().map(|f|f.severity).collect::<Vec<_>>()).unwrap_or_default(), "proof":c.proof || receipt.and_then(|r|r.stamp.as_ref()).is_some_and(|s|s.proof.is_some())
     })
 }
 
@@ -158,7 +171,21 @@ impl Engine {
         let owners: HashMap<_, _> =
             runs.iter().filter_map(|r| Some((r["session"].as_str()?, r["id"].as_str()?))).collect();
         let plans = store.list_orchestrations()?;
-        let checks = store.checks()?;
+        let mut checks = store.checks()?;
+        // A skip borrows the writer's receipt, which has no review round.
+        let mut cached = None;
+        for check in checks.iter_mut().filter(|c| c.outcome.as_deref() == Some("skipped")) {
+            if cached.as_ref().is_none_or(|v: &RunView| v.run.id != check.run) {
+                cached = Some(self.get_workflow_run(&check.run)?);
+            }
+            let view = cached.as_ref().unwrap();
+            if let Some(step) = view.run.def.steps.iter().find(|s| s.id == check.step) {
+                let index = view.visits.partition_point(|v| v.ord < check.ord);
+                if let Some(r) = gates::round(&view.run, &view.visits[..index], step) {
+                    check.round = r.round;
+                }
+            }
+        }
         let mut reviews: Vec<_> = checks
             .iter()
             .filter(|c| {
@@ -175,7 +202,7 @@ impl Engine {
                             || r.report.verdict != Verdict::Passed
                     })
             })
-            .map(review)
+            .map(|c| review(c, &checks))
             .collect();
         let mut summaries = vec![];
         for p in &plans {

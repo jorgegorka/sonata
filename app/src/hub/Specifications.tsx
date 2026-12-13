@@ -134,6 +134,11 @@ function Document({ spec: s }: { spec: Specification }) {
   return (
     <>
       <h2>{s.name}</h2>
+      {state.data?.text?.includes("[inferred]") && <section>
+        <strong>{t("board.inferredRequirements")}</strong>
+        <ul>{state.data.text.split("\n").filter(line => /^- \*\*R\w+:\*\*\s*\[inferred\]/.test(line)).map(line =>
+          <li key={line}>{line.replace(/^- \*\*(\w+):\*\*\s*\[inferred\]/, "$1 —")}</li>)}</ul>
+      </section>}
       <Status value={s.status} /> · <DateTime date={s.date} />
       <p>
         <code>{s.hash ?? t("hub.unknown")}</code>

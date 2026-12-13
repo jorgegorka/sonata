@@ -23,6 +23,15 @@ use crate::receipts::RecordedReceipt;
 use crate::work_items::WorkItem;
 use crate::workflow::{gates, prompts};
 
+#[derive(Default)]
+struct ReviewFacts {
+    checks: Vec<String>,
+    focus: BTreeSet<String>,
+    needs: BTreeSet<String>,
+    rows: Vec<String>,
+    evidence: Vec<String>,
+}
+
 /// Finds a forge's command-line tool, `gh` or `glab`, by name. The engine's own looks on its command PATH; a test gives
 /// one that finds only its fakes.
 pub type ForgeResolver = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
@@ -42,8 +51,7 @@ const BODY_MAX: usize = 60_000;
 /// The most characters of a delivery's request the branch's description quotes.
 const REQUEST_MAX: usize = 2_000;
 /// How a branch's description begins.
-const BRANCH_INTRO: &str =
-    "Opened by Sonata as a draft. Sonata rewrites this description each time it updates the pull request.";
+const BRANCH_INTRO: &str = "Opened by Sonata as a draft. Sonata updates this description until you edit it.";
 /// The outcome of a root task that succeeded.
 const SUCCEEDED: &str = "succeeded";
 
@@ -126,6 +134,7 @@ enum Look {
     /// The open pull request's address, its head commit when the forge names one, and its number when the forge's
     /// tool was asked for it.
     Open {
+        body_hash: Option<String>,
         url: String,
         head: Option<String>,
         number: Option<String>,
@@ -141,6 +150,7 @@ enum Look {
 
 /// A pull request as the forge's tool lists it.
 struct Listed {
+    body_hash: Option<String>,
     open: bool,
     merged: bool,
     url: String,
@@ -438,7 +448,7 @@ impl Engine {
             Look::Nothing => {}
         }
         // (5) Push the reviewed commit to the address.
-        let title = flat(&delivery.item.title).trim().to_string();
+        let title = public_text(flat(&delivery.item.title).trim());
         let body = self.body(&delivery.item, &delivery.run, &visits, &head)?;
         row.title = Some(title.clone());
         row.body_sha256 = Some(format!("{:x}", Sha256::digest(body.as_bytes())));
@@ -590,7 +600,7 @@ impl Engine {
                 }
                 let title = format!(
                     "{}: changes from Sonata",
-                    flat(&self.store.get_project(&target.branch.project_id)?.name).trim()
+                    public_text(flat(&self.store.get_project(&target.branch.project_id)?.name).trim())
                 );
                 row.title = Some(title.clone());
                 row.body_sha256 = Some(body_sha256);
@@ -608,7 +618,7 @@ impl Engine {
                     // may be one someone opened since the first look, which made the forge refuse Sonata's, or one
                     // the failed create opened anyway: Sonata can't tell them apart, so it is found, as in (6), and
                     // keeps its description. Either way it follows the branch, where Sonata pushed the pin.
-                    (Ok(Look::Open { url, head, number }), created) => {
+                    (Ok(Look::Open { url, head, number, .. }), created) => {
                         let opened = created.is_ok();
                         if let Err(rule) = created {
                             tracing::warn!(branch, reason = %rule, "the branch's pull request is open, but Sonata's create failed: it is recorded as found");
@@ -632,7 +642,9 @@ impl Engine {
                 Ok(Ended::Recorded)
             }
             // (7) Open, and the one Sonata knew: an update.
-            Look::Open { url, head, number: Some(number) } if row.number.as_deref() == Some(number.as_str()) => {
+            Look::Open { url, head, number: Some(number), body_hash }
+                if row.number.as_deref() == Some(number.as_str()) =>
+            {
                 row.url = Some(url);
                 let push = head.as_deref() != Some(pin.head.as_str());
                 if push {
@@ -646,8 +658,15 @@ impl Engine {
                 row.behind = false;
                 let mut stopped = None;
                 // Only the description of a pull request Sonata opened, and only when it changed.
-                let edit = row.opened && row.body_sha256.as_deref() != Some(body_sha256.as_str());
-                if edit {
+                let edit = row.opened
+                    && body_hash.is_some()
+                    && body_hash == row.body_sha256
+                    && row.body_sha256.as_deref() != Some(body_sha256.as_str());
+                // A push may take minutes. Re-read the same request before replacing its description.
+                let current = edit
+                    && (!push
+                        || matches!(forge.look(),Ok(Look::Open{number:Some(ref n),body_hash:Some(ref hash),..}) if *n==number && Some(hash)==row.body_sha256.as_ref()));
+                if current {
                     row.state = PublicationState::Editing;
                     row.error = None;
                     self.record_branch(row)?;
@@ -700,7 +719,7 @@ impl Engine {
                 }
             }
             // (6) Open, and not one Sonata knew: someone opened it. It is recorded as found, and nothing is pushed.
-            Look::Open { url, head, number } => {
+            Look::Open { url, head, number, .. } => {
                 row.state = PublicationState::Found;
                 (row.url, row.number, row.opened, row.error) = (Some(url), number, false, None);
                 row.behind = head.as_ref().is_some_and(|head| self.lacks(repository, &pin.head, head));
@@ -801,7 +820,7 @@ impl Engine {
         let mut sections = Vec::new();
         for turn in listed(turns, &pin.turn) {
             let item = items.get(&turn.work_item_id);
-            let title = item.map_or_else(|| turn.work_item_id.clone(), |item| flat(&item.title).trim().to_string());
+            let title = item.map_or_else(|| turn.work_item_id.clone(), |item| public_text(flat(&item.title).trim()));
             let heading = format!("## {title}");
             let commits = match (turn.start_sha.as_deref(), turn.end_sha.as_deref()) {
                 (Some(start), Some(end)) => Some(format!("Commits: {}..{}", short(start), short(end))),
@@ -809,22 +828,21 @@ impl Engine {
             };
             if turn.state == TurnState::Kept {
                 let outcome = item.and_then(|item| item.outcome.as_deref()).unwrap_or("unfinished");
-                let kept = format!("Kept after it stopped ({outcome}). Its changes were not reviewed as a whole.");
+                let kept = format!(
+                    "### Needs you\nKept after it stopped ({outcome}). Its changes were not reviewed as a whole."
+                );
                 let rest = std::iter::once(kept).chain(commits).collect::<Vec<_>>().join("\n");
                 sections.push(Section { heading, request: None, rest: vec![rest] });
                 continue;
             }
             let request = item.map(|item| item.instructions.trim()).filter(|request| !request.is_empty());
-            let request = request.map(|request| prompts::quote(&cut(request, REQUEST_MAX)));
+            let request = request.map(|request| prompts::quote(&cut(&public_text(request), REQUEST_MAX)));
             let mut rest = Vec::new();
             let mut lines = Vec::new();
             let run = item.and_then(|item| item.workflow_run_id.as_deref());
             if let Some(run) = run.map(|run| self.store.get_run(run)).transpose()?.flatten() {
                 let visits = self.store.run_visits(&run.id)?;
-                let (checks, verified, failing) = self.review_facts(&run, &visits)?;
-                rest.extend(checks);
-                lines.extend(verified);
-                lines.extend(failing);
+                rest.push(self.review_facts(&run, &visits)?);
             }
             lines.extend(commits);
             if !lines.is_empty() {
@@ -910,7 +928,7 @@ impl Engine {
     }
 
     /// The receipt the step's own bot handed in with its result.
-    fn own_receipt(&self, visit: &Visit) -> Result<Option<RecordedReceipt>> {
+    pub(super) fn own_receipt(&self, visit: &Visit) -> Result<Option<RecordedReceipt>> {
         let Some(id) = visit.result_message.as_deref() else { return Ok(None) };
         let receipts = self.store.get_message(id)?.map(|message| message.receipts).unwrap_or_default();
         Ok(receipts.into_iter().rev().find(|receipt| visit.session_id.as_ref() == Some(&receipt.session_id)))
@@ -1054,48 +1072,234 @@ impl Engine {
         Err(failed(format!("after the push, the remote's branch {branch} is not at {head}")))
     }
 
+    #[cfg(feature = "test-util")]
+    pub fn draft_reviews(&self, id: &str) -> Result<String> {
+        let view = self.get_workflow_run(id)?;
+        self.review_facts(&view.run, &view.visits)
+    }
+
     /// The pull request's body: the engine's facts and the PM's request, never a bot's result text.
     fn body(&self, item: &WorkItem, run: &WorkflowRun, visits: &[Visit], head: &str) -> Result<String> {
         let mut sections = vec!["Opened by Sonata as a draft.".to_string()];
         let request = item.instructions.trim();
         if !request.is_empty() {
-            sections.push(format!("Request:\n\n{}", prompts::quote(request)));
+            sections.push(format!("## Summary\n\n{}", prompts::quote(&cut(&public_text(request), REQUEST_MAX))));
         }
-        let (checks, verified, failing) = self.review_facts(run, visits)?;
-        sections.extend(checks);
-        sections.extend(verified);
-        sections.extend(failing);
-        sections.push(format!("Reviewed commit: {head}"));
-        Ok(format!("{}\n", sections.join("\n\n")))
+        sections.push(self.review_facts(run, visits)?);
+        sections.push(format!("Candidate commit: {head}"));
+        let body = format!("{}\n", sections.join("\n\n"));
+        if body.chars().count() > BODY_MAX {
+            return Ok(format!("Opened by Sonata as a draft.\n\n## Needs you\nReview the full delivery record in Sonata. Description exceeded the length limit.\n\nCandidate commit: {head}\n"));
+        }
+        Ok(body)
     }
 
-    /// What a pull request's description says of the checks of the run `run`: each verdict step's last verdict and
-    /// round, as one `Checks:` block; how many approved requirements were verified; and, a line each, the checks a
-    /// step's bot reported as already failing before the change.
-    fn review_facts(
-        &self,
-        run: &WorkflowRun,
-        visits: &[Visit],
-    ) -> Result<(Option<String>, Option<String>, Vec<String>)> {
-        let mut checks = Vec::new();
-        for step in run.def.steps.iter().filter(|step| gates::reports_verdict(step)) {
-            let latest = visits.iter().rev().find(|v| v.step_id == step.id && v.result_message.is_some());
-            let Some((visit, verdict)) = latest.and_then(|v| v.verdict.map(|verdict| (v, verdict))) else { continue };
-            let round = self.own_receipt(visit)?.and_then(|r| r.stamp).and_then(|stamp| stamp.review_round);
-            let round = round.map(|round| format!(", round {round}")).unwrap_or_default();
-            checks.push(format!("- {}: {}{round}", flat(&step.name).trim(), verdict_words(verdict)));
+    /// Only include independent reviews here. Plan submissions are writer work.
+    fn review_facts(&self, run: &WorkflowRun, visits: &[Visit]) -> Result<String> {
+        let mut facts = ReviewFacts::default();
+        self.collect_facts(run, visits, "", &mut facts)?;
+        if run.def.steps.iter().any(|s| s.plan_review.is_some()) {
+            let mut n = 0;
+            for plan in self.store.list_orchestrations()? {
+                let Some(review) =
+                    plan.control.as_ref().and_then(|c| c.plan_review.as_ref()).filter(|r| r.workflow_run == run.id)
+                else {
+                    continue;
+                };
+                for round in &review.history {
+                    let Some(result) = &round.result else { continue };
+                    let who = public_text(&self.handle_of(&round.bot_id));
+                    let head = result
+                        .receipt
+                        .stamp
+                        .as_ref()
+                        .and_then(|s| s.candidate.as_ref())
+                        .filter(|c| !c.dirty && commit_id(&c.head_sha))
+                        .map(|c| c.head_sha.as_str())
+                        .unwrap_or("commit unverified");
+                    facts.checks.push(format!(
+                        "- Task plan review: {}, round {}, by {} on {}",
+                        verdict_words(result.receipt.report.verdict),
+                        round.number,
+                        who,
+                        head
+                    ));
+                    if !result.receipt.report.limitations.is_empty() {
+                        facts
+                            .needs
+                            .insert(format!("Plan review round {} reported limitations. See Sonata.", round.number));
+                    }
+                }
+                for task in plan.tasks {
+                    n += 1;
+                    if let Some(child) =
+                        task.workflow_run_id.as_deref().map(|id| self.store.get_run(id)).transpose()?.flatten()
+                    {
+                        self.collect_facts(
+                            &child,
+                            &self.store.run_visits(&child.id)?,
+                            &format!("Part {n} · "),
+                            &mut facts,
+                        )?;
+                    } else if task.state == crate::orchestration::TaskState::Succeeded {
+                        facts.needs.insert(format!("Part {n} has no recorded workflow review."));
+                    }
+                }
+            }
         }
-        let checks = (!checks.is_empty()).then(|| format!("Checks:\n{}", checks.join("\n")));
-        let verified = self.verified_of(run, visits)?;
-        let verified =
-            verified.map(|verified| format!("Verified: {}/{} requirements", verified.passed, verified.total));
-        let mut failing = Vec::new();
-        for before in self.failed_before_of(&run.def, visits)? {
-            // A check's name is the bot's: as code, so that it can't mention anyone or format the body.
-            let names: Vec<String> = before.checks.iter().map(|name| format!("`{}`", name.replace('`', "'"))).collect();
-            failing.push(format!("{} passed. Already failing before this change: {}", before.step, names.join(", ")));
+        let ReviewFacts { checks, focus, needs, rows, evidence } = facts;
+        let list =
+            |lines: Vec<String>, empty: &str| if lines.is_empty() { empty.to_string() } else { lines.join("\n") };
+        let sections = format!(
+            "### Review focus\n{}\n\n### Needs you\n{}\n\n### Requirements\n{}\n\n### Reviews\n{}\n\n### Evidence\n{}",
+            list(focus.into_iter().collect(), "Requested behavior and regressions."),
+            list(needs.into_iter().collect(), "None recorded."),
+            list(rows, "No approved requirements recorded."),
+            list(checks, "No reviews recorded."),
+            list(evidence, "No evidence recorded.")
+        );
+        Ok(sections)
+    }
+
+    fn collect_facts(&self, run: &WorkflowRun, visits: &[Visit], prefix: &str, facts: &mut ReviewFacts) -> Result<()> {
+        let ReviewFacts { checks, focus, needs, rows, evidence } = facts;
+        let overrides = self.store.run_overridden_visits(&run.id)?;
+        for (index, visit) in visits.iter().enumerate() {
+            let Some(step) = run.def.steps.iter().find(|s| s.id == visit.step_id && gates::reports_verdict(s)) else {
+                continue;
+            };
+            if step.plan_review.is_some() || step.role == Some(DeliveryRole::Writer) {
+                continue;
+            }
+            let Some(verdict) = visit.verdict else { continue };
+            let Some(id) = visit.result_message.as_deref() else { continue };
+            let who =
+                self.store.get_message(id)?.map(|m| self.handle_of(&m.sender)).unwrap_or_else(|| "unknown".into());
+            let who = public_text(&who);
+            let receipt = if gates::skipped(visit) {
+                visits
+                    .iter()
+                    .find(|v| v.result_message.as_deref() == Some(id) && !gates::skipped(v))
+                    .map(|writer| self.own_receipt(writer))
+                    .transpose()?
+                    .flatten()
+            } else {
+                self.own_receipt(visit)?
+            };
+            let stamp = receipt.and_then(|r| r.stamp).filter(|s| s.run_id == run.id);
+            let round = stamp
+                .as_ref()
+                .and_then(|s| s.review_round)
+                .or_else(|| gates::round(run, &visits[..index], step).map(|r| r.round))
+                .unwrap_or(visit.n);
+            let head = stamp
+                .and_then(|s| s.candidate)
+                .filter(|c| !c.dirty && commit_id(&c.head_sha))
+                .map(|c| c.head_sha)
+                .unwrap_or_else(|| "commit unverified".into());
+            let status = if gates::skipped(visit) {
+                format!("skipped, round {round}, writer tests by `{who}` substituted for independent review")
+            } else {
+                let decision = if overrides.contains(&visit.id) { " (user override)" } else { "" };
+                format!("{}{decision}, round {round}, by `{who}`", verdict_words(verdict))
+            };
+            checks.push(format!("- {prefix}{}: {status}, {head}", public_text(flat(&step.name).trim())));
         }
-        Ok((checks, verified, failing))
+        let mut latest = HashMap::new();
+        for v in visits.iter().filter(|v| v.result_message.is_some()) {
+            if gates::skipped(v) {
+                needs.insert(format!("{prefix}Independent review skipped. Inspect the writer’s changes."));
+                continue;
+            }
+            if overrides.contains(&v.id) {
+                needs.insert(format!("{prefix}A user override needs review."));
+            }
+            if let Some(r) = self.own_receipt(v)? {
+                latest.insert(&v.step_id, r);
+            }
+        }
+        let mut qa = None;
+        for step in &run.def.steps {
+            let Some(r) = latest.get(&step.id) else { continue };
+            let label = format!("{prefix}{}", public_text(flat(&step.name).trim()));
+            if step.verdict.as_ref().is_some_and(|v| v.covers_approved) && r.report.verdict == Verdict::Passed {
+                qa = Some(r);
+            }
+            if r.report.checks.iter().any(|c| c.status == bridge_proto::receipt::CheckStatus::Failed)
+                || r.report.coverage.iter().any(|c| c.status != bridge_proto::receipt::CheckStatus::Passed)
+            {
+                needs.insert(format!("{label} has failed checks or unverified requirements."));
+            }
+            if !r.report.limitations.is_empty() {
+                needs.insert(format!("{label} reported {} limitation(s). See Sonata.", r.report.limitations.len()));
+            }
+            if r.report.checks.iter().any(|c| c.status == bridge_proto::receipt::CheckStatus::FailedBefore) {
+                needs.insert(format!("{label} recorded pre-existing test failures."));
+            }
+            if r.report.checks.iter().any(|c| {
+                matches!(
+                    c.status,
+                    bridge_proto::receipt::CheckStatus::Blocked | bridge_proto::receipt::CheckStatus::Skipped
+                )
+            }) {
+                needs.insert(format!("{label} has incomplete checks."));
+            }
+            if let Some(q) = &r.report.quality {
+                if let Some(risk) = &q.risk {
+                    focus.insert(format!("{:?} changes", risk.category));
+                }
+                for scenario in &q.scenarios {
+                    focus.insert(format!("{:?} behavior", scenario.surface));
+                    if scenario.status == bridge_proto::receipt::CheckStatus::Blocked
+                        && !latest.values().any(|other| {
+                            other.report.stage.is_review()
+                                && other.report.verdict == Verdict::Passed
+                                && other
+                                    .stamp
+                                    .as_ref()
+                                    .and_then(|s| s.candidate.as_ref())
+                                    .is_some_and(|c| Some(c) == r.stamp.as_ref().and_then(|s| s.candidate.as_ref()))
+                                && other.report.quality.as_ref().is_some_and(|q| {
+                                    q.scenarios.iter().any(|s| {
+                                        s.id == scenario.id
+                                            && s.surface == scenario.surface
+                                            && s.expected == scenario.expected
+                                            && s.status == bridge_proto::receipt::CheckStatus::Passed
+                                    })
+                                })
+                        })
+                    {
+                        needs.insert(format!("Missing {:?} verification.", scenario.surface));
+                    }
+                }
+                if q.findings.iter().any(|f| f.blocking()) {
+                    needs.insert(format!("Outstanding findings in {label}."));
+                }
+            }
+            let passed =
+                r.report.checks.iter().filter(|c| c.status == bridge_proto::receipt::CheckStatus::Passed).count();
+            evidence.push(format!(
+                "- {label} — {passed}/{} checks passed, {} local evidence files",
+                r.report.checks.len(),
+                r.artifacts.len()
+            ));
+        }
+        let approved = self.approved_files(run)?;
+        let requirements = gates::requirements(&approved, qa).unwrap_or_default();
+        for (key, ok) in requirements {
+            let id = key.rsplit(':').next().unwrap_or("Requirement");
+            if !ok {
+                needs.insert(format!("{id} needs verification."));
+            }
+            rows.push(format!("- {id} — {}", if ok { "Verified" } else { "Unverified" }));
+        }
+        if !approved.is_empty() && rows.is_empty() {
+            needs.insert("Requirement coverage unavailable.".into());
+        }
+        if self.store.run_decisions(&run.id)?.iter().any(|d| d.status == DecisionStatus::Open) {
+            needs.insert("Pending product decision.".into());
+        }
+        Ok(())
     }
 
     /// Where the forge's `cli` is: as the resolver finds it, else on the engine's command PATH.
@@ -1150,7 +1354,9 @@ impl ForgeTool<'_> {
             return Ok(match found.len() {
                 0 => Look::Nothing,
                 1 => match found.pop() {
-                    Some(Listed { open: true, url, head, number, .. }) => Look::Open { url, head, number },
+                    Some(Listed { open: true, url, head, number, body_hash, .. }) => {
+                        Look::Open { url, head, number, body_hash }
+                    }
                     Some(Listed { url, merged, number, .. }) => Look::Closed { url, merged, number },
                     None => Look::Nothing,
                 },
@@ -1165,7 +1371,9 @@ impl ForgeTool<'_> {
         };
         Ok(match pick.map(|at| found.swap_remove(at)) {
             None => Look::Nothing,
-            Some(Listed { open: true, url, head, number, .. }) => Look::Open { url, head, number },
+            Some(Listed { open: true, url, head, number, body_hash, .. }) => {
+                Look::Open { url, head, number, body_hash }
+            }
             Some(Listed { url, merged, number, .. }) => Look::Closed { url, merged, number },
         })
     }
@@ -1175,7 +1383,7 @@ impl ForgeTool<'_> {
     fn list(&self) -> std::result::Result<Vec<Listed>, Refusal> {
         let (branch, target) = (self.branch, self.target);
         let fields = match self.per_branch {
-            true => "url,state,headRefName,baseRefName,isCrossRepository,headRefOid,number",
+            true => "url,state,headRefName,baseRefName,isCrossRepository,headRefOid,number,body",
             false => "url,state,headRefName,baseRefName,isCrossRepository,headRefOid",
         };
         let args: Vec<String> = match self.forge {
@@ -1230,6 +1438,8 @@ impl ForgeTool<'_> {
             };
             if ours {
                 found.push(Listed {
+                    body_hash: text(request, if self.forge == Forge::Github { "body" } else { "description" })
+                        .map(|body| format!("{:x}", Sha256::digest(body.as_bytes()))),
                     open: state.as_deref() == Some("open"),
                     merged: state.as_deref() == Some("merged"),
                     url: redact(&url.ok_or_else(unreadable)?),
@@ -1472,6 +1682,50 @@ fn branch_body(sections: &[Section], pin: &str) -> String {
     body
 }
 
+// Do not transmit local paths, credentials, bot prose or raw evidence references.
+#[test]
+fn draft_redacts_unlabelled_keys() {
+    for s in ["use xoxb-000-111-test", "use eyJtest.eyJtest.example"] {
+        assert_eq!(public_text(s), "Details retained in Sonata.");
+    }
+}
+
+fn public_text(value: &str) -> String {
+    let lower = value.to_lowercase();
+    if super::delivery::contains_key_material(value)
+        || value.contains(['=', '/', char::from(92), '@', '<', '>', '[', ']', '`'])
+        || [
+            "pwd",
+            "cookie",
+            "session=",
+            "github_pat_",
+            "password",
+            "passwd",
+            "token",
+            "secret",
+            "credential",
+            "api key",
+            "api_key",
+            "apikey",
+            "api-key",
+            "authorization",
+            "bearer",
+            "private key",
+            "ghp_",
+            "glpat-",
+            "sk-",
+            "contraseña",
+            "passwort",
+            "mot de passe",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return "Details retained in Sonata.".into();
+    }
+    value.to_string()
+}
+
 /// The description with the `earlier` oldest sections counted on one line, and requests only where `requests` says.
 fn render_body(sections: &[Section], requests: &[bool], earlier: usize, pin: &str) -> String {
     let mut parts = vec![BRANCH_INTRO.to_string()];
@@ -1481,11 +1735,11 @@ fn render_body(sections: &[Section], requests: &[bool], earlier: usize, pin: &st
     for (section, request) in sections.iter().zip(requests).skip(earlier) {
         parts.push(section.heading.clone());
         if let Some(quoted) = section.request.as_ref().filter(|_| *request) {
-            parts.push(format!("Request:\n\n{quoted}"));
+            parts.push(format!("### Summary\n\n{quoted}"));
         }
         parts.extend(section.rest.iter().cloned());
     }
-    parts.push(format!("Reviewed commit: {pin}"));
+    parts.push(format!("Candidate commit: {pin}"));
     format!("{}\n", parts.join("\n\n"))
 }
 

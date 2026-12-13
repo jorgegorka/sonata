@@ -529,7 +529,7 @@ async fn missing_socket_says_the_app_is_not_running() {
 #[tokio::test]
 async fn missing_pane_id_is_reported() {
     let s = setup().await;
-    let (ok, _, stderr) = sbot(&["reply"], None, &s.socket, Some("hi")).await;
+    let (ok, _, stderr) = sbot(&["reply"], None, &s.socket, None).await;
     assert!(!ok);
     assert!(stderr.contains("not running inside a Sonata bot"), "{stderr}");
 }
@@ -914,4 +914,51 @@ async fn board_propose_shows_the_suggestion_to_the_user() {
         (params["title"].as_str(), params["request"].as_str()),
         (Some("Check the draft"), Some("Check the draft for typos."))
     );
+}
+#[tokio::test]
+async fn quality_receipt_resolves_relative_evidence_and_records_engine_hashes() {
+    let s = setup().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("spec.md"), "R1: Notes").unwrap();
+    std::fs::write(dir.path().join("check.log"), "Tests pass").unwrap();
+    let receipt = serde_json::json!({
+        "version": 3, "stage":"review_change", "verdict":"passed",
+        "quality": {
+            "scenarios":[{"id":"run","surface":"runtime","status":"passed","expected":"ok","observed":"ok","journey":"start","logs":"ok","evidence":["check.log"]}],
+            "findings":[{"id":"F1","severity":"suggestion","basis":"style","scenario":"labels","location":"list","consequence":"confusing","correction":"rename","evidence":["check.log"]}],
+            "responses":[{"id":"F2","status":"resolved","reason":"fixed","scenario":"sort","regressions":"none","evidence":["check.log"]}]
+        },
+        "specs": [{"id": "notes", "file": "spec.md"}],
+        "checks": [{"name": "Tests", "command": "npm test", "exit_code": 0, "status": "passed", "evidence": ["check.log"]}],
+        "coverage": [{"spec_id": "notes", "requirement_id": "R1", "status": "passed", "evidence": ["check.log"]}]
+    });
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let (ok, _, stderr) = sbot_in(
+        Some(dir.path()),
+        &[],
+        &["result", "--receipt", "receipt.json", "--file", "spec.md", "--file", "check.log"],
+        Some("w1:p1"),
+        &s.socket,
+        Some("Review complete"),
+    )
+    .await;
+    assert!(ok, "{stderr}");
+    let session = s.engine.sessions_of(&s.bot_id).unwrap().remove(0);
+    let message =
+        s.engine.session_messages(&session.id).unwrap().into_iter().find(|m| m.body == "Review complete").unwrap();
+    let q = message.receipts[0].report.quality.as_ref().unwrap();
+    for file in [&q.responses[0].evidence[0], &q.findings[0].evidence[0], &q.scenarios[0].evidence[0]] {
+        assert!(std::path::Path::new(file).is_absolute());
+    }
+    assert!(message.receipts[0].artifacts.iter().all(|a| a.attachment.sha256.as_ref().is_some_and(|h| h.len() == 64)));
+}
+
+#[tokio::test]
+async fn quality_receipts_negotiate_protocol_five() {
+    let dir = tempfile::tempdir().unwrap();
+    let receipt = serde_json::json!({"version":3,"stage":"review_change","verdict":"blocked","specs":[],"checks":[],"coverage":[],"quality":{}});
+    std::fs::write(dir.path().join("receipt.json"), receipt.to_string()).unwrap();
+    let request = sent(Some(dir.path()), &["result", "--receipt", "receipt.json"]).await;
+    assert_eq!(request["v"], 5);
+    assert_eq!(request["receipt"]["version"], 3);
 }

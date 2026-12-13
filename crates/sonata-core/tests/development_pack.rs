@@ -188,7 +188,7 @@ fn routes() -> Vec<(&'static str, Vec<Shape>)> {
 #[test]
 fn the_bundle_holds_the_four_routes_whose_bot_steps_take_their_bots_from_delivery_roles() {
     let file = bundle();
-    assert_eq!(file.version, 3, "roles and gates need config version 3");
+    assert_eq!(file.version, 4, "quality requires config version 4");
     let handles: Vec<&str> = file.bots.iter().map(|b| b.handle.as_str()).collect();
     assert_eq!(handles, ["dev-writer", "dev-reviewer", "dev-qa"]);
     for bot in &file.bots {
@@ -349,7 +349,7 @@ fn the_examples_in_the_step_instructions_are_what_sonata_accepts() {
         let [example] = &examples(&step.instructions)[..] else { panic!("{}: one example receipt", step.name) };
         let receipt: bridge_proto::receipt::Receipt = serde_json::from_value(example.clone()).unwrap();
         assert_eq!(receipt.validate(), Ok(()), "{}", step.name);
-        assert_eq!((receipt.version, &receipt.candidate, &receipt.scope_key), (2, &None, &None), "{}", step.name);
+        assert_eq!((receipt.version, &receipt.candidate, &receipt.scope_key), (3, &None, &None), "{}", step.name);
         stages.push((step.name.as_str(), serde_json::to_value(receipt.stage).unwrap()));
     }
     let stage = |name: &str| serde_json::json!(name);
@@ -370,7 +370,10 @@ fn the_examples_in_the_step_instructions_are_what_sonata_accepts() {
     let plan = steps().find(|s| s.automatic_child_review).expect("the step that plans the parts");
     let [example] = &examples(&plan.instructions)[..] else { panic!("one example plan") };
     let parts: sonata_core::orchestration::Plan = serde_json::from_value(example.clone()).unwrap();
-    assert!(parts.tasks.len() > 1);
+    assert_eq!(parts.tasks.len(), 2);
+    assert_eq!(parts.tasks[0].key, "export");
+    assert_eq!(parts.tasks[1].depends_on, ["export"]);
+    assert!(parts.tasks[0].acceptance_criteria[0].contains("Download"));
     for part in &parts.tasks {
         assert_eq!(part.executor, sonata_core::orchestration::Executor::Workflow { name: "Dev: Quick fix".into() });
         assert!(!part.files.is_empty(), "{}: the spec goes with each part", part.key);

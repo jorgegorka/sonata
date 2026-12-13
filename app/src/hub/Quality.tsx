@@ -80,10 +80,22 @@ function ReviewDetail({ review: r }: { review: Review }) {
   return (
     <>
       <h2>{r.title}</h2>
+      {r.writer && <p>{t("overview.reviewSkipped", { bot: h.bots.find(b => b.id === r.writer)?.handle ?? r.writer })}</p>}
+      <p>{r.reviewer ?? h.bots.find(b => b.id === r.bot)?.handle ?? r.bot} {r.round && t("receipt.round", { n: r.round })} <code>{r.commit}</code></p>
+      {r.overridden && <p>{t("overview.overridden")}</p>}
       <p>
         <Status value={r.status} /> · <DateTime date={r.date} />
       </p>
       <Trace run={r.run} except="reviews" />
+      {h.reviews.filter(x => x.run === r.run && x.quality && (x.quality.findings.length || x.quality.responses.length))
+        .sort((a,b) => a.date.localeCompare(b.date)).map(x =>
+          <section key={reviewId(x)}>
+            <strong>{x.title} {t("receipt.round",{n:x.round})}</strong>
+            {x.quality?.findings.map(f => <p key={f.id}>{f.id} · {t("planReview."+f.severity)} · {f.scenario}</p>)}
+            {x.quality?.responses.map(a => <p key={a.id}>{a.id} · {t("receipt."+a.status)} · {a.reason}</p>)}
+            <Result id={x.message} />
+          </section>)}
+
       {later.length > 0 && (
         <div className="hub-section">
           <h2>{t("hub.revisions")}</h2>

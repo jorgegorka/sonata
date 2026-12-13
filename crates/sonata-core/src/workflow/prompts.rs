@@ -26,6 +26,8 @@ const BLOCKED: &str = "If the step can't be done because a tool, file or access 
 /// How a step is finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Finish {
+    /// Product questions on a quality-controlled specification are structured receipts.
+    Specification,
     /// With an outcome when the step has several arrows, else with a plain result; with blocked alone when it can't
     /// be done.
     Outcomes(Vec<String>),
@@ -62,11 +64,16 @@ impl<const N: usize> From<&[String; N]> for Finish {
 
 /// How to send a step's result, and how it may ask the user a decision.
 pub fn finish_line(finish: impl Into<Finish>) -> String {
-    format!("{} {DECISION}", send_line(finish.into()))
+    let finish = finish.into();
+    if finish == Finish::Specification {
+        return send_line(finish);
+    }
+    format!("{} {DECISION}", send_line(finish))
 }
 
 fn send_line(finish: Finish) -> String {
     let outcomes = match finish {
+        Finish::Specification => return "Use sbot result --receipt receipt.json --file <spec> for the passed version 3 define_spec receipt. For an unresolved product question submit a blocked define_spec receipt with quality.question and --verdict blocked. For missing access use sbot result --verdict blocked.".into(),
         Finish::Outcomes(outcomes) => outcomes,
         Finish::Verdict { arrows, evidence, round, lessons } => {
             let lesson = lessons && round.is_some_and(|r| r.round >= 2);
@@ -333,10 +340,7 @@ const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or
 /// commits nothing is not asked to commit, and a bot that only reads the code is told to change no file in it. The
 /// tests are followed by the ones the setup check's bot reported failing, so that no bot takes them for its own doing:
 /// in that bot's words, under its name and inside quotes they cannot leave (`inline_quoted`), since they are not
-/// Sonata's. Then comes what the setup check found about browser testing: that it works, only to the bot that checked
-/// it; that the others can't use a browser, naming no bot, since in the second live trial bots told that another bot
-/// had a browser left the PM a check by that bot which no step of their route makes; that it did not work, to every
-/// bot. Then every bot is kept off the user's own browser, screen and apps, and told to stop the programs it started
+/// Sonata's. Only the bot that attempted a browser check learns its result. Then every bot is kept off the user's own browser, screen and apps, and told to stop the programs it started
 /// by their process id or port only.
 ///
 /// A part of a larger delivery works from the commit it started from, not from the base branch: its reviewer reads
@@ -443,15 +447,12 @@ pub fn code_section(brief: &CodeBrief, bot_id: &str) -> String {
             lines.push(format!("{bot} reported these already failing: {}.", inline_quoted(&failing.reason)));
         }
     }
-    match &brief.browser {
-        Some(check) if check.works && check.bot_id == bot_id => {
-            lines.push(format!("Browser testing works here (checked on {}).", check.checked_on))
-        }
+    match brief.browser.as_ref().filter(|check| check.bot_id == bot_id) {
         Some(check) if check.works => {
-            lines.push("You can't use a browser here. If the change needs one, say so in your result.".into())
+            lines.push(format!("Browser verified for you (checked on {}).", check.checked_on))
         }
-        Some(_) => lines.push("Browser testing did not work in the setup check.".into()),
-        None => {}
+        Some(_) => lines.push("Browser unavailable during your setup check.".into()),
+        None => lines.push("Browser capability unknown. Try your own isolated browser when needed.".into()),
     }
     lines.push(OWN_DESKTOP.into());
     lines.push(OWN_PROGRAMS.into());
@@ -486,6 +487,12 @@ pub fn setup_check_instructions(settings: &DeliverySettings) -> String {
                 .to_string(),
         );
         checks.push(("browser", r#"{"name": "browser", "#.to_string()));
+    }
+    if !settings.qa_guide.is_empty() {
+        steps.insert(0,"Exercise each supplied Project QA guide section in the appropriate order, including shutdown. Use isolated test data and your own browser. Never record credentials or edit the repository. Attach evidence per section and mark unverified instructions blocked.".into());
+        for key in settings.qa_guide.keys() {
+            checks.push((key.as_str(), format!("{{\"name\": \"{key}\", ")));
+        }
     }
     let steps: Vec<String> = steps.iter().enumerate().map(|(n, step)| format!("{}. {step}", n + 1)).collect();
     let names = match &checks[..] {
@@ -955,7 +962,7 @@ mod tests {
             Finish::Verdict { arrows, evidence, .. } => {
                 Finish::Verdict { arrows, evidence, round: Some(Round { round, max }), lessons: false }
             }
-            Finish::Outcomes(_) => unreachable!(),
+            Finish::Outcomes(_) | Finish::Specification => unreachable!(),
         }
     }
 
@@ -1016,7 +1023,7 @@ mod tests {
             Finish::Verdict { arrows, evidence, .. } => {
                 Finish::Verdict { arrows, evidence, round: Some(Round { round, max }), lessons: true }
             }
-            Finish::Outcomes(_) => unreachable!(),
+            Finish::Outcomes(_) | Finish::Specification => unreachable!(),
         }
     }
 
@@ -1448,9 +1455,9 @@ mod tests {
         CodeBrief { browser: Some(check), ..brief(copy) }
     }
 
-    const WORKS: &str = "\nBrowser testing works here (checked on 2026-12-04).\n";
-    const ELSEWHERE: &str = "\nYou can't use a browser here. If the change needs one, say so in your result.\n";
-    const FAILED: &str = "\nBrowser testing did not work in the setup check.\n";
+    const WORKS: &str = "\nBrowser verified for you (checked on 2026-12-04).\n";
+    const ELSEWHERE: &str = "\nBrowser capability unknown. Try your own isolated browser when needed.\n";
+    const FAILED: &str = "\nBrowser unavailable during your setup check.\n";
 
     fn every_role() -> [Option<DeliveryRole>; 4] {
         [Some(DeliveryRole::Writer), Some(DeliveryRole::Reviewer), Some(DeliveryRole::Qa), None]
@@ -1477,7 +1484,7 @@ mod tests {
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nThe setup \
                  check's bot, @dev-qa, reported these already failing: “1 of 4 tests fails: keeps the zero in small \
-                 cents.”.\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
+                 cents.”.\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
             )
         );
         for role in every_role() {
@@ -1490,7 +1497,7 @@ mod tests {
         }
         let browser = CodeBrief { browser: browser_checked(true, true).browser, ..tests_already_failing(true) };
         let section = code_section(&browser, QA);
-        assert!(section.contains("small cents.”.\nBrowser testing works here"), "before the browser: {section}");
+        assert!(section.contains("small cents.”.\nBrowser verified for you"), "before the browser: {section}");
         for copy in [true, false] {
             let section = code_section(&brief(copy), WRITER);
             assert!(!section.contains("already failing"), "no failing tests to go by: {section}");
@@ -1553,35 +1560,32 @@ mod tests {
         assert_eq!(
             code_section(&browser_checked(false, true), QA),
             format!(
-                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
-                 testing works here (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}\n\
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser verified for you (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
         assert_eq!(
             code_section(&browser_checked(false, true), WRITER),
             format!(
-                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nYou can't \
-                 use a browser here. If the change needs one, say so in your result.\n{GUARD}\n{OWN_PROGRAMS}\n\
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
         assert_eq!(
             code_section(&browser_checked(false, false), WRITER),
             format!(
-                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser \
-                 testing did not work in the setup check.\n{GUARD}\n{OWN_PROGRAMS}\n\
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
         let untested =
             CodeBrief { test_command: String::new(), test_environment: String::new(), ..browser_checked(true, true) };
-        let last = format!("next step.\nBrowser testing works here (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}");
+        let last = format!("next step.\nBrowser verified for you (checked on 2026-12-04).\n{GUARD}\n{OWN_PROGRAMS}");
         assert!(code_section(&untested, QA).ends_with(&last), "{}", code_section(&untested, QA));
         for copy in [true, false] {
             for bot in [WRITER, QA] {
                 let section = code_section(&brief(copy), bot);
-                assert!(!section.contains("Browser testing"), "no setup check to go by: {section}");
+                assert!(section.contains(ELSEWHERE), "no setup check to go by: {section}");
             }
         }
     }
@@ -1627,12 +1631,12 @@ mod tests {
     }
 
     #[test]
-    fn every_bot_is_told_alike_when_browser_testing_did_not_work() {
-        let lines = format!("{FAILED}{GUARD}\n");
+    fn only_the_checker_is_told_when_browser_testing_did_not_work() {
         for role in every_role() {
             for bot in [WRITER, REVIEWER, QA] {
                 let section = code_section(&browser_checked(true, false).for_role(role), bot);
-                assert_eq!(section.matches(&lines).count(), 1, "{bot} as {role:?}: {section}");
+                let lines = if bot == QA { FAILED } else { ELSEWHERE };
+                assert_eq!(section.matches(lines).count(), 1, "{bot} as {role:?}: {section}");
                 assert!(!section.contains("works here") && !section.contains("can't use a browser"), "{section}");
             }
         }
@@ -1690,7 +1694,7 @@ mod tests {
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\n\
-                 Tests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 Tests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1712,7 +1716,7 @@ mod tests {
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `{PART_START}`).\n{line}\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n\
-                 {EVIDENCE}\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 {EVIDENCE}\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1757,7 +1761,7 @@ mod tests {
             code_section(&on_branch(), WRITER),
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
-                 (from `{DELIVERY_START}`).\n{line}\n{ON_TOP}\n{EVIDENCE}\nTests: `npm test`\n{GUARD}\n\
+                 (from `{DELIVERY_START}`).\n{line}\n{ON_TOP}\n{EVIDENCE}\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n\
                  {OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1768,7 +1772,7 @@ mod tests {
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/branch-b/code`, on branch `sonata/shop` \
                  (from `{DELIVERY_START}`).\n{line}\n{READS} Put anything you write in \
                  `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
-                 test`\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
+                 test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
             )
         );
         assert!(!review.contains("one part of a larger change"), "{review}");
@@ -1830,7 +1834,7 @@ mod tests {
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\n\
                  Programs @dev-writer left running in the copy: “npm start”. Sonata stops them before it removes the \
-                 copy.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 copy.\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1855,7 +1859,7 @@ mod tests {
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\n{COMMIT} Leave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\n\
-                 {line}\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 {line}\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1873,7 +1877,7 @@ mod tests {
             format!(
                 "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
                  (from `main`).\nLeave `/code/shop` as it is: the user works in it.\n{EVIDENCE}\nTests: `npm test`\n\
-                 {GUARD}\n{OWN_PROGRAMS}\n\
+                 Browser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1886,7 +1890,7 @@ mod tests {
         let reads = format!(
             "Code:\nWork in the copy of the code at `/data/deliveries/p/t/code`, on branch `sonata/export-abc123` \
              (from `main`).\n{READS} Put anything you write in `/data/deliveries/p/t/evidence`.\nLeave `/code/shop` as it is: the user works in it.\nTests: `npm \
-             test`\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
+             test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.\nThen seed it."
         );
         for role in [DeliveryRole::Reviewer, DeliveryRole::Qa] {
             let brief = brief(true).for_role(Some(role));
@@ -1906,7 +1910,7 @@ mod tests {
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nDo not change files in the \
                  code: your verdict is on the writer's work as they left it. Put anything you write in a folder \
-                 outside it.\nTests: `npm test`\n{GUARD}\n{OWN_PROGRAMS}\n\
+                 outside it.\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1924,7 +1928,7 @@ mod tests {
             code_section(&brief(false), WRITER),
             format!(
                 "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
-                 {GUARD}\n{OWN_PROGRAMS}\n\
+                 Browser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}\n\
                  Test environment: Start Postgres first.\nThen seed it."
             )
         );
@@ -1936,7 +1940,7 @@ mod tests {
         assert_eq!(
             code_section(&bare, WRITER),
             format!(
-                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\n{GUARD}\n{OWN_PROGRAMS}"
+                "Code:\nThe code is in `/code/shop`.\nNew work starts from branch `main`.\nBrowser capability unknown. Try your own isolated browser when needed.\n{GUARD}\n{OWN_PROGRAMS}"
             )
         );
         let copy = CodeBrief { test_command: String::new(), ..brief(true) };
@@ -2015,6 +2019,7 @@ mod tests {
             separate_copies,
             workflows: vec![],
             test_command: test_command.into(),
+            qa_guide: Default::default(),
             test_environment: test_environment.into(),
             browser_qa,
             roles: Default::default(),

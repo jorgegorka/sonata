@@ -294,6 +294,7 @@ fn resolved_workflow(
             Ok(Step {
                 automatic_child_review: step.automatic_child_review,
                 plan_review: step.plan_review.clone(),
+                quality: step.quality,
                 id: step.id.clone(),
                 name: step.name.clone(),
                 bot_id,
@@ -372,6 +373,7 @@ fn file_workflow(workflow: &Workflow, handles: &HashMap<String, String>) -> File
                 .map(|step| FileStep {
                     automatic_child_review: step.automatic_child_review,
                     plan_review: step.plan_review.clone(),
+                    quality: step.quality,
                     id: step.id.clone(),
                     name: step.name.clone(),
                     bot: handles.get(&step.bot_id).cloned(),
@@ -439,7 +441,9 @@ impl Engine {
     }
 
     fn configuration(&self, bots: Vec<FileBot>, skills: Vec<FileSkill>, workflows: Vec<FileWorkflow>) -> ConfigFile {
-        let version = if workflows.iter().any(|w| w.definition.version > 1) {
+        let version = if workflows.iter().any(|w| w.definition.steps.iter().any(|s| s.quality.is_some())) {
+            4
+        } else if workflows.iter().any(|w| w.definition.version > 1) {
             GATES_VERSION
         } else if bots.iter().any(|b| b.provider.is_none()) {
             2
@@ -932,8 +936,9 @@ impl Engine {
         let mut steps = Vec::new();
         for workflow in &file.workflows {
             // An older file lets "Add new" keep a bot here that differs from the file's, so the AI
-            // companies the roster gives could be wrong. Only format 3 carries gates.
-            let older = file.version < GATES_VERSION && workflow.definition.steps.iter().any(FileStep::has_gates);
+            // companies the roster gives could be wrong. Gates require format 3 and quality rules require format 4.
+            let older = file.version < 4 && workflow.definition.steps.iter().any(|s| s.quality.is_some())
+                || file.version < GATES_VERSION && workflow.definition.steps.iter().any(FileStep::has_gates);
             let resolved = if older {
                 Err(Refusal::WorkflowBadDefinition)
             } else {

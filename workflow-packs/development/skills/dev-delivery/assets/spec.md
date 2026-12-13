@@ -19,9 +19,9 @@ Only when the change needs it: concrete failure/recovery cases, concurrency and 
 ## Acceptance Criteria
 
 - **R1:** <One observable behavior and the scenario it holds in: what the product does, not who checks it or how.>
-- **R2:** <Another independently checkable requirement.>
+- **R2:** [inferred] <An independently checkable assumption.>
 
-Keep IDs stable when editing. Qualify them with this spec's ID in task criteria.
+Keep IDs for clarifications and use new IDs for replacements. Qualify them with this spec's ID in task criteria.
 
 ## Boundaries
 
@@ -29,4 +29,4 @@ What the change includes, what it leaves for later, and anything outside the cod
 
 ## Decision Context
 
-Only when the change needs it: reasons for decisions, rejected alternatives that matter, and each open product question with your recommended answer.
+Only when the change needs it: reasons for decisions, rejected alternatives that matter, and each resolved product question with its owner, recommendation and user decision.

@@ -177,6 +177,10 @@ function ApprovalBlock({ glance, api, busy, act, onError, stop, view }: Acting &
   const label = t("board.workflowApprovalNote");
   return (
     <>
+      {!!view.inferred?.length && <section>
+        <strong>{t("board.inferredRequirements")}</strong>
+        <ul>{view.inferred.map((line,i)=><li key={i}>{line}</li>)}</ul>
+      </section>}
       {view.changed.length > 0 && (
         <p className="workflow-changed">{t("board.workflowApprovalChanged", { files: view.changed.join(", ") })}</p>
       )}
@@ -297,14 +301,14 @@ function RoundsBlock({ glance, api, busy, act, stop }: Acting) {
         <button className="primary" disabled={busy} onClick={() => act(() => api.anotherRound(glance.run_id))}>
           {t("board.workflowAnotherRound")}
         </button>
-        {!continuing && (
+        {!glance.mandatory_review && !continuing && (
           <button disabled={busy} onClick={() => setContinuing(true)}>
             {t("board.workflowContinueAnyway")}
           </button>
         )}
         {stop}
       </div>
-      {continuing && (
+      {!glance.mandatory_review && continuing && (
         <div className="task-answer">
           <textarea
             rows={2}

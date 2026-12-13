@@ -360,6 +360,7 @@ pub fn parse_text(
         let independent_of = b.header.different.iter().map(|name| id_of(name)).collect::<Result<Vec<_>, _>>()?;
         let pos = kept(&b.name).filter(|s| &s.id == id).and_then(|s| s.pos.clone());
         steps.push(Step {
+            quality: kept(&b.name).and_then(|s| s.quality),
             plan_review: b.header.plan_review.clone().or_else(|| kept(&b.name)?.plan_review.clone()),
             automatic_child_review: b
                 .header

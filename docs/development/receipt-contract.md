@@ -1,4 +1,24 @@
-# Development receipt contract (version 2)
+# Development receipt contract (version 3)
+
+Updated steps require version 3 over bridge protocol 5. Keep the version 2 fields below, omit candidate, scope_key and review_round and add a quality object. Old steps and independent plan review keep their saved contract.
+
+## Live verification
+
+Use quality.scenarios, an array of objects with stable id, surface (browser, api, runtime or download), expected, observed, journey, logs, status and evidence (attached runtime files). Describe actions, redirects and resulting state. Include console and network for browser journeys, contents for downloads. Inspect data for missing, duplicate or extra rows. State unavailable diagnostics explicitly. A writer can record blocked with expected and observed explaining the gap. A passing independent verdict must verify that same scenario against the same candidate. When there is no observable behavior, give quality.no_live_reason instead. Use --verdict blocked when evidence is unavailable.
+
+## Responses and decisions
+
+Use a version 3 define_spec receipt with specs and a check citing the attached specification. For an unresolved product question use --verdict blocked and a blocked receipt with quality.question containing owner, question and recommendation. Incorporate the answer before requesting review. Prefix inferred requirements with [inferred] after the bold ID.
+
+Every implementation receipt includes quality.risk with category (documentation, wording, presentation or mandatory) and reason. A missing assessment requires independent review. Defect writers and confirmers give quality.diagnosis and one scenario per reported surface. Use failed_as_expected before the fix and passed afterward. Reproduce the same scenarios at every step.
+
+Review steps use quality.findings. Each entry contains id, severity (critical, major or suggestion), basis (regression, requirement, style, pre_existing or speculation), scenario, location, consequence, correction, evidence and, if applicable, requirement (R ID). Only changes_needed carries blockers. Attach local evidence using --file for every cited path. In quality.responses answer every open blocker by id, status and reason. Writers use corrected or disagree. Reviewers use resolved or open, include the identical scenario, regressions and evidence, and repeat open findings. After two disagreements, wait for user guidance and independently review again. Use --verdict blocked without an arrow if required evidence is unavailable.
+
+Example writer receipt for an isolated documentation change
+
+{"version":3,"stage":"implement_change","verdict":"passed","specs":[],"checks":[{"name":"tests","command":"npm test","exit_code":0,"status":"passed","evidence":["/full/path/test.log"]}],"coverage":[],"quality":{"risk":{"category":"documentation","reason":"Only README prose"},"no_live_reason":"No application behavior changed"}}
+
+## Version 2 base fields
 
 Sonata remains the orchestrator. Its existing parent review (`awaiting_review` and
 `reviews`) decides whether a child is accepted. A receipt records evidence; it is
@@ -30,7 +50,7 @@ and check steps move on only with a receipt (see "Workflow verdict steps"). A
 step that cannot produce honest evidence hands in `blocked` with `--verdict`
 alone and says why; the run then stops for the user.
 
-A receipt has `version: 2`, a `stage`, a `verdict`, `specs`, `checks`,
+A legacy receipt has `version: 2`, a `stage`, a `verdict`, `specs`, `checks`,
 `coverage`, an optional `candidate`, and optional `limitations` (defaults to an
 empty list). It gives only what the bot knows; Sonata records the rest itself (see
 "What Sonata records"). A version 2 receipt leaves `scope_key` and `review_round`
@@ -143,7 +163,7 @@ for it.
 ## A change that asks for no review
 
 Where Delivery setup allows it, a task may ask for no review of its change. The
-step that makes the change then ends with "No review follows this step." Its
+updated pack also requires a matching low-risk diff assessment, complete proof and no unresolved review. The writer’s
 receipt of the test run stands in for the review when its stage is
 `implement_change`, its verdict `passed`, and it has a `passed` check whose
 `command` is the Delivery setup's test command (spacing aside), with its exit
@@ -153,7 +173,7 @@ Sonata reads the copy again when the review would start, and it must still be
 clean at that commit, so run the tests once your subtasks are done: a subtask
 that commits after your test run, while Sonata holds your result, brings the
 review back. Sonata then records the review as skipped, with that receipt as its
-evidence, and the run goes on as if the review passed. Otherwise the review runs
+evidence, and follows the same arrow while reporting the skip. Otherwise the review runs
 as usual, and the task's chat says why.
 
 ## What Sonata records
@@ -206,7 +226,7 @@ valid receipt.
 The engine, not the receipt, counts review rounds, from the run's history. A
 result with `--verdict`, `--decision` or `--lesson` uses bridge protocol 3, so an
 older app refuses it instead of routing it as a plain result. A result needs the
-newest protocol any of its parts needs: with a version 2 receipt, protocol 4.
+newest protocol any of its parts needs: with a version 2 receipt, protocol 4, or version 3, protocol 5.
 
 ## Snapshot and storage
 

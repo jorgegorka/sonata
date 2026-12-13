@@ -30,7 +30,7 @@ pub fn master_skill_body() -> String {
 
 /// The `playbook_hash` of today's `master_skill_body()`. When the body changes, move this into `EARLIER_PLAYBOOKS`
 /// and set the new one, so the change reaches every playbook the user has not edited.
-pub const MASTER_PLAYBOOK_HASH: &str = "2790249a48d714c8d356d4636825d0a9dae21468b5867ec5a41448b5c026f3cb";
+pub const MASTER_PLAYBOOK_HASH: &str = "19acc4e5fd27787db501ea932686a975d6acb6019d85c6dac81ff8d9900e46f0";
 
 /// The `playbook_hash` of every body `master_skill_body()` built before, oldest first, marked with the commit that made
 /// it and the releases that shipped it. A stored playbook that matches one was never edited, so startup brings it up
@@ -54,6 +54,7 @@ pub const EARLIER_PLAYBOOKS: &[&str] = &[
     "c7cd76249209c7631febfafdc59fc4a49b825a78d57533de2d09a0850328e444", // 7006862
     "e9e07b0ee90e227e0dc4ff2e39c1d0834fb148abe7fde34d9bd73c3b8d274a95", // 1fd5edc
     "2d04bc447e79b3f578d7712804c6e08e22b92caaadbf8da9b273472ffbda4a25", // Before user-controlled delivery parts
+    "2790249a48d714c8d356d4636825d0a9dae21468b5867ec5a41448b5c026f3cb", // de25fbf
 ];
 
 /// What a playbook is known by: the SHA-256, in hex, of its body without trailing whitespace, which a stored skill

@@ -19,8 +19,8 @@ use sonata_core::engine::{
     PlannedItem, WrittenItem,
 };
 use sonata_core::model::{
-    Arrow, Bot, DeliveryRole, Evidence, NewBot, NewSkill, NewWorkflow, Pos, Provider, ReviewLoop, Session, Skill,
-    StepKind, VerdictRule, Workflow, DONE,
+    Arrow, Bot, DeliveryRole, Evidence, NewBot, NewSkill, NewWorkflow, Pos, Provider, QualityRule, ReviewLoop, Session,
+    Skill, StepKind, VerdictRule, Workflow, DONE,
 };
 use sonata_core::{CoreError, Refusal};
 
@@ -411,6 +411,7 @@ fn one_step_workflow(name: &str, bot: Option<&str>) -> FileWorkflow {
     let step = FileStep {
         automatic_child_review: false,
         plan_review: None,
+        quality: None,
         id: "s1".into(),
         name: "Write".into(),
         bot: bot.map(Into::into),
@@ -712,6 +713,7 @@ async fn an_import_takes_a_role_step_whatever_ai_company_the_bot_delivery_setup_
         separate_copies: true,
         workflows: vec![],
         test_command: String::new(),
+        qa_guide: Default::default(),
         test_environment: String::new(),
         browser_qa: false,
         roles: sonata_core::model::DeliveryRoles { writer, reviewer: None, qa: None },
@@ -1329,4 +1331,23 @@ async fn a_backup_that_cannot_be_written_writes_nothing() {
     assert_eq!(bot(&h, "plan").await.color, color);
     assert!(!handles(&h).await.contains(&"writer".to_string()));
     assert!(folder_names(&previous).is_empty());
+}
+
+#[tokio::test]
+async fn quality_rules_round_trip_only_in_format_four() {
+    let a = gated_install();
+    let (_dir, path, _) = exported(&a);
+    rewrite(&path, |f| {
+        f.version = 4;
+        f.workflows[0].definition.steps[0].quality = Some(QualityRule::Implement);
+        f.workflows[0].definition.steps[1].quality = Some(QualityRule::Review);
+    });
+    let b = harness();
+    assert_eq!(import(&b, &path, ImportMode::AddNew).error, None);
+    let (_dir2, again, _) = exported(&b);
+    assert_eq!(read(&again).version, 4);
+    assert_eq!(read(&again).workflows, read(&path).workflows);
+    rewrite(&path, |f| f.version = 3);
+    let preview = a.engine.preview_config_import(&path).unwrap();
+    assert_eq!(status_of(&preview.workflows, "Gated"), &invalid("workflowBadDefinition", json!({})));
 }

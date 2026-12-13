@@ -112,11 +112,15 @@ export interface Plan {
   phase: PlanReview["phase"] | null;
 }
 export interface Review {
+  quality?: import("../api").QualityEvidence;
   run: string;
   step?: string;
   title: string;
   bot: string;
   reviewer?: string;
+  writer?: string;
+  commit?: string;
+  overridden?: boolean;
   date: string;
   message: string | null;
   status: string;

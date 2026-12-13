@@ -946,6 +946,7 @@ fn delivery(separate_copies: bool) -> Delivery {
             separate_copies,
             workflows: vec![build.id],
             test_command: "npm test".into(),
+            qa_guide: Default::default(),
             test_environment: "Start Postgres first.".into(),
             browser_qa: false,
             roles: DeliveryRoles::default(),
@@ -1047,7 +1048,7 @@ async fn a_version_2_receipt_needs_protocol_4_which_the_app_accepts() {
         receipt: Some(v2("implement_change", "passed", &log)),
         lesson: None,
     };
-    for v in [bridge_proto::GATES_PROTOCOL_VERSION, bridge_proto::RECEIPT_V2_PROTOCOL_VERSION + 1] {
+    for v in [bridge_proto::GATES_PROTOCOL_VERSION, bridge_proto::RECEIPT_V3_PROTOCOL_VERSION + 1] {
         let refused = h.engine.handle_bridge(BridgeRequest { v, ..request(&pane(&h, &parent), command.clone()) }).await;
         assert_eq!(refused.error.map(|e| e.code), Some(bridge_proto::ErrorCode::UnsupportedVersion), "protocol {v}");
     }
@@ -1260,6 +1261,7 @@ fn defect() -> Delivery {
             separate_copies: true,
             workflows: vec![fix.id],
             test_command: "npm test".into(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles { writer: Some(writer.id.clone()), reviewer: Some(reviewer.id.clone()), qa: None },

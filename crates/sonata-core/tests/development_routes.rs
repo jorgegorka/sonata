@@ -1,4 +1,4 @@
-//! The Development pack's three routes, run as Sonata ships them: installed by the built-in installer, with their
+//! Compatibility runs preserve legacy rules. Quality trials use the current pack: installed by the built-in installer, with their
 //! bots from a Delivery setup on a real Git repository, and stub bots that hand in what each step asks for.
 mod support;
 
@@ -38,6 +38,12 @@ async fn project() -> Project {
 /// A project with the Development pack installed, its helpers on `providers`, and a Delivery setup whose roles are
 /// the helpers.
 async fn installed(providers: &ImportProviders) -> Project {
+    let p = current_pack(providers).await;
+    install_legacy_routes(&p.h);
+    p
+}
+
+async fn current_pack(providers: &ImportProviders) -> Project {
     let h = harness_after(|_| {});
     h.engine.finish_setup(None).unwrap();
     let pack = BuiltinPack::DevelopmentDelivery;
@@ -61,6 +67,7 @@ fn settings(p: &Project) -> DeliverySettingsInput {
         separate_copies: true,
         workflows: vec![],
         test_command: "npm test".into(),
+        qa_guide: Default::default(),
         test_environment: String::new(),
         browser_qa: false,
         roles: DeliveryRoles {
@@ -383,7 +390,9 @@ async fn spec_approved(p: &Project, task: &WorkItem, copy: &Path) -> PathBuf {
     let run = run_of(task);
     let writing = at(p, run, "spec", &p.writer).await;
     let spec = commit(copy, ".sonata/specs/csv-export.md", SPEC);
-    assert!(hand_in(p, &writing, result("The spec has two requirements.", &[&spec], None, None)).await.ok);
+    let report = uses_quality(p, run)
+        .then(|| v3(receipt("define_spec", "passed", &[("csv-export", &spec)], &spec, &[]), json!({})));
+    assert!(hand_in(p, &writing, result("The spec has two requirements.", &[&spec], report, None)).await.ok);
     spec_reviewed_and_approved(p, task, copy, &spec, SPEC).await;
     spec
 }
@@ -395,6 +404,7 @@ async fn spec_reviewed_and_approved(p: &Project, task: &WorkItem, copy: &Path, s
     let review = at(p, run, "spec_review", &p.reviewer).await;
     let notes = evidence(copy, "spec-review.md", "Both requirements can be tested.");
     let report = receipt("review_spec", "passed", &[("csv-export", spec)], &notes, &[]);
+    let report = if uses_quality(p, run) { v3(report, json!({})) } else { report };
     let reviewed = hand_in(p, &review, result("The spec is ready.", &[spec, &notes], Some(report), None)).await;
     assert!(reviewed.ok, "{reviewed:?}");
 
@@ -576,6 +586,10 @@ async fn quick_fix_part(p: &Project, parts: &Orchestration, key: &str, copy: &Pa
     let part = p.h.engine.get_workflow_run(&run).unwrap().run;
     assert_eq!(part.name, "Dev: Quick fix");
     assert!(part.request_files.iter().any(|f| f.ends_with("csv-export.md")), "the spec goes with the part");
+    if uses_quality(p, &run) {
+        checked_export(p, &run, copy, place).await;
+        return;
+    }
     make_change(p, &run, copy, place, &format!("// {key}\n")).await;
     review_change(p, &run, copy, "passed").await;
 }
@@ -2206,10 +2220,10 @@ async fn only_the_bot_the_setup_check_ran_on_is_told_browser_testing_works() {
     let p = project().await;
     let day = browser_checked(&p).await;
     let (works, others) =
-        ("Browser testing works here", "\nYou can't use a browser here. If the change needs one, say");
+        ("Browser verified for you", "\nBrowser capability unknown. Try your own isolated browser when needed.");
 
     let (task, check, writing, checking) = feature_to_check(&p, "Export notes as CSV", &p.qa).await;
-    assert!(!writing.contains(works) && writing.contains(others), "the writer has no browser here: {writing}");
+    assert!(!writing.contains(works) && writing.contains(others), "the writer must try its own browser: {writing}");
     assert_eq!(checking.matches(&format!("\n{works} (checked on {day}).\n")).count(), 1, "{checking}");
     let copy = copy_of(&p, &task);
     let (spec, shown) = (copy.join(".sonata/specs/csv-export.md"), evidence(&copy, "check.log", "3 rows."));
@@ -2347,6 +2361,16 @@ async fn a_quick_fix_that_asked_for_no_review_skips_it_on_the_writers_clean_test
     );
     let hub = p.h.engine.project_hub().unwrap();
     assert!(hub["reviews"].as_array().unwrap().iter().any(|r| r["step"] == "review" && r["status"] == "skipped"));
+    let skipped = hub["reviews"].as_array().unwrap().iter().find(|r| r["step"] == "review").unwrap();
+    assert_eq!(skipped["writer"], p.writer.id);
+    assert_eq!(skipped["bot"], "");
+    assert_eq!(skipped["round"], 1);
+    let draft = p.h.engine.draft_reviews(run).unwrap();
+    assert!(
+        draft.contains("skipped, round 1, writer tests") && !draft.contains("Review the change: passed"),
+        "{draft}"
+    );
+    assert!(draft.contains(skipped["commit"].as_str().unwrap()));
     let stood_in = receipt_at(&p, run, "review", 1);
     assert_eq!(stood_in, receipt_at(&p, run, "change", 1), "the writer's receipt is the skipped review's evidence");
     assert_eq!(stood_in.bot_id, p.writer.id);
@@ -2401,6 +2425,30 @@ async fn a_run_whose_review_sonata_skipped_says_so_when_it_finishes() {
     let said = json!({"name": "Dev: Quick fix", "step": "Review the change", "outcome": "passed"});
     assert_eq!(notices(&p, &chat, "workflow_finished"), [said], "as before");
     assert!(notices(&p, &chat, SKIPPED).is_empty());
+}
+
+#[tokio::test]
+async fn skipped_rounds_restart_when_qa_sends_work_back() {
+    let p = project().await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Feature", "Export notes as CSV", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    spec_approved(&p, &task, &copy).await;
+    change_tested(&p, run, &copy).await;
+    let check = at(&p, run, "check", &p.qa).await;
+    let (spec, shown) = (copy.join(".sonata/specs/csv-export.md"), evidence(&copy, "qa.log", "wrong header"));
+    let report = receipt("verify_completion", "changes_needed", &[("csv-export", &spec)], &shown, &[]);
+    assert!(hand_in(&p, &check, result("Wrong header.", &[&spec, &shown], Some(report), None)).await.ok);
+    let log = evidence(&copy, "tests2.log", "pass");
+    change_with(&p, run, &copy, Some(test_run("npm test", "passed", &log.display().to_string())), &[&log, &shown])
+        .await;
+    let draft = p.h.engine.draft_reviews(run).unwrap();
+    assert_eq!(draft.matches("skipped, round 1").count(), 2, "{draft}");
+    let hub = p.h.engine.project_hub().unwrap();
+    assert_eq!(
+        hub["reviews"].as_array().unwrap().iter().filter(|r| r["status"] == "skipped" && r["round"] == 1).count(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -3441,10 +3489,7 @@ async fn plan_review_after_qa_only_schedules_the_affected_requirement_and_qa_sti
     let current = specs.iter().find(|s| s["current"] == true && s["status"] == "approved").expect("approved version");
     let rows = current["requirements"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter().all(|r| r["planned"] == true && r["implemented"] == true && r["verified"] == true),
-        "{rows:?}"
-    );
+    assert!(rows.iter().all(|r| r["planned"] == true && r["implemented"] == true && r["verified"] == true), "{rows:?}");
     let reviews = hub["reviews"].as_array().unwrap();
     assert!(reviews.iter().any(|r| r["stage"] == "verify_completion" && r["status"] == "changes_needed"));
     assert!(!reviews.iter().any(|r| r["step"] == "plan" && r["status"] == "passed"));
@@ -3494,4 +3539,446 @@ async fn hub_separates_approval_implementation_and_verification_across_a_qa_retr
     let root = item(&p, &task.id).await.primary_session_id.unwrap();
     e.queue_user_message_to_session(&root, "Revisit the CSV format", &[]).unwrap();
     assert!(rows().iter().all(|r| r["verified"] == false && !r["qa"].is_null()));
+}
+
+fn quality_report(stage: &str, log: &Path, q: Value) -> Receipt {
+    let mut r = serde_json::to_value(test_run("npm test", "passed", log.to_str().unwrap())).unwrap();
+    r["version"] = json!(3);
+    r["stage"] = json!(stage);
+    r["quality"] = q;
+    serde_json::from_value(r).unwrap()
+}
+
+fn browser_scenario(log: &Path, status: &str) -> Value {
+    json!({"id":"open","surface":"browser","expected":"List opens","observed":"List visible","status":status,
+    "journey":"Click list and follow redirect","logs":"normal","console":"none","network":"200","evidence":[log]})
+}
+
+#[tokio::test]
+async fn quality_writer_gap_requires_live_proof_on_the_same_commit() {
+    let p = current_pack(&ImportProviders::new()).await;
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Quick fix", "Click list in browser", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let writer = at(&p, run, "change", &p.writer).await;
+    commit(&copy, "src/export.js", "open()");
+    let log = evidence(&copy, "tests.log", "passed");
+    let submit_change =
+        |q| result("Browser missing.", &[&log], Some(quality_report("implement_change", &log, q)), None);
+    assert!(!submit(&p, &writer, submit_change(json!({"no_live_reason":"source checked"}))).await.ok);
+    let response = hand_in(&p, &writer, submit_change(json!({"scenarios":[browser_scenario(&log,"blocked")]}))).await;
+    assert!(response.ok, "{response:?}");
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let submit_review = |q| result("Checked.", &[&log], Some(quality_report("review_change", &log, q)), None);
+    assert!(!submit(&p, &review, submit_review(json!({"no_live_reason":"HTTP OK"}))).await.ok);
+    let q = json!({"scenarios":[browser_scenario(&log,"passed")]});
+    let valid = submit_review(q.clone());
+    assert_eq!(valid.protocol_version(), 5);
+    commit(&copy, "src/export.js", "changed()");
+    assert!(!submit(&p, &review, valid).await.ok);
+    let stopped = hand_in(&p, &review, result("Candidate changed.", &[], None, Some(Verdict::Blocked))).await;
+    assert!(stopped.ok, "{stopped:?}");
+}
+
+#[tokio::test]
+async fn quality_defect_checks_both_surfaces_before_and_after() {
+    let p = current_pack(&ImportProviders::new()).await;
+    let task = start(&p, FIX_A_DEFECT, "Wrong price in browser and API").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    for (id, bot, before) in [
+        ("reproduce", &p.writer, true),
+        ("confirm", &p.reviewer, true),
+        ("fix", &p.writer, false),
+        ("review", &p.reviewer, false),
+    ] {
+        let session = at(&p, run, id, bot).await;
+        if id == "reproduce" {
+            commit(&copy, "test/price.test.js", FAILING_TEST);
+        }
+        if id == "fix" {
+            commit(&copy, "src/price.js", "fixed");
+        }
+        let log = evidence(&copy, &format!("{id}.log"), id);
+        let stage = if bot.id == p.writer.id { "implement_change" } else { "review_change" };
+        let mut r = passed_with(stage, vec![new_test_check(NEW_TEST, before, &log)]);
+        r.version = 3;
+        let browser = browser_scenario(&log, if before { "failed_as_expected" } else { "passed" });
+        let mut api = browser.clone();
+        api["id"] = json!("prices");
+        api["surface"] = json!("api");
+        let send = |scenarios: Value| {
+            let mut r = r.clone();
+            r.quality =
+                Some(serde_json::from_value(json!({"diagnosis":"missing precision","scenarios":scenarios})).unwrap());
+            result("Price checked.", &[&log], Some(r), None)
+        };
+        assert!(!submit(&p, &session, send(json!([browser]))).await.ok);
+        let checked = hand_in(&p, &session, send(json!([browser, api]))).await;
+        assert!(checked.ok, "{id}: {checked:?}");
+    }
+    assert_done(&p, &task).await;
+}
+
+#[tokio::test]
+async fn quality_product_question_resumes_writer_before_inferred_approval() {
+    let p = current_pack(&ImportProviders::new()).await;
+    let task = start(&p, "Dev: Feature", "Export notes").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let writer = at(&p, run, "spec", &p.writer).await;
+    let question=serde_json::from_value(json!({"version":3,"stage":"define_spec","verdict":"blocked","specs":[],"checks":[],"coverage":[],"quality":{"question":{"owner":"PM","question":"Which rows?","recommendation":"All"}}})).unwrap();
+    let asked = hand_in(&p, &writer, result("Scope?", &[], Some(question), Some(Verdict::Blocked))).await;
+    assert!(asked.ok, "{asked:?}");
+    let Some(PauseReason::Decision { decision_id, .. }) = p.h.engine.get_workflow_run(run).unwrap().run.pause else {
+        panic!("missing decision")
+    };
+    p.h.engine.answer_decision(run, &decision_id, "All").unwrap();
+    let writer = at(&p, run, "spec", &p.writer).await;
+    let unresolved = commit(&copy, ".sonata/specs/csv-export.md", &SPEC.replace("The file", "[open] The file"));
+    let mut invalid = receipt("define_spec", "passed", &[("csv-export", &unresolved)], &unresolved, &[]);
+    invalid.version = 3;
+    invalid.quality = Some(Default::default());
+    assert!(!submit(&p, &writer, result("Open", &[&unresolved], Some(invalid), None)).await.ok);
+    let file = commit(&copy, ".sonata/specs/csv-export.md", &SPEC.replace("The file", "[inferred] The file"));
+    {
+        let mut r = receipt("define_spec", "passed", &[("csv-export", &file)], &file, &[]);
+        r.version = 3;
+        r.quality = Some(Default::default());
+        let res = hand_in(&p, &writer, result("R2 inferred", &[&file], Some(r), None)).await;
+        assert!(res.ok, "{res:?}");
+    }
+    let reviewer = at(&p, run, "spec_review", &p.reviewer).await;
+    let log = evidence(&copy, "review.log", "checked");
+    let mut r = receipt("review_spec", "passed", &[("csv-export", &file)], &log, &[]);
+    r.version = 3;
+    r.quality = Some(Default::default());
+    let extra = evidence(&copy, "unreviewed.md", "new scope");
+    assert!(!submit(&p, &reviewer, result("Extra", &[&file, &log, &extra], Some(r.clone()), None)).await.ok);
+    let res = hand_in(&p, &reviewer, result("R2 inferred", &[&file, &log], Some(r), None)).await;
+    assert!(res.ok, "{res:?}");
+    let approval = item(&p, &task.id).await.waiting.unwrap().approval.unwrap();
+    assert_eq!(approval.inferred, ["R2 — The file has one row per note."]);
+}
+
+#[tokio::test]
+async fn quality_no_review_requires_matching_writer_and_diff() {
+    for (name, file, risk, skip) in [
+        ("Explain formatting", "docs/format.md", true, true),
+        ("Change label", "src/permissions.rs", true, false),
+        ("Explain the app", "docs/app.md", false, false),
+    ] {
+        let p = current_pack(&ImportProviders::new()).await;
+        p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+        let task = start_with(&p, "Dev: Quick fix", name, ReviewDepth::None).await;
+        let (run, copy) = (run_of(&task), copy_of(&p, &task));
+        let writer = at(&p, run, "change", &p.writer).await;
+        commit(&copy, file, "New wording");
+        let log = evidence(&copy, "tests.log", "passed");
+        let mut q = json!({"no_live_reason":"text only"});
+        if risk {
+            q["risk"] = json!({"category":"documentation","reason":"text only"});
+        }
+        let r = quality_report("implement_change", &log, q);
+        let res = hand_in(&p, &writer, result("Done", &[&log], Some(r), None)).await;
+        assert!(res.ok, "{res:?}");
+        if skip {
+            assert_done(&p, &task).await;
+            assert!(p.h.engine.draft_reviews(run).unwrap().contains("skipped"));
+        } else {
+            at(&p, run, "review", &p.reviewer).await;
+        }
+    }
+}
+
+fn blocker(log: &Path) -> Value {
+    json!({"id":"F1","severity":"major","basis":"regression","scenario":"Open the list","location":"list.js:12","consequence":"Blank page","correction":"Render rows","evidence":[log]})
+}
+#[tokio::test]
+async fn quality_rejects_unsupported_blockers() {
+    let p = current_pack(&ImportProviders::new()).await;
+    let task = start(&p, "Dev: Quick fix", "Update text").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let writer = at(&p, run, "change", &p.writer).await;
+    commit(&copy, "src/list.js", "render()");
+    let log = evidence(&copy, "list.log", "Blank page");
+    let r = quality_report("implement_change", &log, json!({"no_live_reason":"wording"}));
+    assert!(hand_in(&p, &writer, result("Done", &[&log], Some(r), None)).await.ok);
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let issue = |f: Value| {
+        let mut r = quality_report("review_change", &log, json!({"findings":[f]}));
+        r.verdict = Verdict::ChangesNeeded;
+        result("Missing rows", &[&log], Some(r), None)
+    };
+    for (field, bad) in [
+        ("basis", json!("style")),
+        ("requirement", json!("R404")),
+        ("evidence", json!(["absent.log"])),
+        ("severity", json!("suggestion")),
+        ("scenario", json!("")),
+    ] {
+        let mut f = blocker(&log);
+        f[field] = bad;
+        assert!(!submit(&p, &review, issue(f)).await.ok, "{field}");
+    }
+    for verdict in [Verdict::Failed, Verdict::Blocked] {
+        let mut f = blocker(&log);
+        if verdict == Verdict::Failed {
+            f["severity"] = json!("suggestion");
+        } else {
+            f["requirement"] = json!("R404");
+        }
+        let mut invalid = issue(f);
+        if let BridgeCommand::Result { receipt: Some(r), .. } = &mut invalid {
+            r.verdict = verdict;
+        }
+        assert!(!submit(&p, &review, invalid).await.ok);
+    }
+    let response = hand_in(&p, &review, issue(blocker(&log))).await;
+    assert!(response.ok, "{response:?}");
+}
+
+#[tokio::test]
+async fn quality_two_disagreements_require_guidance_and_fresh_review() {
+    for close in [true, false] {
+        let mut p = current_pack(&ImportProviders::new()).await;
+        let task = start(&p, "Dev: Quick fix", "Update text").await;
+        let (run, copy) = (run_of(&task), copy_of(&p, &task));
+        let mut previous = None;
+        for n in 1..=3 {
+            let writer = at(&p, run, "change", &p.writer).await;
+            if n == 1 {
+                commit(&copy, "src/list.js", "render()");
+            }
+            let log = evidence(&copy, "list.log", "Checked list");
+            let mut q = json!({"no_live_reason":"wording"});
+            if n > 1 {
+                q["responses"] = json!([{"id":"F1","status":"disagree","reason":"List is paginated"}]);
+            }
+            let r = quality_report("implement_change", &log, q);
+            let sent = hand_in(&p, &writer, result("Done", &[&log], Some(r), None)).await;
+            assert!(sent.ok, "{sent:?}");
+            if n == 3 {
+                let db = Store::open(&p.h.paths.db_path()).unwrap();
+                let decisions = db.run_decisions(run).unwrap();
+                let d = &decisions[0];
+                assert_eq!(d.status, DecisionStatus::Open);
+                assert!(d.question.contains("F1"));
+                let visits = db.run_visits(run).unwrap();
+                let last = db.get_message(visits.last().unwrap().result_message.as_ref().unwrap()).unwrap().unwrap();
+                assert_eq!(last.receipts.last().unwrap().report.quality.as_ref().unwrap().responses[0].id, "F1");
+                let restarted = relaunch(&p.h);
+                // Keep the original harness's temporary directory alive across the restart.
+                previous = Some(std::mem::replace(&mut p.h, restarted));
+                assert!(matches!(
+                    p.h.engine.get_workflow_run(run).unwrap().run.pause,
+                    Some(PauseReason::Decision { .. })
+                ));
+                p.h.engine.answer_decision(run, &d.id, "Check page two.").unwrap();
+            }
+            let reviewer = at(&p, run, "review", &p.reviewer).await;
+            let resolved = n == 3 && close;
+            let mut q = json!({"no_live_reason":"wording"});
+            if n > 1 {
+                let missing = quality_report("review_change", &log, q.clone());
+                assert!(!submit(&p, &reviewer, result("Ready", &[&log], Some(missing), None)).await.ok);
+                q["responses"] = json!([{"id":"F1","status":if resolved{"resolved"}else{"open"},"reason":"checked page two","scenario":"Open the list","regressions":"smoke passed","evidence":[log]}]);
+            }
+            if !resolved {
+                q["findings"] = json!([blocker(&log)]);
+            }
+            let mut r = quality_report("review_change", &log, q);
+            if !resolved {
+                r.verdict = Verdict::ChangesNeeded;
+            }
+            let res = hand_in(&p, &reviewer, result("Checked", &[&log], Some(r), None)).await;
+            assert!(res.ok, "{res:?}");
+        }
+        assert!(previous.is_some());
+        if close {
+            assert_done(&p, &task).await;
+        } else {
+            assert!(matches!(
+                p.h.engine.get_workflow_run(run).unwrap().run.pause,
+                Some(PauseReason::ReviewRounds { .. })
+            ));
+            assert!(p.h.engine.continue_anyway(run, "Skip").is_err());
+        }
+    }
+}
+
+fn uses_quality(p: &Project, run: &str) -> bool {
+    p.h.engine.get_workflow_run(run).unwrap().run.def.steps.iter().any(|s| s.quality.is_some())
+}
+fn v3(mut r: Receipt, q: Value) -> Receipt {
+    r.version = 3;
+    r.quality = Some(serde_json::from_value(q).unwrap());
+    r
+}
+fn export_scenarios(log: &Path) -> Value {
+    json!({"scenarios":[browser_scenario(log,"passed"),{"id":"csv","surface":"download","status":"passed","expected":"One row per note","observed":"IDs A, B and C","journey":"Click Export and parse file","logs":"normal","contents":"No missing, duplicate or extra records","evidence":[log]}]})
+}
+async fn checked_export(p: &Project, run: &str, copy: &Path, place: &str) {
+    let log = evidence(copy, "export.log", "id\nA\nB\nC\n");
+    for (stage, step, bot) in [("implement_change", "change", &p.writer), ("review_change", "review", &p.reviewer)] {
+        let session = at(p, run, step, bot).await;
+        if step == "change" {
+            commit(copy, place, "export function download() {}");
+        }
+        let report = quality_report(stage, &log, export_scenarios(&log));
+        let submitted = hand_in(p, &session, result("Checked the export.", &[&log], Some(report), None)).await;
+        assert!(submitted.ok, "{submitted:?}");
+    }
+}
+
+#[tokio::test]
+async fn quality_large_feature_requires_every_approved_requirement_after_all_parts() {
+    let p = current_pack(&ImportProviders::new()).await;
+    let Planned { task, copy, spec, parts, .. } = large_feature_planned(&p).await;
+    let run = run_of(&task);
+    assert!(uses_quality(&p, run));
+    for key in ["button", "rows"] {
+        quick_fix_part(&p, &parts, key, &copy, &format!("src/{key}.js")).await;
+    }
+    let check = at(&p, run, "check", &p.qa).await;
+    let log = evidence(&copy, "checked.csv", "id\nA\nB\nC\n");
+    let checked = |ids: &[&str], q| {
+        result(
+            "Checked rows",
+            &[&spec, &log],
+            Some(v3(receipt("verify_completion", "passed", &[("csv-export", &spec)], &log, ids), q)),
+            None,
+        )
+    };
+    let missing = submit(&p, &check, checked(&["R1"], export_scenarios(&log))).await;
+    assert!(missing.error.unwrap().message.contains("csv-export:R2"));
+    let mut partial = export_scenarios(&log);
+    partial["scenarios"][1]["contents"] = json!("");
+    assert!(!submit(&p, &check, checked(&["R1", "R2"], partial)).await.ok);
+    let answer = hand_in(&p, &check, checked(&["R1", "R2"], export_scenarios(&log))).await;
+    assert!(answer.ok, "{answer:?}");
+    let draft = p.h.engine.draft_reviews(run).unwrap();
+    assert!(draft.contains("Task plan review: passed"), "{draft}");
+    assert!(
+        draft.contains("Part 1 · Review the change: passed") && draft.contains("Part 2 · Review the change: passed"),
+        "{draft}"
+    );
+    assert!(!draft.contains("Plan the parts: passed"));
+    assert_done(&p, &task).await;
+    assert_eq!(
+        p.h.engine.verified(run, &receipt_at(&p, run, "check", 1)).unwrap(),
+        Some(Verified { passed: 2, total: 2 })
+    );
+}
+
+#[tokio::test]
+async fn quality_feature_qa_returns_duplicate_download_to_writer() {
+    let p = current_pack(&ImportProviders::new()).await;
+    let task = start(&p, "Dev: Feature", "Export notes as CSV").await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let spec = spec_approved(&p, &task, &copy).await;
+    checked_export(&p, run, &copy, "src/export.js").await;
+    let check = at(&p, run, "check", &p.qa).await;
+    let csv = evidence(&copy, "actual.csv", "id\nA\nA\nC\n");
+    let mut q = export_scenarios(&csv);
+    q["scenarios"][1]["observed"] = json!("A, A, C");
+    q["scenarios"][1]["contents"] = json!("A duplicated, B missing");
+    q["scenarios"][1]["status"] = json!("failed");
+    let mut f = blocker(&csv);
+    f["requirement"] = json!("R2");
+    f["scenario"] = json!("A duplicated, B missing");
+    f["location"] = json!("actual.csv row 3");
+    f["consequence"] = json!("Missing note B");
+    f["correction"] = json!("Export each ID once");
+    q["findings"] = json!([f]);
+    let report = v3(receipt("verify_completion", "changes_needed", &[("csv-export", &spec)], &csv, &[]), q);
+    let sent = hand_in(&p, &check, result("Incorrect export.", &[&spec, &csv], Some(report), None)).await;
+    assert!(sent.ok, "{sent:?}");
+    let writer = at(&p, run, "change", &p.writer).await;
+    assert!(asked(&p, &writer).contains("A duplicated, B missing"));
+}
+
+#[tokio::test]
+async fn quality_upgrade_keeps_legacy_run_but_requires_current_proof_for_new_tasks() {
+    let p = project().await;
+    let task = start(&p, "Dev: Quick fix", "Improve label").await;
+    let run = run_of(&task);
+    let copy = copy_of(&p, &task);
+    make_change(&p, run, &copy, "src/label.js", "label").await;
+    let pack = BuiltinPack::DevelopmentDelivery;
+    let providers = ImportProviders::new();
+    let before = p.h.engine.preview_builtin_pack(pack, &providers).unwrap();
+    let BuiltinPackOutcome::Done { report, .. } =
+        p.h.engine.install_builtin_pack(pack, &providers, ImportMode::AddAndReplace, &before.preview.token).unwrap()
+    else {
+        panic!("stale")
+    };
+    assert!(report.error.is_none(), "{report:?}");
+    assert!(!uses_quality(&p, run));
+    review_change(&p, run, &copy, "passed").await;
+    assert_done(&p, &task).await;
+    let fresh = start(&p, "Dev: Quick fix", "Another label").await;
+    assert!(uses_quality(&p, run_of(&fresh)));
+    assert_eq!(receipt_at(&p, run, "review", 1).report.version, 2);
+}
+
+#[tokio::test]
+async fn quality_isolated_wording_can_skip_and_is_reported_as_skipped() {
+    let p = current_pack(&ImportProviders::new()).await;
+    commit(p.repo.path(), "locales/en.json", "{\n\"label\": \"Note\"\n}\n");
+    p.h.engine.save_delivery_settings(allowing(&p)).unwrap();
+    let task = start_with(&p, "Dev: Quick fix", "Pluralize wording", ReviewDepth::None).await;
+    let (run, copy) = (run_of(&task), copy_of(&p, &task));
+    let writer = at(&p, run, "change", &p.writer).await;
+    commit(&copy, "locales/en.json", "{\n\"label\": \"Notes\"\n}\n");
+    let log = evidence(&copy, "words.log", "passed");
+    let r = quality_report(
+        "implement_change",
+        &log,
+        json!({"no_live_reason":"translation only","risk":{"category":"wording","reason":"one label"}}),
+    );
+    let sent = hand_in(&p, &writer, result("Changed label", &[&log], Some(r), None)).await;
+    assert!(sent.ok, "{sent:?}");
+    assert_done(&p, &task).await;
+    assert!(p.h.engine.draft_reviews(run).unwrap().contains("skipped"));
+}
+
+#[tokio::test]
+async fn quality_part_rechecks_its_assigned_requirement_without_the_future_download() {
+    let p = current_pack(&ImportProviders::new()).await;
+    let Planned { copy, parts, .. } = large_feature_planned(&p).await;
+    let run = parts.tasks.iter().find(|t| t.spec.key == "button").unwrap().workflow_run_id.as_deref().unwrap();
+    let log = evidence(&copy, "button.log", "List visible");
+    let base = json!({"scenarios":[browser_scenario(&log,"passed")]});
+    let writer = at(&p, run, "change", &p.writer).await;
+    commit(&copy, "button.js", "showButton()");
+    let send = |stage, q| result("Checked", &[&log], Some(quality_report(stage, &log, q)), None);
+    let response = hand_in(&p, &writer, send("implement_change", base.clone())).await;
+    assert!(response.ok, "{response:?}");
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let issue = |id| {
+        let mut f = blocker(&log);
+        f["requirement"] = json!(id);
+        f["basis"] = json!("requirement");
+        let mut q = base.clone();
+        q["findings"] = json!([f]);
+        let mut r = quality_report("review_change", &log, q);
+        r.verdict = Verdict::ChangesNeeded;
+        result("Missing button", &[&log], Some(r), None)
+    };
+    assert!(!submit(&p, &review, issue("R2")).await.ok);
+    let sent = hand_in(&p, &review, issue("R1")).await;
+    assert!(sent.ok, "{sent:?}");
+    let writer = at(&p, run, "change", &p.writer).await;
+    commit(&copy, "button.js", "renderButton()");
+    let mut q = base.clone();
+    q["responses"] = json!([{"id":"F1","status":"corrected","reason":"Rendered the button"}]);
+    let response = hand_in(&p, &writer, send("implement_change", q)).await;
+    assert!(response.ok, "{response:?}");
+    let review = at(&p, run, "review", &p.reviewer).await;
+    let mut q = base;
+    q["responses"] = json!([{"id":"F1","status":"resolved","reason":"Button visible","scenario":"Open another page","regressions":"smoke passed","evidence":[log]}]);
+    assert!(!submit(&p, &review, send("review_change", q.clone())).await.ok);
+    q["responses"][0]["scenario"] = json!("Open the list");
+    let response = hand_in(&p, &review, send("review_change", q)).await;
+    assert!(response.ok, "{response:?}");
+    assert_eq!(part_states(&p, &parts)[0].1, TaskState::Succeeded);
 }

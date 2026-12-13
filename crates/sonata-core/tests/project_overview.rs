@@ -36,6 +36,7 @@ async fn project() -> Project {
     let installed = h.engine.install_builtin_pack(pack, &providers, ImportMode::AddNew, &preview.preview.token);
     let BuiltinPackOutcome::Done { report, .. } = installed.unwrap() else { panic!("stale preview") };
     assert!(report.error.is_none(), "{report:?}");
+    install_legacy_routes(&h);
     let bots: Vec<Bot> = h.engine.list_bots().await.unwrap().into_iter().map(|view| view.bot).collect();
     let bot = |handle: &str| bots.iter().find(|b| b.handle == handle).cloned().expect(handle);
     let (writer, reviewer, qa) = (bot("dev-writer"), bot("dev-reviewer"), bot("dev-qa"));
@@ -47,6 +48,7 @@ async fn project() -> Project {
             separate_copies: true,
             workflows: vec![],
             test_command: "npm test".into(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles {
@@ -907,6 +909,7 @@ async fn a_workflow_ticked_in_delivery_setup_makes_a_delivery_and_the_setup_chec
                 separate_copies,
                 workflows: vec![flow.id.clone()],
                 test_command: saved.test_command,
+                qa_guide: saved.qa_guide.clone(),
                 test_environment: saved.test_environment,
                 browser_qa: false,
                 roles: saved.roles,

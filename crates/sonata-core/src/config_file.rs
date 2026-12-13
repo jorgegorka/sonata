@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub const FORMAT: &str = "sonata-config";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// The first format with workflow gates and Delivery roles. Files without them keep 1 or 2, which older Sonata
 /// versions read.
 pub const GATES_VERSION: u32 = 3;
@@ -99,6 +99,8 @@ pub struct FileStep {
     pub automatic_child_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_review: Option<crate::model::PlanReviewConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<crate::model::QualityRule>,
     pub id: String,
     pub name: String,
     pub bot: Option<String>,
@@ -123,7 +125,7 @@ pub struct FileStep {
 
 impl FileStep {
     /// An approval step, or a bot step with a verdict, a review loop, another AI company to differ from or a Delivery
-    /// role: what only format 3 holds.
+    /// role: fields added in format 3. Quality rules require format 4.
     pub fn has_gates(&self) -> bool {
         !self.kind.is_bot()
             || self.verdict.is_some()
@@ -425,8 +427,8 @@ mod tests {
         assert!(matches!(refused(from_yaml("format: other\nversion: 1")), Refusal::ConfigFileWrongFormat));
         assert!(matches!(refused(from_yaml("- a\n- b")), Refusal::ConfigFileWrongFormat));
         assert!(matches!(
-            refused(from_yaml("format: sonata-config\nversion: 4")),
-            Refusal::ConfigFileTooNew { version: 4 }
+            refused(from_yaml("format: sonata-config\nversion: 5")),
+            Refusal::ConfigFileTooNew { version: 5 }
         ));
         assert_eq!(from_yaml(&HEADER_YAML.replace("version: 1", "version: 3")).unwrap().version, 3);
     }
@@ -443,6 +445,7 @@ mod tests {
         FileStep {
             automatic_child_review: false,
             plan_review: None,
+            quality: None,
             id: "s1".into(),
             name: "Plan".into(),
             bot: Some("plan".into()),

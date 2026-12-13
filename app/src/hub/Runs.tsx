@@ -165,7 +165,7 @@ function Run({ id }: { id: string }) {
           const status = v.outcome === "skipped" ? "skipped" : (approval?.status ?? v.verdict ?? v.outcome);
           return (
             <li key={v.id}>
-              <strong>{step?.name ?? v.step_id}</strong> · {bot?.handle ?? step?.bot_id}{" "}
+              <strong>{step?.name ?? v.step_id}</strong> · {status !== "skipped" && (bot?.handle ?? step?.bot_id)} {overrides.includes(v.id) && t("overview.overridden")}{" "}
               {status && <Status value={status} />}
               <div>
                 <small>

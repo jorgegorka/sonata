@@ -2355,6 +2355,7 @@ async fn master_sees_each_role_step_with_the_bot_chosen_for_its_role() {
         separate_copies: true,
         workflows: vec![],
         test_command: String::new(),
+        qa_guide: Default::default(),
         test_environment: String::new(),
         browser_qa: false,
         roles: DeliveryRoles { writer: Some(plan.id.clone()), reviewer: None, qa: None },

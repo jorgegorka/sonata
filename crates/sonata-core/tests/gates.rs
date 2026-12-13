@@ -681,7 +681,7 @@ async fn a_verdict_needs_protocol_3_which_the_app_accepts() {
     old.v = bridge_proto::RECEIPT_PROTOCOL_VERSION;
     assert_eq!(code(h.engine.handle_bridge(old).await), Some(ErrorCode::UnsupportedVersion));
     let mut future = result_of(&review_pane, "LGTM", None, Some(Verdict::Passed));
-    future.v = bridge_proto::RECEIPT_V2_PROTOCOL_VERSION + 1;
+    future.v = bridge_proto::RECEIPT_V3_PROTOCOL_VERSION + 1;
     assert_eq!(code(h.engine.handle_bridge(future).await), Some(ErrorCode::UnsupportedVersion));
     let current = result_of(&review_pane, "LGTM", None, Some(Verdict::Passed));
     assert_eq!(current.v, 3);
@@ -1556,6 +1556,7 @@ async fn an_approval_step_pauses_the_run_on_snapshots_of_the_results_files() {
     assert_eq!(
         paused.approval,
         Some(ApprovalView {
+            inferred: vec![],
             approval_id: asked.id.clone(),
             step: "Approve".into(),
             instructions: "Check the scope.".into(),
@@ -2980,6 +2981,7 @@ fn choose_roles(h: &Harness, repo: &GitRepo, writer: &Bot, reviewer: &Bot) {
             separate_copies: false,
             workflows: vec![],
             test_command: String::new(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles { writer: Some(writer.id.clone()), reviewer: Some(reviewer.id.clone()), qa: None },
@@ -3951,6 +3953,7 @@ fn deliver(h: &Harness, repo: &GitRepo, wf: &Workflow) {
             separate_copies: false,
             workflows: vec![wf.id.clone()],
             test_command: "npm test".into(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles::default(),

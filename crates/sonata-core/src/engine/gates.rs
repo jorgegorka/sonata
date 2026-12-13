@@ -95,6 +95,9 @@ impl Engine {
             |what: &str| CoreError::Internal(format!("run {run_id} waits on the rounds of {step_id}: {what}"));
         let (review, Round { round, max }) =
             gates::loop_round(&run, &ledger.visits).ok_or_else(|| internal("no loop"))?;
+        if review.quality.is_some() {
+            return Err(Refusal::WorkflowReviewRequired.into());
+        }
         let to = gates::follow_verdict(review, Verdict::Passed).ok_or_else(|| internal("no passed arrow"))?;
         let name = review.name.trim().to_string();
         let question = format!("{name} still asked for changes in round {round} of {max}. Continue anyway?");

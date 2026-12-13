@@ -66,7 +66,7 @@ def step(source):
 def build():
     routes = json.loads((ROOT / "routes.json").read_text())
     return {
-        "format": "sonata-config", "version": 3, "exported_at": "2026-11-30T00:00:00Z",
+        "format": "sonata-config", "version": 4, "exported_at": "2026-11-30T00:00:00Z",
         "app_version": "1.0.13",
         "bots": [{"handle": handle, "name": name, "color": color,
                   "checkout": True, "master": False, "skills": [SKILL], "instructions": instructions}

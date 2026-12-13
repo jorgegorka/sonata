@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// The receipt version bots are taught. Version 1, which also names the candidate, the review scope and the round,
 /// is still accepted.
-pub const RECEIPT_VERSION: u32 = 2;
+pub const RECEIPT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -109,19 +109,35 @@ pub struct Receipt {
     pub coverage: Vec<Coverage>,
     #[serde(default)]
     pub limitations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
 }
+
+mod quality;
+pub use quality::*;
 
 impl Receipt {
     pub fn validate(&self) -> Result<(), String> {
         if self.stage == Stage::ReviewPlan && (self.version != 2 || self.verdict == Verdict::Failed) {
             return Err("Use a version 2 review_plan receipt with passed, changes_needed or blocked.".into());
         }
+        if self.version < 3 && self.quality.is_some() {
+            return Err("Quality evidence requires receipt version 3.".into());
+        }
+        if self.version == 3 {
+            if self.candidate.is_some() {
+                return Err("Sonata records the candidate.".into());
+            }
+            if let Some(q) = &self.quality {
+                q.validate(self)?;
+            }
+        }
         match self.version {
             1 => self.validate_v1()?,
-            2 => {
+            2 | 3 => {
                 if self.scope_key.is_some() || self.review_round.is_some() {
                     return Err(
-                        "Sonata records the review round. Leave scope_key and review_round out of a version 2 receipt."
+                        "Sonata records the review round. Leave scope_key and review_round out of a version 2 or 3 receipt."
                             .into(),
                     );
                 }
@@ -238,6 +254,7 @@ impl Receipt {
         self.specs
             .iter()
             .map(|s| s.file.as_str())
+            .chain(self.quality.iter().flat_map(Quality::evidence))
             .chain(self.checks.iter().flat_map(|c| c.evidence.iter().map(String::as_str)))
             .chain(self.coverage.iter().flat_map(|c| c.evidence.iter().map(String::as_str)))
     }
@@ -316,6 +333,7 @@ mod tests {
             checks,
             coverage: vec![],
             limitations: vec![],
+            quality: None,
         }
     }
 
@@ -411,12 +429,12 @@ mod tests {
     }
 
     const RECORDS_THE_ROUND: &str =
-        "Sonata records the review round. Leave scope_key and review_round out of a version 2 receipt.";
+        "Sonata records the review round. Leave scope_key and review_round out of a version 2 or 3 receipt.";
 
     #[test]
-    fn version_2_is_current_and_versions_1_and_2_are_accepted() {
-        assert_eq!(RECEIPT_VERSION, 2);
-        for version in [0, 3] {
+    fn version_3_is_current_and_older_versions_are_accepted() {
+        assert_eq!(RECEIPT_VERSION, 3);
+        for version in [0, 4] {
             let receipt = Receipt { version, ..passed() };
             assert_eq!(receipt.validate(), Err("Unsupported receipt version.".into()), "version {version}");
         }

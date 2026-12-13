@@ -689,7 +689,7 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "setup",
         "setup_browser_line",
-        "The delivery steps tell only the QA bot that browser testing works; the others keep off a browser",
+        "The delivery steps tell only the QA bot that browser testing works; the others try their own browser",
     ),
     check(Runs::Live, "quick-fix", "qf_started", "The Quick fix task was created and started"),
     check(
@@ -771,7 +771,7 @@ const CHECKS: &[CheckDef] = &[
         Runs::Live,
         "large-feature",
         "lf_planner_quiet",
-        "The planner handed in its plan once, no report of a part Sonata accepted reached it, and it wrote nothing more \
+        "The planner handed in each requested draft once, no report of a part Sonata accepted reached it, and it wrote nothing more \
          to the PM",
     ),
     check(
@@ -3206,11 +3206,11 @@ fn as_planned(name: &str, result: &str, bot: Option<&str>) -> bool {
 
 /// What a step's message says about browser testing (`code_section`).
 fn browser_word(body: &str) -> &'static str {
-    if body.contains("\nBrowser testing works here") {
+    if body.contains("\nBrowser verified for you") {
         "works"
-    } else if body.contains("\nYou can't use a browser here.") {
-        "no_browser"
-    } else if body.contains("\nBrowser testing did not work") {
+    } else if body.contains("\nBrowser capability unknown.") {
+        "unknown_browser"
+    } else if body.contains("\nBrowser unavailable") {
         "did_not_work"
     } else {
         "none"
@@ -3226,7 +3226,7 @@ fn told_bot(handle: Option<String>, body: &str) -> Option<(String, &'static str)
 
 /// Whether the delivery steps' messages, `told` as each one's bot and its `browser_word`, said browser testing works
 /// to the QA bot only. The setup check proves a browser for its own bot (abaa5be): once it has (`proven`), the QA bot
-/// is told it works and every other bot that it can't use a browser, a line that names no bot since the second live
+/// is told it works and every other bot that its capability is unknown, a line that names no bot since the second live
 /// trial. Passed only when the QA bot was told and no other bot was.
 fn browser_lines(told: &[(String, &str)], proven: bool) -> (Status, String) {
     let (qa, others): (Vec<_>, Vec<_>) = told.iter().partition(|(bot, _)| bot == QA);
@@ -3234,8 +3234,8 @@ fn browser_lines(told: &[(String, &str)], proven: bool) -> (Status, String) {
         return (Status::Failed, format!("@{bot} was told browser testing works"));
     }
     if proven {
-        if let Some((bot, line)) = others.iter().find(|(_, line)| *line != "no_browser") {
-            return (Status::Failed, format!("@{bot} was not told to keep off a browser (its line: {line})"));
+        if let Some((bot, line)) = others.iter().find(|(_, line)| *line != "unknown_browser") {
+            return (Status::Failed, format!("@{bot} was not told to try its own browser (its line: {line})"));
         }
         if let Some((_, line)) = qa.iter().find(|(_, line)| *line != "works") {
             return (Status::Failed, format!("@{QA} was not told browser testing works (its line: {line})"));
@@ -3250,7 +3250,7 @@ fn browser_lines(told: &[(String, &str)], proven: bool) -> (Status, String) {
         (n, true) => (
             Status::Passed,
             format!(
-                "@{QA} told it works in {n} step message(s); {} to other bots keep them off a browser",
+                "@{QA} verified in {n} step message(s). {} messages tell other bots to try their own isolated browser",
                 others.len()
             ),
         ),
@@ -3517,6 +3517,14 @@ fn hand_ins(log: &str, bot: &str, session: i64, from: i64, to: Option<i64>) -> V
         .filter_map(|line| millis(line.split_whitespace().next()?))
         .filter(|at| *at >= from && to.is_none_or(|to| *at < to))
         .collect()
+}
+
+/// Each requested revision starts a new submission window. A stopped part can also
+/// invalidate the final submitted draft, requiring one more hand-in.
+fn valid_plan_submissions(handed: &[i64], changes: &[i64], stopped: bool) -> bool {
+    let drafts = changes.len() + 1;
+    (handed.len() == drafts || (stopped && handed.len() == drafts + 1))
+        && changes.iter().enumerate().all(|(i, &at)| handed[i] <= at && at <= handed[i + 1])
 }
 
 /// The parts the planner's bot was told of though Sonata accepted them: of the planner chat's `reports`, each the part
@@ -4180,6 +4188,7 @@ impl Ctx<'_> {
             separate_copies: true,
             workflows: vec![],
             test_command: "npm test".into(),
+            qa_guide: Default::default(),
             test_environment: format!(
                 "Node.js only; there are no packages to install. Start the page with `PORT={port} npm start` and open \
                  http://127.0.0.1:{port}/ . Stop the server when you are done."
@@ -6069,7 +6078,7 @@ impl Ctx<'_> {
             (Status::NotObserved, "no plan was handed in".to_string())
         } else {
             let detail = format!(
-                "{} plan(s), each handed in once; no report of an accepted part reached the planner, and it wrote \
+                "{} plan(s), one submission per requested draft. No report of an accepted part reached the planner, and it wrote \
                  nothing more to the PM",
                 quiet.len()
             );
@@ -6549,9 +6558,23 @@ impl Ctx<'_> {
         let stopped =
             orch.tasks.iter().any(|t| matches!(t.state, TaskState::Failed | TaskState::Blocked | TaskState::Cancelled));
         let mut problems = Vec::new();
-        // A part that did not succeed drops the plan's result: the planner then hands in a fresh one.
-        if handed.len() != 1 && !(stopped && handed.len() == 2) {
-            problems.push(format!("@{bot} handed in {} time(s) at plan visit {}, not once", handed.len(), visit.n));
+        let changes: Vec<_> = orch
+            .control
+            .iter()
+            .filter_map(|c| c.plan_review.as_ref())
+            .flat_map(|r| &r.history)
+            .filter_map(|r| r.result.as_ref())
+            .filter(|result| result.receipt.report.verdict == Verdict::ChangesNeeded)
+            .filter_map(|result| millis(&result.receipt.submitted_at))
+            .filter(|at| *at >= start && next.is_none_or(|end| *at < end))
+            .collect();
+        if !valid_plan_submissions(&handed, &changes, stopped) {
+            problems.push(format!(
+                "@{bot} submitted {} time(s) at plan visit {} with {} revision request(s)",
+                handed.len(),
+                visit.n,
+                changes.len()
+            ));
         }
         if !woken.is_empty() {
             problems.push(format!("the reports of {}, which Sonata accepted, reached @{bot}", woken.join(", ")));
@@ -6563,7 +6586,7 @@ impl Ctx<'_> {
         let evidence = json!({
             "plan": orch.id, "bot": bot, "session": chat.id, "visit": visit.n, "from": visit.started_at,
             "until": next.as_ref().and_then(stamp), "hand_ins": handed.iter().map(stamp).collect::<Vec<_>>(),
-            "accepted": accepted, "reports": reports, "woken_by": woken, "told_pm": told, "parts_stopped": stopped,
+            "accepted": accepted, "reports": reports, "woken_by": woken, "told_pm": told, "parts_stopped": stopped, "revision_requests": changes.iter().map(stamp).collect::<Vec<_>>(),
         });
         Ok((problems, handed.len(), evidence))
     }
@@ -8374,7 +8397,7 @@ fn body_headings(body: &str) -> Vec<String> {
 
 /// The commit a branch's pull request description names as reviewed.
 fn reviewed_commit(body: &str) -> Option<&str> {
-    body.lines().find_map(|line| line.strip_prefix("Reviewed commit: ")).map(str::trim)
+    body.lines().find_map(|line| line.strip_prefix("Candidate commit: ")).map(str::trim)
 }
 
 /// `pu_unpublished`: once one more delivery finished on the branch, the panel may publish (`publishable`), the
@@ -8972,6 +8995,7 @@ fn settings_input(settings: &DeliverySettings) -> DeliverySettingsInput {
         separate_copies: settings.separate_copies,
         workflows: settings.workflows.clone(),
         test_command: settings.test_command.clone(),
+        qa_guide: settings.qa_guide.clone(),
         test_environment: settings.test_environment.clone(),
         browser_qa: settings.browser_qa,
         roles: settings.roles.clone(),
@@ -10193,28 +10217,32 @@ mod tests {
     #[test]
     fn only_the_qa_bot_is_told_browser_testing_works() {
         let body = |line: &str| format!("Code:\nTests: `npm test`\n{line}\nNever use the user's own browser.");
-        assert_eq!(browser_word(&body("Browser testing works here (checked on 2026-12-06).")), "works");
+        assert_eq!(browser_word(&body("Browser verified for you (checked on 2026-12-06).")), "works");
         assert_eq!(
-            browser_word(&body("You can't use a browser here. If the change needs one, say so in your result.")),
-            "no_browser"
+            browser_word(&body("Browser capability unknown. Try your own isolated browser when needed.")),
+            "unknown_browser"
         );
         assert_eq!(
             browser_word(&body("Browser testing was checked only for @dev-qa. Do not open a browser; say so.")),
             "none",
             "the line before the second live trial, which named the bot that would look"
         );
-        assert_eq!(browser_word(&body("Browser testing did not work in the setup check.")), "did_not_work");
+        assert_eq!(browser_word(&body("Browser unavailable during your setup check.")), "did_not_work");
         assert_eq!(browser_word(&body("Test environment: Node.js only.")), "none");
 
         let lines = |told: &[(&str, &'static str)], proven: bool| {
             let told: Vec<(String, &str)> = told.iter().map(|(bot, line)| (bot.to_string(), *line)).collect();
             browser_lines(&told, proven).0
         };
-        let others = [(WRITER, "no_browser"), (REVIEWER, "no_browser")];
+        let others = [(WRITER, "unknown_browser"), (REVIEWER, "unknown_browser")];
         assert_eq!(lines(&[others[0], others[1], (QA, "works")], true), Status::Passed);
         assert_eq!(lines(&[(WRITER, "works"), (QA, "works")], true), Status::Failed, "a writer told it works");
         assert_eq!(lines(&[(REVIEWER, "works")], false), Status::Failed, "told it works with nothing proven");
-        assert_eq!(lines(&[(WRITER, "none"), (QA, "works")], true), Status::Failed, "not told to keep off");
+        assert_eq!(
+            lines(&[(WRITER, "none"), (QA, "works")], true),
+            Status::Failed,
+            "not told to try an isolated browser"
+        );
         assert_eq!(lines(&[others[0], (QA, "none")], true), Status::Failed, "the QA bot was not told");
         assert_eq!(lines(&others, true), Status::NotObserved, "no step went to the QA bot");
         assert_eq!(lines(&[(WRITER, "none"), (QA, "none")], false), Status::NotObserved, "no browser proven");
@@ -10223,26 +10251,26 @@ mod tests {
 
     #[test]
     fn a_step_that_asks_the_pm_is_no_bot_told_about_a_browser() {
-        let no_browser = "Code:\nYou can't use a browser here. If the change needs one, say so in your result.";
-        let works = "Code:\nBrowser testing works here (checked on 2026-12-06).";
+        let unknown_browser = "Code:\nBrowser capability unknown. Try your own isolated browser when needed.";
+        let works = "Code:\nBrowser verified for you (checked on 2026-12-06).";
         // The Feature's requests in the second live trial, in order: an approval's request to the PM has no bot and
         // an empty body.
         let requests = [
-            (Some(WRITER), no_browser),
-            (Some(REVIEWER), no_browser),
+            (Some(WRITER), unknown_browser),
+            (Some(REVIEWER), unknown_browser),
             (None, ""),
-            (Some(WRITER), no_browser),
-            (Some(REVIEWER), no_browser),
+            (Some(WRITER), unknown_browser),
+            (Some(REVIEWER), unknown_browser),
             (None, ""),
-            (Some(WRITER), no_browser),
-            (Some(REVIEWER), no_browser),
+            (Some(WRITER), unknown_browser),
+            (Some(REVIEWER), unknown_browser),
             (Some(QA), works),
         ];
         let told: Vec<(String, &str)> =
             requests.iter().filter_map(|(bot, body)| told_bot(bot.map(str::to_string), body)).collect();
         assert_eq!(told.len(), 7, "the two approvals are left out");
         assert_eq!(told_bot(None, works), None, "a request to the PM, whatever it says");
-        assert_eq!(told_bot(Some(WRITER.into()), no_browser), Some((WRITER.to_string(), "no_browser")));
+        assert_eq!(told_bot(Some(WRITER.into()), unknown_browser), Some((WRITER.to_string(), "unknown_browser")));
         assert_eq!(browser_lines(&told, true).0, Status::Passed);
     }
 
@@ -11188,6 +11216,19 @@ mod tests {
 
     // The 2026-12-06 trial: one writer chat wrote the spec twice and then planned; the first visit in that chat is
     // the spec's, not the planner's.
+    #[test]
+    fn only_a_requested_revision_or_a_stopped_part_allows_another_plan_submission() {
+        assert!(valid_plan_submissions(&[1], &[], false));
+        assert!(valid_plan_submissions(&[1, 3], &[2], false));
+        assert!(valid_plan_submissions(&[1, 3, 5], &[2, 4], false));
+        assert!(valid_plan_submissions(&[1, 3, 5], &[2], true));
+        assert!(!valid_plan_submissions(&[1, 2], &[], false));
+        assert!(!valid_plan_submissions(&[1, 2], &[3], false));
+        assert!(!valid_plan_submissions(&[1, 3, 5], &[2], false));
+        assert!(!valid_plan_submissions(&[1], &[2], false));
+        assert!(!valid_plan_submissions(&[2, 3], &[1], false));
+    }
+
     /// A message of the planner's chat `s1` for the quiet planner check.
     fn said(id: &str, from: &str, to: &str, at: &str, kind: &str, code: Option<&str>, mark: bool) -> Message {
         let mark = mark.then(|| {
@@ -12580,7 +12621,7 @@ list
 
         let body = format!(
             "Opened by Sonata as a draft.\n\n## Say that prices are in euros\n\nRequest:\n\n> ## not a heading\n\n## \
-             Sort the list\n\nCommits: aaaa..bbbb\n\nReviewed commit: {C}\n"
+             Sort the list\n\nCommits: aaaa..bbbb\n\nCandidate commit: {C}\n"
         );
         assert_eq!(body_headings(&body), ["Say that prices are in euros", "Sort the list"]);
         assert_eq!(reviewed_commit(&body), Some(C));

@@ -4,5 +4,7 @@ Check genuine requirement coverage, technical feasibility, missing dependencies 
 
 Submit with sbot result --receipt receipt.json --file inspection.md. Use a version 2 review_plan receipt with specs and coverage empty and a check citing inspection.md with source paths, line numbers and observations. Use passed with a passed check if ready, changes_needed for any critical or major issue, or blocked with a reason if you lack information or access. A blocked receipt may omit evidence. Do not use --verdict.
 Send JSON on stdin, for example
-{"summary":"A prerequisite is missing.","findings":[{"severity":"major","tasks":["rows"],"requirements":["csv-export:R2"],"problem":"Rows uses a new API without declaring its prerequisite.","consequence":"Rows can run before the API exists.","evidence":"src/export.js:14 calls listRows.","recommendation":"Depend on the task that introduces listRows."}]}
+{"summary":"A prerequisite is missing.","findings":[{"severity":"major","tasks":["filter"],"requirements":["csv-export:R2"],"problem":"Filter uses a new API without declaring its prerequisite.","consequence":"Filter can run before the API exists.","evidence":"src/export.js:14 calls listRows.","recommendation":"Depend on the task that introduces listRows."}]}
 Use actual keys and qualified IDs. Use critical, major or suggestion for severity. Suggestions are informational. Use an empty findings array if there are none. End your turn.
+
+Check whether each task delivers an independently verifiable outcome. Challenge arbitrary layer splits. Require an explicit dependency and verification for any foundational task.

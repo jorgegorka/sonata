@@ -220,6 +220,14 @@ export default function DeliverySetup({ project, bots, workflows, providers, cha
         <Field label={t("deliverySetup.testEnvironment")} hint={t("deliverySetup.testEnvironmentHint")}>
           <textarea rows={4} value={draft.test_environment} onChange={(e) => edit({ test_environment: e.target.value })} />
         </Field>
+        <details open={!!draft.qa_guide && Object.keys(draft.qa_guide).length > 0}>
+          <summary>{t("deliverySetup.guide")}</summary>
+          <p className="muted">{t("deliverySetup.guideHint")}</p>
+          {["startup","shutdown","sign_in","journeys","diagnostics","documentation"].map(key =>
+            <Field key={key} label={t("deliverySetup.item_"+key)}>
+              <textarea rows={2} autoComplete="off" value={draft.qa_guide?.[key] ?? ""} onChange={e => edit({qa_guide:{...draft.qa_guide,[key]:e.target.value}})} />
+            </Field>)}
+        </details>
         <Toggle label={t("deliverySetup.browserQa")} checked={draft.browser_qa} onChange={(on) => edit({ browser_qa: on })} />
         <Toggle label={t("deliverySetup.allowNoReview")} hint={t("deliverySetup.allowNoReviewHint")} checked={draft.allow_no_review}
           onChange={(on) => edit({ allow_no_review: on })} />
@@ -307,15 +315,16 @@ export default function DeliverySetup({ project, bots, workflows, providers, cha
           <p className={`delivery-check-status ${view.check.status}`} role="status">{t(`deliverySetup.status_${view.check.status}`)}</p>
         </div>
         {checkError != null && <div className="error" role="alert">{errorMessage(t, checkError)}</div>}
+        {view.check.checked_at && <time dateTime={view.check.checked_at}>{new Date(view.check.checked_at).toLocaleString()}</time>}
         {lines.length > 0 && <ul>{lines.map((line) => <li key={line.name} className={`check-row ${line.result}`}>
           <strong>{t(`deliverySetup.item_${line.name}`, { forge })}</strong>
-          <span>{t(line.result === "running" ? "deliverySetup.running" : `deliverySetup.result_${line.result}`)}</span>
+          <span>{t(line.missing && line.name !== "tests" ? "deliverySetup.unverified" : line.result === "running" ? "deliverySetup.running" : `deliverySetup.result_${line.result}`)}</span>
           {line.problems.map((p) => <span key={problemKey(p)} className={`delivery-detail ${companyWarning(p) ? "warning-text" : "error-text"}`}>{word(p)}</span>)}
           {/* Tests that run and already fail are a notice: deliveries may pass while these still fail. */}
           {line.result === "already_failing" && <span className="delivery-detail delivery-notice">{t("deliverySetup.alreadyFailing")}</span>}
           {/* What the bot found is its own words: quoted under its handle, never as part of Sonata's. Git's words, and
               Sonata's own, are the rest's details. */}
-          {line.detail?.trim() && (BOT_CHECKS.includes(line.name) ? <figure className="delivery-detail delivery-reported">
+          {line.detail?.trim() && ((BOT_CHECKS.includes(line.name) || line.name in (draft.qa_guide ?? {})) ? <figure className="delivery-detail delivery-reported">
             <figcaption>{reporter ? t("deliverySetup.reportedBy", { bot: reporter }) : t("deliverySetup.reportedByBot")}</figcaption>
             <blockquote>{line.detail.trim()}</blockquote>
           </figure> : <span className="delivery-detail muted">{line.detail}</span>)}

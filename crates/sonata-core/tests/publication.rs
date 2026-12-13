@@ -355,6 +355,7 @@ async fn delivery(options: Options, prepare: impl FnOnce(&GitRepo, &Fixture)) ->
             separate_copies: true,
             workflows: vec![build.id],
             test_command: String::new(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles::default(),
@@ -539,9 +540,9 @@ async fn a_finished_delivery_is_pushed_to_the_checked_address_and_opened_as_a_dr
     assert!(!Path::new(&body_file).starts_with(d.repo.path().canonicalize().unwrap()));
     let body = std::fs::read_to_string(d.fixture.state("body.md")).unwrap();
     let expected = format!(
-        "Opened by Sonata as a draft.\n\nRequest:\n\n> Add CSV export, please.\n> \n> Keep the header row.\n\n\
-         Checks:\n- Review: passed, round 1\n\nReviewed commit: {}\n",
-        d.head
+        "Opened by Sonata as a draft.\n\n## Summary\n\n> Add CSV export, please.\n> \n> Keep the header row.\n\n\
+         ### Review focus\nRequested behavior and regressions.\n\n### Needs you\nNone recorded.\n\n### Requirements\nNo approved requirements recorded.\n\n### Reviews\n- Review: passed, round 1, by `reviewer`, {}\n\n### Evidence\n- Review — 1/1 checks passed, 1 local evidence files\n\nCandidate commit: {}\n",
+        d.head, d.head
     );
     assert_eq!(body, expected);
     assert!(!body.contains(WRITER_SAID) && !body.contains(REVIEWER_SAID), "no bot's words");
@@ -1496,6 +1497,7 @@ fn allowed_at(forge: Forge, address: &str) -> (Harness, GitRepo, Fixture) {
             separate_copies: false,
             workflows: vec![],
             test_command: String::new(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles::default(),
@@ -1600,6 +1602,7 @@ fn without_draft_pull_requests_the_forge_is_not_checked() {
             separate_copies: false,
             workflows: vec![],
             test_command: String::new(),
+            qa_guide: Default::default(),
             test_environment: String::new(),
             browser_qa: false,
             roles: DeliveryRoles::default(),
@@ -1634,8 +1637,7 @@ fn a_forge_tool_outside_the_fixture_never_runs() {
 
 const BRANCH: &str = "sonata/default";
 const BRANCH_TITLE: &str = "Default: changes from Sonata";
-const BRANCH_INTRO: &str =
-    "Opened by Sonata as a draft. Sonata rewrites this description each time it updates the pull request.";
+const BRANCH_INTRO: &str = "Opened by Sonata as a draft. Sonata updates this description until you edit it.";
 const TOTALS: &str = "Add a totals row.";
 
 /// A project whose deliveries take turns on its branch, `sonata/default`, in a repository whose `origin` is the fake
@@ -1667,6 +1669,7 @@ impl Project {
                 separate_copies: true,
                 workflows: vec![build.id],
                 test_command: String::new(),
+                qa_guide: Default::default(),
                 test_environment: String::new(),
                 browser_qa: false,
                 roles: DeliveryRoles::default(),
@@ -1823,6 +1826,7 @@ impl Project {
                 separate_copies: settings.separate_copies,
                 workflows: settings.workflows,
                 test_command: settings.test_command,
+                qa_guide: settings.qa_guide.clone(),
                 test_environment: settings.test_environment,
                 browser_qa: settings.browser_qa,
                 roles: settings.roles,
@@ -1870,8 +1874,9 @@ fn commits(turn: &DeliveryTurn) -> String {
 fn done_section(h: &Harness, task: &WorkItem, quoted: &str) -> String {
     let turn = turn_of(h, &task.id).unwrap();
     format!(
-        "## {}\n\nRequest:\n\n{quoted}\n\nChecks:\n- Review: passed, round 1\n\nCommits: {}",
+        "## {}\n\n### Summary\n\n{quoted}\n\n### Review focus\nRequested behavior and regressions.\n\n### Needs you\nNone recorded.\n\n### Requirements\nNo approved requirements recorded.\n\n### Reviews\n- Review: passed, round 1, by `reviewer`, {}\n\n### Evidence\n- Review — 1/1 checks passed, 1 local evidence files\n\nCommits: {}",
         task.title,
+        turn.end_sha.as_ref().unwrap(),
         commits(&turn)
     )
 }
@@ -1923,7 +1928,7 @@ async fn the_branch_publishes_the_newest_reviewed_delivery() {
         "--state=all",
         &format!("--head={BRANCH}"),
         "--base=main",
-        "--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid,number",
+        "--json=url,state,headRefName,baseRefName,isCrossRepository,headRefOid,number,body",
     ]
     .iter()
     .map(|a| a.to_string())
@@ -1948,7 +1953,7 @@ async fn the_branch_publishes_the_newest_reviewed_delivery() {
     assert!(gh.iter().all(|call| call.entries == 0), "gh runs in an empty folder: {gh:?}");
     let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
     let expected = format!(
-        "{BRANCH_INTRO}\n\n{}\n\n{}\n\nReviewed commit: {head}\n",
+        "{BRANCH_INTRO}\n\n{}\n\n{}\n\nCandidate commit: {head}\n",
         done_section(&p.h, &first, QUOTED),
         done_section(&p.h, &second, &format!("> {TOTALS}"))
     );
@@ -1998,7 +2003,7 @@ async fn publishing_while_a_later_delivery_works_pushes_the_pin_not_the_tip() {
     assert_eq!(p.tip(), tip, "the later delivery's work is where it was");
     assert_eq!(turn_of(&p.h, &second.id).unwrap().state, TurnState::Holding);
     let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
-    assert!(!body.contains("Add totals") && body.ends_with(&format!("Reviewed commit: {pin}\n")), "{body}");
+    assert!(!body.contains("Add totals") && body.ends_with(&format!("Candidate commit: {pin}\n")), "{body}");
 
     p.pass(&second, false).await;
     let view = p.view();
@@ -2041,8 +2046,8 @@ async fn an_update(forge: Forge) {
         "a fast-forward, no force: {}",
         pushes[1]
     );
-    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "edit", "list"]));
-    let edit = &p.fixture.calls(p.cli())[4];
+    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "list", "edit", "list"]));
+    let edit = &p.fixture.calls(p.cli())[5];
     let flag = if forge == Forge::Github { "--body-file=" } else { "--description-file=" };
     let file = edit.args.iter().find_map(|arg| arg.strip_prefix(flag)).expect("the description in a file").to_string();
     let expected: Vec<String> = match forge {
@@ -2062,7 +2067,7 @@ async fn an_update(forge: Forge) {
     assert_eq!(edit.entries, 0, "in an empty folder");
     let edited = std::fs::read_to_string(p.fixture.state("edited.md")).unwrap();
     assert!(edited.starts_with(BRANCH_INTRO) && edited.contains(&format!("## {TITLE}\n")), "{edited}");
-    assert!(edited.contains("## Add totals\n") && edited.ends_with(&format!("Reviewed commit: {head}\n")), "{edited}");
+    assert!(edited.contains("## Add totals\n") && edited.ends_with(&format!("Candidate commit: {head}\n")), "{edited}");
     assert_eq!(updated.body_sha256.as_deref(), Some(hash(edited.as_bytes()).as_str()));
     assert_eq!(p.row().unwrap(), updated);
 }
@@ -2161,8 +2166,8 @@ async fn the_body_lists_every_delivery_and_marks_kept_ones() {
     let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
     let outcome = task_of(&p.h, &kept.id).await.outcome.expect("how it stopped");
     let expected = format!(
-        "{BRANCH_INTRO}\n\n{}\n\n## Import orders\n\nKept after it stopped ({outcome}). Its changes were not reviewed as \
-         a whole.\nCommits: {}\n\n{}\n\nReviewed commit: {pin}\n",
+        "{BRANCH_INTRO}\n\n{}\n\n## Import orders\n\n### Needs you\nKept after it stopped ({outcome}). Its changes were not reviewed as \
+         a whole.\nCommits: {}\n\n{}\n\nCandidate commit: {pin}\n",
         done_section(&p.h, &first, QUOTED),
         commits(&turn_of(&p.h, &kept.id).unwrap()),
         done_section(&p.h, &last, &format!("> {TOTALS}"))
@@ -2190,10 +2195,10 @@ async fn a_long_branch_body_is_shortened_from_the_oldest_delivery() {
     let mut all: Vec<String> = (0..32).map(|n| format!("Earlier delivery {n:02}")).collect();
     all.push(TITLE.into());
     assert_eq!(titles, all, "every delivery, oldest first");
-    let asked: Vec<bool> = sections.iter().map(|section| section.contains("\n\nRequest:\n\n")).collect();
+    let asked: Vec<bool> = sections.iter().map(|section| section.contains("\n\n### Summary\n\n")).collect();
     let dropped = asked.iter().take_while(|asked| !**asked).count();
     assert!(dropped > 0 && asked[dropped..].iter().all(|asked| *asked), "the oldest lose their requests: {asked:?}");
-    let request = format!("Request:\n\n> {}…", "r".repeat(2_000));
+    let request = format!("### Summary\n\n> {}…", "r".repeat(2_000));
     assert!(sections[dropped].contains(&format!("{request}\n\nCommits: ")), "a request is cut to 2,000 characters");
     assert!(length + request.chars().count() + 2 > 60_000, "no more requests than it must lose");
 
@@ -2206,7 +2211,7 @@ async fn a_long_branch_body_is_shortened_from_the_oldest_delivery() {
     assert_eq!(updated.state, PublicationState::Updated);
     let edited = std::fs::read_to_string(p.fixture.state("edited.md")).unwrap();
     assert!(edited.chars().count() <= 60_000, "{}", edited.chars().count());
-    assert!(!edited.contains("\n\nRequest:\n\n"), "every request goes first");
+    assert!(!edited.contains("\n\n### Summary\n\n"), "every request goes first");
     let earlier =
         edited.lines().find_map(|line| line.strip_prefix("Earlier deliveries: ")).expect("the oldest, folded");
     let folded: usize = earlier.parse().unwrap();
@@ -2217,7 +2222,7 @@ async fn a_long_branch_body_is_shortened_from_the_oldest_delivery() {
     assert!(folded > 0 && folded < 30, "{folded}");
     assert_eq!(titles, all[folded..], "the oldest are folded into one line");
     assert!(edited.starts_with(&format!("{BRANCH_INTRO}\n\nEarlier deliveries: {folded}\n\n## Older delivery")));
-    assert!(edited.ends_with(&format!("Reviewed commit: {pin}\n")));
+    assert!(edited.ends_with(&format!("Candidate commit: {pin}\n")));
 }
 
 /// The pull request Sonata opened was merged on the forge: a later delivery is not pushed to it, and the PM is told
@@ -2295,7 +2300,7 @@ async fn a_closed_pull_request_for_the_branch_points_to_start_a_new_branch() {
         (PublicationState::Updated, Some("7"), Some(PULL), Some(second.id.as_str()))
     );
     assert_eq!(p.fixture.remote_branch(BRANCH), Some(head));
-    assert_eq!(p.asked()[4..], ["pr list", "pr edit", "pr list"]);
+    assert_eq!(p.asked()[4..], ["pr list", "pr list", "pr edit", "pr list"]);
 }
 
 #[tokio::test]
@@ -2556,7 +2561,11 @@ async fn another_remote_for_the_same_repository_keeps_the_pull_request_sonata_op
         (updated.repository.as_str(), updated.remote.as_str(), updated.remote_url.as_str()),
         ("forge.test/acme/app", "mirror", "git@forge.test:acme/app.git")
     );
-    assert_eq!(p.asked(), p.said(&["list", "create", "list", "list", "edit", "list"]), "it rewrote its description");
+    assert_eq!(
+        p.asked(),
+        p.said(&["list", "create", "list", "list", "list", "edit", "list"]),
+        "it rewrote its description"
+    );
     assert_eq!(p.fixture.remote_branch(BRANCH), Some(head));
 }
 
@@ -2771,4 +2780,138 @@ fn a_database_from_before_branch_publications_opens_with_its_publications_unchan
     assert_eq!(table_rows(&conn, "delivery_publications"), before);
     let kept = rewound.engine.branch_publication_view("b1").unwrap().publication.expect("the branch's publication");
     assert_eq!(kept.state, PublicationState::Merged);
+}
+
+#[tokio::test]
+async fn a_user_edited_body_is_preserved_on_both_forges() {
+    for forge in [Forge::Github, Forge::Gitlab] {
+        let p = Project::new(forge);
+        let (_, first) = p.deliver(TITLE, REQUEST, "export.csv").await;
+        p.opens_it(&first);
+        p.publish(false).await.unwrap();
+        let mut request = p.request("OPEN", &first);
+        request[if forge == Forge::Github { "body" } else { "description" }] = json!("My notes");
+        p.lists("list.json", &[request]);
+        p.deliver("Totals", TOTALS, "totals.csv").await;
+        p.publish(false).await.unwrap();
+        assert!(!p.fixture.state("edited.md").exists());
+    }
+}
+
+#[tokio::test]
+async fn drafts_keep_private_paths_and_credentials_local() {
+    for forge in [Forge::Github, Forge::Gitlab] {
+        let p = Project::new(forge);
+        let (_, head) = p
+            .deliver(
+                "Cookie: session=example",
+                "/Users/private/report.log pwd=example github_pat_example",
+                "export.csv",
+            )
+            .await;
+        p.opens_it(&head);
+        p.publish(false).await.unwrap();
+        let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
+        assert!(!body.contains("example") && !body.contains("/Users/"), "{body}");
+        for section in ["Summary", "Review focus", "Needs you", "Requirements", "Reviews", "Evidence"] {
+            assert!(body.contains(section), "{body}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_forges_distinguish_skips_and_independent_reviews_on_one_branch() {
+    for forge in [Forge::Github, Forge::Gitlab] {
+        let p = Project::new(forge);
+        let (_, reviewed) = p.deliver(TITLE, REQUEST, "export.csv").await;
+        let engine = &p.h.engine;
+        let mut quick = build_workflow(&p.writer, &p.reviewer);
+        quick.name = "Docs".into();
+        quick.def.steps[0].quality = Some(QualityRule::Implement);
+        quick.def.steps[1].quality = Some(QualityRule::Review);
+        quick.def.steps[1].review.as_mut().unwrap().scaled = true;
+        let quick = engine.create_workflow(quick).unwrap();
+        engine
+            .save_delivery_settings(DeliverySettingsInput {
+                repository: p.repo.path().display().to_string(),
+                base_branch: "main".into(),
+                separate_copies: true,
+                workflows: engine.list_workflows().unwrap().into_iter().map(|w| w.id).collect(),
+                test_command: "npm test".into(),
+                qa_guide: Default::default(),
+                test_environment: String::new(),
+                browser_qa: false,
+                roles: DeliveryRoles::default(),
+                allow_no_review: true,
+                publication: Some(PublicationInput { forge, remote: "origin".into(), target: "main".into() }),
+            })
+            .unwrap();
+        let task = engine
+            .create_work_item(NewWorkItem {
+                parent_id: None,
+                title: "Update README".into(),
+                instructions: "Explain export options".into(),
+                executor: Executor::Workflow { name: quick.name },
+                manual_start: false,
+                depends_on: vec![],
+                files: vec![],
+                review_depth: ReviewDepth::None,
+            })
+            .unwrap();
+        settle().await;
+        let dir = PathBuf::from(delivery_code(&p.h, &task.id).unwrap().path);
+        std::fs::write(dir.join("README.md"), "Export all rows.\n").unwrap();
+        git_in(&dir, &["add", "README.md"]);
+        git_in(&dir, &["commit", "-qm", "Explain export options"]);
+        let head = git_in(&dir, &["rev-parse", "HEAD"]);
+        let log = p.h.paths.data_dir.join("run.log");
+        std::fs::write(&log, "passing").unwrap();
+        let receipt = serde_json::from_value(json!({
+            "version":3,"stage":"implement_change","verdict":"passed","specs":[],"coverage":[],
+            "checks":[{"name":"tests","command":"npm test","exit_code":0,"status":"passed","evidence":[log]}],
+            "quality":{"risk":{"category":"documentation","reason":"README only"},"no_live_reason":"text only"}
+        }))
+        .unwrap();
+        let command = BridgeCommand::Result {
+            body: "Wrote the guide".into(),
+            receipt: Some(receipt),
+            files: vec![log.display().to_string()],
+            outcome: None,
+            verdict: None,
+            decision: None,
+            lesson: None,
+        };
+        let pane = pane(&p.h, &open_session(&p.h, &p.writer));
+        let sent = engine.handle_bridge(request(&pane, command)).await;
+        assert!(sent.ok, "{sent:?}");
+        finish_turn(&p.h, &pane).await;
+        settle().await;
+        let done = task_of(&p.h, &task.id).await;
+        assert_eq!(done.outcome.as_deref(), Some("succeeded"));
+        // A skip cannot authorize publication. A later independently reviewed commit can.
+        assert_eq!(
+            engine
+                .get_workflow_run(done.workflow_run_id.as_ref().unwrap())
+                .unwrap()
+                .visits
+                .last()
+                .unwrap()
+                .outcome
+                .as_deref(),
+            Some("skipped")
+        );
+        let (_, pin) = p.deliver("Add totals", TOTALS, "totals.csv").await;
+        p.opens_it(&pin);
+        p.publish(false).await.unwrap();
+        let body = std::fs::read_to_string(p.fixture.state("body.md")).unwrap();
+        assert_eq!(body.matches("Review: passed").count(), 2, "{body}");
+        assert!(body.contains(&format!("Review: passed, round 1, by `reviewer`, {reviewed}")), "{body}");
+        assert!(
+            body.contains(&format!(
+                "Review: skipped, round 1, writer tests by `writer` substituted for independent review, {head}"
+            )),
+            "{body}"
+        );
+        assert!(body.contains("Independent review skipped."), "{body}");
+    }
 }

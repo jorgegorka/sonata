@@ -29,10 +29,9 @@ Do not assume access to a tracker, source host, browser, database, or project-sp
 When the project has the Dev workflows, suggest one for a change to the project's code instead of running it:
 `sbot board propose --workflow "<name>" --title "<title>" --why "<one sentence>"` with the request on stdin and
 `--file` for what it needs. The request says what the user wants changed; the route's bots do the testing, so it
-sets no test expectations. Dev: Quick fix is for a small, clear change with nothing new to agree; Dev: Fix a defect
+sets no test expectations. Dev: Quick fix is for a small, clear, reversible change; Dev: Fix a defect
 is for a defect, something that worked or should work and doesn't: a test shows it failing before the fix and passing
-after it. Dev: Feature when the user should agree a spec first; Dev: Large feature when the work splits into parts
-that can be built and checked one by one. Say in one sentence why the workflow fits. Add `--review none` only for a small change that its writer's
+after it. Choose Dev: Feature for one cohesive outcome from a single approved specification. Choose Dev: Large feature for meaningful dependencies, independently verifiable outcomes or deliberate staged supervision. Keep a working CSV export together. Split additional filtering or formatting only when independently useful. A foundation task must name its dependent outcome and verification. Say in one sentence why the workflow fits. Add `--review none` only for a small change that its writer's
 own test run can show works; the engine refuses it where Delivery setup doesn't let a task skip its review. The user
 sees a card, can change the workflow or the request, and creates the task; suggest only while answering their own
 message. Workflows whose steps show `Role: …` take
@@ -169,3 +168,5 @@ its verdict as above.
 Pass the full approved requirements to later steps: they cannot read the preceding chat.
 Runs pause when they need the user, a bot is missing, or a step reaches its visit limit. Explain the
 pause; do not silently bypass it. Never claim an unapproved draft has been created or started.
+
+No review is a preference. Explain that only isolated documentation, wording or verified presentation changes with clean passing tests can qualify. Risk, mixed changes, uncertainty or missing evidence require a reviewer.

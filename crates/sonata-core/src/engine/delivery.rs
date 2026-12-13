@@ -233,8 +233,14 @@ impl Engine {
         engine.extend([TESTS, BROWSER].into_iter().filter(|name| !asked.contains(name)).map(skipped));
         let mcp_servers = self.delivery_mcp_servers(&settings)?;
         let task_id = tester.map(|bot| self.new_check_task(&bot, task_title, &settings)).transpose()?;
-        let probe =
-            DeliveryProbe { settings_hash: settings_hash(&settings)?, started_at, engine, task_id, mcp_servers };
+        let probe = DeliveryProbe {
+            guide_checks: settings.qa_guide.keys().cloned().collect(),
+            settings_hash: settings_hash(&settings)?,
+            started_at,
+            engine,
+            task_id,
+            mcp_servers,
+        };
         if let Err(error) = self.store.save_delivery_probe(&probe) {
             if let Some(task) = &probe.task_id {
                 self.store.cancel_pending_work_item(task)?;
@@ -498,6 +504,9 @@ impl Engine {
             let asked: Vec<&str> =
                 [TESTS, BROWSER].into_iter().filter(|name| !items.iter().any(|i| i.name == *name)).collect();
             items.extend(asked.into_iter().map(|name| reported(name, receipt.as_deref())));
+            for name in &probe.guide_checks {
+                items.push(reported(name, receipt.as_deref()));
+            }
             checker = receipt.as_ref().map(|receipt| receipt.bot_id.clone());
         }
         items.sort_by_key(|item| ITEMS.iter().position(|name| *name == item.name));
@@ -1839,6 +1848,9 @@ impl Engine {
         if input.test_command.contains(['\n', '\r']) {
             return Err(Refusal::DeliveryTestCommandLines.into());
         }
+        if input.qa_guide.iter().any(|(name, text)| !valid_guide(name, text)) {
+            return Err(Refusal::DeliveryGuideInvalid.into());
+        }
         // A company rule advises: the admin may save the bots they chose, including the same company or one Sonata
         // can't tell. The rule stays in `problems` and warns in the setup check; no task or workflow run stops on it.
         let broken = self.broken_rules(&input.workflows, &input.roles)?;
@@ -1853,6 +1865,7 @@ impl Engine {
             workflows: input.workflows,
             test_command: input.test_command,
             test_environment: input.test_environment,
+            qa_guide: input.qa_guide,
             browser_qa: input.browser_qa,
             roles: input.roles,
             publication,
@@ -2231,10 +2244,63 @@ fn once(rules: Vec<Refusal>) -> Vec<Refusal> {
 
 /// The checks a bot makes, as the settings ask: the tests when there is a test command, and the browser when tasks
 /// may need browser testing.
+const GUIDE: [&str; 6] = ["startup", "shutdown", "sign_in", "journeys", "diagnostics", "documentation"];
+pub(super) fn contains_key_material(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-", "xapp-", "sk_live_", "gho_", "ghs_", "ghu_", "ghr_"]
+        .iter()
+        .any(|key| lower.contains(key))
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+            .any(|part| part.starts_with("eyj") && part.matches('.').count() >= 2)
+}
+
+#[test]
+fn guide_rejects_unlabelled_keys() {
+    for s in ["use xoxb-000-111-test", "use eyJtest.eyJtest.example"] {
+        assert!(!valid_guide("sign_in", s));
+    }
+}
+
+fn valid_guide(name: &str, value: &str) -> bool {
+    let lower = value.to_lowercase().replace(['"', char::from(39)], "");
+    let compact = lower.split_whitespace().collect::<String>();
+    GUIDE.contains(&name)
+        && !contains_key_material(value)
+        && value.len() <= 4000
+        && ![
+            "password",
+            "passwd",
+            "pwd",
+            "token",
+            "secret",
+            "apikey",
+            "api_key",
+            "api-key",
+            "contraseña",
+            "passwort",
+            "motdepasse",
+        ]
+        .iter()
+        .any(|key| {
+            compact.contains(&format!("{key}="))
+                || compact.contains(&format!("{key}:"))
+                || lower.contains(&format!("--{key}"))
+        })
+        && !["authorization:", "bearer", "privatekey", "ghp_", "glpat-", "github_pat_"]
+            .iter()
+            .any(|s| compact.contains(s))
+        && !lower.split(|c: char| c.is_whitespace() || matches!(c, '=' | ':')).any(|part| part.starts_with("sk-"))
+        && !value.split_whitespace().any(|s| {
+            s.split_once("://").is_some_and(|(_, url)| url.split('/').next().is_some_and(|host| host.contains('@')))
+        })
+}
+
 fn bot_checks(settings: &DeliverySettings) -> Vec<&'static str> {
     [(TESTS, !settings.test_command.is_empty()), (BROWSER, settings.browser_qa)]
         .into_iter()
         .filter_map(|(name, asked)| asked.then_some(name))
+        .chain(GUIDE.into_iter().filter(|key| settings.qa_guide.contains_key(*key)))
         .collect()
 }
 
@@ -2304,6 +2370,12 @@ fn reported(name: &str, receipt: Option<&RecordedReceipt>) -> CheckItem {
             evidence.push(binding.attachment.clone());
         }
     }
+    if (name == BROWSER || GUIDE.contains(&name))
+        && (matches!(check.status, Reported::Skipped | Reported::Blocked)
+            || (check.status == Reported::Passed && evidence.is_empty()))
+    {
+        return CheckItem { missing: true, detail: check.reason, evidence, ..failed(name) };
+    }
     let result = match check.status {
         Reported::Passed => CheckResult::Passed,
         Reported::Failed if name == TESTS => CheckResult::AlreadyFailing,
@@ -2350,7 +2422,13 @@ fn brief(
         commits,
         read_only: false,
         test_command: settings.test_command.clone(),
-        test_environment: settings.test_environment.clone(),
+        test_environment: {
+            let mut environment = settings.test_environment.clone();
+            for (name, value) in &settings.qa_guide {
+                environment.push_str(&format!("\nProject QA guide — {name}: {value}"));
+            }
+            environment
+        },
         browser,
         already_failing: failing,
         part_start: None,
@@ -2433,6 +2511,7 @@ fn tidy(input: DeliverySettingsInput) -> DeliverySettingsInput {
         base_branch: input.base_branch.trim().to_string(),
         workflows,
         test_command: input.test_command.trim().to_string(),
+        qa_guide: input.qa_guide.into_iter().filter(|(_, v)| !v.trim().is_empty()).collect(),
         test_environment: input.test_environment.trim().to_string(),
         roles: DeliveryRoles { writer: role(roles.writer), reviewer: role(roles.reviewer), qa: role(roles.qa) },
         publication: input.publication.map(|p| PublicationInput {

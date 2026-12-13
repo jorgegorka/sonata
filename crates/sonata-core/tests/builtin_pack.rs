@@ -470,6 +470,7 @@ async fn after_the_update_a_workflow_with_a_pack_helper_as_its_bot_can_be_ticked
         separate_copies: true,
         workflows: vec![custom.id.clone()],
         test_command: String::new(),
+        qa_guide: Default::default(),
         test_environment: String::new(),
         browser_qa: false,
         roles: DeliveryRoles::default(),
@@ -508,7 +509,7 @@ async fn the_pack_plans_every_item_new_and_installs_with_gates_and_roles_before_
     }
     install(&h.engine);
     let file = h.engine.export_config().unwrap();
-    assert_eq!(file.version, 3);
+    assert_eq!(file.version, 4);
     let names: Vec<&str> = file.workflows.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(
         sorted(names.iter().map(|n| n.to_string()).collect()),

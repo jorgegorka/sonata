@@ -10,6 +10,7 @@ pub const GATES_PROTOCOL_VERSION: u32 = 3;
 /// A result that carries a version 2 receipt, which may leave its candidate out. An older app must refuse it
 /// rather than misread it. Also the protocol of the commands added with it, such as `OrchestrationPropose`.
 pub const RECEIPT_V2_PROTOCOL_VERSION: u32 = 4;
+pub const RECEIPT_V3_PROTOCOL_VERSION: u32 = 5;
 
 impl BridgeCommand {
     /// The oldest protocol that reads all this command carries: the newest of what each of its parts needs.
@@ -28,7 +29,8 @@ impl BridgeCommand {
             Self::Result { receipt: Some(receipt), .. } | Self::OrchestrationFinish { receipt: Some(receipt), .. } => {
                 match receipt.version {
                     1 => RECEIPT_PROTOCOL_VERSION,
-                    _ => RECEIPT_V2_PROTOCOL_VERSION,
+                    2 => RECEIPT_V2_PROTOCOL_VERSION,
+                    _ => RECEIPT_V3_PROTOCOL_VERSION,
                 }
             }
             _ => PROTOCOL_VERSION,

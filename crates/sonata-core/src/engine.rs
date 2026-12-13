@@ -57,6 +57,8 @@ mod projects;
 mod proofs;
 mod proposals;
 mod publication;
+mod quality;
+mod risk;
 pub use publication::ForgeResolver;
 mod receipt_view;
 pub use receipt_view::ReceiptArtifactState;

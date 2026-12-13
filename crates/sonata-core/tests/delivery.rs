@@ -41,6 +41,7 @@ fn valid(s: &Setup) -> DeliverySettingsInput {
         separate_copies: true,
         workflows: vec![s.workflow.id.clone()],
         test_command: "npm test".into(),
+        qa_guide: Default::default(),
         test_environment: "Start Postgres with docker compose up db first.".into(),
         browser_qa: true,
         roles: DeliveryRoles {
@@ -129,6 +130,7 @@ fn a_valid_save_round_trips_and_records_where_pull_requests_go() {
         separate_copies: true,
         workflows: vec![s.workflow.id.clone()],
         test_command: "npm test".into(),
+        qa_guide: Default::default(),
         test_environment: "Start Postgres with docker compose up db first.".into(),
         browser_qa: true,
         roles: valid(&s).roles,
@@ -191,6 +193,7 @@ fn two_projects_keep_separate_settings() {
         separate_copies: false,
         workflows: vec![],
         test_command: "cargo test".into(),
+        qa_guide: Default::default(),
         test_environment: String::new(),
         browser_qa: false,
         roles: DeliveryRoles::default(),
@@ -2038,8 +2041,10 @@ const OWN_PROGRAMS: &str = "To stop a program you started, use its process id or
                             or pattern (for example `pkill -f` or `killall`): that can stop the user's own programs.";
 
 /// The request names the tests and says nothing of what a setup check found about browser testing.
-fn silent_on_the_browser(request: &str) -> bool {
-    request.contains(&format!("\nTests: `npm test`\n{OWN_DESKTOP}\n")) && !request.contains("Browser testing")
+fn browser_unknown(request: &str) -> bool {
+    request.contains(&format!(
+        "\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{OWN_DESKTOP}\n"
+    )) && !request.contains("Browser testing")
 }
 
 #[tokio::test]
@@ -2047,18 +2052,18 @@ async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_fo
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     let before = delivery_request(&s, "Add CSV export").await;
-    assert!(silent_on_the_browser(&before), "no check yet: {before}");
+    assert!(browser_unknown(&before), "no check yet: {before}");
 
     let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
     let during = delivery_request(&s, "Add PDF export").await;
-    assert!(silent_on_the_browser(&during), "the check runs: {during}");
+    assert!(browser_unknown(&during), "the check runs: {during}");
     let files = [("tests.log", "All 12 tests passed"), ("page.png", "a page")];
     report(&s, &id, "passed", &files, json!([tests_passed(), browser_passed()])).await;
 
     let view = s.h.engine.delivery_settings().unwrap();
     assert_eq!(status(&view), "passed");
     let line = format!(
-        "\nTests: `npm test`\nYou can't use a browser here. If the change needs one, say so in your result.\n\
+        "\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n\
          {OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: "
     );
     let after = delivery_request(&s, "Add XML export").await;
@@ -2070,11 +2075,11 @@ async fn deliveries_are_told_whose_browser_testing_works_after_a_passed_check_fo
     let changed = DeliverySettingsInput { test_environment: "Start Redis too.".into(), ..valid(&s) };
     assert_eq!(status(&s.h.engine.save_delivery_settings(changed).unwrap()), "outdated");
     let outdated = delivery_request(&s, "Add JSON export").await;
-    assert!(outdated.contains("Start Redis too.") && silent_on_the_browser(&outdated), "outdated: {outdated}");
+    assert!(outdated.contains("Start Redis too.") && browser_unknown(&outdated), "outdated: {outdated}");
 }
 
 #[tokio::test]
-async fn deliveries_are_told_browser_testing_did_not_work_after_a_check_failed_it() {
+async fn other_bots_have_unknown_capability_after_a_check_failed_it() {
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
@@ -2087,21 +2092,21 @@ async fn deliveries_are_told_browser_testing_did_not_work_after_a_check_failed_i
     assert_eq!(word(item(&s.h.engine.delivery_settings().unwrap(), "browser").result), "failed");
     let request = delivery_request(&s, "Add CSV export").await;
     let line = format!(
-        "\nTests: `npm test`\nBrowser testing did not work in the setup check.\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\n\
+        "\nTests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\n\
          Test environment: "
     );
     assert_eq!(request.matches(&line).count(), 1, "{request}");
 }
 
 #[tokio::test]
-async fn deliveries_are_told_nothing_of_the_browser_when_the_check_skipped_it_or_got_no_word_on_it() {
+async fn capability_is_unknown_when_the_check_skipped_it_or_got_no_word_on_it() {
     let s = setup();
     s.h.engine.save_delivery_settings(valid(&s)).unwrap();
     let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
     report(&s, &id, "passed", &[("tests.log", "All 12 tests passed")], json!([tests_passed()])).await;
     assert!(item(&s.h.engine.delivery_settings().unwrap(), "browser").missing);
     let unreported = delivery_request(&s, "Add CSV export").await;
-    assert!(silent_on_the_browser(&unreported), "not reported: {unreported}");
+    assert!(browser_unknown(&unreported), "not reported: {unreported}");
 
     s.h.engine.save_delivery_settings(DeliverySettingsInput { browser_qa: false, ..valid(&s) }).unwrap();
     let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
@@ -2109,5 +2114,62 @@ async fn deliveries_are_told_nothing_of_the_browser_when_the_check_skipped_it_or
     let view = s.h.engine.delivery_settings().unwrap();
     assert_eq!((word(item(&view, "browser").result), status(&view)), ("skipped".into(), "passed".into()));
     let skipped = delivery_request(&s, "Add PDF export").await;
-    assert!(silent_on_the_browser(&skipped), "skipped: {skipped}");
+    assert!(browser_unknown(&skipped), "skipped: {skipped}");
+}
+
+#[tokio::test]
+async fn requested_but_blocked_browser_is_unknown_and_setup_needs_attention() {
+    let s = setup();
+    s.h.engine.save_delivery_settings(valid(&s)).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    report(
+        &s,
+        &id,
+        "blocked",
+        &[("tests.log", "passed")],
+        json!([tests_passed(),{"name":"browser","status":"blocked","reason":"No tool"}]),
+    )
+    .await;
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(view.check.status, SetupStatus::Problems);
+    assert!(item(&view, "browser").missing);
+}
+
+#[tokio::test]
+async fn guide_only_probe_records_results_and_expires_on_guide_edits() {
+    let s = setup();
+    let mut settings = DeliverySettingsInput { test_command: String::new(), browser_qa: false, ..valid(&s) };
+    for value in ["password=example", "--password example", r#"{"password":"example"}"#, "Authorization: Basic example"]
+    {
+        settings.qa_guide.insert("sign_in".into(), value.into());
+        assert!(s.h.engine.save_delivery_settings(settings.clone()).is_err());
+    }
+    settings.qa_guide.insert("documentation".into(), "task-runner.md".into());
+    settings.qa_guide.insert("sign_in".into(), "Use the test profile".into());
+    settings.qa_guide.insert("startup".into(), "npm start".into());
+    settings.qa_guide.insert("shutdown".into(), "Stop the test server".into());
+    s.h.engine.save_delivery_settings(settings.clone()).unwrap();
+    let id = check(&s.h.engine).unwrap().check.task_id.unwrap();
+    let prompt = first_message(&s, &id).await.body;
+    assert!(prompt.contains("Use the test profile") && prompt.contains("npm start"), "{prompt}");
+    report(
+        &s,
+        &id,
+        "failed",
+        &[("start.log", "OK")],
+        json!([
+           {"name":"startup","status":"passed","evidence":["<evidence>/start.log"]},
+           {"name":"sign_in","status":"failed","reason":"Missing profile"}
+        ]),
+    )
+    .await;
+    let view = s.h.engine.delivery_settings().unwrap();
+    assert_eq!(view.check.status, SetupStatus::Problems);
+    assert!(view.check.checked_at.is_some());
+    assert_eq!(item(&view, "startup").result, CheckResult::Passed);
+    assert_eq!(item(&view, "sign_in").result, CheckResult::Failed);
+    assert!(item(&view, "shutdown").missing);
+    assert!(delivery_request(&s, "Add notes").await.contains("Use the test profile"));
+    settings.qa_guide.insert("startup".into(), "npm run dev".into());
+    assert_eq!(s.h.engine.save_delivery_settings(settings).unwrap().check.status, SetupStatus::Outdated);
 }

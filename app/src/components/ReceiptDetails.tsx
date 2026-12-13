@@ -103,6 +103,22 @@ export default function ReceiptDetails({ receipts = [], messageId, decisions, on
         </>}
         <h5>{t("receipt.specs")}</h5>
         {r.specs.length ? r.specs.map((s) => <div key={s.id}><strong>{s.id}</strong>{evidence([s.file])}</div>) : <p className="muted">{t("receipt.none")}</p>}
+        {r.quality && <section>
+          {r.quality.risk && <p>{t("receipt.risk")} · {t("receipt."+r.quality.risk.category)} · {r.quality.risk.reason}</p>}
+          <p>{r.quality.diagnosis ?? r.quality.no_live_reason}</p>
+          {r.quality.scenarios.map(s => <div key={s.id}>
+            <strong>{s.id} · {t("receipt."+s.surface)} · {t("receipt.status."+s.status)}</strong>
+            <p>{s.journey}</p><p>{t("receipt.expected")} · {s.expected}</p><p>{t("receipt.observed")} · {s.observed}</p>
+            <p>{[s.console,s.network,s.logs,s.contents].filter(Boolean).join(" · ")}</p>{evidence(s.evidence)}
+          </div>)}
+          {r.quality.findings.map(f => <div key={f.id}>
+            <strong>{f.id} · {t("planReview."+f.severity)} {f.requirement}</strong>
+            <p>{f.scenario} · {f.location}</p><p>{f.consequence}</p><p>{f.correction}</p>{evidence(f.evidence)}
+          </div>)}
+          {r.quality.responses.map(x => <div key={x.id}>
+            <strong>{x.id} · {t("receipt."+x.status)}</strong><p>{x.reason}</p><p>{x.scenario} {x.regressions}</p>{evidence(x.evidence)}
+          </div>)}
+        </section>}
         <h5>{t("receipt.checks")}</h5>
         {r.checks.length ? <ul>{r.checks.map((check, i) => <li key={i}>
           <strong>{check.name}</strong> · {t(`receipt.status.${check.status}`)}

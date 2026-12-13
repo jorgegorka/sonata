@@ -1014,6 +1014,17 @@ fn read_receipt(path: Option<PathBuf>) -> Result<Option<bridge_proto::receipt::R
         {
             resolve(reference);
         }
+        if let Some(q) = &mut receipt.quality {
+            for reference in q
+                .scenarios
+                .iter_mut()
+                .flat_map(|s| &mut s.evidence)
+                .chain(q.findings.iter_mut().flat_map(|f| &mut f.evidence))
+                .chain(q.responses.iter_mut().flat_map(|r| &mut r.evidence))
+            {
+                resolve(reference);
+            }
+        }
         Ok(receipt)
     })
     .transpose()

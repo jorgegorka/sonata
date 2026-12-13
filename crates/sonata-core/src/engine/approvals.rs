@@ -24,6 +24,7 @@ pub(super) struct Ledger {
     pub review_depth: ReviewDepth,
     /// The proof of a defect that the result handed in now holds, which `visits` does not hold yet: its step and the
     /// proof Sonata recorded beside its receipt's stamp.
+    pub handed_quality: Option<bridge_proto::receipt::Quality>,
     pub handed_proof: Option<(String, crate::receipts::ProofStamp)>,
     /// The visit whose result is handed in now, as Sonata records it, which `visits` still hold as open.
     pub handed: Option<Visit>,
@@ -45,6 +46,7 @@ impl Engine {
             overrides: store.run_overrides(run_id)?,
             workspace: self.run_brief(run_id)?,
             review_depth: store.review_depth_of_run(run_id)?,
+            handed_quality: None,
             handed_proof: None,
             handed: None,
         })
@@ -382,7 +384,25 @@ impl Engine {
             r.artifacts.iter().filter(|o| !kept(o)).map(|o| o.name.clone()).collect()
         });
         let source = a.source_visit_id.as_ref().and_then(|id| visits.iter().find(|v| v.id == *id));
+        let mut inferred = Vec::new();
+        for file in &a.artifacts {
+            if let Some(text) = super::hub::snapshot(file) {
+                for line in text
+                    .lines()
+                    .skip_while(|l| l.trim_end() != "## Acceptance Criteria")
+                    .skip(1)
+                    .take_while(|l| !l.starts_with("## "))
+                {
+                    if let Some((id, label)) = line.strip_prefix("- **").and_then(|l| l.split_once(":**")) {
+                        if let Some(label) = label.trim().strip_prefix("[inferred]") {
+                            inferred.push(format!("{id} — {}", label.trim()));
+                        }
+                    }
+                }
+            }
+        }
         Ok(Some(ApprovalView {
+            inferred,
             approval_id: a.id.clone(),
             step: step_name(run, &a.step_id),
             instructions: workflow::step(&run.def, &a.step_id).map_or_else(String::new, |s| s.instructions.clone()),

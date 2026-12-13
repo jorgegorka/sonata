@@ -988,6 +988,8 @@ pub struct Step {
     pub automatic_child_review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_review: Option<crate::model::PlanReviewConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<crate::model::QualityRule>,
     pub id: String,
     pub name: String,
     /// Empty for an approval step.
@@ -1020,6 +1022,7 @@ impl Step {
         Step {
             automatic_child_review: false,
             plan_review: None,
+            quality: None,
             id: id.into(),
             name: name.into(),
             bot_id: bot_id.into(),
@@ -1200,6 +1203,7 @@ pub struct WorkflowRun {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RunGlance {
+    pub mandatory_review: bool,
     pub run_id: String,
     pub name: String,
     pub status: RunStatus,
@@ -1252,6 +1256,7 @@ pub struct DecisionView {
 /// user approves the result's text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApprovalView {
+    pub inferred: Vec<String>,
     pub approval_id: String,
     pub step: String,
     pub instructions: String,
@@ -1457,6 +1462,8 @@ pub struct DeliverySettings {
     /// What the tests need, for bots: services, settings, setup steps.
     #[serde(default)]
     pub test_environment: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub qa_guide: BTreeMap<String, String>,
     #[serde(default)]
     pub browser_qa: bool,
     #[serde(default)]
@@ -1543,6 +1550,8 @@ pub struct DeliverySettingsInput {
     pub test_command: String,
     #[serde(default)]
     pub test_environment: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub qa_guide: BTreeMap<String, String>,
     #[serde(default)]
     pub browser_qa: bool,
     #[serde(default)]
@@ -1650,6 +1659,8 @@ pub enum CheckResult {
 /// the task in which a bot checks the tests and the browser.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeliveryProbe {
+    #[serde(default)]
+    pub guide_checks: Vec<String>,
     /// SHA-256 of the settings' JSON.
     pub settings_hash: String,
     pub started_at: String,
@@ -2167,4 +2178,19 @@ pub struct BranchPublicationView {
     pub publishable: bool,
     /// What Sonata's last attempt did, with `unpublished` filled; None when it never tried.
     pub publication: Option<BranchPublication>,
+}
+
+/// Explicit opt-in on each stored workflow step. Legacy runs have no quality rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityRule {
+    Plan,
+    Implement,
+    Review,
+    Verify,
+    Reproduce,
+    Confirm,
+    Fix,
+    Specify,
+    ReviewSpec,
 }

@@ -50,6 +50,7 @@ fn delivery_of(separate_copies: bool, make: fn(&str, &Bot, &Bot) -> NewWorkflow)
         separate_copies,
         workflows: vec![code.id.clone()],
         test_command: "npm test".into(),
+        qa_guide: Default::default(),
         test_environment: "Start Postgres first.".into(),
         browser_qa: false,
         roles: DeliveryRoles::default(),
@@ -258,7 +259,7 @@ fn copy_section(d: &Delivery, code: &DeliveryCode) -> String {
 fn repository_section(d: &Delivery) -> String {
     format!(
         "Code:\nThe code is in `{}`.\nNew work starts from branch `main`.\nTests: `npm test`\n\
-         {OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
+         Browser capability unknown. Try your own isolated browser when needed.\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
         canonical(d.repo.path())
     )
 }
@@ -290,7 +291,7 @@ fn section(d: &Delivery, code: &DeliveryCode, from: &str, told: &str) -> String 
          deliveries on it are done.{on_top} Leave `{}` as it is: the user works in it.\n\
          Put logs, screenshots and other evidence in `{}`, never inside the copy: the copy must stay clean for \
          Sonata's checks and for the next step.\n\
-         Tests: `npm test`\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
+         Tests: `npm test`\nBrowser capability unknown. Try your own isolated browser when needed.\n{OWN_DESKTOP}\n{OWN_PROGRAMS}\nTest environment: Start Postgres first.",
         code.path,
         code.branch,
         canonical(d.repo.path()),
@@ -1627,6 +1628,7 @@ async fn a_copy_that_cannot_be_removed_keeps_its_row_and_the_others_are_still_re
         separate_copies: true,
         workflows: vec![d.code.id.clone()],
         test_command: String::new(),
+        qa_guide: Default::default(),
         test_environment: String::new(),
         browser_qa: false,
         roles: DeliveryRoles::default(),
@@ -2629,6 +2631,7 @@ fn choose(d: &Delivery, roles: DeliveryRoles) {
         separate_copies: saved.separate_copies,
         workflows: saved.workflows,
         test_command: saved.test_command,
+        qa_guide: saved.qa_guide.clone(),
         test_environment: saved.test_environment,
         browser_qa: saved.browser_qa,
         roles,
@@ -3322,6 +3325,7 @@ fn save_copies(d: &Delivery, on: bool) {
         separate_copies: on,
         workflows: saved.workflows,
         test_command: saved.test_command,
+        qa_guide: saved.qa_guide.clone(),
         test_environment: saved.test_environment,
         browser_qa: saved.browser_qa,
         roles: saved.roles,

@@ -390,7 +390,7 @@ pub fn pass<'a>(run: &WorkflowRun, visits: &'a [Visit]) -> &'a [Visit] {
 
 /// The round of a review step's open or next visit: one more than the results it handed in since its rounds
 /// started. None for a step that reviews nothing.
-fn round(run: &WorkflowRun, visits: &[Visit], review: &Step) -> Option<Round> {
+pub(crate) fn round(run: &WorkflowRun, visits: &[Visit], review: &Step) -> Option<Round> {
     let max = max_rounds(run, review)?;
     let handed_in =
         since_start(run, visits, review).iter().filter(|v| v.step_id == review.id && v.result_message.is_some());
@@ -914,7 +914,8 @@ pub fn stands_in(receipt: &RecordedReceipt, run_id: &str, test_command: &str) ->
             && check.command.as_deref().is_some_and(|command| same_command(command, test_command))
             && check.evidence.iter().any(attached)
     };
-    stamp.run_id == run_id
+    !report.quality.as_ref().is_some_and(|q| q.scenarios.iter().any(|s| s.status != CheckStatus::Passed))
+        && stamp.run_id == run_id
         && clean
         && report.stage == Stage::ImplementChange
         && report.verdict == Verdict::Passed
@@ -1016,6 +1017,9 @@ pub fn visit_outcome(step: &Step, report: &StepReport) -> Result<Option<String>,
 
 /// How the open or next visit of `step` is finished, for its prompts: what each verdict does, or its outcomes.
 pub fn finish(run: &WorkflowRun, visits: &[Visit], step: &Step) -> Finish {
+    if step.quality == Some(crate::model::QualityRule::Specify) {
+        return Finish::Specification;
+    }
     if !reports_verdict(step) {
         return Finish::Outcomes(super::outcomes(step));
     }
@@ -1871,7 +1875,7 @@ mod tests {
     fn round_of(run: &WorkflowRun, visits: &[Visit], step_id: &str) -> Option<Round> {
         match finish(run, visits, step(&run.def, step_id).unwrap()) {
             Finish::Verdict { round, .. } => round,
-            Finish::Outcomes(_) => None,
+            Finish::Outcomes(_) | Finish::Specification => None,
         }
     }
 
@@ -1879,7 +1883,7 @@ mod tests {
     fn a_review_steps_prompt_knows_whether_its_loop_keeps_lessons() {
         let lessons_of = |run: &WorkflowRun, id: &str| match finish(run, &[], step(&run.def, id).unwrap()) {
             Finish::Verdict { lessons, .. } => lessons,
-            Finish::Outcomes(_) => panic!("{id} reports a verdict"),
+            Finish::Outcomes(_) | Finish::Specification => panic!("{id} reports a verdict"),
         };
         let mut run = loop_run();
         assert!(!lessons_of(&run, "review"));

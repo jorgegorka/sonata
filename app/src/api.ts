@@ -141,9 +141,18 @@ export interface ReceiptStamp {
   run_id: string; step: string; scope_key?: string | null; review_round?: number | null; candidate?: ReceiptCandidate | null;
   proof?: ReceiptProof | null;
 }
+export interface QualityEvidence {
+  findings: {id:string; severity:string; scenario:string; requirement?:string; location:string; consequence:string; correction:string; evidence:string[]}[];
+  responses: {id:string; status:string; reason:string; scenario:string; regressions:string; evidence:string[]}[];
+  scenarios: {id:string; surface:string; expected:string; observed:string; journey:string; console:string; network:string; logs:string; contents:string; status:string; evidence:string[]}[];
+  risk?: {category:string; reason:string};
+  diagnosis?:string;
+  no_live_reason?:string;
+}
 export interface RecordedReceipt {
   id: string; submitted_at: string; bot_id: string; session_id: string; provider: Provider; model: string | null;
   report: {
+    quality?: QualityEvidence;
     version: number; stage: ReceiptStage; verdict: "passed" | "changes_needed" | "blocked" | "failed";
     /** Required in version 1; a version 2 receipt may leave it out. */
     candidate?: ReceiptCandidate | null;
@@ -451,6 +460,7 @@ export interface Publication {
 }
 export interface DeliverySettings {
   repository: string; base_branch: string; separate_copies: boolean; workflows: string[];
+  qa_guide?: Record<string,string>;
   test_command: string; test_environment: string; browser_qa: boolean; roles: DeliveryRoles;
   publication?: Publication;
   /** Tasks may ask for no review of a small change, where the writer's own test run stands in for it. Absent when off. */
@@ -463,7 +473,7 @@ export interface DeliverySettingsInput extends Omit<DeliverySettings, "publicati
 /** A rule of the saved settings that a later bot or workflow edit broke: an `errors.<code>` text. */
 export interface DeliveryProblem { code: string; params: Record<string, string> }
 export type SetupStatus = "not_checked" | "checking" | "passed" | "problems" | "outdated";
-export type CheckItemName = "repository" | "copy" | "roles" | "publication" | "forge" | "tests" | "browser";
+export type CheckItemName = "startup" | "shutdown" | "sign_in" | "journeys" | "diagnostics" | "documentation" | "repository" | "copy" | "roles" | "publication" | "forge" | "tests" | "browser";
 /**
  * One thing the setup check looked at. `problems` are rules it found broken (`errors.<code>` texts); `detail` is
  * Git's or the bot's own words, shown as is; `missing` means the check task did not report this check.
@@ -597,6 +607,7 @@ export interface ReviewLoop {
 /** The gate fields are absent on a step without gates; an approval step has `bot_id` "". A step with a `role` takes
  * the bot the Delivery setup chose for it, and has `bot_id` "" in a saved workflow. */
 export interface WorkflowStep {
+  quality?: "plan" | "implement" | "review" | "verify" | "reproduce" | "confirm" | "fix" | "specify" | "review_spec";
   automatic_child_review?: boolean;
   plan_review?: { role: "reviewer"; max_rounds: number; instructions: string };
   id: string;
@@ -740,6 +751,7 @@ export interface ApprovedFile {
  * since the user last approved them, and `removed` those removed from the
  * code since. No artifacts: the text of the result `result_message_id`. */
 export interface ApprovalView {
+  inferred?: string[];
   approval_id: string;
   step: string;
   instructions: string;
@@ -769,6 +781,7 @@ export interface SendBackView {
 }
 
 export interface RunGlance {
+  mandatory_review?: boolean;
   run_id: string;
   name: string;
   status: RunStatus;

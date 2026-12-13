@@ -187,6 +187,8 @@ pub enum Refusal {
     WorkflowRunNotPaused,
     #[error("this step must report its own verdict")]
     WorkflowOwnVerdict,
+    #[error("this review requires an independent verdict")]
+    WorkflowReviewRequired,
     #[error("say why the work can go on")]
     WorkflowNoteRequired,
     #[error("this run is not waiting for your approval")]
@@ -267,6 +269,8 @@ pub enum Refusal {
     DeliveryWorkflowGone,
     #[error("the test command has more than one line")]
     DeliveryTestCommandLines,
+    #[error("use guide instructions without credentials")]
+    DeliveryGuideInvalid,
     #[error("the bot chosen for the delivery role {} is not in this project", .role.as_str())]
     DeliveryRoleMissing { role: DeliveryRole },
     /// Advice on the bots chosen for the Delivery roles, as the three after it: Delivery setup saves them anyway,
@@ -506,6 +510,7 @@ impl Refusal {
             Refusal::WorkflowNotFound(_) => "workflowNotFound",
             Refusal::WorkflowRunNotFound(_) => "workflowRunNotFound",
             Refusal::WorkflowRunNotPaused => "workflowRunNotPaused",
+            Refusal::WorkflowReviewRequired => "workflowReviewRequired",
             Refusal::WorkflowOwnVerdict => "workflowOwnVerdict",
             Refusal::WorkflowNoteRequired => "workflowNoteRequired",
             Refusal::WorkflowNoApproval => "workflowNoApproval",
@@ -545,6 +550,7 @@ impl Refusal {
             Refusal::DeliveryBaseBranchUnknown { .. } => "deliveryBaseBranchUnknown",
             Refusal::DeliveryWorkflowOwnCopy { .. } => "deliveryWorkflowOwnCopy",
             Refusal::DeliveryWorkflowGone => "deliveryWorkflowGone",
+            Refusal::DeliveryGuideInvalid => "deliveryGuideInvalid",
             Refusal::DeliveryTestCommandLines => "deliveryTestCommandLines",
             Refusal::DeliveryRoleMissing { .. } => "deliveryRoleMissing",
             Refusal::DeliveryRoleVendorUnknown { .. } => "deliveryRoleVendorUnknown",
@@ -818,6 +824,7 @@ impl Refusal {
             Refusal::WorkflowRunNotFound("01JRUN".into()),
             Refusal::WorkflowRunNotPaused,
             Refusal::WorkflowOwnVerdict,
+            Refusal::WorkflowReviewRequired,
             Refusal::WorkflowNoteRequired,
             Refusal::WorkflowNoApproval,
             Refusal::WorkflowCommentRequired,
@@ -855,6 +862,7 @@ impl Refusal {
             Refusal::DeliveryBaseBranchUnknown { branch: "develop".into() },
             Refusal::DeliveryWorkflowOwnCopy { workflow: "Dev: Deliver batch".into() },
             Refusal::DeliveryWorkflowGone,
+            Refusal::DeliveryGuideInvalid,
             Refusal::DeliveryTestCommandLines,
             Refusal::DeliveryRoleMissing { role: DeliveryRole::Reviewer },
             Refusal::DeliveryRoleVendorUnknown { bot: "local".into() },
