@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><div id="root"></div><script>
+setTimeout(()=>{let send=data=>window.__TAURI_INTERNALS__.invoke('report',{data})
+window.onerror=(msg,s,l,c,e)=>send({end:1,error:msg,line:l})
+let s=document.createElement('script');s.type='module';s.src='driver.js';s.onerror=()=>send({end:1,error:'script failed'});document.head.append(s)
+if(window.__TAURI_INTERNALS__) setTimeout(()=>!window.memoryMode&&send({end:1,error:'watchdog',phase:window.phase,vis:document.visibilityState,ui:document.body.innerText.slice(0,200)}),12000)
+},120)
+</script>

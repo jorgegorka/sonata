@@ -361,7 +361,7 @@ Check the import result for the entries written and any error if an import stops
 ## How it works
 
 ```text
-Sonata app (Tauri + React)
+Sonata app (Tauri + SolidJS)
       │
 sonata-core engine ─────────── SQLite (sonata.db)
       │  herdr-client: NDJSON over a Unix socket
@@ -389,7 +389,7 @@ provider with the account you signed in with.
 | `crates/bridge-proto` | Wire types shared by `sbot` and the app |
 | `crates/sbot` | The CLI bots use to talk to the app and to each other |
 | `app/src-tauri` | Tauri shell: windows, menus, tray, notifications, browser panel |
-| `app/src` | React interface |
+| `app/src` | SolidJS 2 interface and shared TypeScript logic |
 | `app/locales` | Interface translations |
 | `scripts` | Setup and secret-scanning scripts |
 | `site` | Standalone homepage published with GitHub Pages |
@@ -551,7 +551,7 @@ Check the manifest with `omarchy plugin validate .`. Remove the button with `oma
 
 ## Build from source
 
-You need stable Rust (CI uses 1.100.0), Node.js 20.19+, 22.12+ or 24+, and platform build tools.
+You need stable Rust (CI uses 1.100.0), Node.js 22.12 or later, and platform build tools.
 On Mac, install Xcode Command Line Tools. On Ubuntu/Debian:
 
 ```sh

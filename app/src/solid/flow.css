@@ -1,0 +1,29 @@
+.wf-flow .solid-flow {
+  --wf-edge: var(--muted);
+  --xy-background-color: var(--bg);
+  --xy-background-pattern-color: var(--border);
+  --xy-edge-stroke: var(--wf-edge);
+  --xy-edge-stroke-width: 1.5;
+  --xy-edge-stroke-selected: var(--accent);
+  --xy-connectionline-stroke: var(--accent);
+  --xy-connectionline-stroke-width: 1.5;
+  --xy-handle-background-color: var(--accent);
+  --xy-handle-border-color: var(--bg);
+  --xy-controls-button-background-color: var(--panel);
+  --xy-controls-button-background-color-hover: var(--border);
+  --xy-controls-button-color: var(--text);
+  --xy-controls-button-color-hover: var(--text);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-box-shadow: 0 0 0 1px var(--border);
+  --xy-attribution-background-color: transparent;
+}
+.wf-flow .solid-flow__attribution a { color: var(--muted); }
+.wf-flow .solid-flow__controls-button { border-radius: 0; }
+.solid-flow__node.selected .wf-node { outline: 2px solid var(--accent); outline-offset: 2px; }
+.solid-flow__node.wf-problem .wf-node { border-color: var(--error); box-shadow: 0 0 0 1px var(--error); }
+.solid-flow__node.wf-advice .wf-node { border-color: var(--waits); }
+.solid-flow__edge.wf-problem .solid-flow__edge-path { stroke: var(--error); }
+.solid-flow__edge.wf-taken .solid-flow__edge-path { stroke: var(--accent); stroke-width: 2.5; }
+.wf-canvas .solid-flow__handle { width: 10px; height: 10px; }
+.wf-map .solid-flow__handle { visibility: hidden; }
+.wf-map.opens .solid-flow__node-step { cursor: pointer; }

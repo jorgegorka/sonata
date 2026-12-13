@@ -126,15 +126,23 @@ export function onOmarchyTheme(handler: (palette: OmarchyPalette | null) => void
 }
 
 // Listen before the first read, so a theme switch that lands while the read is in flight wins.
-export function installOmarchyTheme(root?: HTMLElement): void {
+export function installOmarchyTheme(root?: HTMLElement): () => void {
+  let alive = true;
+  let stop: (() => void) | undefined;
   let seen = false;
   void onOmarchyTheme((palette) => {
+    if (!alive) return;
     seen = true;
     applyOmarchyTheme(palette, root);
   })
-    .then(() => readOmarchyTheme())
+    .then(dispose => {
+      if (!alive) { dispose(); return null; }
+      stop = dispose;
+      return readOmarchyTheme();
+    })
     .then((palette) => {
-      if (!seen) applyOmarchyTheme(palette, root);
+      if (alive && !seen) applyOmarchyTheme(palette, root);
     })
     .catch(() => {});
+  return () => { alive = false; stop?.(); };
 }

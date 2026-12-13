@@ -62,8 +62,8 @@
 .hub-timeline button { display: flex; text-align: left; gap: 20px; align-items: center; }
 .hub-timeline time { width: 110px; flex: none; border-right: 2px solid var(--accent); }
 .hub-graph,.hub-content .wf-map { height: clamp(240px,42vh,520px); margin: 14px 0; background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; }
-.hub-graph .react-flow__node { display: grid; place-items: center; overflow-wrap: anywhere; cursor: pointer; }
-.hub-graph .react-flow__node-default > div:not(.react-flow__handle) { max-height: 100%; }
+.hub-graph .solid-flow__node { display: grid; place-items: center; overflow-wrap: anywhere; cursor: pointer; }
+.hub-graph .solid-flow__node-default > div:not(.solid-flow__handle) { max-height: 100%; }
 .hub-records { display: grid; grid-template-columns: minmax(0,1fr); min-height: 180px; }
 .hub-records.selected { grid-template-columns: minmax(188px,30%) minmax(0,1fr); gap: 16px; }
 .hub-index,.hub-detail { overflow-y: auto; min-height: 0; }

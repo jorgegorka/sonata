@@ -159,6 +159,63 @@ def picker(driver, main):
         print("Native picker passed: isolated page/frame bridge, trusted selection, scrolling, Escape, navigation and comment submission", flush=True)
 
 
+def live_theme(driver, current):
+    """Exercise the packaged Linux watcher and WebView with Omarchy's directory swap."""
+    def colors():
+        return driver.script("""
+            const root = document.documentElement.style;
+            return ['--bg', '--console-bg', 'color-scheme'].map(key => root.getPropertyValue(key).trim());
+        """)
+
+    eventually(lambda: colors() == ["#17191c", "#08090a", "dark"], "initial Omarchy palette")
+    incoming = current / "incoming"
+    incoming.mkdir()
+    (incoming / "colors.toml").write_text('background="#fafafa"\nforeground="#111111"\nmode="light"\n')
+    (current / "theme").rename(current / "previous")
+    incoming.rename(current / "theme")
+    (current / "theme.generation").write_text("2")
+    eventually(lambda: colors() == ["#fafafa", "#fafafa", "light"], "live Omarchy palette")
+    (current / "theme").rename(current / "removed")
+    (current / "theme.generation").write_text("3")
+    eventually(lambda: colors() == ["", "", ""], "system palette restored")
+    print("Packaged Omarchy theme fixture passed: dark, live light switch, removal", flush=True)
+
+
+def onboarding(driver, root):
+    """Persist real keyboard input and resume the skip path with a temporary checkout."""
+    def click(selector):
+        driver.command("POST", f"/element/{driver.element(selector)}/click", {})
+
+    for selector, text in [("#onboarding-job", "Writer"), ("#onboarding-tasks", "Compare drafts")]:
+        field = driver.element(selector)
+        driver.command("POST", f"/element/{field}/value", {"text": text})
+    eventually(lambda: driver.invoke("get_onboarding")["progress"]["profile"] ==
+               {"job": "Writer", "tasks": "Compare drafts"}, "saved onboarding profile")
+    driver.command("POST", "/refresh", {})
+    eventually(lambda: driver.script("""
+        return document.querySelector('#onboarding-job')?.value === 'Writer' &&
+               document.querySelector('#onboarding-tasks')?.value === 'Compare drafts';
+    """), "resumed profile")
+    click(".setup-page form button[type=button]")
+    eventually(lambda: driver.script("return !!document.querySelector('.setup.embedded')"), "workspace setup")
+    progress = eventually(lambda: driver.invoke("get_onboarding")["progress"]["project"], "saved project")
+    # Seed only the folder selection. The OS file dialog lives outside the WebView.
+    checkout = root / "test checkout"
+    checkout.mkdir()
+    progress["default_directory"] = str(checkout)
+    saved = driver.invoke("get_onboarding")["progress"]
+    assert saved["skip"] and saved["stage"] == "workspace"
+    driver.invoke("save_onboarding", {"progress": {**saved, "project": progress}})
+    driver.command("POST", "/refresh", {})
+    eventually(lambda: driver.script("return !!document.querySelector('.setup .primary:enabled')"), "resumed workspace")
+    click(".setup .primary")
+    eventually(lambda: driver.script("return !!document.querySelector('.rail-board')"), "completed setup")
+    assert driver.invoke("get_settings")["setup_done"]
+    click(".rail-board")
+    eventually(lambda: driver.script("return !!document.querySelector('.board-header')"), "new project board")
+    print("Packaged onboarding passed: profile input, reload, skip, workspace resume, project board", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -171,6 +228,14 @@ def main():
             port = sock.getsockname()[1]
         env = {**os.environ, "SONATA_DATA_DIR": str(root / "data"), "SONATA_BOTS_ROOT": str(root / "bots"), "TAURI_WEBVIEW_AUTOMATION": "true", "LANG": "C.UTF-8", "LANGUAGE": "en"}
         env.pop("SONATA_HERDR_BIN", None)
+        if args.picker:
+            home = root / "home"
+            current = home / ".local/state/omarchy/current"
+            (current / "theme").mkdir(parents=True)
+            (current / "theme/colors.toml").write_text(
+                'background="#17191c"\nforeground="#f9f9f9"\ndarker_background="#08090a"\nmode="dark"\n'
+            )
+            env["HOME"] = str(home)
         if os.environ.get("SONATA_CI_CONTAINER") == "1":
             env["WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"] = "1"
         with (root / "driver.log").open("w+") as log:
@@ -199,6 +264,8 @@ def main():
                 print(f"Packaged setup and herdr health passed: {args.executable}", flush=True)
                 print("Packaged automatic-update settings and IPC passed", flush=True)
                 if args.picker:
+                    live_theme(driver, current)
+                    onboarding(driver, root)
                     picker(driver, main_view)
             except Exception:
                 log.flush()

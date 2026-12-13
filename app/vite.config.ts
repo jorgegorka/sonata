@@ -1,17 +1,22 @@
-/// <reference types="vitest" />
-import { defineConfig } from "vite";
-import react from "@vitejs/plugin-react";
+import { defineConfig } from "vitest/config";
+import solid from "@solidjs/vite-plugin";
 import { resolve } from "node:path";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [solid()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   build: {
-    rollupOptions: {
-      input: { main: resolve(__dirname, "index.html"), pickbox: resolve(__dirname, "pickbox.html") },
-      output: { manualChunks: { xterm: ["@xterm/xterm"], flow: ["@xyflow/react", "@dagrejs/dagre"] } },
+    rolldownOptions: {
+      input: {
+        main: resolve(import.meta.dirname, "index.html"),
+        pickbox: resolve(import.meta.dirname, "pickbox.html"),
+      },
     },
   },
-  test: { environment: "node", css: { include: [/styles\.css/] } },
+  test: {
+    environment: "happy-dom",
+    setupFiles: ["./src/solid/testSetup.ts"],
+    css: { include: [/styles\.css/] },
+  },
 });
