@@ -14,8 +14,14 @@ const WORKING_READ_EVERY: Duration = Duration::from_secs(60);
 
 const MAX_RESET_DAYS: i64 = 8;
 
-const PROVIDERS: [Provider; 5] =
-    [Provider::Claude, Provider::Codex, Provider::Grok, Provider::Opencode, Provider::Cursor];
+const PROVIDERS: [Provider; 6] = [
+    Provider::Claude,
+    Provider::Codex,
+    Provider::Grok,
+    Provider::Opencode,
+    Provider::Antigravity,
+    Provider::Cursor,
+];
 
 fn resumed(mut turn: InFlight, working: bool, now: tokio::time::Instant) -> InFlight {
     turn.after_limit = true;

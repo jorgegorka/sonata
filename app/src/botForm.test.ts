@@ -61,6 +61,8 @@ describe("effort", () => {
     expect(effortFor("codex", "max")).toBe("max");
     expect(effortFor("grok", "max")).toBe("");
     expect(effortFor("opencode", "high")).toBe("");
+    expect(effortFor("antigravity", "max")).toBe("max");
+    expect(effortFor("antigravity", "ultra")).toBe("");
     expect(effortFor("claude", "")).toBe("");
   });
 
@@ -103,14 +105,14 @@ describe("opencode", () => {
   const found = (p: Provider) => ({ provider: p, path: `/bin/${p}`, version: null, logged_in: null });
 
   it("offers opencode last, claude stays the default", () => {
-    expect(PROVIDERS).toEqual(["claude", "codex", "grok", "opencode"]);
+    expect(PROVIDERS).toEqual(["claude", "codex", "grok", "opencode", "antigravity"]);
     expect(availableProviders([found("opencode"), found("claude")], PROVIDERS)[0]).toBe("claude");
     expect(availableProviders([found("opencode")], PROVIDERS)).toEqual(["opencode"]);
   });
 
   it("asks for an opencode model as provider/model", () => {
     expect(modelPlaceholderKey("opencode")).toBe("createBot.modelPlaceholderOpencode");
-    for (const p of ["claude", "codex", "grok"] as Provider[]) {
+    for (const p of ["claude", "codex", "grok", "antigravity"] as Provider[]) {
       expect(modelPlaceholderKey(p)).toBe("createBot.modelPlaceholder");
     }
   });
@@ -131,5 +133,18 @@ describe("opencode", () => {
     ]);
     const claude = { ...bot("claude"), model: "sonnet" };
     expect(editNotes(claude, { ...draftOf(claude), model: "opus" })).toEqual(["botForm.appliesNext"]);
+  });
+});
+
+describe("antigravity", () => {
+  it("warns that an antigravity bot starts a new conversation", () => {
+    expect(editNotes(bot("antigravity"), { ...draftOf(bot("antigravity")), display_name: "Loud" })).toEqual([
+      "botForm.appliesNext",
+      "botForm.antigravityNewConversation",
+    ]);
+    expect(editNotes(bot("antigravity"), { ...draftOf(bot("antigravity")), instructions: "new" })).toEqual([
+      "botForm.appliesNext",
+      "botForm.antigravityNewConversation",
+    ]);
   });
 });

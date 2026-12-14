@@ -222,6 +222,9 @@ describe("the tool, model and effort of a job's bot, edited in Delivery setup", 
     expect(editNotesOf(saved, { provider: "claude", model: "", effort: "" })).toEqual(["botForm.appliesNext", "deliverySetup.providerSwitch"]);
     const grok = { ...saved, provider: "grok" as const, model: "grok-4" };
     expect(editNotesOf(grok, { provider: "grok", model: "grok-4-fast", effort: "" })).toEqual(["botForm.appliesNext", "deliverySetup.grokNewConversation"]);
+    const antigravity = { ...saved, provider: "antigravity" as const, model: "gemini-3.1-pro-high" };
+    expect(editNotesOf(antigravity, { provider: "antigravity", model: "gemini-3-flash", effort: "" })).toEqual([
+      "botForm.appliesNext", "deliverySetup.antigravityNewConversation"]);
     const opencode = { ...saved, provider: "opencode" as const, model: "opencode-go/kimi-k3" };
     expect(editNotesOf(opencode, { provider: "opencode", model: "opencode-go/glm-5", effort: "" })).toEqual([
       "botForm.appliesNext", "deliverySetup.opencodeNewModel"]);

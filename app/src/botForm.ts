@@ -2,7 +2,7 @@ import type { Bot, Provider } from "./api";
 import { isCommandError } from "./errors";
 import { sameIds } from "./skills";
 
-export const PROVIDERS: Provider[] = ["claude", "codex", "grok", "opencode"];
+export const PROVIDERS: Provider[] = ["claude", "codex", "grok", "opencode", "antigravity"];
 
 /** The effort levels each tool's CLI takes, lowest first; a tool with none has no effort setting. A model may take
  * fewer: the Effort selects offer what the engine reads from the tool's own list of models (`useEffortLevels`), and
@@ -14,6 +14,7 @@ export const EFFORT_LEVELS: Record<Provider, string[]> = {
   cursor: [],
   grok: ["low", "medium", "high", "xhigh"],
   opencode: [],
+  antigravity: ["low", "medium", "high", "xhigh", "max"],
 };
 
 /** `effort` if `provider`'s CLI takes it, else "": Default, the CLI's own setting. */
@@ -63,6 +64,7 @@ export function editNotes(bot: Bot, draft: BotDraft): string[] {
   if (!reachesCli) return [];
   if (draft.provider !== bot.provider) return ["botForm.appliesNext", "botForm.providerSwitch"];
   if (bot.provider === "grok") return ["botForm.appliesNext", "botForm.grokNewConversation"];
+  if (bot.provider === "antigravity") return ["botForm.appliesNext", "botForm.antigravityNewConversation"];
   if (bot.provider === "opencode" && (draft.model.trim() || null) !== (bot.model?.trim() || null)) {
     return ["botForm.appliesNext", "botForm.opencodeNewModel"];
   }

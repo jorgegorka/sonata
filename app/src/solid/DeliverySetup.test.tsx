@@ -498,6 +498,7 @@ describe("the Delivery setup screen", () => {
       ["Codex", false],
       ["Grok", false],
       ["OpenCode", false],
+      ["Antigravity", false],
     ]);
     const reviewer = job("Reviews the code");
     expect([reviewer.tool?.value, reviewer.model?.value, reviewer.company]).toEqual([
@@ -674,12 +675,14 @@ describe("the Delivery setup screen", () => {
       ["Codex (not installed)", true],
       ["Grok (not installed)", true],
       ["OpenCode", false],
+      ["Antigravity (not installed)", true],
     ]);
     expect(options("Reviews the code")).toEqual([
       ["Claude Code", false],
       ["Codex", false],
       ["Grok (not installed)", true],
       ["OpenCode", false],
+      ["Antigravity (not installed)", true],
     ]);
   });
 

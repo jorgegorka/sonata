@@ -227,6 +227,7 @@ export const withTool = (bot: RoleBot, edit: BotEdit, provider: Provider): BotEd
 const NOTES_HERE: Record<string, string> = {
   "botForm.providerSwitch": "deliverySetup.providerSwitch",
   "botForm.grokNewConversation": "deliverySetup.grokNewConversation",
+  "botForm.antigravityNewConversation": "deliverySetup.antigravityNewConversation",
   "botForm.opencodeNewModel": "deliverySetup.opencodeNewModel",
 };
 

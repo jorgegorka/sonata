@@ -4,7 +4,7 @@ import { onOmarchyTheme, readOmarchyTheme, type OmarchyPalette } from "./omarchy
 
 export type { OmarchyPalette };
 
-export type Provider = "claude" | "codex" | "cursor" | "grok" | "opencode";
+export type Provider = "claude" | "codex" | "cursor" | "grok" | "opencode" | "antigravity";
 export type BotStatus = "offline" | "starting" | "idle" | "working" | "needs_attention" | "limited";
 export type MessageKind = "text" | "raw_fallback" | "system";
 export type MessageStatus = "queued" | "delivered" | "cancelled" | "interrupted" | "failed" | "retried";

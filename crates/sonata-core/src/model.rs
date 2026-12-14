@@ -44,6 +44,7 @@ pub enum Provider {
     Codex,
     Grok,
     Opencode,
+    Antigravity,
 }
 
 impl Provider {
@@ -54,6 +55,7 @@ impl Provider {
             Provider::Codex => "codex",
             Provider::Grok => "grok",
             Provider::Opencode => "opencode",
+            Provider::Antigravity => "antigravity",
         }
     }
 
@@ -64,6 +66,7 @@ impl Provider {
             "codex" => Some(Provider::Codex),
             "grok" => Some(Provider::Grok),
             "opencode" => Some(Provider::Opencode),
+            "antigravity" => Some(Provider::Antigravity),
             _ => None,
         }
     }
@@ -416,7 +419,9 @@ mod tests {
 
     #[test]
     fn enums_round_trip_through_strings() {
-        for p in [Provider::Claude, Provider::Cursor, Provider::Codex, Provider::Grok, Provider::Opencode] {
+        for p in
+            [Provider::Claude, Provider::Cursor, Provider::Codex, Provider::Grok, Provider::Opencode, Provider::Antigravity]
+        {
             assert_eq!(Provider::parse(p.as_str()), Some(p));
         }
         for k in [MessageKind::Text, MessageKind::RawFallback, MessageKind::System] {

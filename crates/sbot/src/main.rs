@@ -372,7 +372,7 @@ struct CreateBot {
     #[arg(help = "The bot's color, e.g. #1a2b3c")]
     #[arg(long)]
     color: String,
-    #[arg(help = "The provider CLI: claude, codex, grok or opencode")]
+    #[arg(help = "The provider CLI: claude, codex, grok, opencode or antigravity")]
     #[arg(long, default_value = "")]
     provider: String,
     #[arg(

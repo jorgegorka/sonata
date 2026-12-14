@@ -272,13 +272,14 @@ pub fn finish_setup(engine: &Engine, project_folder: Option<&str>) -> Result<(),
 }
 
 pub async fn detect_providers(search_path: &str) -> Vec<ProviderStatus> {
-    let (claude, codex, grok, opencode) = tokio::join!(
+    let (claude, codex, grok, opencode, antigravity) = tokio::join!(
         detect::detect(Provider::Claude, search_path),
         detect::detect(Provider::Codex, search_path),
         detect::detect(Provider::Grok, search_path),
-        detect::detect(Provider::Opencode, search_path)
+        detect::detect(Provider::Opencode, search_path),
+        detect::detect(Provider::Antigravity, search_path)
     );
-    vec![claude, codex, grok, opencode]
+    vec![claude, codex, grok, opencode, antigravity]
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1269,7 +1270,13 @@ with tickets",
         let summary: Vec<_> = found.iter().map(|s| (s.provider, s.path.is_none())).collect();
         assert_eq!(
             summary,
-            vec![(Provider::Claude, true), (Provider::Codex, true), (Provider::Grok, true), (Provider::Opencode, true)]
+            vec![
+                (Provider::Claude, true),
+                (Provider::Codex, true),
+                (Provider::Grok, true),
+                (Provider::Opencode, true),
+                (Provider::Antigravity, true),
+            ]
         );
     }
 

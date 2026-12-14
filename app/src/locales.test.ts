@@ -263,7 +263,7 @@ describe("en.json", () => {
       "separateCopiesHint", "workflows", "workflowsHint", "workflowsNone", "tests", "testCommand", "testEnvironment",
       "testEnvironmentHint", "browserQa", "bots", "writer", "reviewer", "qa", "roleNone", "rolesHint", "companyUnknown",
       "toolHint", "job", "bot", "tool", "model", "company", "noBot", "does", "doesNothing", "botNotes", "providerSwitch",
-      "grokNewConversation", "opencodeNewModel", "stepsByWorkflow",
+      "grokNewConversation", "antigravityNewConversation", "opencodeNewModel", "stepsByWorkflow",
       "youApprove", "setInWorkflow", "defaultModel", "publication", "publicationAllow", "forge", "forge_github", "forge_gitlab", "remote", "target",
       "draftsOnly", "publicationLater", "check", "checking", "checkTaskTitle", "checkOpenTask",
       ...["not_checked", "checking", "passed", "problems", "outdated"].map((status) => `status_${status}`),

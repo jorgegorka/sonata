@@ -1,7 +1,7 @@
 # Sonata
 
 Sonata is a desktop app for macOS and Linux for running a team of AI agents ("bots") on your own computer. Each bot
-runs on a coding CLI you already use — **Claude Code, Codex, Grok or OpenCode** — with its own
+runs on a coding CLI you already use — **Claude Code, Codex, Grok, OpenCode or Antigravity** — with its own
 name, instructions, model and skills. A built-in coordinator, **Master**, takes your requests,
 delegates them to the right bots, checks their results and asks you before anything that needs
 your approval.
@@ -11,7 +11,8 @@ your approval.
 > [!WARNING]
 > Bots work on their own. Each CLI runs in its autonomous mode (for example Claude Code with
 > `--dangerously-skip-permissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`, Grok
-> with `--always-approve`, OpenCode with `--auto`), so bots run commands and read and write files
+> with `--always-approve`, OpenCode with `--auto`, Antigravity CLI with
+> `--dangerously-skip-permissions`), so bots run commands and read and write files
 > **without asking first, with the same access as your user account**. A bot's folder is where it
 > works, not a sandbox. Only give bots work, skills and imported configurations you trust.
 > Sonata does keep some of each CLI's own reach off for its bots: Claude Code's Claude in Chrome,
@@ -410,7 +411,7 @@ source instructions below. Future automated desktop releases are published to
   The AppImage bundles the desktop libraries; the DEB installs its system dependencies.
   Check your architecture with `uname -m`. On Ubuntu/Debian install a downloaded DEB with
   `sudo apt install ./Sonata-linux-<architecture>.deb`.
-- Install and sign in to at least one supported coding CLI: Claude Code, Codex, Grok or OpenCode.
+- Install and sign in to at least one supported coding CLI: Claude Code, Codex, Grok, OpenCode or Antigravity.
   **herdr and sbot are included.**
 
 Once packages are published to GitHub Releases, the terminal installer below can install and

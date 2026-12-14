@@ -80,7 +80,7 @@ it("keeps model typing focused and previews the complete value on blur before im
 
 it("offers supported localized providers and the OpenCode model format hint", async () => {
   const select = host.querySelector("select")!;
-  expect([...select.options].map((o) => o.value)).toEqual(["", "claude", "codex", "grok", "opencode"]);
+  expect([...select.options].map((o) => o.value)).toEqual(["", "claude", "codex", "grok", "opencode", "antigravity"]);
   expect(select.options[1].textContent).toBe("Claude Code");
   mocks.preview.mockResolvedValue({
     ...initial,

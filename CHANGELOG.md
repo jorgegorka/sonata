@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Bots can run on Antigravity CLI (`agy`), signed in with `agy login`, with
+  `--dangerously-skip-permissions`.
+
 ## 2.0.5 — 2026-12-14
 
 x86_64 Omarchy package. The signed Apple Silicon download on the homepage

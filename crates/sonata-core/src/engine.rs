@@ -375,6 +375,19 @@ fn error_params(e: &CoreError) -> Value {
     }
 }
 
+/// `adapter`'s launch arguments, then any that name `cwd`.
+fn launch_args(
+    adapter: &dyn ProviderAdapter,
+    bot: &Bot,
+    resume: Option<&str>,
+    help: &CliHelp,
+    cwd: &Path,
+) -> Vec<String> {
+    let mut args = adapter.launch_args(bot, resume, help);
+    args.extend(adapter.cwd_args(cwd));
+    args
+}
+
 impl Engine {
     pub fn new(store: Store, runtime: Arc<dyn BotRuntime>, cfg: EngineConfig) -> Self {
         let (ui, _) = broadcast::channel(1024);
@@ -889,7 +902,8 @@ impl Engine {
         });
         let (result, resumed) = match resume {
             Some(saved) => {
-                spec.args = adapter.launch_args(&bot, Some(saved), &help);
+                let cwd = spec.cwd.clone();
+                spec.args = launch_args(adapter, &bot, Some(saved), &help, &cwd);
                 let resumed = self.inner.runtime.start_bot(&spec).await;
                 if matches!(resumed, Err(RuntimeError::StartFailed(_))) {
                     let fresh = self.start_fresh(&session.id, &bot, adapter, &help, &mut spec).await?;
@@ -975,7 +989,8 @@ impl Engine {
         spec: &mut LaunchSpec,
     ) -> Result<std::result::Result<RuntimeBot, RuntimeError>> {
         let id = adapter.cli_session_id(&uuid::Uuid::new_v4().to_string());
-        spec.args = adapter.launch_args(bot, None, help);
+        let cwd = spec.cwd.clone();
+        spec.args = launch_args(adapter, bot, None, help, &cwd);
         let chosen = adapter.new_session_args(&id).map(|extra| {
             spec.args.extend(extra);
             id
@@ -1793,16 +1808,16 @@ impl Engine {
 
     async fn save_session_id(&self, session_id: &str, message_id: &str, rt: &RuntimeBot) {
         let Some(started) = self.inner.live.lock().await.get(session_id).and_then(|l| l.started) else { return };
-        let inspection = match self.inner.runtime.inspect(rt).await {
-            Ok(inspection) => inspection,
+        let from_herdr = match self.inner.runtime.inspect(rt).await {
+            Ok(inspection) => inspection.session_id.filter(|id| !id.trim().is_empty()),
             Err(e) => {
                 let who = self.who(session_id);
                 tracing::warn!(bot = %who.bot, session = who.session, message_id, error = %e, "could not read the session id at the end of the turn");
-                return;
+                None
             }
         };
-        let Some(id) = inspection.session_id else { return };
         let Some((session, bot)) = self.cli_id_target(session_id, started, Some(message_id)).await else { return };
+        let Some(id) = from_herdr.or_else(|| self.conversation_on_disk(&bot)) else { return };
         if session.provider_session_id.as_deref() != Some(id.as_str()) {
             if let Err(e) =
                 self.store.set_session_cli_id(&session.id, Some(&id), started.config_version, started.provider)
@@ -1836,6 +1851,14 @@ impl Engine {
             }
         };
         (bot.provider == started.provider).then_some((session, bot))
+    }
+
+    /// The conversation id Antigravity cached for this bot's folder, when herdr did not report one.
+    fn conversation_on_disk(&self, bot: &Bot) -> Option<String> {
+        let adapter = adapter_for(bot.provider)?;
+        let home = dirs::home_dir()?;
+        let workspace = self.bot_dir(&bot.handle).ok()?;
+        adapter.conversation_id(&home, &workspace)
     }
 
     async fn fill_session_id_from_sbot(&self, pane_id: &str, cli_id: &str) {

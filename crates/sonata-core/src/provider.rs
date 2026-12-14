@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::limits::{claude_limit, codex_limit, grok_limit, opencode_limit, Skip, UsageLimit};
 use crate::model::{Bot, Provider};
@@ -11,6 +11,9 @@ pub const CODEX_TRUST_OPTION: &str = "Trust and continue";
 pub const CODEX_SIGN_IN_TEXT: &str = "1. Sign in with ChatGPT";
 
 pub const GROK_TRUST_QUESTION: &str = "Do you trust the contents of this directory?";
+
+/// The option Antigravity CLI offers on `Do you trust the contents of this project?`.
+pub const ANTIGRAVITY_TRUST_OPTION: &str = "Yes, I trust this folder";
 
 fn model_of(bot: &Bot) -> Option<&str> {
     bot.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
@@ -27,10 +30,12 @@ fn model_of(bot: &Bot) -> Option<&str> {
 /// - Grok: `--reasoning-effort`, the levels its `/effort` takes (Grok 1.0.106's guide). A model takes only those its
 ///   menu offers.
 /// - OpenCode has no effort switch: its `provider/model#variant` names a variant, which is the model's to name.
+/// - Antigravity CLI: `--effort`, `low` through `max`, as its command reference names them. A model takes only some.
 pub const EFFORT_LEVELS: &[(Provider, &[&str])] = &[
     (Provider::Claude, &["low", "medium", "high", "xhigh", "max"]),
     (Provider::Codex, &["low", "medium", "high", "xhigh", "max", "ultra"]),
     (Provider::Grok, &["low", "medium", "high", "xhigh"]),
+    (Provider::Antigravity, &["low", "medium", "high", "xhigh", "max"]),
 ];
 
 /// The effort levels `provider`'s CLI takes (`EFFORT_LEVELS`); none for a tool with no effort setting.
@@ -79,6 +84,14 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
     fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String>;
+    /// Arguments that name the bot's folder. The start path appends them after `launch_args`.
+    fn cwd_args(&self, _cwd: &Path) -> Vec<String> {
+        Vec::new()
+    }
+    /// The conversation id this CLI cached for `workspace`, when herdr has not reported one.
+    fn conversation_id(&self, _home: &Path, _workspace: &Path) -> Option<String> {
+        None
+    }
     fn new_session_args(&self, _session_id: &str) -> Option<Vec<String>> {
         None
     }
@@ -649,6 +662,93 @@ impl ProviderAdapter for OpencodeAdapter {
     }
 }
 
+/// The conversation id `text` (`last_conversations.json`) stores for `workspace`. The key is that folder's path.
+fn conversation_from_cache(text: &str, workspace: &Path) -> Option<String> {
+    let map = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).ok()?;
+    let mut keys = vec![workspace.to_string_lossy().into_owned()];
+    if let Ok(canonical) = workspace.canonicalize() {
+        let canonical = canonical.to_string_lossy().into_owned();
+        if canonical != keys[0] {
+            keys.push(canonical);
+        }
+    }
+    keys.into_iter().find_map(|key| {
+        let id = map.get(&key)?.as_str()?.trim();
+        (!id.is_empty()).then(|| id.to_string())
+    })
+}
+
+pub struct AntigravityAdapter;
+
+impl ProviderAdapter for AntigravityAdapter {
+    fn rereads_context_on_resume(&self) -> bool {
+        false
+    }
+
+    fn provider(&self) -> Provider {
+        Provider::Antigravity
+    }
+
+    fn executable(&self) -> &'static str {
+        "agy"
+    }
+
+    fn login_check(&self) -> Option<LoginCheck> {
+        Some(LoginCheck::ExitStatus(&["login", "--status"]))
+    }
+
+    fn herdr_kind(&self) -> &'static str {
+        "agy"
+    }
+
+    fn reads_help(&self) -> bool {
+        true
+    }
+
+    fn launch_args(&self, bot: &Bot, resume: Option<&str>, help: &CliHelp) -> Vec<String> {
+        let mut args = vec!["--dangerously-skip-permissions".to_string()];
+        if let Some(model) = model_of(bot) {
+            args.push("--model".into());
+            args.push(model.into());
+        }
+        // An Antigravity CLI without `--effort` refuses it: the bot starts on its own setting instead.
+        if let Some(effort) = effort_of(bot).filter(|_| help.lists("--effort")) {
+            args.push("--effort".into());
+            args.push(effort.into());
+        }
+        if let Some(id) = resume {
+            args.push("--conversation".into());
+            args.push(id.into());
+        }
+        args
+    }
+
+    /// Trust is the launch folder exactly, and `--dangerously-skip-permissions` does not skip the question. This
+    /// override lasts for the session and is not written to the user's settings.
+    fn cwd_args(&self, cwd: &Path) -> Vec<String> {
+        let folder = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let settings = serde_json::json!({ "trustedWorkspaces": [folder] });
+        vec!["--settings".into(), settings.to_string()]
+    }
+
+    fn conversation_id(&self, home: &Path, workspace: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(home.join(".gemini/antigravity-cli/cache/last_conversations.json")).ok()?;
+        conversation_from_cache(&text, workspace)
+    }
+
+    fn extra_context_files(&self) -> Vec<(PathBuf, String)> {
+        Vec::new()
+    }
+
+    fn skill_dir(&self) -> &'static str {
+        ".agents/skills"
+    }
+
+    fn trust_prompt(&self) -> Option<TrustPrompt> {
+        Some(TrustPrompt::Menu { option: ANTIGRAVITY_TRUST_OPTION })
+    }
+}
+
 fn shows_shells(status: &str) -> bool {
     status.match_indices("↓ ").any(|(at, mark)| {
         let rest = &status[at + mark.len()..];
@@ -664,6 +764,7 @@ pub fn adapter_for(provider: Provider) -> Option<&'static dyn ProviderAdapter> {
         Provider::Codex => Some(&CodexAdapter),
         Provider::Grok => Some(&GrokAdapter),
         Provider::Opencode => Some(&OpencodeAdapter),
+        Provider::Antigravity => Some(&AntigravityAdapter),
         Provider::Cursor => None,
     }
 }
@@ -748,7 +849,7 @@ mod tests {
             let env = ClaudeAdapter.launch_env(&test_bot("x", model));
             assert!(env.contains(&off), "{env:?}");
         }
-        for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+        for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter, &AntigravityAdapter] {
             let env = other.launch_env(&test_bot("x", Some("m")));
             assert!(env.iter().all(|(name, _)| name != &off.0), "{:?}: {env:?}", other.provider());
         }
@@ -762,7 +863,7 @@ mod tests {
             let at = args.iter().position(|a| a == "--settings").expect("--settings");
             let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).expect("valid JSON");
             assert_eq!(settings["disableClaudeAiConnectors"], true, "{settings}");
-            for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+            for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter, &AntigravityAdapter] {
                 let args = other.launch_args(&test_bot("x", Some("m")), resume, &all);
                 assert!(!args.iter().any(|a| a.contains("disableClaudeAiConnectors")), "{args:?}");
                 let env = other.launch_env(&test_bot("x", Some("m")));
@@ -778,7 +879,7 @@ mod tests {
         for model in [None, Some("sonnet")] {
             assert_eq!(ClaudeAdapter.launch_env(&test_bot("x", model)), vec![connectors_off.clone(), off.clone()]);
         }
-        for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+        for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter, &AntigravityAdapter] {
             let env = other.launch_env(&test_bot("x", Some("m")));
             assert!(env.iter().all(|(name, _)| name != &off.0), "{:?}: {env:?}", other.provider());
         }
@@ -799,7 +900,7 @@ mod tests {
                     "autoMemoryEnabled": false
                 })
             );
-            for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter] {
+            for other in [&CodexAdapter as &dyn ProviderAdapter, &GrokAdapter, &OpencodeAdapter, &AntigravityAdapter] {
                 let args = other.launch_args(&test_bot("x", Some("m")), resume, &all);
                 assert!(!args.iter().any(|a| a.contains("autoMemoryEnabled")), "{args:?}");
                 let env = other.launch_env(&test_bot("x", Some("m")));
@@ -843,6 +944,7 @@ mod tests {
         assert!(adapter_for(Provider::Grok).is_some());
         assert!(adapter_for(Provider::Codex).is_some());
         assert!(adapter_for(Provider::Opencode).is_some());
+        assert!(adapter_for(Provider::Antigravity).is_some());
         assert!(adapter_for(Provider::Cursor).is_none());
     }
 
@@ -898,6 +1000,7 @@ mod tests {
         assert_eq!(effort_levels(Provider::Codex), ["low", "medium", "high", "xhigh", "max", "ultra"]);
         assert_eq!(effort_levels(Provider::Grok), ["low", "medium", "high", "xhigh"]);
         assert!(effort_levels(Provider::Opencode).is_empty(), "OpenCode has no effort switch");
+        assert_eq!(effort_levels(Provider::Antigravity), ["low", "medium", "high", "xhigh", "max"]);
         assert!(effort_levels(Provider::Cursor).is_empty());
     }
 
@@ -1355,9 +1458,86 @@ mod tests {
         assert_eq!(OpencodeAdapter.interrupt_keys(), ["esc", "esc"]);
         assert!(OpencodeAdapter.keeps_its_model_on_resume());
         assert!(!ClaudeAdapter.keeps_its_model_on_resume() && !CodexAdapter.keeps_its_model_on_resume());
-        for adapter in [&ClaudeAdapter as &dyn ProviderAdapter, &CodexAdapter, &GrokAdapter] {
+        for adapter in [&ClaudeAdapter as &dyn ProviderAdapter, &CodexAdapter, &GrokAdapter, &AntigravityAdapter] {
             assert_eq!(adapter.interrupt_keys(), ["esc"]);
         }
+    }
+
+    /// The effort line of `agy --help`.
+    const AGY_EFFORT_HELP: &str = "      --effort\n          Set the reasoning effort for the current CLI session (low through max)\n";
+
+    #[test]
+    fn antigravity_runs_unattended_and_resumes_a_conversation() {
+        use crate::runtime::TrustPrompt;
+        let bot = with_effort(test_bot("x", Some(" gemini-3.1-pro-high ")), "high");
+        assert_eq!(
+            AntigravityAdapter.launch_args(&test_bot("x", None), None, &CliHelp::default()),
+            vec!["--dangerously-skip-permissions"]
+        );
+        let help = CliHelp::new(AGY_EFFORT_HELP);
+        assert_eq!(
+            AntigravityAdapter.launch_args(&bot, Some("a1b2c3d4-e5f6-7890-abcd-ef1234567890"), &help),
+            vec![
+                "--dangerously-skip-permissions",
+                "--model",
+                "gemini-3.1-pro-high",
+                "--effort",
+                "high",
+                "--conversation",
+                "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            ]
+        );
+        assert!(AntigravityAdapter.reads_help());
+        let without = AntigravityAdapter.launch_args(&bot, None, &CliHelp::default());
+        assert!(!without.iter().any(|arg| arg == "--effort"), "an agy without it refuses it: {without:?}");
+        assert_eq!(
+            (AntigravityAdapter.executable(), AntigravityAdapter.herdr_kind(), AntigravityAdapter.provider()),
+            ("agy", "agy", Provider::Antigravity)
+        );
+        assert_eq!(AntigravityAdapter.skill_dir(), ".agents/skills");
+        assert_eq!(AntigravityAdapter.login_check(), Some(LoginCheck::ExitStatus(&["login", "--status"])));
+        assert_eq!(AntigravityAdapter.trust_prompt(), Some(TrustPrompt::Menu { option: ANTIGRAVITY_TRUST_OPTION }));
+        assert!(!AntigravityAdapter.rereads_context_on_resume());
+        assert!(AntigravityAdapter.new_session_args("fresh").is_none());
+        assert!(AntigravityAdapter.extra_context_files().is_empty());
+        assert!(AntigravityAdapter.launch_env(&bot).is_empty());
+    }
+
+    #[test]
+    fn antigravity_trusts_the_bot_folder_for_this_session_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("bots/scout");
+        std::fs::create_dir_all(&nested).unwrap();
+        let args = AntigravityAdapter.cwd_args(&nested);
+        assert_eq!(args[0], "--settings");
+        let settings: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        let trusted = settings["trustedWorkspaces"].as_array().unwrap();
+        assert_eq!(trusted.len(), 1);
+        assert_eq!(trusted[0], nested.canonicalize().unwrap().to_string_lossy().as_ref());
+        let quoted = dir.path().join("say \"hi\"");
+        std::fs::create_dir_all(&quoted).unwrap();
+        let args = AntigravityAdapter.cwd_args(&quoted);
+        let settings: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
+        assert_eq!(settings["trustedWorkspaces"][0], quoted.canonicalize().unwrap().to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn antigravity_reads_the_conversation_cached_for_its_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join(".gemini/antigravity-cli/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let folder = home.path().join("bots/scout");
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+        let body = serde_json::json!({ folder.canonicalize().unwrap().to_string_lossy(): id, "/other": "nope", "/blank": "  " });
+        std::fs::write(cache.join("last_conversations.json"), body.to_string()).unwrap();
+        assert_eq!(AntigravityAdapter.conversation_id(home.path(), &folder).as_deref(), Some(id));
+        assert_eq!(AntigravityAdapter.conversation_id(home.path(), Path::new("/missing")), None);
+        std::fs::write(cache.join("last_conversations.json"), "not json").unwrap();
+        assert_eq!(AntigravityAdapter.conversation_id(home.path(), &folder), None);
+        std::fs::remove_file(cache.join("last_conversations.json")).unwrap();
+        assert_eq!(AntigravityAdapter.conversation_id(home.path(), &folder), None);
+        assert_eq!(ClaudeAdapter.conversation_id(home.path(), &folder), None);
     }
 
     #[test]

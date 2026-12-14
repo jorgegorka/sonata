@@ -314,7 +314,7 @@
     "creating": "Creating…",
     "cancel": "Cancel",
     "notInstalled": "{{name}} (not installed)",
-    "noProviders": "Install Claude Code, Codex, Grok or OpenCode first. Settings shows what is missing."
+    "noProviders": "Install Claude Code, Codex, Grok, OpenCode or Antigravity first. Settings shows what is missing."
   },
   "botForm": {
     "editTitle": "Edit {{name}}",
@@ -323,6 +323,7 @@
     "saving": "Saving…",
     "appliesNext": "The bot works with these changes from its next message.",
     "grokNewConversation": "Grok bots start a new conversation after this change. Their MEMORY.md notes and this chat stay.",
+    "antigravityNewConversation": "Antigravity bots start a new conversation after this change. Their MEMORY.md notes and this chat stay.",
     "opencodeNewModel": "OpenCode keeps a conversation on the model it began with, so a new model starts a new conversation. Its MEMORY.md notes and this chat stay.",
     "providerSwitch": "Switching the AI tool starts a new conversation. The bot's folder, its MEMORY.md notes and this chat stay.",
     "companyRuleBreaks": "{{workflow}}: {{step}} and {{other}} would both use {{vendor}}. Runs go on; a check from another AI company catches more mistakes.",
@@ -611,7 +612,7 @@
     "projectNone": "No folder chosen",
     "chooseCheckout": "Choose…",
     "toolsTitle": "The AI tools bots run on",
-    "toolsHint": "Bots run on Claude Code, Codex, Grok or OpenCode, installed and signed in on this Mac. You need at least one.",
+    "toolsHint": "Bots run on Claude Code, Codex, Grok, OpenCode or Antigravity, installed and signed in on this Mac. You need at least one.",
     "finish": "Start using Sonata"
   },
   "tools": {
@@ -621,7 +622,7 @@
     "notLoggedIn": "Installed, but not signed in",
     "missing": "Not found",
     "checkAgain": "Check again",
-    "noneFound": "No bot CLI was found. Install Claude Code, Codex, Grok or OpenCode, then click Check again.",
+    "noneFound": "No bot CLI was found. Install Claude Code, Codex, Grok, OpenCode or Antigravity, then click Check again.",
     "fix": {
       "claude": {
         "missing": "Install Claude Code. Then open Terminal, run claude, and sign in.",
@@ -638,6 +639,10 @@
       "opencode": {
         "missing": "Install OpenCode. Then open Terminal and run opencode auth login.",
         "notLoggedIn": "Open Terminal and run opencode auth login."
+      },
+      "antigravity": {
+        "missing": "Install Antigravity CLI. Then open Terminal and run agy login.",
+        "notLoggedIn": "Open Terminal and run agy login."
       }
     },
     "herdr": "Bot engine (herdr)",
@@ -668,7 +673,8 @@
     "codex": "Codex",
     "cursor": "Cursor",
     "grok": "Grok",
-    "opencode": "OpenCode"
+    "opencode": "OpenCode",
+    "antigravity": "Antigravity"
   },
   "startup": {
     "title": "Sonata cannot start",
@@ -1082,7 +1088,7 @@
     "setup": {
       "intro": "Sonata runs AI bots on this computer. Before your first bot, check these things.",
       "safety": "Bots work on their own. They run commands and read and write files without asking you first, with the same access as your Linux user. A bot's folder is where it works, not a fence around it.",
-      "toolsHint": "Bots run on Claude Code, Codex, Grok or OpenCode, installed and signed in on this computer. You need at least one."
+      "toolsHint": "Bots run on Claude Code, Codex, Grok, OpenCode or Antigravity, installed and signed in on this computer. You need at least one."
     },
     "settings": {
       "show": "Show in file manager"
@@ -1165,6 +1171,7 @@
     "botNotes": "{{bot}}: {{notes}}",
     "providerSwitch": "Switching the coding tool starts new conversations with this bot. Its folder, its MEMORY.md notes and its chats stay.",
     "grokNewConversation": "A Grok bot starts new conversations after this change. Its MEMORY.md notes and its chats stay.",
+    "antigravityNewConversation": "An Antigravity bot starts new conversations after this change. Its MEMORY.md notes and its chats stay.",
     "opencodeNewModel": "OpenCode keeps a conversation on the model it began with, so a new model starts new conversations with this bot. Its MEMORY.md notes and its chats stay.",
     "stepsByWorkflow": "Steps by workflow",
     "youApprove": "You approve",

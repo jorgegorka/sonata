@@ -314,7 +314,7 @@
     "creating": "Création…",
     "cancel": "Annuler",
     "notInstalled": "{{name}} (non installé)",
-    "noProviders": "Installez d'abord Claude Code, Codex, Grok ou OpenCode. Les Réglages montrent ce qui manque."
+    "noProviders": "Installez d'abord Claude Code, Codex, Grok, OpenCode ou Antigravity. Les Réglages montrent ce qui manque."
   },
   "botForm": {
     "editTitle": "Modifier {{name}}",
@@ -323,6 +323,7 @@
     "saving": "Enregistrement…",
     "appliesNext": "Le bot travaille avec ces modifications à partir de son prochain message.",
     "grokNewConversation": "Les bots Grok commencent une nouvelle conversation après cette modification. Leurs notes dans MEMORY.md et cette discussion sont conservées.",
+    "antigravityNewConversation": "Les bots Antigravity commencent une nouvelle conversation après cette modification. Leurs notes dans MEMORY.md et cette discussion sont conservées.",
     "opencodeNewModel": "OpenCode garde une conversation sur le modèle avec lequel elle a commencé : un nouveau modèle commence donc une nouvelle conversation. Ses notes dans MEMORY.md et cette discussion sont conservées.",
     "providerSwitch": "Changer d'outil d'IA commence une nouvelle conversation. Le dossier du bot, ses notes dans MEMORY.md et cette discussion sont conservés.",
     "companyRuleBreaks": "{{workflow}} : {{step}} et {{other}} utiliseraient tous deux {{vendor}}. Les exécutions continuent ; une vérification par une autre entreprise d'IA repère plus d'erreurs.",
@@ -611,7 +612,7 @@
     "projectNone": "Aucun dossier choisi",
     "chooseCheckout": "Choisir…",
     "toolsTitle": "Les outils d'IA sur lesquels les bots fonctionnent",
-    "toolsHint": "Les bots fonctionnent avec Claude Code, Codex, Grok ou OpenCode, installés et connectés sur ce Mac. Il vous en faut au moins un.",
+    "toolsHint": "Les bots fonctionnent avec Claude Code, Codex, Grok, OpenCode ou Antigravity, installés et connectés sur ce Mac. Il vous en faut au moins un.",
     "finish": "Commencer à utiliser Sonata"
   },
   "tools": {
@@ -621,7 +622,7 @@
     "notLoggedIn": "Installé, mais pas connecté",
     "missing": "Introuvable",
     "checkAgain": "Vérifier à nouveau",
-    "noneFound": "Aucune CLI de bot n'a été trouvée. Installez Claude Code, Codex, Grok ou OpenCode, puis cliquez sur Vérifier à nouveau.",
+    "noneFound": "Aucune CLI de bot n'a été trouvée. Installez Claude Code, Codex, Grok, OpenCode ou Antigravity, puis cliquez sur Vérifier à nouveau.",
     "fix": {
       "claude": {
         "missing": "Installez Claude Code. Puis ouvrez le Terminal, lancez claude et connectez-vous.",
@@ -638,6 +639,10 @@
       "opencode": {
         "missing": "Installez OpenCode. Puis ouvrez le Terminal et lancez opencode auth login.",
         "notLoggedIn": "Ouvrez le Terminal et lancez opencode auth login."
+      },
+      "antigravity": {
+        "missing": "Installez Antigravity CLI. Puis ouvrez le Terminal et lancez agy login.",
+        "notLoggedIn": "Ouvrez le Terminal et lancez agy login."
       }
     },
     "herdr": "Moteur des bots (herdr)",
@@ -668,7 +673,8 @@
     "codex": "Codex",
     "cursor": "Cursor",
     "grok": "Grok",
-    "opencode": "OpenCode"
+    "opencode": "OpenCode",
+    "antigravity": "Antigravity"
   },
   "startup": {
     "title": "Sonata ne peut pas démarrer",
@@ -1082,7 +1088,7 @@
     "setup": {
       "intro": "Sonata fait tourner des bots d'IA sur cet ordinateur. Avant votre premier bot, vérifiez ces points.",
       "safety": "Les bots travaillent seuls. Ils exécutent des commandes et lisent et écrivent des fichiers sans vous demander, avec le même accès que votre utilisateur Linux. Le dossier d'un bot est l'endroit où il travaille, pas une barrière autour de lui.",
-      "toolsHint": "Les bots fonctionnent avec Claude Code, Codex, Grok ou OpenCode, installés et connectés sur cet ordinateur. Il vous en faut au moins un."
+      "toolsHint": "Les bots fonctionnent avec Claude Code, Codex, Grok, OpenCode ou Antigravity, installés et connectés sur cet ordinateur. Il vous en faut au moins un."
     },
     "settings": {
       "show": "Afficher dans le gestionnaire de fichiers"
@@ -1165,6 +1171,7 @@
     "botNotes": "{{bot}} : {{notes}}",
     "providerSwitch": "Changer d'outil de code commence de nouvelles conversations avec ce bot. Son dossier, ses notes dans MEMORY.md et ses discussions sont conservés.",
     "grokNewConversation": "Un bot Grok commence de nouvelles conversations après cette modification. Ses notes dans MEMORY.md et ses discussions sont conservées.",
+    "antigravityNewConversation": "Un bot Antigravity commence de nouvelles conversations après cette modification. Ses notes dans MEMORY.md et ses discussions sont conservées.",
     "opencodeNewModel": "OpenCode garde une conversation sur le modèle avec lequel elle a commencé : un nouveau modèle commence donc de nouvelles conversations avec ce bot. Ses notes dans MEMORY.md et ses discussions sont conservées.",
     "stepsByWorkflow": "Étapes par workflow",
     "youApprove": "Vous approuvez",

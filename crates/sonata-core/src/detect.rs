@@ -203,6 +203,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn antigravity_reports_its_login_by_exit_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let search = tmp.path().to_string_lossy().into_owned();
+        let agy = |signed_in: bool| {
+            format!(
+                "case \"$1\" in\n  --version) echo 'agy 1.5.29' ;;\n  login) [ \"$2\" = --status ] || exit 2; exit {} ;;\nesac",
+                if signed_in { 0 } else { 1 }
+            )
+        };
+        script(tmp.path(), "agy", &agy(false));
+        let status = detect(Provider::Antigravity, &search).await;
+        assert_eq!((status.version.as_deref(), status.logged_in), (Some("agy 1.5.29"), Some(false)));
+        script(tmp.path(), "agy", &agy(true));
+        assert_eq!(detect(Provider::Antigravity, &search).await.logged_in, Some(true));
+    }
+
+    #[tokio::test]
     async fn opencode_reports_its_login_by_a_json_list() {
         let tmp = tempfile::tempdir().unwrap();
         let search = tmp.path().to_string_lossy().into_owned();

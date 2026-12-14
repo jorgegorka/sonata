@@ -47,14 +47,15 @@ impl Member {
     }
 }
 
-/// The AI company behind a bot, or None when Sonata can't tell. Claude, Codex and Grok bots run
-/// their maker's models. Cursor and OpenCode bots are told by their model: `company/model`,
+/// The AI company behind a bot, or None when Sonata can't tell. Claude, Codex, Grok and Antigravity
+/// bots run their maker's models. Cursor and OpenCode bots are told by their model: `company/model`,
 /// `gateway/company/model`, or a model name such as `gpt-5`.
 pub fn vendor(provider: Provider, model: Option<&str>) -> Option<&'static str> {
     match provider {
         Provider::Claude => return Some("anthropic"),
         Provider::Codex => return Some("openai"),
         Provider::Grok => return Some("xai"),
+        Provider::Antigravity => return Some("google"),
         Provider::Cursor | Provider::Opencode => {}
     }
     let model = model?.trim().to_ascii_lowercase();

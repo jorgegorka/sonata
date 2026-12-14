@@ -67,7 +67,7 @@ explicitly wants undone. A bot does not need a skill when its instructions are s
 
 Use `sbot bot create --name "<name>" --color "#4f46e5" --provider <provider> --model "<model>"
 --skill <slug>` with instructions on stdin and only the options that apply. The provider can be claude,
-codex, grok or opencode. OpenCode models use `provider/model`; omit a model to use the provider default.
+codex, grok, opencode or antigravity. OpenCode models use `provider/model`; omit a model to use the provider default.
 `--effort <level>` sets how hard the model works; leave it out, so the bot uses its CLI's own setting,
 unless the user asks for one: a higher level costs more on every answer.
 Skills are available in `.claude/skills` and `.agents/skills`. Check the actual tool list before

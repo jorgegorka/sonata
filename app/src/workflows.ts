@@ -75,8 +75,8 @@ const MODEL_PREFIXES: [string, string][] = [
 const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /** The AI company behind a bot, or null when Sonata can't tell: the port of
- * `gates::vendor`. Claude, Codex and Grok bots run their maker's models.
- * Cursor and OpenCode bots are told by their model: `company/model`,
+ * `gates::vendor`. Claude, Codex, Grok and Antigravity bots run their maker's
+ * models. Cursor and OpenCode bots are told by their model: `company/model`,
  * `gateway/company/model`, or a model name such as `gpt-5`. */
 export function vendorOf(
   provider: Provider,
@@ -85,6 +85,7 @@ export function vendorOf(
   if (provider === "claude") return "anthropic";
   if (provider === "codex") return "openai";
   if (provider === "grok") return "xai";
+  if (provider === "antigravity") return "google";
   if (model === null) return null;
   const m = asciiLower(model.trim());
   const cut = m.lastIndexOf("/");

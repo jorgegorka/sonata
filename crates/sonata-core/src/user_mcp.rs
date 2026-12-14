@@ -193,7 +193,7 @@ model = "gpt-6-mini"
         assert_eq!(names(&codex), named(&[("github", Provider::Codex), ("node_repl", Provider::Codex)]));
         let claude = user_mcp_servers(&configs, &[Provider::Claude, Provider::Grok]);
         assert_eq!(names(&claude), named(&[("linear", Provider::Claude), ("playwright", Provider::Claude)]));
-        assert!(user_mcp_servers(&configs, &[Provider::Grok, Provider::Opencode]).is_empty());
+        assert!(user_mcp_servers(&configs, &[Provider::Grok, Provider::Opencode, Provider::Antigravity]).is_empty());
         assert!(user_mcp_servers(&configs, &[]).is_empty());
     }
 
