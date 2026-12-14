@@ -374,7 +374,7 @@ describe("one task creation interface", () => {
     });
     await interact(async () => (dispose = mountView(host, () => <App />)));
     expect(host.querySelector(".project-overview")).not.toBeNull();
-    await click(button("New delivery"));
+    await click(button("New single task"));
     expect(form().querySelector("select")?.value).toBe("workflow:route-1");
     expect(calls("create_work_item")).toEqual([]);
     expect(form().querySelector("textarea")?.value).toBe("");

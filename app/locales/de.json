@@ -1454,7 +1454,7 @@
     "title": "Übersicht",
     "intro": "Der Stand von {{project}} und die nächsten Schritte.",
     "openBoard": "Aufgabenboard",
-    "newDelivery": "Neue Lieferung",
+    "newDelivery": "Neue Einzelaufgabe",
     "setup": "Entwicklungsworkflows installieren",
     "setupDelivery": "Auslieferung einrichten",
     "needsSetup": "Die Auslieferung ist für dieses Projekt noch nicht eingerichtet.",

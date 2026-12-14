@@ -2394,7 +2394,7 @@ describe("the overview's header", () => {
   it("starts a new delivery when the routes are installed and delivery is set up", async () => {
     await render();
     expect(host.querySelector('[aria-label="Refresh project status"]')).toBeNull();
-    await click(buttons("New delivery")[0]);
+    await click(buttons("New single task")[0]);
     expect(onNew).toHaveBeenCalledTimes(1);
     await click(buttons("Task board")[0]);
     expect(onBoard).toHaveBeenCalledTimes(1);
@@ -2404,14 +2404,14 @@ describe("the overview's header", () => {
     workflows = [...routes, { ...routes[0], id: "w3", name: "Dev: Fix a defect" }];
     await render();
     expect(buttons("Install development workflows")).toHaveLength(0);
-    await click(buttons("New delivery")[0]);
+    await click(buttons("New single task")[0]);
     expect(onNew).toHaveBeenCalledTimes(1);
   });
 
   it("offers to install the routes when the project lacks them", async () => {
     workflows = [{ ...routes[0], name: "Dev: Deliver batch" }, routes[1]];
     await render();
-    expect(buttons("New delivery")).toHaveLength(0);
+    expect(buttons("New single task")).toHaveLength(0);
     await click(buttons("Install development workflows")[0]);
     expect(onWorkflows).toHaveBeenCalledTimes(1);
   });
@@ -2420,7 +2420,7 @@ describe("the overview's header", () => {
     settings.mockResolvedValue({ ...setUp, settings: null });
     await render();
     expect(host.textContent).toContain("Delivery isn't set up for this project yet.");
-    expect(buttons("New delivery")).toHaveLength(0);
+    expect(buttons("New single task")).toHaveLength(0);
     await click(buttons("Set up delivery")[0]);
     expect(onSetup).toHaveBeenCalledTimes(1);
   });

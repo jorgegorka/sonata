@@ -1454,7 +1454,7 @@
     "title": "Resumen",
     "intro": "El estado de {{project}} y los próximos pasos.",
     "openBoard": "Tablero de tareas",
-    "newDelivery": "Nueva entrega",
+    "newDelivery": "Nueva tarea individual",
     "setup": "Instalar flujos de desarrollo",
     "setupDelivery": "Configurar la entrega",
     "needsSetup": "La entrega aún no está configurada para este proyecto.",

@@ -1454,7 +1454,7 @@
     "title": "Overview",
     "intro": "Where {{project}} stands, and what to do next.",
     "openBoard": "Task board",
-    "newDelivery": "New delivery",
+    "newDelivery": "New single task",
     "setup": "Install development workflows",
     "setupDelivery": "Set up delivery",
     "needsSetup": "Delivery isn't set up for this project yet.",

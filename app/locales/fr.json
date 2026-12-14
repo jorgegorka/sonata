@@ -1454,7 +1454,7 @@
     "title": "Vue d’ensemble",
     "intro": "L’état de {{project}} et les prochaines étapes.",
     "openBoard": "Tableau des tâches",
-    "newDelivery": "Nouvelle livraison",
+    "newDelivery": "Nouvelle tâche individuelle",
     "setup": "Installer les workflows de développement",
     "setupDelivery": "Configurer la livraison",
     "needsSetup": "La livraison n’est pas encore configurée pour ce projet.",
