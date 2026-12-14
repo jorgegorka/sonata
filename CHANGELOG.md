@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 2.0.5 — 2026-12-14
+
+x86_64 Omarchy package. The signed Apple Silicon download on the homepage
+remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
+The first launch upgrades the database. Sonata 2.0.4 and earlier cannot open
+that upgraded database. AppImage and DEB packages are still pending.
 
 ### Workflows
 
@@ -16,6 +21,27 @@
   **Write the spec** with a note that says what should change. The new spec
   goes through its review and waits for your approval again; the spec you
   approved before no longer counts.
+- A **Dev: Large feature** no longer starts its parts as soon as they are
+  planned. The planner drafts the plan, and you review it on the Overview or
+  the delivery's card. **Approve task plan** makes one pending card per part.
+  **Request changes** sends the plan back to the planner. Then you choose
+  **Work one task at a time**, where each part waits for you after its bot
+  review, or **Work on all tasks**, where a result that passed its bot review
+  is accepted and the next part starts. **Pause after this task** returns to
+  one at a time. You can approve a part's result, or send it back with a note
+  and run it again on the same card. The delivery shows **Needs you** while
+  the plan waits for you. A Large feature that was already running keeps its
+  cards and the work already going; the rest waits until you pick a mode.
+- A review is skipped only when Delivery setup allows **No review** and both
+  the writer and Sonata agree the change is low risk: documentation, wording,
+  or presentation, and the writer's tests passed. A missing risk note, or any
+  other kind of change, still gets a review.
+
+### Roadmap
+
+- **Workflows** keeps a roadmap for the project. A feature sits in **Now**,
+  **Next** or **Later**, can belong to a milestone, and can name the delivery
+  that covers it.
 
 ### Bots
 
@@ -36,6 +62,11 @@
 - When a task that Master coordinates fails for a reason that may not happen
   again, such as a usage limit or a network error, Master may try it once more,
   and its report names both tries. Sonata allows one more try per task, no more.
+
+### Delivery setup
+
+- The Model column shows **Default**, or the model you set, instead of a hint
+  cut off mid-word. The full hint is the field's tooltip.
 
 ## 2.0.4 — 2026-12-10
 
