@@ -1,9 +1,19 @@
 # Changelog
 
-## Unreleased
+## 2.0.6 — 2026-12-14
+
+x86_64 Omarchy package. The signed Apple Silicon download on the homepage
+remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
+AppImage and DEB packages are still pending.
+
+### Bots
 
 - Bots can run on Antigravity CLI (`agy`), signed in with `agy login`, with
   `--dangerously-skip-permissions`.
+
+### Overview
+
+- The button that starts one task is labeled **New single task**.
 
 ## 2.0.5 — 2026-12-14
 
