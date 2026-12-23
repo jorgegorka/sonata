@@ -4,7 +4,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixStream;
 
 use crate::client::timed_out;
-use crate::protocol::{AgentStatus, ResponseLine};
+use crate::protocol::{AgentStatus, ErrorBody, ResponseLine};
 use crate::{HerdrClient, HerdrError};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,8 @@ pub struct EventStream {
 }
 
 impl EventStream {
+    /// The next event, or `None` once the stream is closed. A server error such as `events_lost` (this reader fell too
+    /// far behind) ends the stream: subscribe again and read the current state.
     pub async fn next(&mut self) -> Result<Option<Event>, HerdrError> {
         #[derive(Deserialize)]
         struct EventLine {
@@ -39,6 +41,8 @@ impl EventStream {
             event: String,
             #[serde(default)]
             data: Value,
+            #[serde(default)]
+            error: Option<ErrorBody>,
         }
         #[derive(Deserialize)]
         struct StatusData {
@@ -58,6 +62,9 @@ impl EventStream {
             }
             let parsed: EventLine =
                 serde_json::from_str(&line).map_err(|e| HerdrError::Protocol(format!("event: {e}")))?;
+            if let Some(e) = parsed.error {
+                return Err(HerdrError::Server { code: e.code, message: e.message });
+            }
             let data_type = parsed.data.get("type").and_then(Value::as_str).unwrap_or("");
             let name = if parsed.event.is_empty() { data_type } else { parsed.event.as_str() };
             let event = match name.replace('.', "_").as_str() {

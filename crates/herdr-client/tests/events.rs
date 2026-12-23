@@ -64,3 +64,17 @@ async fn tolerates_dotted_exit_missing_data_and_malformed_lines() {
     );
     assert_eq!(events.next().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn an_error_on_a_started_stream_is_returned() {
+    let fake = FakeHerdr::start(|_| {
+        vec![
+            json!({"result":{"type":"subscription_started"}}),
+            json!({"id":"req_1","error":{"code":"events_lost","message":"fell behind"}}),
+        ]
+    });
+    let client = HerdrClient::new(&fake.socket);
+    let mut events = client.subscribe(&[Subscription::pane_exited()]).await.unwrap();
+    assert_eq!(events.next().await.unwrap_err().code(), Some("events_lost"));
+    assert_eq!(events.next().await.unwrap(), None);
+}

@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use herdr_client::{
-    delete_session, session_socket_path, AgentInfo, AgentStatus, Event, HerdrClient, HerdrError, HerdrServer,
-    ReadFormat, ReadSource, Subscription, PINNED_PROTOCOL,
+    delete_session, session_socket_path, AgentInfo, AgentStatus, Event, EventStream, HerdrClient, HerdrError,
+    HerdrServer, ReadFormat, ReadSource, Subscription, PINNED_PROTOCOL,
 };
 use tokio::sync::{broadcast, Mutex};
 
@@ -22,6 +22,8 @@ const SHELL_READY_TIMEOUT_MS: u64 = 30_000;
 const PANE_BUSY_RETRIES: u32 = 10;
 const PANE_BUSY_PAUSE: Duration = Duration::from_millis(200);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+const REWATCH_TRIES: u32 = 5;
+const REWATCH_PAUSE: Duration = Duration::from_millis(200);
 
 pub type EnvSource = Pin<Box<dyn Future<Output = Vec<(String, String)>> + Send + 'static>>;
 
@@ -276,6 +278,66 @@ async fn confirm_ready(
     }
 }
 
+/// Reports the states of `pane`, and its exit, until it exits or the server stops.
+async fn watch_pane(client: &HerdrClient, pane: &str, tx: broadcast::Sender<RuntimeEvent>) -> Result<(), HerdrError> {
+    let mut stream = subscribe_to(client, pane).await?;
+    let client = client.clone();
+    let pane = pane.to_string();
+    tokio::spawn(async move {
+        loop {
+            match stream.next().await {
+                Ok(Some(Event::PaneAgentStatusChanged { pane_id, agent_status })) if pane_id == pane => {
+                    let _ = tx.send(RuntimeEvent::State { pane_id, state: map_status(agent_status) });
+                }
+                Ok(Some(Event::PaneExited { pane_id })) if pane_id == pane => break,
+                Ok(Some(_)) => {}
+                Err(HerdrError::Protocol(_)) => {}
+                // herdr ended the stream, not the pane: with `events_lost`, for one, this reader fell behind.
+                Err(error @ HerdrError::Server { .. }) => {
+                    tracing::warn!(pane, %error, "herdr ended the pane's events; subscribing again");
+                    let Some((again, state)) = rewatch(&client, &pane).await else { break };
+                    stream = again;
+                    let _ = tx.send(RuntimeEvent::State { pane_id: pane.clone(), state });
+                }
+                Ok(None) | Err(HerdrError::Io(_)) => break,
+            }
+        }
+        let _ = tx.send(RuntimeEvent::Exited { pane_id: pane });
+    });
+    Ok(())
+}
+
+/// A new subscription to `pane`, and its state read after it began, so that no change falls between them. `None` when
+/// the pane is gone or herdr keeps failing.
+async fn rewatch(client: &HerdrClient, pane: &str) -> Option<(EventStream, AgentState)> {
+    for _ in 0..REWATCH_TRIES {
+        // Also keeps a stream that is lost again and again from spinning.
+        tokio::time::sleep(REWATCH_PAUSE).await;
+        let again = async { Ok::<_, HerdrError>((subscribe_to(client, pane).await?, pane_state(client, pane).await?)) };
+        match again.await {
+            Ok(again) => return Some(again),
+            Err(error) if error.code() == Some("pane_not_found") => return None,
+            Err(error) => tracing::warn!(pane, %error, "could not follow the pane's events again"),
+        }
+    }
+    None
+}
+
+/// The state of the CLI in `pane`: unknown while herdr detects none there, an error once the pane is gone.
+async fn pane_state(client: &HerdrClient, pane: &str) -> Result<AgentState, HerdrError> {
+    match client.agent_get(pane).await {
+        Ok(info) => Ok(map_status(info.agent_status)),
+        Err(error) if error.code() == Some("agent_not_found") => {
+            client.pane_read(pane, ReadSource::Visible, 1).await.map(|_| AgentState::Unknown)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn subscribe_to(client: &HerdrClient, pane: &str) -> Result<EventStream, HerdrError> {
+    client.subscribe(&[Subscription::agent_status(pane), Subscription::pane_exited()]).await
+}
+
 impl HerdrRuntime {
     pub fn new(bin: PathBuf, session: impl Into<String>) -> Arc<Self> {
         Self::new_with_env(bin, session, Vec::new())
@@ -374,28 +436,6 @@ impl HerdrRuntime {
         *guard = Some((server, ws.clone()));
         tracing::info!(session = %self.session, version = %pong.version, "herdr session started");
         Ok((client, ws))
-    }
-
-    async fn watch(&self, client: &HerdrClient, pane: &str) -> Result<(), RuntimeError> {
-        let mut stream =
-            client.subscribe(&[Subscription::agent_status(pane), Subscription::pane_exited()]).await.map_err(other)?;
-        let tx = self.tx.clone();
-        let pane = pane.to_string();
-        tokio::spawn(async move {
-            loop {
-                match stream.next().await {
-                    Ok(Some(Event::PaneAgentStatusChanged { pane_id, agent_status })) if pane_id == pane => {
-                        let _ = tx.send(RuntimeEvent::State { pane_id, state: map_status(agent_status) });
-                    }
-                    Ok(Some(Event::PaneExited { pane_id })) if pane_id == pane => break,
-                    Ok(Some(_)) => {}
-                    Err(HerdrError::Protocol(_)) => {}
-                    Ok(None) | Err(_) => break,
-                }
-            }
-            let _ = tx.send(RuntimeEvent::Exited { pane_id: pane });
-        });
-        Ok(())
     }
 }
 
@@ -499,7 +539,7 @@ impl BotRuntime for HerdrRuntime {
                 return Err(RuntimeError::StartFailed(message));
             }
         };
-        if let Err(e) = self.watch(&c, &pane).await {
+        if let Err(e) = watch_pane(&c, &pane, self.tx.clone()).await.map_err(other) {
             let _ = c.tab_close(&tab).await;
             return Err(e);
         }
@@ -855,6 +895,100 @@ mod tests {
             }
         });
         Scripted { client: HerdrClient::new(&socket), calls, _dir: dir }
+    }
+
+    fn status_event(status: &str) -> serde_json::Value {
+        serde_json::json!({"event": "pane.agent_status_changed", "data": {"pane_id": "w1:p2", "agent_status": status}})
+    }
+
+    fn events_lost() -> serde_json::Value {
+        serde_json::json!({"error": {"code": "events_lost", "message": "fell behind"}})
+    }
+
+    /// What `watch_pane` reports of a pane whose subscriptions get `streams`, one after the other, each closed after
+    /// its last line; `agent.get` gets `agent`. With no stream left, the pane is gone, for `pane.read` too.
+    async fn watched(streams: Vec<Vec<serde_json::Value>>, agent: serde_json::Value) -> Vec<RuntimeEvent> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("h.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let gone = serde_json::json!({"error": {"code": "pane_not_found", "message": "pane w1:p2 not found"}});
+        tokio::spawn(async move {
+            let mut streams = streams.into_iter();
+            while let Ok((stream, _)) = listener.accept().await {
+                let (r, mut w) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(r).read_line(&mut line).await.unwrap();
+                let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let lines = match req["method"].as_str().unwrap() {
+                    "events.subscribe" => match streams.next() {
+                        Some(events) => {
+                            let started = serde_json::json!({"result": {"type": "subscription_started"}});
+                            std::iter::once(started).chain(events).collect()
+                        }
+                        None => vec![gone.clone()],
+                    },
+                    "pane.read" if streams.len() == 0 => vec![gone.clone()],
+                    "pane.read" => vec![screen("$")],
+                    _ => vec![agent.clone()],
+                };
+                for mut line in lines {
+                    line["id"] = req["id"].clone();
+                    let _ = w.write_all(format!("{line}\n").as_bytes()).await;
+                }
+            }
+        });
+        let (tx, mut rx) = broadcast::channel(16);
+        watch_pane(&HerdrClient::new(&socket), "w1:p2", tx).await.unwrap();
+        let mut seen = Vec::new();
+        while let Ok(event) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("the watch ends") {
+            seen.push(event);
+        }
+        seen
+    }
+
+    fn state(state: AgentState) -> RuntimeEvent {
+        RuntimeEvent::State { pane_id: "w1:p2".into(), state }
+    }
+
+    fn exited() -> RuntimeEvent {
+        RuntimeEvent::Exited { pane_id: "w1:p2".into() }
+    }
+
+    fn pane_exited() -> serde_json::Value {
+        serde_json::json!({"event": "pane_exited", "data": {"pane_id": "w1:p2"}})
+    }
+
+    #[tokio::test]
+    async fn a_watch_that_lost_events_reads_the_state_and_goes_on() {
+        let streams = vec![vec![status_event("working"), events_lost()], vec![status_event("blocked"), pane_exited()]];
+
+        let events = watched(streams, got("idle", Some("claude"), None)).await;
+
+        let expected = [state(AgentState::Working), state(AgentState::Idle), state(AgentState::Blocked), exited()];
+        assert_eq!(events, expected);
+    }
+
+    #[tokio::test]
+    async fn a_watch_that_lost_the_exit_of_its_pane_reports_it_once() {
+        let lost = || vec![events_lost()];
+
+        assert_eq!(watched(vec![lost()], got("idle", Some("claude"), None)).await, [exited()], "no new subscription");
+        assert_eq!(watched(vec![lost(), vec![]], not_found()).await, [exited()], "gone after the new subscription");
+    }
+
+    #[tokio::test]
+    async fn a_watch_that_lost_events_goes_on_while_herdr_detects_no_cli_in_the_open_pane() {
+        let streams = vec![vec![events_lost()], vec![status_event("idle"), events_lost()], vec![]];
+
+        let events = watched(streams, not_found()).await;
+
+        assert_eq!(events, [state(AgentState::Unknown), state(AgentState::Idle), exited()]);
+    }
+
+    #[tokio::test]
+    async fn a_watch_whose_server_stops_reports_the_exit() {
+        assert_eq!(watched(vec![vec![]], got("idle", Some("claude"), None)).await, [exited()]);
     }
 
     fn screen(text: &str) -> serde_json::Value {
