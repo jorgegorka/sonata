@@ -3112,7 +3112,14 @@ fn program_in(folder: &Path, socket: Option<&Path>, pane: &str) -> Program {
         command.env(processes::SOCKET_VAR, socket);
     }
     let quiet = std::process::Stdio::null;
-    Program(command.stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().unwrap())
+    let program = Program(command.stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().unwrap());
+    // Linux may return from `spawn` just before the program's command line can be read.
+    let begun = std::time::Instant::now();
+    while name_of(&program).is_empty() {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5), "the program's command line can be read");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    program
 }
 
 /// The name Sonata gives a program the test started: its command line, cut short.

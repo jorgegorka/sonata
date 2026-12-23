@@ -160,7 +160,10 @@ async fn sbot_in(
     let mut child = cmd.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     if let Some(text) = stdin {
-        input.write_all(text.as_bytes()).await.unwrap();
+        // A command that refuses its arguments ends without reading its input; the caller checks what it said.
+        if let Err(error) = input.write_all(text.as_bytes()).await {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+        }
     }
     drop(input);
     let out = child.wait_with_output().await.unwrap();

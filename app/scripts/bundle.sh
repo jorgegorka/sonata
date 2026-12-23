@@ -8,7 +8,10 @@ if [ "${1:-}" = --unsigned ]; then
 fi
 case "$(uname -s)" in
   Darwin) config=src-tauri/tauri.bundle.json ;;
-  Linux) config=src-tauri/tauri.linux.bundle.json ;;
+  Linux)
+    config=src-tauri/tauri.linux.bundle.json
+    # linuxdeploy, which builds the AppImage, runs this in place of its own patchelf.
+    export PATCHELF="$PWD/scripts/appimage-patchelf.sh" ;;
   *) echo "Sonata packages support macOS and Linux." >&2; exit 1 ;;
 esac
 exec npm exec -- tauri build --config "$config" "$@"

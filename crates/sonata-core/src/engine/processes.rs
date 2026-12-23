@@ -1073,7 +1073,14 @@ mod tests {
             command.env(SOCKET_VAR, socket);
         }
         let quiet = || std::process::Stdio::null();
-        Child(command.stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().unwrap())
+        let child = Child(command.stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().unwrap());
+        // Linux may return from `spawn` just before the program's command line can be read.
+        let begun = Instant::now();
+        while SystemProcesses.read(child.0.id()).is_none_or(|info| info.argv.is_empty()) {
+            assert!(begun.elapsed() < Duration::from_secs(5), "the program's command line can be read");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
     }
 
     /// Waits up to two seconds for the table to list `pid` in `folder`.

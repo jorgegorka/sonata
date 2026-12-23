@@ -1044,8 +1044,19 @@ impl Engine {
         let refspec = format!("{head}:refs/heads/{branch}");
         let mut args = vec!["--porcelain", "--no-follow-tags", "--no-recurse-submodules"];
         args.extend(receive_pack.as_deref());
-        args.extend(["--", publication.remote_url.as_str(), refspec.as_str()]);
-        let command = git::push(self.command_path().as_deref(), repository, &extras.config(), &args);
+        let url = publication.remote_url.as_str();
+        args.extend(["--", url, refspec.as_str()]);
+        // Git 2.56 and later take an address for the one remote that has it, and write that remote's tracking ref. An
+        // address that is a remote of its own, with nothing to fetch, is taken for no other. The user's remotes stay
+        // as they are for the `pre-push` hook, which gets these settings too. `-c` ends a setting's name at the first
+        // `=`, so an address with one is given as it is.
+        let own_remote = format!("remote.{url}.url");
+        let mut config = Vec::new();
+        if !url.contains('=') {
+            config.push((own_remote.as_str(), url));
+        }
+        config.extend(extras.config());
+        let command = git::push(self.command_path().as_deref(), repository, &config, &args);
         git::run_push(command, git::PUSH_TIMEOUT).map(drop).map_err(|error| git_failed(&error))
     }
 
