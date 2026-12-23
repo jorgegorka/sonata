@@ -6,15 +6,28 @@ Debian 12, or a compatible system with WebKitGTK 4.1. There is no headless editi
 
 ## Release hosting
 
-### Verified 2.0.0 release
+### Verified 2.0.6 release
+
+The Apple Silicon download and signed macOS update feed offer 2.0.6 through
+GitHub Pages. The x86_64 Omarchy package is available under `omarchy-2.0.6`.
+Quit Sonata and back up your data before upgrading. Sonata 2.0.4 and earlier
+cannot open the upgraded database.
+
+The macOS build came from commit `e5aed8dcd30e9a3ffe3fd9cc50af127b9e7bee18`.
+Apple accepted app submission `f35c44b1-5fb1-44e7-9fdd-1fed809182e7` and
+DMG submission `9ef10003-9443-4acc-86c6-9db1c42640ef`. Both tickets are stapled.
+The 28 artifact checks include Gatekeeper and a read-only mount of the DMG.
+The updater archive matches the signed app and verifies with the public key in
+2.0.0. Build logs and verification records are in `release-dist/2.0.6/`.
+
+### Previous 2.0.0 release
 
 Version 2.0.0 is signed, notarized and distributed through GitHub Pages. It rebuilds
 Development Delivery on engine gates: four routes, spec approval in the app, limited
 review rounds, checkers from another AI company, per-project Delivery setup, lessons
 and optional draft pull requests. It is a major release because the earlier pack's
 Dev: Deliver batch is retired and 1.x releases can't open a database 2.0.0 upgraded.
-The macOS download and update feed offer 2.0.0. The x86_64 Omarchy package
-is 2.0.6, released under `omarchy-2.0.6`.
+The versioned downloads remain at their original URLs.
 
 The verified installer is `release-dist/2.0.0/artifacts/Sonata_2.0.0.dmg`.
 That directory also contains its checksum and matching signed updater archive;
@@ -67,17 +80,17 @@ Use separate `SONATA_DATA_DIR` and `SONATA_BOTS_ROOT` paths for release smoke te
 and development runs; opening a normal profile with a development build can make
 that profile incompatible with an older installed release.
 
-### Repository-hosted 2.0.0 download
+### Repository-hosted 2.0.6 download
 
-The notarized Apple Silicon DMG is tracked as `site/downloads/Sonata_2.0.0.dmg`
+The notarized Apple Silicon DMG is tracked as `site/downloads/Sonata_2.0.6.dmg`
 and served by GitHub Pages. Its `SHA256SUMS` and `version.txt` are stored beside it.
-The matching `Sonata_2.0.0.app.tar.gz` archive and signature supply the macOS
+The matching `Sonata_2.0.6.app.tar.gz` archive and signature supply the macOS
 update feed. `UPDATES-SHA256SUMS` covers the updater artifacts separately.
 When the latest GitHub Release has no desktop packages, Pages verifies that checksum and renders the local
 download link. The terminal installer targets GitHub Releases and is not advertised
 for this repository-hosted download.
 
-The previous 1.0.0, 1.0.3, 1.0.4, 1.0.5, 1.0.7, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13, 1.0.15, 1.0.16 and 1.0.17 DMGs remain available at their original URLs. The secret scanner
+The previous 1.0.0, 1.0.3, 1.0.4, 1.0.5, 1.0.7, 1.0.8, 1.0.9, 1.0.10, 1.0.11, 1.0.12, 1.0.13, 1.0.15, 1.0.16, 1.0.17 and 2.0.0 DMGs remain available at their original URLs. The secret scanner
 allows only these exact DMG paths and digests; other archives and private files
 remain excluded. A new repository-hosted installer requires updating
 that pin after signing, notarization and verification. Prefer GitHub Release assets
@@ -134,7 +147,7 @@ codesign --verify --deep --strict target/release/bundle/macos/Sonata.app
 xcrun stapler validate target/release/bundle/macos/Sonata.app
 spctl --assess --type execute target/release/bundle/macos/Sonata.app
 npm --prefix app run dmg
-xcrun stapler validate target/release/bundle/dmg/Sonata_2.0.0.dmg
+xcrun stapler validate target/release/bundle/dmg/Sonata_2.0.6.dmg
 ```
 
 Replace the DMG version for later releases. A signed artifact is ready to distribute
@@ -200,7 +213,7 @@ AppImage and DEB packages. The 2.0.6 Omarchy release uses the tag `omarchy-2.0.6
 and ships `sonata-x86_64.pkg.tar.zst`.
 
 The homepage reads the latest GitHub release when Pages deploys. A release with
-no desktop packages leaves the repository-hosted 2.0.0 DMG in place. A desktop
+no desktop packages leaves the repository-hosted 2.0.6 DMG in place. A desktop
 release that is missing part of a platform still fails that deploy.
 
 Build the package from a checkout with `pkg/PKGBUILD` (`SONATA_SRC` must point

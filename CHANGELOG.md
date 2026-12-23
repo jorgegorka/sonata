@@ -2,9 +2,14 @@
 
 ## 2.0.6 — 2026-12-14
 
-x86_64 Omarchy package. The signed Apple Silicon download on the homepage
-remains 2.0.0. Quit Sonata before upgrading; saved data stays in place.
-AppImage and DEB packages are still pending.
+The signed and notarized Apple Silicon DMG and macOS update feed joined the
+x86_64 Omarchy package on December 23. AppImage and DEB packages are still pending.
+
+**Quit Sonata and back up your data before upgrading.** The first launch upgrades
+older databases. Sonata 2.0.4 and earlier cannot open an upgraded database.
+
+If you’re upgrading from Sonata 2.0.0 on macOS, this release includes the Roadmap, task
+plan approval and the other changes in 2.0.1 through 2.0.5 below.
 
 ### Bots
 

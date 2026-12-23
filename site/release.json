@@ -1,9 +1,9 @@
 {
   "available": true,
-  "version": "2.0.0",
+  "version": "2.0.6",
   "notes": "https://github.com/jorgegorka/sonata/blob/master/CHANGELOG.md",
   "downloads": {
-    "Sonata-macos-aarch64.dmg": "./downloads/Sonata_2.0.0.dmg",
+    "Sonata-macos-aarch64.dmg": "./downloads/Sonata_2.0.6.dmg",
     "SHA256SUMS": "./downloads/SHA256SUMS",
     "version.txt": "./downloads/version.txt"
   }
