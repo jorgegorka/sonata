@@ -16,21 +16,25 @@ npm install --prefix "$PLAYWRIGHT_ROOT" playwright@1.66.1 sharp@0.35.6
 node scripts/site/capture.mjs
 ```
 
+Name one or more groups to refresh only those: `project`, `run`, `feedback`,
+`editor`, `bot` or `social`. For example, `node scripts/site/capture.mjs editor bot`.
+
 The script builds the real SolidJS entry point in a temporary directory.
 It adapts the fixtures in `scripts/ui-bench` by replacing Tauri imports at build
 time. The Playwright page serves only that local build and uses a fixed clock,
 English labels and 2× resolution. It never opens the installed app or connects
-to a provider. Edit `tempo.js` for the project, workflow and alternate results.
+to a provider. Edit `tempo.js` for the project, workflow and run. The interactive
+workflow in `site/index.html` and `site/script.js` uses the same steps, bots and
+tools, so change them together.
 The app renders its own browser controls. An offline frame with `speaker.html`
 fills the space where Tauri would place the native webview.
 
 The script replaces the WebP files and renders the 1200 × 630 social JPEG from
 the homepage. Inspect both themes, the message boundaries, and all mobile crops
 after a UI change. Crop rectangles use CSS pixels, in left, top, width, height
-order. Keep image and source dimensions in `site/index.html` in sync. If the
-workflow layout changes, check the highlight positions in `site/styles.css`.
+order. Keep image and source dimensions in `site/index.html` in sync.
 
-Compare the tour version with `app/package.json` and the download copy with
+Compare the version in the tools section with `app/package.json` and the download copy with
 `site/release.json`, `site/updates/linux-x86_64-arch.json` and `CHANGELOG.md`.
 Keep the release renderer's `data-asset`, `data-release-notes` and
 `data-binary-install` hooks. The renderer sets labels, links and installer
@@ -50,7 +54,8 @@ python3 -m unittest discover -s scripts/tests
 
 For a second engine, run `"$PLAYWRIGHT_ROOT/node_modules/.bin/playwright" install webkit`
 and then `node scripts/site/check.mjs --webkit`. The checks use the current
-Mac-only desktop release, exercise both choices, simulate clipboard writes,
+Mac-only desktop release, run the workflow through both approval answers, change
+providers, simulate clipboard writes,
 verify keyboard and script-free access and save review PNGs in
 `.cache/site-review/`. The Python tests cover additional release configurations.
 

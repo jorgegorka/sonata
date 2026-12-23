@@ -1,103 +1,135 @@
+// The demo workflow. Its steps match the Launch page workflow in scripts/site/tempo.js.
 const tour = document.querySelector('.tour');
-const chapters = [...tour.querySelectorAll('.chapters button')];
-const scenes = [...tour.querySelectorAll('.stage article')];
-const wide = matchMedia('(min-width: 901px)');
-const restart = document.querySelector('#restart');
-const choices = tour.querySelectorAll('[data-choice]');
-let current = 0;
-let choice = null;
+const tools = {
+  claude: {name: 'Claude Code', company: 'Anthropic'},
+  codex: {name: 'Codex', company: 'OpenAI'},
+  grok: {name: 'Grok', company: 'xAI'},
+  opencode: {name: 'OpenCode'}, // Its company depends on the model.
+  antigravity: {name: 'Antigravity', company: 'Google'},
+};
+const bots = {
+  write: {name: 'Writer', tool: 'grok'},
+  review: {name: 'Editor', tool: 'claude'},
+  page: {name: 'Web', tool: 'codex'},
+};
+const script = [
+  {step: 'write', says: 'is writing the copy.'},
+  {step: 'review', says: 'found a claim that isn’t in the specs. The copy goes back to the writer.', back: true},
+  {step: 'write', says: 'is fixing the claim. This is round 2 of 3.'},
+  {step: 'review', says: 'checked the new version. It passes.'},
+  {step: 'page', says: 'is building the page and checking it on a phone and a desktop.'},
+  {step: 'approval'},
+];
+const PAGE = 4, APPROVAL = 5, DONE = 6;
+const steps = [...tour.querySelectorAll('.step')];
+const stepId = el => el.id.slice('step-'.length);
+const runButton = tour.querySelector('#run');
+const approve = tour.querySelector('#approve');
+const changes = tour.querySelector('#changes');
+const narrow = matchMedia('(max-width: 1080px)');
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let selected = 'review';
+let at = -1; // Position in the script; -1 before the first run.
+let revised = false;
+let timer;
 
-function showScene(index, focus = true) {
-  current = index;
-  chapters.forEach((button, i) => {
-    if (i === index) button.setAttribute('aria-current', 'step');
-    else button.removeAttribute('aria-current');
-    scenes[i].hidden = wide.matches && i !== index;
-  });
-  for (const button of choices) {
-    button.setAttribute('aria-pressed', button.dataset.choice === choice);
-  }
-  // A direct jump to chapter four previews one clearly labeled example.
-  tour.querySelector('.sample').hidden = choice !== null;
-  for (const el of tour.querySelectorAll('[data-result]')) {
-    el.hidden = el.dataset.result !== (choice ?? 'preorders');
-  }
-  if (focus) {
-    scenes[index].querySelector('h3').focus({preventScroll: true});
-    const target = wide.matches ? tour.querySelector('.chapters') : scenes[index];
-    target.scrollIntoView({block: 'start'});
-  }
+function setText(el, text) {
+  // Leave unchanged status text alone so screen readers don't repeat it.
+  if (el.textContent !== text) el.textContent = text;
 }
 
-function layoutTour() {
-  tour.querySelector('.chapters').hidden = !wide.matches;
-  for (const button of tour.querySelectorAll('.next')) button.hidden = !wide.matches;
-  showScene(current, false);
+function statusText() {
+  if (at < 0) return 'Choose the AI for each bot, then run the workflow.';
+  if (at === APPROVAL) return 'The page is ready. The workflow is waiting for you.';
+  if (at === DONE) return 'Approved. Tempo’s launch page is done.';
+  const {step, says} = script[at];
+  const bot = bots[step];
+  return bot.name + ', on ' + tools[bot.tool].name + ', ' + (revised ? 'is making the changes you asked for.' : says);
 }
 
-chapters.forEach((button, i) => {
-  button.addEventListener('click', () => showScene(i, false));
-  button.addEventListener('keydown', event => {
-    const count = chapters.length;
-    const target = {ArrowLeft: (i+count-1)%count, ArrowRight: (i+1)%count, Home: 0, End: count-1}[event.key];
-    if (target === undefined) return;
-    event.preventDefault();
-    chapters[target].focus();
-    showScene(target, false);
-  });
-  scenes[i].querySelector('.next')?.addEventListener('click', () => showScene(i+1));
-});
-
-for (const group of tour.querySelectorAll('.views')) {
-  const views = [...group.querySelectorAll('[data-view]')];
-  if (!views.length) continue;
-  const picker = document.createElement('div');
-  picker.className = 'view-picker';
-  function select(index) {
-    views.forEach((view, i) => {
-      view.hidden = index !== i;
-      picker.children[i].setAttribute('aria-pressed', index === i);
-    });
-  }
-  views.forEach((view, i) => {
-    const button = document.createElement('button');
-    button.textContent = view.dataset.view;
-    button.addEventListener('click', () => select(i));
-    picker.append(button);
-  });
-  group.append(picker);
-  restart.addEventListener('click', () => select(0));
-  if (group.dataset.result) {
-    for (const choiceButton of choices) choiceButton.addEventListener('click', () => select(0));
-  }
-  select(0);
-}
-
-for (const button of choices) {
-  button.addEventListener('click', () => {
-    choice = button.dataset.choice;
-    showScene(3);
-  });
-}
-tour.querySelector('.revise').addEventListener('click', () => showScene(2));
-restart.addEventListener('click', () => {
-  choice = null;
-  showScene(0);
-});
-restart.hidden = tour.querySelector('.choices').hidden = tour.querySelector('.revise').hidden = false;
-tour.classList.add('interactive');
-wide.addEventListener('change', layoutTour);
-layoutTour();
-
-if ('IntersectionObserver' in window) {
-  const observer = new IntersectionObserver(([entry]) => {
-    if (entry.isIntersecting) {
-      entry.target.classList.add('play');
-      observer.disconnect();
+function render() {
+  for (const el of steps) {
+    const id = stepId(el);
+    const bot = bots[id];
+    const past = script.slice(0, at + 1).filter(s => s.step === id).length;
+    const visits = past + (revised && at >= (id === 'approval' ? APPROVAL : PAGE) && (id === 'page' || id === 'approval') ? 1 : 0);
+    el.classList.toggle('selected', id === selected);
+    el.classList.toggle('current', script[at]?.step === id);
+    el.classList.toggle('passed', at > script.findLastIndex(s => s.step === id && !s.back) || (id === 'write' && at > 0));
+    el.classList.toggle('returned', id === 'review' ? at >= 1 : id === 'approval' && revised);
+    el.querySelector('button').setAttribute('aria-pressed', id === selected);
+    const badge = el.querySelector('.visits');
+    badge.hidden = visits < 2;
+    badge.textContent = '×' + visits;
+    if (bot) {
+      el.querySelector('.tool i').dataset.tool = bot.tool;
+      el.querySelector('.tool span').textContent = tools[bot.tool].name;
     }
-  }, {threshold: .45});
-  observer.observe(document.querySelector('.workflow'));
+  }
+  tour.querySelector('.done').classList.toggle('visited', at === DONE);
+
+  const bot = bots[selected];
+  tour.querySelector('.cast fieldset').hidden = !bot;
+  if (bot) {
+    tour.querySelector('legend').textContent = bot.name + ' runs on';
+    tour.querySelector('[name=provider][value=' + bot.tool + ']').checked = true;
+  }
+  tour.querySelector('.cast-note').textContent = bot
+    ? 'The choice belongs to the bot. In Sonata you also set its model, instructions and skills.'
+    : 'No bot does this step. The workflow stops here until you decide.';
+  const company = tools[bots.write.tool].company;
+  setText(tour.querySelector('.advice'), company && company === tools[bots.review.tool].company
+    ? 'Writer and Editor both use ' + company + '. The workflow runs either way, but a check from another AI company catches more mistakes.'
+    : '');
+
+  setText(tour.querySelector('.run-status'), statusText());
+  const waiting = at === APPROVAL;
+  const hadFocus = [runButton, approve, changes].includes(document.activeElement);
+  runButton.hidden = waiting;
+  approve.hidden = changes.hidden = !waiting;
+  runButton.textContent = at < 0 ? 'Run workflow' : at === DONE ? 'Run again' : 'Next step';
+  // Keep keyboard focus in the controls when the focused button goes away.
+  if (hadFocus && document.activeElement !== (waiting ? approve : runButton)) {
+    (waiting ? approve : runButton).focus({preventScroll: true});
+  }
 }
+
+function moveTo(position) {
+  clearTimeout(timer);
+  at = position;
+  render();
+  // With reduced motion, visitors move on with Next step.
+  if (at >= 0 && at < APPROVAL && !calm.matches) timer = setTimeout(() => moveTo(at + 1), 3400);
+}
+
+for (const el of steps) {
+  el.querySelector('button').addEventListener('click', () => {
+    selected = stepId(el);
+    render();
+    // On narrow screens the choices sit below the steps.
+    if (narrow.matches) tour.querySelector('.cast').scrollIntoView({block: 'nearest'});
+  });
+}
+for (const input of tour.querySelectorAll('[name=provider]')) {
+  input.addEventListener('change', () => {
+    bots[selected].tool = input.value;
+    render();
+  });
+}
+runButton.addEventListener('click', () => {
+  if (at === DONE) {
+    revised = false;
+    moveTo(0);
+  } else moveTo(at + 1);
+});
+approve.addEventListener('click', () => moveTo(DONE));
+changes.addEventListener('click', () => {
+  revised = true;
+  moveTo(PAGE);
+});
+tour.classList.add('interactive');
+tour.querySelector('.desk').hidden = false;
+render();
 
 // Leave release links and command text usable even without clipboard access.
 for (const button of document.querySelectorAll('[data-copy]')) {
@@ -153,7 +185,7 @@ for (const link of document.querySelectorAll('.setup a[href^="#"]')) {
   });
 }
 
-// Let readers inspect small text without leaving their place in the tour.
+// Let readers inspect small text without leaving their place.
 const zoom = document.querySelector('dialog');
 const enlarged = zoom.querySelector('img');
 for (const image of document.querySelectorAll('picture img, img.window')) {

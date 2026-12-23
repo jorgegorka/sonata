@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sonata — Orchestrate projects with your AI team</title>
-  <meta name="description" content="Plan projects, coordinate AI tools and review the results in Sonata, an open-source desktop app for macOS and Linux. Try a product launch in the interactive tour.">
+  <meta name="description" content="Build workflows that combine Claude Code, Codex, Grok and other AI tools. Sonata runs each step and brings the result to you. Open source for macOS and Linux.">
   <meta property="og:title" content="Sonata — Orchestrate projects not agents">
-  <meta property="og:description" content="See how a brief becomes a launch in Sonata, the open-source desktop app for your AI team.">
+  <meta property="og:description" content="Define the steps, choose which AI does each one and approve the result. An open-source desktop app for workflows across Claude Code, Codex, Grok and more.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://jorgegorka.github.io/sonata/">
   <meta property="og:image" content="https://jorgegorka.github.io/sonata/assets/social.jpg">
@@ -103,138 +103,152 @@
     <section class="night tour" id="tour" aria-labelledby="tour-title">
       <div class="wrap">
         <div class="tour-intro">
-          <h2 id="tour-title">One project.<br>From the first idea <em>to launch.</em></h2>
-          <p>Launch Tempo, a fictional portable speaker, in Sonata 2.0.6. This demo runs entirely in your browser.</p>
+          <h2 id="tour-title">Set the steps.<br><em>Choose who plays.</em></h2>
+          <p>A workflow is your way of working, saved. Give each step to a bot, and run each bot on the AI that suits the job.</p>
         </div>
-        <nav class="chapters" aria-label="Tour chapters" hidden>
-          <button aria-controls="brief"><span>01</span> The brief</button>
-          <button aria-controls="plan"><span>02</span> The plan</button>
-          <button aria-controls="decision"><span>03</span> Your decision</button>
-          <button aria-controls="result"><span>04</span> The result</button>
-        </nav>
-        <div class="stage">
-          <article id="brief">
-            <div class="story">
-              <h3 tabindex="-1"><small>01 · The brief</small>Give the team a starting point.</h3>
-              <p>“Prepare the launch copy for Tempo, our portable speaker. Update the website and review everything before release.”</p>
-              <button class="next" hidden>See the plan →</button>
+        <p class="request"><strong>Your request</strong> “Prepare the launch page for Tempo, our portable speaker.”</p>
+        <ol class="flow" aria-label="Launch page workflow">
+          <li class="step" id="step-write">
+            <div class="card">
+              <h3><button type="button">Write the copy</button></h3>
+              <p>Headline, product story and specs for the launch page.</p>
+              <div class="who"><span>@writer</span> <strong class="tool"><i data-tool="grok"></i><span>Grok</span></strong></div>
+              <span class="visits" hidden></span>
             </div>
-            <div class="views">
-              <picture class="window" data-view="New task">
-                <source media="(max-width: 700px)" srcset="./assets/brief-mobile.webp" width="776" height="764">
-                <img loading="lazy" src="./assets/brief.webp" width="1360" height="792" alt="The Tempo brief entered in a new task assigned to Master.">
-              </picture>
-              <picture class="window" data-view="Conversation">
-                <source media="(max-width: 700px)" srcset="./assets/conversation-mobile.webp" width="728" height="840">
-                <img loading="lazy" src="./assets/conversation.webp" width="1118" height="976" alt="Master explains the sequence of work. You ask for a short headline about portability.">
-              </picture>
+            <span class="ahead"></span>
+          </li>
+          <li class="step" id="step-review">
+            <div class="card">
+              <h3><button type="button">Review the copy</button></h3>
+              <p>Check it against the specs and the style guide.</p>
+              <div class="who"><span>@editor</span> <strong class="tool"><i data-tool="claude"></i><span>Claude Code</span></strong></div>
+              <span class="visits" hidden></span>
             </div>
-          </article>
-          <article id="plan">
-            <div class="story">
-              <h3 tabindex="-1"><small>02 · The plan</small>See what can start today.</h3>
-              <p>The writer and photographer can work in parallel. The website needs their copy and photos. The final review waits for the page.</p>
-              <button class="next" hidden>Make a decision →</button>
+            <span class="ahead">Passed</span>
+            <span class="back"><b>Changes needed<span class="to"> → Write the copy</span></b></span>
+          </li>
+          <li class="step" id="step-page">
+            <div class="card">
+              <h3><button type="button">Build the page</button></h3>
+              <p>Add the approved copy. Check it on a phone and a desktop.</p>
+              <div class="who"><span>@web</span> <strong class="tool"><i data-tool="codex"></i><span>Codex</span></strong></div>
+              <span class="visits" hidden></span>
             </div>
-            <div class="views">
-              <picture class="window" data-view="Roadmap">
-                <source media="(max-width: 700px)" srcset="./assets/roadmap-mobile.webp" width="880" height="748">
-                <img loading="lazy" src="./assets/roadmap.webp" width="1776" height="1256" alt="The Roadmap shows the website waiting on launch copy and speaker photography, with the final review next.">
-              </picture>
-              <picture class="window" data-view="Task board">
-                <source media="(max-width: 700px)" srcset="./assets/board-mobile.webp" width="712" height="704">
-                <img loading="lazy" src="./assets/board.webp" width="2280" height="1540" alt="Tempo’s task board as work progresses. The launch offer needs your input.">
-              </picture>
+            <span class="ahead"></span>
+          </li>
+          <li class="step" id="step-approval">
+            <div class="card">
+              <h3><button type="button">Your approval</button></h3>
+              <p>Read the page and try the button before it’s done.</p>
+              <div class="who"><span>You</span> <strong>No AI on this step</strong></div>
+              <span class="visits" hidden></span>
             </div>
-          </article>
-          <article id="decision">
-            <div class="story">
-              <h3 tabindex="-1"><small>03 · Your decision</small>What should visitors do?</h3>
-              <p>The launch page needs a button. Take orders today or collect emails and let people know when Tempo ships?</p>
-              <div class="choices" hidden>
-                <button data-choice="preorders">Open preorders</button>
-                <button data-choice="waitlist">Start a waitlist</button>
+            <span class="ahead">Approved</span>
+            <span class="back"><b>Changes requested<span class="to"> → Build the page</span></b></span>
+          </li>
+          <li class="done">Done</li>
+        </ol>
+        <div class="desk" hidden>
+          <div class="cast">
+            <fieldset>
+              <legend></legend>
+              <div class="choices">
+                <label><input type="radio" name="provider" value="claude"><span><i data-tool="claude"></i>Claude Code</span></label>
+                <label><input type="radio" name="provider" value="codex"><span><i data-tool="codex"></i>Codex</span></label>
+                <label><input type="radio" name="provider" value="grok"><span><i data-tool="grok"></i>Grok</span></label>
+                <label><input type="radio" name="provider" value="opencode"><span><i data-tool="opencode"></i>OpenCode</span></label>
+                <label><input type="radio" name="provider" value="antigravity"><span><i data-tool="antigravity"></i>Antigravity</span></label>
               </div>
+            </fieldset>
+            <p class="cast-note"></p>
+            <p class="advice" role="status"></p>
+          </div>
+          <div class="run">
+            <p class="run-status" role="status"></p>
+            <div class="run-actions">
+              <button type="button" class="pill violet" id="run">Run workflow</button>
+              <button type="button" class="pill violet" id="approve" hidden>Approve</button>
+              <button type="button" id="changes" hidden>Request changes</button>
             </div>
-            <div class="views">
-              <picture class="window">
-                <source media="(max-width: 700px)" srcset="./assets/decision-mobile.webp" width="858" height="624">
-                <img loading="lazy" src="./assets/decision.webp" width="1776" height="944" alt="Needs you on the Dashboard asks whether to open preorders or collect waitlist registrations.">
-              </picture>
-            </div>
-          </article>
-          <article id="result">
-            <div class="story">
-              <h3 tabindex="-1"><small>04 · The result</small>Tempo is ready.</h3>
-              <p class="sample" hidden>Example outcome · Preorders</p>
-              <p data-result="preorders"><noscript><strong>Preorder outcome</strong><br></noscript>The launch email and website invite people to preorder Tempo. The reviewer checked the page on desktop and mobile and tried the checkout.</p>
-              <p data-result="waitlist"><noscript><strong>Waitlist outcome</strong><br></noscript>The launch email and website invite people to join the waitlist. The reviewer checked both layouts and confirmed that a test signup received an email.</p>
-              <button class="revise" hidden>← Change decision</button>
-            </div>
-            <div class="views" data-result="preorders">
-              <picture class="window" data-view="Result details">
-                <source media="(max-width: 700px)" srcset="./assets/preorders-mobile.webp" width="728" height="768">
-                <img loading="lazy" src="./assets/preorders.webp" width="1118" height="828" alt="Master reports the new Preorder Tempo button and a successful test through to checkout.">
-              </picture>
-              <img class="window" data-view="Finished tasks" loading="lazy" src="./assets/preorders-finished.webp" width="720" height="1036" alt="Finished tasks for the preorder launch and checkout review.">
-            </div>
-            <div class="views" data-result="waitlist">
-              <picture class="window" data-view="Result details">
-                <source media="(max-width: 700px)" srcset="./assets/waitlist-mobile.webp" width="728" height="768">
-                <img loading="lazy" src="./assets/waitlist.webp" width="1118" height="828" alt="Master reports the Join the waitlist button and a successful confirmation email.">
-              </picture>
-              <img class="window" data-view="Finished tasks" loading="lazy" src="./assets/waitlist-finished.webp" width="720" height="1036" alt="Finished tasks for the waitlist launch and signup review.">
-            </div>
-          </article>
+          </div>
         </div>
-        <div class="tour-foot">
-          <button id="restart" hidden>↻ Restart tour</button>
-          <p>Explore these views in Sonata 2.0.6 for macOS and Omarchy.</p>
-        </div>
+        <p class="demo-note">Tempo is a fictional product. This demo runs in your browser and doesn’t call any AI.</p>
       </div>
     </section>
 
-    <section class="overview wrap">
-      <div class="spread">
-        <h2>See the <em>whole project.</em></h2>
-        <p>Check the Dashboard for questions that need an answer. Open the Roadmap to see which launches are moving, what’s coming up and what’s holding work back.</p>
-      </div>
-      <div class="project-art">
-        <picture class="window">
-          <source media="(max-width: 700px)" srcset="./assets/dashboard-mobile.webp" width="918" height="872">
-          <img loading="lazy" src="./assets/dashboard.webp" width="2280" height="1360" alt="Tempo Dashboard with three active runs, pending decisions and the progress of the launch copy and photography.">
-        </picture>
-        <picture class="window">
-          <source media="(max-width: 700px)" srcset="./assets/roadmap-mobile.webp" width="880" height="748">
-          <img loading="lazy" src="./assets/roadmap.webp" width="1776" height="1256" alt="The Roadmap groups work by priority and shows which features depend on others.">
-        </picture>
-      </div>
-    </section>
-    <section class="process">
-      <div class="wrap">
+    <section class="inside wrap" aria-labelledby="inside-title">
+      <h2 id="inside-title">The same workflow, <em>in Sonata.</em></h2>
+      <article>
         <div>
-          <h2>Teach Sonata <em>how you work.</em></h2>
-          <p>Give the writer your style guide as a skill. Have an editor check each draft and send it back for revisions. Keep the final approval for yourself.</p>
-          <p>Save those steps as a workflow to reuse on the next launch. Share it with a teammate, including the bots and skills it uses.</p>
-          <a href="https://github.com/jorgegorka/sonata#sharing-workflows-and-configuration">Read the sharing guide ↗</a>
+          <h3>Draw the steps.</h3>
+          <p>Add steps, connect them and decide where each result leads. If the editor asks for changes, the copy goes back to the writer. If it passes, the page gets built.</p>
         </div>
-        <picture class="window workflow">
-          <source media="(max-width: 700px)" srcset="./assets/workflow-mobile.webp" width="1038" height="1380">
-          <img loading="lazy" src="./assets/workflow.webp" width="1488" height="1876" alt="Launch review workflow in Sonata’s visual editor. The writer prepares and revises copy, the editor reviews it, and you approve it.">
+        <picture class="window">
+          <source media="(max-width: 700px)" srcset="./assets/workflow-mobile.webp" width="588" height="1332">
+          <img loading="lazy" src="./assets/workflow.webp" width="2168" height="1776" alt="The Launch page workflow in Sonata’s visual editor. The review step is selected: Editor does it, on Anthropic, with three rounds before asking you.">
         </picture>
+      </article>
+      <article>
+        <div>
+          <h3>Pick each bot’s AI.</h3>
+          <p>A bot has its own instructions, skills and model, and runs on the tool you choose. Move the editor from Claude Code to Codex, and every step it does moves too.</p>
+        </div>
+        <picture class="window">
+          <source media="(max-width: 700px)" srcset="./assets/bot-mobile.webp" width="848" height="1360">
+          <img loading="lazy" src="./assets/bot.webp" width="1512" height="1324" alt="Settings for the Editor bot. It runs on Claude Code with the Opus model, and has its own instructions.">
+        </picture>
+      </article>
+      <article>
+        <div>
+          <h3>Press run. Step in when it matters.</h3>
+          <p>Sonata passes the work from bot to bot and shows where it is. Here the copy took two rounds, the page is built, and the workflow is waiting for you.</p>
+        </div>
+        <picture class="window">
+          <source media="(max-width: 700px)" srcset="./assets/run-mobile.webp" width="760" height="1016">
+          <img loading="lazy" src="./assets/run.webp" width="1148" height="1448" alt="A Launch page run waiting for your approval. Its map shows two reviews and one page build.">
+        </picture>
+      </article>
+    </section>
+
+    <section class="rules" aria-labelledby="rules-title">
+      <div class="wrap">
+        <h2 id="rules-title">Good work <em>has rules.</em></h2>
+        <p class="lead">Put them in the workflow, and Sonata applies them on every run.</p>
+        <dl>
+          <div><dt>Limit the back and forth</dt><dd>Allow up to five review rounds. If the work still needs changes after the last one, Sonata asks you what to do.</dd></div>
+          <div><dt>Ask for a second opinion</dt><dd>Have one company’s AI check another’s work. Sonata recommends it and never requires it.</dd></div>
+          <div><dt>Require proof</dt><dd>For code changes, a step can move on only when there’s evidence that the tests ran.</dd></div>
+          <div><dt>Keep the final say</dt><dd>Add your approval anywhere. The workflow waits until you approve or ask for changes.</dd></div>
+        </dl>
       </div>
     </section>
-    <section class="night feedback">
+
+    <section class="begin wrap" aria-labelledby="begin-title">
+      <h2 id="begin-title">Start with a workflow <em>that fits.</em></h2>
+      <ul>
+        <li><h3>Tell Sonata your job</h3><p>Describe what you do and your regular tasks. Get up to three suggested workflows, with the bots and skills they need.</p></li>
+        <li><h3>Describe the steps</h3><p>Explain a process in your own words. Master, Sonata’s coordinator, turns it into a workflow.</p></li>
+        <li><h3>Ship code with a ready-made set</h3><p>Development Delivery includes four workflows: quick fix, fix a defect, feature and large feature.</p></li>
+        <li><h3>Use a teammate’s</h3><p>Import a workflow from a file. Its bots and their skills come with it. <a href="https://github.com/jorgegorka/sonata#sharing-workflows-and-configuration">Read the sharing guide ↗</a></p></li>
+      </ul>
+    </section>
+
+    <section class="night overview" aria-labelledby="project-title">
       <div class="wrap">
         <div class="spread">
-          <h2>Stay close <em>to the work.</em></h2>
-          <p>Open the launch page beside the conversation. Pick the button and ask the team to move it above the speaker. Check the change right there in Sonata’s browser.</p>
+          <h2 id="project-title">See the <em>whole project.</em></h2>
+          <p>The Dashboard shows which workflows are running and what needs your answer. When there’s a page to check, open it beside the chat, pick an element and say what to change.</p>
         </div>
-        <img class="window feedback-chat" loading="lazy" src="./assets/feedback-chat.webp" width="728" height="566" alt="You ask the web bot to move the waitlist button above the speaker. It confirms the change.">
-        <picture class="window">
-          <source media="(max-width: 700px)" srcset="./assets/feedback-mobile.webp" width="958" height="1480">
-          <img loading="lazy" src="./assets/feedback.webp" width="2560" height="1480" alt="Tempo’s launch page in Sonata’s browser with the waitlist button moved above the speaker following your feedback.">
-        </picture>
+        <div class="project-art">
+          <picture class="window">
+            <source media="(max-width: 700px)" srcset="./assets/dashboard-mobile.webp" width="918" height="872">
+            <img loading="lazy" src="./assets/dashboard.webp" width="2280" height="1360" alt="Tempo Dashboard with active runs, pending decisions and the progress of the launch copy and photography.">
+          </picture>
+          <picture class="window">
+            <source media="(max-width: 700px)" srcset="./assets/feedback-mobile.webp" width="958" height="1480">
+            <img loading="lazy" src="./assets/feedback.webp" width="2560" height="1480" alt="Tempo’s launch page open in Sonata’s browser, beside the conversation with the web bot.">
+          </picture>
+        </div>
       </div>
     </section>
     <section class="night tools">
@@ -244,7 +258,7 @@
           <li>Claude Code</li><li>Codex</li><li>Grok</li><li>OpenCode</li><li>Antigravity <small>2.0.6+</small></li>
         </ul>
         <div>
-          <p>Install at least one of these command-line tools and sign in with your existing account. Sonata 2.0.6 supports all five on macOS and Omarchy.</p>
+          <p>Start with one of these command-line tools and your existing account. Add others when a step calls for them. Sonata 2.0.6 supports all five on macOS and Omarchy.</p>
           <p>Sonata stores your project database, logs and skills on your computer. Each AI tool still sends requests to its provider.</p>
           <p>Sonata is open source under the MIT license. Choose English, Spanish, German or French for the interface.</p>
         </div>
