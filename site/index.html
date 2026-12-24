@@ -15,6 +15,7 @@
   <link rel="icon" href="./assets/app-icon.svg">
   <link rel="preload" href="./assets/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="./assets/fonts/instrument-serif.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/film-poster.webp" as="image" fetchpriority="high">
   <link rel="stylesheet" href="./styles.css">
   <script defer src="./script.js"></script>
 </head>
@@ -95,10 +96,10 @@
           <a class="get" href="#get-started"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3V15M6 10L12 16 18 10M4 16V21H20V16"/></svg> Get Sonata</a>
         </div>
       </div>
-      <picture class="window opening">
-        <source media="(max-width: 700px)" srcset="./assets/board-mobile.webp" width="712" height="704">
-        <img src="./assets/board.webp" width="2280" height="1540" fetchpriority="high" alt="The Tempo project in Sonata, with tasks in progress, decisions for you and finished work.">
-      </picture>
+      <div class="window opening film">
+        <video controls preload="none" width="1920" height="1080" poster="./assets/film-poster.webp" src="./assets/film.mp4" aria-label="Sonata in 90 seconds: a workflow is described, created, run and approved, and a second one is changed by hand. Music, with captions on screen."></video>
+        <button type="button" hidden><span class="pill violet"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.5V20.5L20.5 12Z"/></svg> Watch the film <span class="length">1:30</span></span></button>
+      </div>
     </section>
     <section class="night tour" id="tour" aria-labelledby="tour-title">
       <div class="wrap">

@@ -34,6 +34,13 @@ the homepage. Inspect both themes, the message boundaries, and all mobile crops
 after a UI change. Crop rectangles use CSS pixels, in left, top, width, height
 order. Keep image and source dimensions in `site/index.html` in sync.
 
+The hero plays `site/assets/film.mp4`, a 90-second film with music (H.264 1080p60,
+AAC). It is made outside this repository, from the same Tempo project, so replace
+the file by hand when the app's look changes. The `project` group captures its
+poster. The page downloads the film only when a visitor presses play. Safari and
+seeking need a server with range requests: GitHub Pages has them, the Python
+preview server does not.
+
 Compare the version in the tools section with `app/package.json` and the download copy with
 `site/release.json`, `site/updates/linux-x86_64-arch.json` and `CHANGELOG.md`.
 Keep the release renderer's `data-asset`, `data-release-notes` and

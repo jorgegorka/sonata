@@ -67,9 +67,9 @@ try {
       await shot("dashboard", ".hub-dashboard");
       await shot("dashboard-mobile", ".hub-dashboard", [265,228,459,436]);
       await click(".rail-board");
-      await page.setViewportSize({width:1140,height:770});
-      await shot("board", ".task-title");
-      await shot("board-mobile", ".task-title", [420,111,356,352]);
+      // The film's poster has the film's 16:9 shape.
+      await page.setViewportSize({width:1140,height:641});
+      await shot("film-poster", ".task-title");
     },
     async run({ page, load, shot }) {
       await load("dark", 1140, 1240);
@@ -131,10 +131,13 @@ try {
       .overture { padding-bottom: 60px }
       .score { top: 10%; bottom: -40% }
       .opening { width: 73% }
+      .film button { display: none }
     ` });
     await social.evaluate(async () => {
       await document.fonts.ready;
-      await document.querySelector(".opening img").decode();
+      const poster = new Image();
+      poster.src = document.querySelector(".film video").poster;
+      await poster.decode();
     });
     await social.screenshot({path:resolve(assets,"social.jpg"),quality:90});
   }

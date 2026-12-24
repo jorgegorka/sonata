@@ -185,6 +185,18 @@ for (const link of document.querySelectorAll('.setup a[href^="#"]')) {
   });
 }
 
+// A play button over the poster. Without scripts the video keeps the browser's own controls.
+const film = document.querySelector('.film video');
+const play = document.querySelector('.film button');
+film.controls = false;
+play.hidden = false;
+play.addEventListener('click', () => {
+  play.hidden = true;
+  film.controls = true;
+  film.focus({preventScroll: true});
+  film.play().catch(() => {}); // The controls are there if the browser refuses.
+});
+
 // Let readers inspect small text without leaving their place.
 const zoom = document.querySelector('dialog');
 const enlarged = zoom.querySelector('img');

@@ -37,7 +37,14 @@ async function check(browser, width, height, javascript) {
       await page.screenshot({path: resolve(out, name + "-" + width + ".png")});
     }
   };
-  await page.locator(".opening img").evaluate(img => img.decode());
+  assert(await find(".film video").evaluate(async video => {
+    const poster = new Image();
+    poster.src = video.poster;
+    await poster.decode();
+    return poster.naturalWidth > 0;
+  }));
+  assert.equal(await find(".film video").evaluate(video => video.controls), !javascript);
+  assert.equal(await find(".film button").isVisible(), javascript);
   await save("hero");
   await page.evaluate(async () => {
     const images = [...document.querySelectorAll("main img")];
@@ -150,6 +157,22 @@ async function motion(browser) {
   console.log("PASS", browser.browserType().name(), "motion");
 }
 
+// Nothing of the film is downloaded until the visitor presses play.
+async function film(browser) {
+  const page = await browser.newPage();
+  let asked = 0;
+  page.on("request", r => { if (r.url().endsWith("film.mp4")) asked++; });
+  await page.goto(url, { waitUntil: "networkidle" });
+  assert.equal(asked, 0);
+  await page.locator(".film button").press("Enter");
+  await page.waitForFunction(() => document.querySelector(".film video").currentTime > 1);
+  const state = await page.locator(".film video").evaluate(v => [v.controls, v.muted, Math.round(v.duration), v.videoWidth, v === document.activeElement]);
+  assert.deepEqual(state, [true, false, 90, 1920, true]);
+  assert(!await page.locator(".film button").isVisible());
+  await page.close();
+  console.log("PASS", browser.browserType().name(), "film");
+}
+
 // Every check has its own page, so they run side by side. The motion check needs the browser to itself:
 // scrolling and timers slow down while other pages are busy.
 for (const engine of process.argv.includes("--webkit") ? [chromium, webkit] : [chromium]) {
@@ -157,6 +180,8 @@ for (const engine of process.argv.includes("--webkit") ? [chromium, webkit] : [c
   console.log(engine.name(), browser.version());
   try {
     await motion(browser);
+    // Playwright's WebKit has no server ranges to stream from here, so only Chrome plays the film.
+    if (engine === chromium) await film(browser);
     const runs = [];
     for (const [width, height] of [[1440,900], [1280,800], [768,1024], [390,844], [320,568]]) {
       runs.push(check(browser, width, height, true));
