@@ -197,15 +197,38 @@ function MapView(props: { bounds: MapBox; focus: WorkflowPos | null }) {
   return null;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A row with its own copy of each nested object, so writes to the store never reach the workflow it came from. */
+const ownRow = <T extends object>(row: T): T =>
+  Object.fromEntries(Object.entries(row).map(([key, value]) => [key, isRecord(value) ? { ...value } : value])) as T;
+
+/** Write `row` into the store's `current` row. Nested objects (data, position, marker) are updated in place: when one is
+ * replaced in the same update that adds an arrow, the canvas keeps drawing the old one. */
+function updateRow<T extends object>(current: T, row: T): T {
+  const target = current as Record<string, unknown>;
+  for (const [key, value] of Object.entries(ownRow(row))) {
+    const nested = target[key];
+    if (!isRecord(value) || !isRecord(nested)) {
+      target[key] = value;
+      continue;
+    }
+    for (const old of Object.keys(nested)) if (!(old in value)) delete nested[old];
+    Object.assign(nested, value);
+  }
+  return current;
+}
+
 /** Keep measured dimensions and stable row identities while updating the business projection. */
 export function canvasRows<T extends { id: string }>(source: Accessor<T[]>) {
-  const [rows, setRows] = createStore<T[]>(source().map((row) => ({ ...row })));
+  const [rows, setRows] = createStore<T[]>(source().map(ownRow));
   createEffect(source, (next) => {
     setRows((draft) => {
       const existing = new Map(draft.map((row) => [row.id, row]));
       const ordered = next.map((row) => {
         const current = existing.get(row.id);
-        return current ? Object.assign(current, row) : { ...row };
+        return current ? updateRow(current, row) : ownRow(row);
       });
       if (ordered.length !== draft.length || ordered.some((row, i) => draft[i] !== row))
         draft.splice(0, draft.length, ...ordered);
