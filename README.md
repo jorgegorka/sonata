@@ -60,6 +60,9 @@ your approval.
 
 ## Getting started
 
+[Watch the five-minute tutorial](https://youtu.be/rmFcFTEx71U): sign in to an AI tool, set up your first project and build
+two workflows.
+
 On a new installation, Sonata guides you through setting up your first project:
 
 1. Answer **What do you do?** and **Which tasks do you perform most often?** Any profession
