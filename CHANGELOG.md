@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.7 — 2026-12-25
+
+Available as a signed and notarized Apple Silicon DMG and through the macOS
+updater. The Omarchy package remains at 2.0.6.
+
+**Quit Sonata and back up your data before upgrading.** Opening a database
+from 2.0.4 or earlier upgrades it. Those versions can’t reopen it.
+
+### Fixes
+
+- When herdr drops events, Sonata reconnects and checks whether the bot is
+  still running before marking it offline or its message interrupted.
+- Changing a workflow step to **You approve** now updates the step’s details
+  immediately, even when the same edit adds an arrow.
+- On Git 2.56 and later, publishing a delivery no longer adds an unexpected
+  remote-tracking branch to your checkout when you push to a matching address.
+
 ## 2.0.6 — 2026-12-14
 
 The signed and notarized Apple Silicon DMG and macOS update feed joined the

@@ -6,7 +6,7 @@ name, instructions, model and skills. A built-in coordinator, **Master**, takes 
 delegates them to the right bots, checks their results and asks you before anything that needs
 your approval.
 
-> **Version:** 2.0.6. On Omarchy, install the x86_64 Arch package from the [2.0.6 release](https://github.com/jorgegorka/sonata/releases/tag/omarchy-2.0.6). macOS uses the signed and notarized [Apple Silicon DMG](https://jorgegorka.github.io/sonata/downloads/Sonata_2.0.6.dmg) ([SHA-256 checksum](https://jorgegorka.github.io/sonata/downloads/SHA256SUMS)), version 2.0.6. AppImage and DEB packages are coming soon. See the [changelog](CHANGELOG.md) for release notes.
+> **Version:** 2.0.7 for macOS. On Omarchy, install the x86_64 Arch package from the [2.0.6 release](https://github.com/jorgegorka/sonata/releases/tag/omarchy-2.0.6). macOS uses the signed and notarized [Apple Silicon DMG](https://jorgegorka.github.io/sonata/downloads/Sonata_2.0.7.dmg) ([SHA-256 checksum](https://jorgegorka.github.io/sonata/downloads/SHA256SUMS)). AppImage and DEB packages are coming soon. See the [changelog](CHANGELOG.md) for release notes.
 
 > [!WARNING]
 > Bots work on their own. Each CLI runs in its autonomous mode (for example Claude Code with
@@ -402,7 +402,7 @@ provider with the account you signed in with.
 ## Installation
 
 Download the signed, notarized macOS DMG from
-[Sonata’s homepage](https://jorgegorka.github.io/sonata/). The 2.0.6 installer is stored in
+[Sonata’s homepage](https://jorgegorka.github.io/sonata/). The 2.0.7 installer is stored in
 `site/downloads/` and served by GitHub Pages. AppImage and DEB packages are pending. On
 Omarchy, install the 2.0.6 Arch package with the steps in [Omarchy](#omarchy). Elsewhere, use the
 source instructions below. Future automated desktop releases are published to
@@ -418,7 +418,7 @@ source instructions below. Future automated desktop releases are published to
   **herdr and sbot are included.**
 
 Once packages are published to GitHub Releases, the terminal installer below can install and
-update them. For the current Pages-hosted 2.0.6 release, use the DMG download above.
+update them. For the current Pages-hosted 2.0.7 release, use the DMG download above.
 
 ```sh
 curl -fsSL https://jorgegorka.github.io/sonata/install.sh | bash
@@ -433,7 +433,7 @@ terminal installer above or run it with `--appimage-extract-and-run`.
 
 ### Updates and custom installations
 
-**Back up your data before upgrading to 2.0.6.** The first launch upgrades older
+**Back up your data before upgrading.** The first launch upgrades older
 databases. Sonata 2.0.4 and earlier cannot open an upgraded database.
 
 Finish your work and **Quit Sonata** before updating; closing its window keeps bots working
@@ -618,8 +618,8 @@ npm --prefix app run bundle
 npm --prefix app run dmg
 ```
 
-For 2.0.6, these create `target/release/bundle/macos/Sonata.app` and
-`target/release/bundle/dmg/Sonata_2.0.6.dmg`. Both commands sign, submit to Apple and staple the
+For 2.0.7, these create `target/release/bundle/macos/Sonata.app` and
+`target/release/bundle/dmg/Sonata_2.0.7.dmg`. Both commands sign, submit to Apple and staple the
 accepted notarization ticket when the required credentials are present.
 
 See [Releasing Sonata](docs/releases.md) for the exact credential variables, verification
